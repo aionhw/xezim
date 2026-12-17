@@ -118,6 +118,15 @@ pub(crate) struct MethodAdmission {
     /// the context width of a compiled `recv.field = rhs`. Strings, reals,
     /// handles and parameter-sized fields are absent (stored self-determined).
     pub instance_field_widths: HashMap<String, HashMap<String, u32>>,
+    /// Declared width of each UNPACKED-STRUCT instance-property member cell
+    /// (`p.<member>`) per declared class, for the struct-member fast path
+    /// (`p.a` read/write loads a `ClassMemberRef::struct_cell`). Only
+    /// integral, non-string, non-real, non-shadowed, non-parameterized
+    /// members are admitted (the width drives the aggregate cell fit). A
+    /// property in this map is an unpacked struct; its member leaf names
+    /// carry the dotted `<prop>.<member>` cell key. Each cell maps to its
+    /// width and signedness.
+    pub instance_struct_cell_widths: HashMap<String, HashMap<String, (u32, bool)>>,
     /// Precomputed `ClassLayout` slot index per `(declared_class, field_name)`
     /// for O(1) hinted `LoadClassMember` / `StoreClassMember`.
     pub instance_field_slots: HashMap<String, HashMap<String, u16>>,
@@ -736,6 +745,10 @@ pub struct BytecodeCompiler<'a> {
     /// Named blocks enclosing the statement being compiled, outermost first.
     /// A fallback that can print its scope runs inside them (`emit_fallback`).
     m_labels: Vec<crate::ast::Identifier>,
+    /// The label a named block lends the assertion that is its sole real
+    /// statement (§9.3.1) — the compiler-side mirror of the interpreter's
+    /// `assert_wrap_label`, taken by the `Assertion` arm when it lowers one.
+    assert_wrap_label: Option<String>,
     /// Hierarchical scope for resolving unqualified identifiers. An Ident
     /// with a bare local name (`mem_valid`) is first tried verbatim, then
     /// with this prefix applied (`testbench.mem_valid`).
@@ -1101,6 +1114,15 @@ pub struct BytecodeCompiler<'a> {
     unpacked_structs: Option<&'a UnpackedStructLeaves>,
     dpi_import_fds: Option<std::rc::Rc<HashMap<String, FunctionDeclaration>>>,
     inlining_stack: Vec<String>,
+    /// #1991 : the CALL-SITE SPELLING each live inline was
+    /// reached through — the raw hierarchical name when it is dotted
+    /// (`i0.f_bare`, `cpkg.pkg_outer`), else the enclosing inline's prefix
+    /// joined onto the bare leaf. The winning table key is often bare (the
+    /// second attempt), which loses the declaring instance/package; the
+    /// spelling carries it, and `AssertImmData.callee` reads this stack so
+    /// the simulator can resolve the declaring scope. Parallel to
+    /// `inlining_stack`, pushed and popped with it.
+    inline_attr_stack: Vec<String>,
     pub tasks_inlined: u32,
     /// Elaborated module parameters — used by `eval_const_expr` so that
     /// bytecode compilation can fold module params (e.g. `CARRY_CHAIN`) into
@@ -1365,6 +1387,7 @@ impl<'a> BytecodeCompiler<'a> {
             bail_reason: None,
             allow_ast_fallback: false,
             m_labels: Vec::new(),
+            assert_wrap_label: None,
             scope_hint: None,
             pkg_enum_consts_ref: None,
             method_enum_constants: HashMap::default(),
@@ -1446,6 +1469,7 @@ impl<'a> BytecodeCompiler<'a> {
             unpacked_structs: None,
             dpi_import_fds: None,
             inlining_stack: Vec::new(),
+            inline_attr_stack: Vec::new(),
             tasks_inlined: 0,
             params: None,
             param_leaf_idx: None,
@@ -2014,11 +2038,16 @@ impl<'a> BytecodeCompiler<'a> {
         // `shrink_to_fit` per finish reclaims it.
         self.insns.shrink_to_fit();
         // A dynamic element store runs the interpreter's store: as opaque to
-        // the signal-level analyses as a statement fallback.
-        let has_fallback = self
-            .insns
-            .iter()
-            .any(|i| matches!(i, Insn::StmtFallback(..) | Insn::StoreDynElem(..)));
+        // the signal-level analyses as a statement fallback. #1920: so is a
+        // lowered immediate assertion — its tally and report read the
+        // executing block's scope (see `vm_assert_imm`), so every
+        // has_fallback-gated context install must cover it too.
+        let has_fallback = self.insns.iter().any(|i| {
+            matches!(
+                i,
+                Insn::StmtFallback(..) | Insn::StoreDynElem(..) | Insn::AssertImm(..)
+            )
+        });
         // Any signal written nonblockingly twice — counting the partial forms,
         // since `v[3:0] <= ..; v <= ..` is the same hazard as two whole writes.
         let mut nba_targets: Vec<u32> = Vec::new();

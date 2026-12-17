@@ -75,6 +75,22 @@ pub(super) struct SvaGuardMemo {
     pub(super) last: Option<bool>,
 }
 
+/// §16.13.6: the end points of a named sequence whose `triggered` or
+/// `matched` method is read. A hidden site (`SvaClockedSite::seq_endpoint`)
+/// runs the sequence on its own clock and records the time step of each
+/// match's end, which the methods read instead of a sampled value.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct SeqEndpoint {
+    /// The sequence's `property_decls` key.
+    pub(super) key: String,
+    /// The time step in which the last match ended.
+    pub(super) last_end: Option<u64>,
+    /// `matched`: per reading site, the last match end and the reader's
+    /// first tick at or after it, recorded at the reader's ticks whether or
+    /// not it reads the method there. `matched` is true at that tick only.
+    pub(super) consumed: Vec<(usize, u64, u64)>,
+}
+
 /// LRM §16.5 SVA clocked property site. Registered once when an
 /// `assert property (@clk body)` statement first executes; thereafter
 /// any term in its clocking event drives per-cycle evaluation of `body`.
@@ -104,6 +120,14 @@ pub(super) struct SvaClockedSite {
     pub(super) edge: u8,
     /// §16.5: a tick is the union of the per-term edge/iff events.
     pub(super) events: Vec<SvaClockEvent>,
+    /// §16.13: the clocks a multiclocked sequence switches to after its
+    /// leading one (`events`), clock `k` at index `k - 1`. A tick is the
+    /// union of all of them; only the leading clock starts attempts.
+    #[serde(default)]
+    pub(super) sub_clocks: Vec<Vec<SvaClockEvent>>,
+    /// The clocks that ticked with `fired`: bit `k` for clock `k`.
+    #[serde(skip)]
+    pub(super) clk_mask: u64,
     /// The bare signal names `$past` reads in the body (sorted, unique), found
     /// once at registration: the walk ran on every clock fire.
     pub(super) past_names: Vec<String>,
@@ -200,6 +224,13 @@ pub(super) struct SvaClockedSite {
     pub(super) disable_scope: String,
     /// §20.12: the site's identity for assertion control, and its state.
     pub(super) ctl: CtlSite,
+    /// §16.13.6: a hidden site tracking a named sequence's end points for
+    /// its `triggered` and `matched` methods. It reports nothing: no tally,
+    /// action block, assertion control or VPI callback.
+    pub(super) seq_endpoint: Option<Box<SeqEndpoint>>,
+    /// §16.13.6: the end-point sites whose `matched` the body reads; each
+    /// tick of this site is recorded on them (`seq_note_reader_tick`).
+    pub(super) seq_reads: Vec<usize>,
 }
 
 /// A sequence (§16.9) as parsed, before it is turned into an automaton.
@@ -241,6 +272,9 @@ pub(super) enum SvaSeq {
     /// §16.10 / §16.11 match items, run within the cycle: local variable
     /// assignments and subroutine calls (no cycle of its own).
     Assign(Vec<SvaMatchItem>),
+    /// §16.13.1: the rest of a multiclocked sequence, on clock `k` (an index
+    /// into the site's clocks, 0 the leading one).
+    Clocked(u8, Box<SvaSeq>),
 }
 
 /// The local variable values of one thread of an attempt (§16.10), indexed
@@ -265,6 +299,18 @@ pub(super) struct SvaNfa {
     pub(super) states: Vec<Vec<SvaEdge>>,
     pub(super) start: usize,
     pub(super) accept: usize,
+    /// §16.13: the clock each state's `Tick` and `Sync` edges wait for
+    /// (an index into the site's clocks); empty when every state is on the
+    /// leading clock.
+    #[serde(default)]
+    pub(super) clk: Vec<u8>,
+}
+
+impl SvaNfa {
+    /// The clock state `pc` waits for.
+    pub(super) fn clock_of(&self, pc: usize) -> u8 {
+        self.clk.get(pc).copied().unwrap_or(0)
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -278,6 +324,9 @@ pub(super) enum SvaEdge {
     Sub(Box<SvaCompound>, usize),
     /// Run the match items, then follow (§16.10 / §16.11).
     Assign(Vec<SvaMatchItem>, usize),
+    /// §16.13.1 `##0 @(c) s`: follow within this time step if the state's
+    /// clock ticked in it, else at that clock's next tick.
+    Sync(usize),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -472,6 +521,9 @@ pub(super) struct SvaUntilTick {
 /// Thompson-style construction of `SvaNfa` fragments.
 pub(super) struct SvaNfaBuilder {
     states: Vec<Vec<SvaEdge>>,
+    /// The clock of each state, and that of the states being added.
+    clk: Vec<u8>,
+    cur: u8,
 }
 
 pub(super) enum SvaRepUnit<'a> {
@@ -482,6 +534,7 @@ pub(super) enum SvaRepUnit<'a> {
 impl SvaNfaBuilder {
     pub(super) fn state(&mut self) -> usize {
         self.states.push(Vec::new());
+        self.clk.push(self.cur);
         self.states.len() - 1
     }
 
@@ -490,12 +543,22 @@ impl SvaNfaBuilder {
     }
 
     pub(super) fn build(seq: &SvaSeq) -> SvaNfa {
-        let mut b = SvaNfaBuilder { states: Vec::new() };
+        let mut b = SvaNfaBuilder {
+            states: Vec::new(),
+            clk: Vec::new(),
+            cur: 0,
+        };
         let (start, accept) = b.frag(seq);
+        let clk = if b.clk.iter().any(|&k| k != 0) {
+            b.clk
+        } else {
+            Vec::new()
+        };
         SvaNfa {
             states: b.states,
             start,
             accept,
+            clk,
         }
     }
 
@@ -633,13 +696,39 @@ impl SvaNfaBuilder {
                     let s = self.state();
                     return (s, s);
                 }
+                if let Some(split) = Self::split_empty_match(items) {
+                    return self.frag(&split);
+                }
                 let (s0, mut prev_end) = self.frag(&items[0]);
-                for it in &items[1..] {
-                    let (si, ei) = self.frag(it);
+                let mut i = 1;
+                while i < items.len() {
+                    // §16.13.1: the `##1` (or `##0`) that joins a clock
+                    // change waits for the next tick of the new clock.
+                    if let (SvaSeq::Delay(d, d2), Some(SvaSeq::Clocked(k, _))) =
+                        (&items[i], items.get(i + 1))
+                        && d == d2
+                        && *d <= 1
+                    {
+                        self.cur = *k;
+                        let s = self.state();
+                        let n = self.state();
+                        self.add(prev_end, SvaEdge::Eps(s));
+                        self.add(s, if *d == 1 { SvaEdge::Tick(n) } else { SvaEdge::Sync(n) });
+                        prev_end = n;
+                        i += 1;
+                        continue;
+                    }
+                    let (si, ei) = self.frag(&items[i]);
                     self.add(prev_end, SvaEdge::Eps(si));
                     prev_end = ei;
+                    i += 1;
                 }
                 (s0, prev_end)
+            }
+            // The clock goes on to the end of the sequence (§16.13.1).
+            SvaSeq::Clocked(k, body) => {
+                self.cur = *k;
+                self.frag(body)
             }
             SvaSeq::Or(a, b) => {
                 let s = self.state();
@@ -694,6 +783,88 @@ impl SvaNfaBuilder {
                 (s, t)
             }
         }
+    }
+
+    /// §16.9.2: an empty match next to a `##` delay. `empty ##n s` is
+    /// `##(n-1) s` and `s ##n empty` is `s ##(n-1) 1`, while `##0` next to
+    /// an empty match never matches. A repetition that can match empty
+    /// (`a[*0]`, `a[*0:2]`, `b[->0:1]`) beside a delay becomes its empty case
+    /// with the delay shortened by one cycle, or'ed with its non-empty case;
+    /// `None` when `items` has no such repetition.
+    fn split_empty_match(items: &[SvaSeq]) -> Option<SvaSeq> {
+        for (i, it) in items.iter().enumerate() {
+            let non_empty = match it {
+                SvaSeq::Rep { seq, min: 0, max } => (*max > 0).then(|| SvaSeq::Rep {
+                    seq: seq.clone(),
+                    min: 1,
+                    max: *max,
+                }),
+                SvaSeq::Goto { cond, min: 0, max } => (*max > 0).then(|| SvaSeq::Goto {
+                    cond: cond.clone(),
+                    min: 1,
+                    max: *max,
+                }),
+                _ => continue,
+            };
+            let shorten = |lo: u64, hi: u64| -> Option<SvaSeq> {
+                (hi > 0).then(|| {
+                    let hi = if hi == u64::MAX { hi } else { hi - 1 };
+                    SvaSeq::Delay(lo.max(1) - 1, hi)
+                })
+            };
+            // A preceding delay must also permit a nonzero cycle count.
+            // Earlier empty alternatives can leave consecutive delay terms;
+            // those terms contribute one combined interval to this boundary.
+            let mut left = i;
+            let (mut left_min, mut left_max) = (0u64, 0u64);
+            while let Some(SvaSeq::Delay(lo, hi)) = left.checked_sub(1).and_then(|j| items.get(j)) {
+                left -= 1;
+                left_min = left_min.saturating_add(*lo);
+                left_max = left_max.saturating_add(*hi);
+            }
+            let has_left_delay = left < i && left > 0;
+            let empty: Option<Vec<SvaSeq>> = match items.get(i + 1) {
+                Some(SvaSeq::Delay(lo, hi)) => shorten(*lo, *hi)
+                    .filter(|_| !has_left_delay || left_max > 0)
+                    .map(|d| {
+                        let mut v = items[..if has_left_delay { left } else { i }].to_vec();
+                        if has_left_delay {
+                            v.push(SvaSeq::Delay(left_min.max(1), left_max));
+                        }
+                        v.push(d);
+                        v.extend_from_slice(&items[i + 2..]);
+                        v
+                    }),
+                None if has_left_delay => shorten(left_min, left_max).map(|d| {
+                    let mut v = items[..left].to_vec();
+                    v.push(d);
+                    v.push(SvaSeq::Bool(Self::true_lit(crate::ast::Span::dummy())));
+                    v
+                }),
+                _ => continue,
+            };
+            let non_empty = non_empty.map(|ne| {
+                let mut v = items.to_vec();
+                v[i] = ne;
+                SvaSeq::Concat(v)
+            });
+            let empty = empty.map(SvaSeq::Concat);
+            return Some(match (empty, non_empty) {
+                (Some(e), Some(n)) => SvaSeq::Or(Box::new(e), Box::new(n)),
+                (Some(e), None) => e,
+                (None, Some(n)) => n,
+                (None, None) => SvaSeq::Bool(Self::false_lit(crate::ast::Span::dummy())),
+            });
+        }
+        None
+    }
+
+    fn false_lit(span: crate::ast::Span) -> Expression {
+        let mut e = Self::true_lit(span);
+        if let ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { value, .. }) = &mut e.kind {
+            *value = "0".to_string();
+        }
+        e
     }
 
     pub(super) fn sub(&mut self, c: SvaCompound) -> (usize, usize) {
@@ -759,4 +930,7 @@ pub(super) struct SampledWatch {
     /// tick before the first one. Known only for a watch registered before
     /// the run starts.
     pub(super) default: Option<Value>,
+    /// The concurrent assertion that clocks this watch, if any.
+    #[serde(default)]
+    pub(super) site: Option<usize>,
 }

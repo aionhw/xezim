@@ -61,7 +61,7 @@ impl Simulator {
             if let Some(ename) = qn {
                 let lo = self.array_bounds_opt(&ename).map_or(0, |a| a.0);
                 let mut idx: Vec<i64> = (lo..lo + self.get_queue_size(&ename) as i64).collect();
-                if self.module.descending_arrays.contains(&ename) {
+                if self.is_descending_array(&ename) {
                     idx.reverse();
                 }
                 for j in idx {
@@ -69,6 +69,31 @@ impl Simulator {
                         all_vals.push(v);
                     }
                 }
+                continue;
+            }
+            // §10.10.1: a typed unpacked-array assignment pattern
+            // (`AI3'{5, 6, 7}`) contributes its element values in order, as
+            // an array operand's elements do. Holding it in pattern storage
+            // types the items in the declared type and lays the leaves out
+            // like an array variable, so each is read back by name. Without
+            // this arm a typed pattern fell through to its packed value and
+            // collapsed to a single scalar (#1875).
+            if let ExprKind::TypedPattern { ty, .. } = &expr.kind
+                && let Some((dt, dims)) = self.unpacked_type_shape(ty)
+                && let Some(idx_lists) = self.member_dim_indices(&dims)
+                && self
+                    .with_formal_value_storage(expr, &dt, &dims, |sim, name| {
+                        let total: u64 = idx_lists.iter().map(|l| l.len() as u64).product();
+                        for j in 0..total {
+                            if let Some(v) =
+                                sim.get_signal_value_by_name(&format!("{name}[{j}]"))
+                            {
+                                all_vals.push(v);
+                            }
+                        }
+                    })
+                    .is_some()
+            {
                 continue;
             }
             if let ExprKind::RangeSelect { expr: base, .. } = &expr.kind {
@@ -217,8 +242,56 @@ impl Simulator {
 
     /// Drop every element of the row collection `row` (`<h>#d[i]`).
     pub(in crate::compiler::simulator) fn clear_dyn_row(&mut self, row: &str) {
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(row)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(ec) = inst.extra_coll_mut(rel)
+        {
+            let ext = ec.rows_external;
+            if let super::class_state::ObjectCollection::Seq(q) = &mut ec.data {
+                q.clear();
+            }
+            if ext {
+                self.clear_extra_coll_subtree(row, 0);
+            }
+            return;
+        }
         for key in self.sig_keys_with_elem_prefix(&format!("{}[", row)) {
             self.sig_remove(&key);
+        }
+    }
+
+    /// Prune per-object `extra` child rows at index `>= keep` under `root`
+    /// (`{h}#<rel>`). When `keep == 0`, drops every descendant under `{rel}[`.
+    pub(in crate::compiler::simulator) fn clear_extra_coll_subtree(
+        &mut self,
+        root: &str,
+        keep: u64,
+    ) {
+        let Some((h, rel)) = self.parse_owned_class_rel(root) else {
+            return;
+        };
+        let Some(inst) = self.heap.get_mut(h).and_then(Option::as_deref_mut) else {
+            return;
+        };
+        let prefix = format!("{rel}[");
+        if keep == 0 {
+            inst.extra_retain(|k| k.starts_with(&prefix));
+        } else {
+            let drop_keys: Vec<String> = inst
+                .extra_colls()
+                .keys()
+                .filter(|k| {
+                    k.strip_prefix(&prefix)
+                        .and_then(|rest| rest.split(']').next())
+                        .and_then(|i| i.parse::<u64>().ok())
+                        .is_some_and(|i| i >= keep)
+                })
+                .cloned()
+                .collect();
+            if !drop_keys.is_empty() {
+                inst.extra_retain(|k| drop_keys.iter().any(|d| d == k));
+            }
         }
     }
 
@@ -252,10 +325,17 @@ impl Simulator {
         let dt = self
             .class_member_coll_type(&key)
             .or_else(|| self.module.var_decl_types.get(&key))?;
-        if matches!(
-            super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types),
-            DataType::TypeReference { .. }
-        ) {
+        let resolved_dt =
+            super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
+        if matches!(resolved_dt, DataType::TypeReference { .. })
+            && !(self.is_class_type(resolved_dt)
+                && self.coll_shape_at(&key).is_some_and(|(shape, depth)| {
+                    matches!(
+                        shape.dims.get(depth + 1),
+                        Some(super::elaborate::Dim::Dyn | super::elaborate::Dim::Queue)
+                    )
+                }))
+        {
             return None;
         }
         // Associative outers (`int aa[string][]`) are sized by the caller's
@@ -266,6 +346,17 @@ impl Simulator {
         }
         let i = self.eval_expr(index).to_i64()?;
         Some(format!("{}[{}]", key, i))
+    }
+
+    /// Declared element type stored per-object on a struct-member collection
+    /// (`{h}#st.d`, its rows), mirroring `module.var_decl_types`.
+    fn extra_elem_dt(&self, name: &str) -> Option<crate::ast::types::DataType> {
+        let (h, rel) = self.parse_owned_class_rel(name)?;
+        self.heap
+            .get(h)
+            .and_then(Option::as_deref)
+            .and_then(|i| i.extra_coll(rel))
+            .and_then(|ec| ec.elem_dt.clone())
     }
 
     /// The declared associative tail below a dynamic outer array, scoped to
@@ -281,6 +372,7 @@ impl Simulator {
                 .var_decl_types
                 .get(name)
                 .cloned()
+                .or_else(|| self.extra_elem_dt(name))
                 .or_else(|| self.class_member_coll_type(name).cloned())?;
             return Some((dt, tail.clone()));
         }
@@ -338,6 +430,25 @@ impl Simulator {
             &self.module.typedefs,
             &self.module.typedef_types,
         );
+        // A struct-member owned dynamic-of-assoc row (`{h}#st.d[i]`) stores its
+        // element type per-object (so `dynamic_assoc_decl` re-derivation on
+        // resize works) and its key width on the row's `assoc_index_width`
+        // instead of landing owned keys in `var_decl_types`,
+        // `assoc_index_widths`, or `assoc_key_type_names`.
+        let owned = self
+            .parse_owned_class_rel(name)
+            .map_or(false, |(_, rel)| !rel.ends_with(']') || self.parse_class_extra_assoc_row(name));
+        if owned
+            && let Some((h, rel)) = self.parse_owned_class_rel(name)
+            && let Some(inst) = self.heap[h].as_deref_mut()
+            && let Some(ec) = inst.extra_coll_mut(rel)
+        {
+            ec.elem_dt = Some(dt.clone());
+            if ec.assoc_index_width.is_none() && index.is_some() {
+                ec.assoc_index_width = index;
+            }
+            return;
+        }
         if let Some(index) = index {
             class_metadata!(
                 self.module.assoc_index_widths,
@@ -376,6 +487,20 @@ impl Simulator {
                 .is_some_and(|i| i >= keep)
         };
         use crate::compiler::simulator::heap_gc::{ClassMetadataField, StorageOwner};
+        // A per-object `rows_external && rows_assoc` Dynamic parent (`{h}#st.d`)
+        // keeps its element rows as per-object Assoc collections in the same
+        // instance `extra` map (`st.d[i]`), so a shrink must reset those rows
+        // directly; they never landed in the global signals/metadata tables.
+        if let Some((h, rel)) = self.parse_owned_class_rel(root)
+            && !rel.ends_with(']')
+            && let Some(inst) = self.heap[h].as_deref()
+            && let Some(p) = inst.extra_coll(rel)
+            && p.rows_external
+            && p.rows_assoc
+        {
+            self.clear_extra_coll_subtree(root, keep);
+            return;
+        }
         if let Some(owner) = StorageOwner::of(root) {
             self.release_owned_collection_rows(owner, discard);
             return;
@@ -463,8 +588,7 @@ impl Simulator {
             let pat_se = self.unpacked_pattern(se);
             match &pat_se.kind {
                 ExprKind::Concatenation(parts)
-                    if !self.module.arrays_2d.contains_key(name)
-                        && !self.module.arrays_nd.contains_key(name) =>
+                    if !self.has_array_2d_or_nd(name) =>
                 {
                     // §10.10.3: preserve nested braces as self-determined expressions.
                     let items: Vec<&Expression> = parts.iter().collect();
@@ -543,10 +667,11 @@ impl Simulator {
                         }
                         _ => String::new(),
                     };
-                    if !base_ident.is_empty() && self.module.arrays_2d.contains_key(&base_ident) {
+                    if !base_ident.is_empty()
+                        && let Some(((lo1, hi1), (lo2, hi2), w)) = self.array_2d_opt(&base_ident)
+                    {
                         evaluated_src = true;
                         let iv = self.eval_expr(index).to_index();
-                        let &((lo1, hi1), (lo2, hi2), w) = &self.module.arrays_2d[&base_ident];
                         let dyn_rows = self.has_dynamic_array(&base_ident);
                         let valid_row = iv.filter(|&r| {
                             if dyn_rows {
@@ -557,9 +682,7 @@ impl Simulator {
                         });
                         if let Some(ridx) = valid_row {
                             let col_desc = self
-                                .module
-                                .unpacked_decl_dims
-                                .get(&base_ident)
+                                .unpacked_decl_dims_opt(&base_ident)
                                 .and_then(|dd| dd.get(1))
                                 .is_some_and(|&(l, r)| l > r);
                             let cmin = lo2.min(hi2);
@@ -614,7 +737,7 @@ impl Simulator {
                         resolved_dyn_src = Some(raw);
                     } else if let Some((lo, hi, w)) = self.array_bounds_opt(&raw) {
                         evaluated_src = true;
-                        let desc = self.module.descending_arrays.contains(&raw);
+                        let desc = self.is_descending_array(&raw);
                         let count = (hi - lo + 1).max(0) as u64;
                         let take = count.min(n);
                         let mut vals = Vec::with_capacity(take as usize);
@@ -638,14 +761,29 @@ impl Simulator {
         }
         let src = resolved_dyn_src;
         if let Some((dt, tail)) = self.dynamic_assoc_decl(name) {
-            class_metadata!(
-                self.module.var_decl_types,
-                insert(name.to_string(), dt.clone())
-            );
-            class_metadata!(
-                self.dynamic_assoc_dims,
-                insert(name.to_string(), tail.clone())
-            );
+            // Owned struct-member dynamic-of-assoc parent (`{h}#st.d`): keep
+            // the element type per-object (mirrors `register_dynamic_assoc_tail`)
+            // so no owned key reaches `var_decl_types`/`dynamic_assoc_dims`;
+            // `dynamic_assoc_decl` re-derives the tail via `struct_member_path_decl`
+            // on later resize.
+            let owned = self.parse_owned_class_rel(name).is_some()
+                && !name.as_bytes().contains(&b']');
+            if owned
+                && let Some((h, rel)) = self.parse_owned_class_rel(name)
+                && let Some(inst) = self.heap[h].as_deref_mut()
+                && let Some(ec) = inst.extra_coll_mut(rel)
+            {
+                ec.elem_dt = Some(dt.clone());
+            } else {
+                class_metadata!(
+                    self.module.var_decl_types,
+                    insert(name.to_string(), dt.clone())
+                );
+                class_metadata!(
+                    self.dynamic_assoc_dims,
+                    insert(name.to_string(), tail.clone())
+                );
+            }
             let keep = src
                 .as_deref()
                 .map_or(0, |sn| self.get_queue_size(sn).min(n));
@@ -667,6 +805,27 @@ impl Simulator {
                 }
             }
             self.set_queue_size(name, n);
+            return;
+        }
+        if self.has_extra_class_colls
+            && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            && self.extra_seq_rows_external(h, rel)
+            && !self.heap[h]
+                .as_deref()
+                .and_then(|inst| inst.extra_coll(rel))
+                .is_some_and(|ec| ec.rows_assoc)
+        {
+            let self_copy = src.as_deref() == Some(name);
+            let keep = src
+                .as_deref()
+                .map_or(0, |sn| self.get_queue_size(sn).min(n));
+            self.clear_extra_coll_subtree(name, if self_copy { keep } else { 0 });
+            self.set_queue_size(name, n);
+            if let Some(sn) = src.as_deref().filter(|_| !self_copy) {
+                for i in 0..keep {
+                    self.queue_copy_elem(sn, i, name, i);
+                }
+            }
             return;
         }
         // §7.4.5: a class member `T d[][]` (dynamic rows): each element is
@@ -725,15 +884,11 @@ impl Simulator {
         // whose elements live at `a[i][j]` — default-init
         // those, not a phantom scalar `a[i]`.
         let inner: Option<(Vec<(i64, i64)>, u32)> = self
-            .module
-            .arrays_2d
-            .get(&*name)
-            .map(|&(_, d2, w)| (vec![d2], w))
+            .array_2d_opt(&*name)
+            .map(|(_, d2, w)| (vec![d2], w))
             .or_else(|| {
-                self.module
-                    .arrays_nd
-                    .get(&*name)
-                    .map(|(sh, w)| (sh[1..].to_vec(), *w))
+                self.array_nd_opt(&*name)
+                    .map(|(sh, w)| (sh[1..].to_vec(), w))
             });
         if let Some((shape, w)) = inner {
             let mut suffixes: Vec<String> = vec![String::new()];

@@ -3,9 +3,49 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// Bind the constant names that occur in a relational expression before
+    /// passing it to the same width-aware evaluator used during elaboration.
+    fn bind_relational_constants(
+        &self,
+        e: &Expression,
+        bindings: &mut HashMap<String, Value>,
+    ) -> Option<()> {
+        match &e.kind {
+            ExprKind::Number(_) => Some(()),
+            ExprKind::Ident(h) if h.root.is_none() => {
+                let [seg] = h.path.as_slice() else { return None };
+                if !seg.selects.is_empty() {
+                    return None;
+                }
+                let value = if let Some(&i) = self.const_var_binds.get(&seg.name.name) {
+                    let mut value = Value::from_u64(u64::from(i as u32), 32);
+                    value.is_signed = true;
+                    value
+                } else {
+                    self.fold_const(e)?
+                };
+                bindings.insert(seg.name.name.clone(), value);
+                Some(())
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.bind_relational_constants(inner, bindings)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.bind_relational_constants(left, bindings)?;
+                self.bind_relational_constants(right, bindings)
+            }
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.bind_relational_constants(condition, bindings)?;
+                self.bind_relational_constants(then_expr, bindings)?;
+                self.bind_relational_constants(else_expr, bindings)
+            }
+            _ => None,
+        }
+    }
+
     /// Fold `e` to a compile-time constant, consulting unrolled loop vars.
     /// Conservative: 4-state-clean integers only.
-    pub(super) fn fold_const(&mut self, e: &Expression) -> Option<Value> {
+    pub(super) fn fold_const(&self, e: &Expression) -> Option<Value> {
         let v = match &e.kind {
             ExprKind::Number(n) => self.eval_number_static(n)?,
             ExprKind::Paren(i) => return self.fold_const(i),
@@ -37,6 +77,24 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     UnaryOp::BitNot => v.bitwise_not(),
                     UnaryOp::LogNot => v.logic_not(),
+                    // LRM §11.4.9 reductions. `Value::reduce_and/or/xor`
+                    // reduce over the operand's OWN self-determined width
+                    // and honour 4-state semantics (`&4'b1111` is 1, an
+                    // X/Z makes the result X). The nand/nor/xnor forms are
+                    // the bitwise complement of the plain reduction.
+                    //
+                    // The old `eval_const_expr` folded these on the raw
+                    // `u64` without the operand width, so `&4'b1111` tested
+                    // `v == u64::MAX` (15 != MAX) and wrongly gave 0 — the
+                    // `&4'b1111 == 0` divergence that the Chapter 11 audit
+                    // (#2025 / #2030 Part 3.2) flagged as a duplicated-
+                    // evaluator drift.
+                    UnaryOp::BitAnd => v.reduce_and(),
+                    UnaryOp::BitNand => v.reduce_and().bitwise_not(),
+                    UnaryOp::BitOr => v.reduce_or(),
+                    UnaryOp::BitNor => v.reduce_or().bitwise_not(),
+                    UnaryOp::BitXor => v.reduce_xor(),
+                    UnaryOp::BitXnor => v.reduce_xor().bitwise_not(),
                     _ => return None,
                 }
             }
@@ -169,6 +227,7 @@ impl<'a> BytecodeCompiler<'a> {
         let member = h.path.last()?.name.name.as_str();
         let base = HierarchicalIdentifier {
             root: h.root.clone(),
+            module_scoped: h.module_scoped,
             path: h.path[..h.path.len() - 1].to_vec(),
             span: h.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -313,6 +372,14 @@ impl<'a> BytecodeCompiler<'a> {
             // producing wrong results for `|(a[N-1:0] & b[N-1:0])`-shape
             // expressions. (Bug seen on c910 axi_fifo pop_req.)
             ExprKind::Binary { op, left, right } => {
+                // §11.8.1: relational operands determine their signedness
+                // and width among themselves, even in a select.
+                if matches!(op, BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq) {
+                    let mut bindings = HashMap::default();
+                    self.bind_relational_constants(e, &mut bindings)?;
+                    let value = crate::compiler::elaborate::eval_const_expr_val_env(e, &bindings);
+                    return (!value.has_xz()).then(|| u32::from(value.is_true()));
+                }
                 // LRM §11.4 operator set, evaluated in u64 (then truncated to
                 // u32 for the slice-bound use-case). Logical && / || short-
                 // circuit on the LHS to match §11.4.7.
@@ -381,87 +448,47 @@ impl<'a> BytecodeCompiler<'a> {
                             0
                         }
                     }
-                    BinaryOp::Lt => {
-                        if (l as i64) < (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Leq => {
-                        if (l as i64) <= (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Gt => {
-                        if (l as i64) > (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    BinaryOp::Geq => {
-                        if (l as i64) >= (r as i64) {
-                            1
-                        } else {
-                            0
-                        }
-                    }
                     _ => return None,
                 };
                 Some(v as u32)
             }
             ExprKind::Unary { op, operand } => {
-                let v = self.eval_const_expr(operand)? as u64;
-                let r: u64 = match op {
-                    UnaryOp::Plus => v,
-                    UnaryOp::Minus => 0u64.wrapping_sub(v),
-                    UnaryOp::BitNot => !v,
-                    UnaryOp::LogNot => {
-                        if v == 0 {
-                            1
-                        } else {
-                            0
+                // LRM §11.4.9 reductions must reduce over the operand's OWN
+                // self-determined width, honouring 4-state bits — the
+                // `v == u64::MAX` shortcut was wrong for any literal narrower
+                // than 64 bits (`&4'b1111` is 1, not 0). Delegate to the
+                // width-aware `fold_const`. Non-reduction unary ops (Plus /
+                // Minus / BitNot / LogNot) continue to fold in u64.
+                let is_reduction = matches!(
+                    op,
+                    UnaryOp::BitAnd
+                        | UnaryOp::BitNand
+                        | UnaryOp::BitOr
+                        | UnaryOp::BitNor
+                        | UnaryOp::BitXor
+                        | UnaryOp::BitXnor
+                );
+                if !is_reduction {
+                    let v = self.eval_const_expr(operand)? as u64;
+                    let r: u64 = match op {
+                        UnaryOp::Plus => v,
+                        UnaryOp::Minus => 0u64.wrapping_sub(v),
+                        UnaryOp::BitNot => !v,
+                        UnaryOp::LogNot => {
+                            if v == 0 {
+                                1
+                            } else {
+                                0
+                            }
                         }
-                    }
-                    // LRM §11.4.9 reductions. The unknown bit-width is OK here
-                    // since callers use this for sizing/indexing — `|MASK` only
-                    // needs to be 1 if MASK has any set bits.
-                    UnaryOp::BitAnd => {
-                        if v == u64::MAX {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    UnaryOp::BitNand => {
-                        if v == u64::MAX {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                    UnaryOp::BitOr => {
-                        if v != 0 {
-                            1
-                        } else {
-                            0
-                        }
-                    }
-                    UnaryOp::BitNor => {
-                        if v != 0 {
-                            0
-                        } else {
-                            1
-                        }
-                    }
-                    UnaryOp::BitXor => (v.count_ones() & 1) as u64,
-                    UnaryOp::BitXnor => 1 - ((v.count_ones() & 1) as u64),
-                    _ => return None,
-                };
-                Some(r as u32)
+                        _ => return None,
+                    };
+                    return Some(r as u32);
+                }
+                let r = self.fold_const(operand)?;
+                // fold_const rejects values with X/Z, so the reduction result is
+                // a clean 0/1.
+                u32::try_from(r.to_u64()?).ok()
             }
             ExprKind::Conditional {
                 condition,
@@ -488,20 +515,10 @@ impl<'a> BytecodeCompiler<'a> {
                 value,
                 cached_val,
             } => {
-                // §5.7.1 — see `Value::unsized_integer_width`.
-                let w = match size {
-                    Some(sz) => *sz,
-                    None => Value::unsized_integer_width(
-                        value,
-                        match base {
-                            NumberBase::Binary => 2,
-                            NumberBase::Octal => 8,
-                            NumberBase::Hex => 16,
-                            NumberBase::Decimal => 10,
-                        },
-                        *signed,
-                    ),
-                };
+                // §5.7.1 self-determined literal width, from the shared
+                // oracle (Part 3.2 ConstEnv consolidation) — identical to
+                // `Value::unsized_integer_width` for unsized literals.
+                let w = super::elaborate::number_literal_width(num);
                 // §5.7.1: unsized all-x/all-z literal is a FILL (see
                 // `Value::unsized_xz_fill_char`) — replicate to context.
                 let xz_fill = size.is_none() && Value::unsized_xz_fill_char(value).is_some();

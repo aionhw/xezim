@@ -191,3 +191,33 @@ fn c13_tasks_and_functions() {
         &["T|13.3a|", "T|13.4a|", "T|13.5.3a|", "T|13.5.3b|"],
     );
 }
+
+#[test]
+fn class_queue_matches_unqualified_package_formal() {
+    check(
+        "package_scoped_class_queue_formal",
+        r#"
+package records;
+    class entry;
+        int data;
+    endclass
+    function automatic int read(entry a[]);
+        return a[0].data;
+    endfunction
+endpackage
+module top;
+    initial begin
+        records::entry q[$];
+        automatic records::entry e = new;
+        e.data = 17;
+        q.push_back(e);
+        $display("T|value=%0d", records::read(q));
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|value=17"],
+        &[],
+    );
+}

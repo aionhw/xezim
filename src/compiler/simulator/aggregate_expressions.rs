@@ -939,7 +939,7 @@ impl Simulator {
         if first > last {
             return Some(false);
         }
-        let changed = self.local_stack.last_mut()?.get_mut(name)?.copy_bits_from(
+        let changed = self.local_stack.last_mut()?.make_mut().get_mut(name)?.copy_bits_from(
             first as usize,
             &v,
             (first - lo) as usize,
@@ -1674,6 +1674,153 @@ impl Simulator {
         Some((element, dimensions, width))
     }
 
+    fn static_assoc_key_kind(
+        &self,
+        class: &str,
+        member: &str,
+    ) -> crate::compiler::elaborate::KeyKind {
+        use crate::compiler::elaborate::KeyKind;
+        let mut cur = Some(class);
+        while let Some(cn) = cur {
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            if cd.static_collections.iter().any(|(n, is_a, _)| n == member && *is_a) {
+                if let Some(kt) = cd.static_assoc_key_types.get(member) {
+                    let concrete = self
+                        .resolve_type_param_binding(kt)
+                        .unwrap_or_else(|| kt.clone());
+                    if concrete == "string" {
+                        return KeyKind::String;
+                    }
+                }
+                if let Some(&(width, signed)) = cd.static_assoc_index_props.get(member) {
+                    return KeyKind::Integral { width, signed };
+                }
+                return KeyKind::Unknown;
+            }
+            cur = cd.extends.as_deref();
+        }
+        KeyKind::Unknown
+    }
+
+    fn class_coll_packed_access(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<DeclaredPackedAccess> {
+        if self.no_class_objects() {
+            return None;
+        }
+        match &expr.kind {
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1 {
+                    if !self.this_prop_hides(&h.path[0].name.name) {
+                        return None;
+                    }
+                } else if !(matches!(h.path[0].name.name.as_str(), "this" | "super")
+                    || self.bare_name_is_class_channel(&h.path[0].name.name)
+                    || self.hier_parent_handle(h).is_some())
+                {
+                    return None;
+                }
+            }
+            ExprKind::MemberAccess { expr: recv, .. } => {
+                if !self.receiver_may_be_handle(recv) {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+        let (handle, prop) = self.class_prop_receiver(expr)?;
+        let store_name = self.handle_collection_name(handle, &prop)?;
+        let cn = self
+            .heap
+            .get(handle)?
+            .as_ref()?
+            .class_name
+            .to_string();
+        if self.class_is_parameterized(&cn) {
+            return None;
+        }
+        let dt = {
+            let mut cur = Some(cn.as_str());
+            let mut found = None;
+            for _ in 0..64 {
+                let Some(c) = cur else { break };
+                let cd = self.module.classes.get(c)?;
+                if let Some(t) = cd.property_types.get(&prop) {
+                    found = Some(t.clone());
+                    break;
+                }
+                cur = cd.extends.as_deref();
+            }
+            found?
+        };
+        let (element_type, mut dimensions, mut width) = self.declared_packed_type(&dt)?;
+        if dimensions.is_empty()
+            && let Some(pd) = self.class_prop_packed_dims(handle, &prop)
+        {
+            let mut total: u32 = 1;
+            let mut ok = true;
+            for &(l, r) in &pd {
+                match u32::try_from(l.abs_diff(r) + 1)
+                    .ok()
+                    .and_then(|c| total.checked_mul(c))
+                {
+                    Some(t) => total = t,
+                    None => {
+                        ok = false;
+                        break;
+                    }
+                }
+            }
+            if ok && total > 0 {
+                dimensions = pd;
+                width = total;
+            }
+        }
+        if dimensions.len() < 2 && !matches!(element_type, DataType::Struct(_)) {
+            return None;
+        }
+        let unpacked_dims = if let Some((shape, 0)) = self
+            .coll_shape_at(&store_name)
+            .or_else(|| self.class_prop_shape(&cn, &prop).map(|s| (s, 0)))
+        {
+            shape.dims.clone()
+        } else if self.is_associative_array(&store_name) {
+            vec![crate::compiler::elaborate::Dim::Assoc(
+                crate::compiler::elaborate::KeyKind::Unknown,
+            )]
+        } else if self.has_dynamic_array(&store_name) || self.has_queue_var(&store_name) {
+            vec![crate::compiler::elaborate::Dim::Queue]
+        } else {
+            return None;
+        };
+        let unpacked = unpacked_dims.len();
+        Some(DeclaredPackedAccess {
+            storage: store_name,
+            params: None,
+            is_signed: super::elaborate::is_type_signed_resolved(
+                &dt,
+                &self.module.typedef_types,
+            ),
+            static_target: None,
+            assoc_target: None,
+            assoc_struct_owner: None,
+            unpacked_dims,
+            unpacked_struct: None,
+            offset: 0,
+            width,
+            elem_width: width,
+            dimensions,
+            element_type: std::rc::Rc::new(element_type),
+            unpacked,
+            invalid: false,
+            from_unpacked: true,
+            has_packed_or_member: false,
+        })
+    }
+
     /// §8.9: selected static properties share the same class cell as a
     /// whole-property write, including a member reached through an object.
     pub(super) fn declared_static_packed_root(
@@ -1755,9 +1902,56 @@ impl Simulator {
         let access = (|| {
             // §8.9 / §7.4: static collections retain their collection
             // backing store; their element type is not the property's shape.
-            if self.member_is_static_coll(&class, &member)
-                || self.static_fixed_key_in(&class, &member).is_some()
-            {
+            if self.member_is_static_coll(&class, &member) {
+                if spec.is_some() || self.class_is_parameterized(&class) {
+                    return None;
+                }
+                let store_name =
+                    self.spec_static_coll_key_in_class_with(&member, &class, spec.as_ref());
+                let (dt, unpacked_ast) = self.class_property_decl_type(&class, &member)?;
+                if !unpacked_ast.is_empty() {
+                    return None;
+                }
+                let (element_type, dimensions, width) = self.declared_packed_type(&dt)?;
+                if dimensions.len() < 2 && !matches!(element_type, DataType::Struct(_)) {
+                    return None;
+                }
+                let unpacked_dims = if let Some((shape, 0)) = self
+                    .coll_shape_at(&store_name)
+                    .or_else(|| self.class_prop_shape(&class, &member).map(|s| (s, 0)))
+                {
+                    shape.dims.clone()
+                } else if self.member_is_static_assoc(&class, &member) {
+                    let kk = self.static_assoc_key_kind(&class, &member);
+                    vec![crate::compiler::elaborate::Dim::Assoc(kk)]
+                } else {
+                    vec![crate::compiler::elaborate::Dim::Queue]
+                };
+                let unpacked = unpacked_dims.len();
+                return Some(DeclaredPackedAccess {
+                    storage: store_name,
+                    params: None,
+                    is_signed: super::elaborate::is_type_signed_resolved(
+                        &dt,
+                        &self.module.typedef_types,
+                    ),
+                    static_target: None,
+                    assoc_target: None,
+                    assoc_struct_owner: None,
+                    unpacked_dims,
+                    unpacked_struct: None,
+                    offset: 0,
+                    width,
+                    elem_width: width,
+                    dimensions,
+                    element_type: std::rc::Rc::new(element_type),
+                    unpacked,
+                    invalid: false,
+                    from_unpacked: true,
+                    has_packed_or_member: false,
+                });
+            }
+            if self.static_fixed_key_in(&class, &member).is_some() {
                 return None;
             }
             self.static_prop_key_spec(&class, &member, spec.as_ref())?;
@@ -1778,13 +1972,19 @@ impl Simulator {
                     &self.module.typedef_types,
                 ),
                 static_target: Some((class, spec, member)),
+                assoc_target: None,
+                assoc_struct_owner: None,
+                unpacked_dims: Vec::new(),
+                unpacked_struct: None,
                 offset: 0,
                 width,
+                elem_width: width,
                 dimensions,
                 element_type: std::rc::Rc::new(element_type),
                 unpacked: 0,
                 invalid: false,
                 from_unpacked: false,
+                has_packed_or_member: false,
             })
         })();
         Some(match access {
@@ -1835,6 +2035,104 @@ impl Simulator {
                         DeclaredStaticAccess::Other => None,
                     };
                 }
+                if !self.no_class_objects()
+                    && let Some(access) = self.class_coll_packed_access(expr)
+                {
+                    return Some(access);
+                }
+                if h.path.len() == 1 {
+                    let head = h.path[0].name.name.as_str();
+                    if let Some((aname, canon)) = Self::aref_parts(head) {
+                        let dt = self.assoc_elem_decl_type(aname)?.clone();
+                        let mut unpacked_struct = None;
+                        let (element_type, dimensions, width) = match (
+                            self.declared_packed_type(&dt),
+                            self.resolve_dt_ref(&dt),
+                        ) {
+                            (Some(r), _) => r,
+                            (None, DataType::Struct(su)) if !su.packed => {
+                                unpacked_struct = Some(su.clone());
+                                (DataType::Struct(su.clone()), Vec::new(), 0)
+                            }
+                            _ => return None,
+                        };
+                        let key = self
+                            .assoc_table(aname)
+                            .and_then(|t| {
+                                t.entries
+                                    .keys()
+                                    .find(|k| k.to_canon_string() == canon)
+                                    .cloned()
+                            })
+                            .or_else(|| self.assoc_key_from_canon(aname, canon))?;
+                        let elem_storage = Self::name_with_key(aname, canon);
+                        let (assoc_target, assoc_struct_owner) = if unpacked_struct.is_some() {
+                            (None, Some((aname.to_string(), key)))
+                        } else {
+                            (Some((aname.to_string(), key)), None)
+                        };
+                        return Some(DeclaredPackedAccess {
+                            storage: elem_storage,
+                            params: None,
+                            is_signed: super::elaborate::is_type_signed_resolved(
+                                &dt,
+                                &self.module.typedef_types,
+                            ),
+                            static_target: None,
+                            assoc_target,
+                            assoc_struct_owner,
+                            unpacked_dims: Vec::new(),
+                            unpacked_struct,
+                            offset: 0,
+                            width,
+                            elem_width: width,
+                            dimensions,
+                            element_type: std::rc::Rc::new(element_type),
+                            unpacked: 0,
+                            invalid: false,
+                            from_unpacked: true,
+                            has_packed_or_member: false,
+                        });
+                    }
+                    if let Some((qname, id)) = Self::qref_parts(head) {
+                        let elem_storage = self.qref_live_cell(qname, id)?;
+                        let dt = self.assoc_elem_decl_type(qname)?.clone();
+                        let mut unpacked_struct = None;
+                        let (element_type, dimensions, width) = match (
+                            self.declared_packed_type(&dt),
+                            self.resolve_dt_ref(&dt),
+                        ) {
+                            (Some(r), _) => r,
+                            (None, DataType::Struct(su)) if !su.packed => {
+                                unpacked_struct = Some(su.clone());
+                                (DataType::Struct(su.clone()), Vec::new(), 0)
+                            }
+                            _ => return None,
+                        };
+                        return Some(DeclaredPackedAccess {
+                            storage: elem_storage,
+                            params: None,
+                            is_signed: super::elaborate::is_type_signed_resolved(
+                                &dt,
+                                &self.module.typedef_types,
+                            ),
+                            static_target: None,
+                            assoc_target: None,
+                            assoc_struct_owner: None,
+                            unpacked_dims: Vec::new(),
+                            unpacked_struct,
+                            offset: 0,
+                            width,
+                            elem_width: width,
+                            dimensions,
+                            element_type: std::rc::Rc::new(element_type),
+                            unpacked: 0,
+                            invalid: false,
+                            from_unpacked: true,
+                            has_packed_or_member: false,
+                        });
+                    }
+                }
                 // §8.9: `Cls::sp.m…` / `obj.sp.m…` — the members of a static
                 // packed struct, below its static root.
                 if h.path.len() >= 3
@@ -1870,22 +2168,19 @@ impl Simulator {
                             || self.bare_name_is_class_channel(&h.path[0].name.name)
                             || self.hier_parent_handle(h).is_some()))
                 {
-                    return None;
+                    return self.class_coll_packed_access(expr);
                 }
                 let name = self
                     .frame_bound_bare_name(h)
                     .map(str::to_owned)
                     .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
-                // Associative keys retain their key-type conversion path.
-                if self.is_associative_array(&name) {
-                    return None;
-                }
+                let is_assoc = self.is_associative_array(&name);
                 // §7.2.1, §7.4.3: a packed struct member spelled as one
                 // hierarchical name (`s.m`) has no declaration of its own;
                 // walk it as the member access it is, so a slice below an
                 // index into it (`s.m[1][2:1]`) selects whole elements. It
                 // fell to the generic select, which read the labels as bits.
-                if h.path.len() >= 2 && !self.module.var_decl_types.contains_key(&name) {
+                if !is_assoc && h.path.len() >= 2 && !self.module.var_decl_types.contains_key(&name) {
                     for split in (1..h.path.len()).rev() {
                         let mut head = h.clone();
                         head.path.truncate(split);
@@ -1932,6 +2227,10 @@ impl Simulator {
                     Some(sdt) => sdt,
                     None => match self.module.var_decl_types.get(&name) {
                         Some(dt) => dt,
+                        None if is_assoc => match self.assoc_elem_decl_type(&name) {
+                            Some(dt) => dt,
+                            None => return None,
+                        },
                         None => {
                             recorded_type = self.recorded_vector_type(&name)?;
                             &recorded_type
@@ -1945,11 +2244,30 @@ impl Simulator {
                 // `s_t [N-1:0] par` collapsed to a 1-bit element, so
                 // `par[i].a` (1-bit first member) read and wrote bit `i` of
                 // the array (#816). Size the declaration in its own scope.
-                let (element_type, mut dimensions, mut width) = match &scope {
-                    Some(scope) => {
-                        self.declared_packed_type_in(dt, &self.decl_scope_params(scope))?
+                let mut unpacked_struct: Option<crate::ast::types::StructUnionType> = None;
+                let (element_type, mut dimensions, mut width) = match (
+                    &scope,
+                    is_assoc,
+                    self.resolve_dt_ref(dt),
+                ) {
+                    (Some(scope), _, _) => {
+                        match self.declared_packed_type_in(dt, &self.decl_scope_params(scope)) {
+                            Some(r) => r,
+                            None if is_assoc => match self.resolve_dt_ref(dt) {
+                                DataType::Struct(su) if !su.packed => {
+                                    unpacked_struct = Some(su.clone());
+                                    (DataType::Struct(su.clone()), Vec::new(), 0)
+                                }
+                                _ => return None,
+                            },
+                            None => return None,
+                        }
                     }
-                    None => self.declared_packed_type(dt)?,
+                    (None, true, DataType::Struct(su)) if !su.packed => {
+                        unpacked_struct = Some(su.clone());
+                        (DataType::Struct(su.clone()), Vec::new(), 0)
+                    }
+                    (None, _, _) => self.declared_packed_type(dt)?,
                 };
                 // Elaboration recorded a vector's dimensions per instance;
                 // prefer them (a `[N-1:0]` of an unresolvable `N` is width 0).
@@ -1966,9 +2284,20 @@ impl Simulator {
                     dimensions = recorded.to_vec();
                     width = total;
                 }
-                let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&name) {
+                let unpacked_dims = if let Some((shape, 0)) = self.coll_shape_at(&name) {
+                    shape.dims.clone()
+                } else if is_assoc {
+                    vec![crate::compiler::elaborate::Dim::Assoc(
+                        crate::compiler::elaborate::KeyKind::Unknown,
+                    )]
+                } else {
+                    Vec::new()
+                };
+                let unpacked = if !unpacked_dims.is_empty() {
+                    unpacked_dims.len()
+                } else if let Some((dims, _)) = self.array_nd_opt(&name) {
                     dims.len()
-                } else if self.module.arrays_2d.contains_key(&name) {
+                } else if self.has_array_2d(&name) {
                     2
                 } else if self.has_array_entry(&name)
                     || self.has_dynamic_array(&name)
@@ -1980,7 +2309,8 @@ impl Simulator {
                 // §23.6: keep an absolute top-level access absolute after
                 // resolving its declaration; a later scope hint must not
                 // redirect the storage lookup to a same-named child variable.
-                let storage = if !name.contains('.')
+                let storage = if !is_assoc
+                    && !name.contains('.')
                     && (h.root.is_some() || h.path.len() > 1)
                 {
                     format!("{}.{}", self.module.name, name)
@@ -1995,13 +2325,19 @@ impl Simulator {
                         &self.module.typedef_types,
                     ),
                     static_target: None,
+                    assoc_target: None,
+                    assoc_struct_owner: None,
+                    unpacked_dims,
+                    unpacked_struct,
                     offset: 0,
                     width,
+                    elem_width: width,
                     dimensions,
                     element_type: std::rc::Rc::new(element_type),
                     unpacked,
                     invalid: false,
                     from_unpacked: unpacked > 0,
+                    has_packed_or_member: false,
                 })
             }
             ExprKind::Paren(inner) => self.declared_packed_access(inner),
@@ -2010,41 +2346,93 @@ impl Simulator {
                     return None;
                 }
                 let mut access = self.declared_packed_access(base)?;
-                let idx = self.eval_expr(index).to_index();
                 if access.unpacked > 0
                     || self.has_dynamic_array(&access.storage)
                     || self.has_queue_var(&access.storage)
                 {
                     access.from_unpacked = true;
-                    if !access.invalid {
-                        match idx {
-                            Some(i) => {
-                                let in_bounds = if self.has_dynamic_array(&access.storage)
-                                    || self.has_queue_var(&access.storage)
-                                {
-                                    i >= 0 && (i as u64) < self.get_queue_size(&access.storage)
-                                } else if access.unpacked == 1
-                                    && let Some((lo, hi, _)) =
-                                        self.array_bounds_opt(&access.storage)
-                                {
-                                    i >= lo.min(hi) && i <= lo.max(hi)
-                                } else {
-                                    true
-                                };
-                                if in_bounds {
-                                    access.storage.push('[');
-                                    Self::push_i64(&mut access.storage, i);
-                                    access.storage.push(']');
-                                } else {
-                                    access.invalid = true;
+                    let dim_opt = (!access.unpacked_dims.is_empty())
+                        .then(|| access.unpacked_dims.remove(0));
+                    let is_assoc_dim = matches!(
+                        dim_opt,
+                        Some(crate::compiler::elaborate::Dim::Assoc(_))
+                    ) || (dim_opt.is_none() && self.is_associative_array(&access.storage));
+                    if is_assoc_dim {
+                        if !access.invalid {
+                            match self.eval_assoc_key_for_dim(
+                                &access.storage,
+                                dim_opt.as_ref(),
+                                index,
+                            ) {
+                                Some(k) => {
+                                    let elem_name = Self::name_with_key(
+                                        &access.storage,
+                                        &k.to_canon_string(),
+                                    );
+                                    if access.unpacked <= 1 && access.unpacked_dims.is_empty() {
+                                        if access.unpacked_struct.is_some() {
+                                            access.assoc_struct_owner =
+                                                Some((access.storage.clone(), k));
+                                        } else {
+                                            access.assoc_target = Some((access.storage.clone(), k));
+                                        }
+                                    }
+                                    access.storage = elem_name;
                                 }
+                                None => access.invalid = true,
                             }
-                            None => access.invalid = true,
+                        }
+                    } else {
+                        let is_seq = matches!(
+                            dim_opt,
+                            Some(
+                                crate::compiler::elaborate::Dim::Queue
+                                    | crate::compiler::elaborate::Dim::Dyn
+                            )
+                        ) || self.has_dynamic_array(&access.storage)
+                            || self.has_queue_var(&access.storage);
+                        if is_seq {
+                            self.dollar_bound
+                                .push(self.get_queue_size(&access.storage) as i64 - 1);
+                        }
+                        let idx = self.eval_expr(index).to_index();
+                        if is_seq {
+                            self.dollar_bound.pop();
+                        }
+                        if !access.invalid {
+                            match idx {
+                                Some(i) => {
+                                    let in_bounds = if is_seq {
+                                        i >= 0 && (i as u64) < self.get_queue_size(&access.storage)
+                                    } else if let Some(crate::compiler::elaborate::Dim::Fixed(
+                                        Some((lo, hi)),
+                                    )) = dim_opt
+                                    {
+                                        i >= lo.min(hi) && i <= lo.max(hi)
+                                    } else if access.unpacked == 1
+                                        && let Some((lo, hi, _)) =
+                                            self.array_bounds_opt(&access.storage)
+                                    {
+                                        i >= lo.min(hi) && i <= lo.max(hi)
+                                    } else {
+                                        true
+                                    };
+                                    if in_bounds {
+                                        access.storage.push('[');
+                                        Self::push_i64(&mut access.storage, i);
+                                        access.storage.push(']');
+                                    } else {
+                                        access.invalid = true;
+                                    }
+                                }
+                                None => access.invalid = true,
+                            }
                         }
                     }
                     access.unpacked = access.unpacked.saturating_sub(1);
                     return Some(access);
                 }
+                let idx = self.eval_expr(index).to_index();
                 let (left, right) = access
                     .dimensions
                     .first()
@@ -2059,6 +2447,7 @@ impl Simulator {
                 if !access.dimensions.is_empty() {
                     access.dimensions.remove(0);
                 }
+                access.has_packed_or_member = true;
                 if access.invalid {
                     return Some(access);
                 }
@@ -2092,6 +2481,7 @@ impl Simulator {
                 if access.unpacked != 0 {
                     return None;
                 }
+                access.has_packed_or_member = true;
                 let (dl, dr) = access
                     .dimensions
                     .first()
@@ -2213,7 +2603,54 @@ impl Simulator {
                         DeclaredStaticAccess::Other => None,
                     };
                 }
+                if !self.no_class_objects()
+                    && let Some(access) = self.class_coll_packed_access(expr)
+                {
+                    return Some(access);
+                }
                 let mut access = self.declared_packed_access(base)?;
+                if access.unpacked == 0
+                    && let Some(su) = access.unpacked_struct.take()
+                {
+                    for m in &su.members {
+                        for d in &m.declarators {
+                            if d.name.name == member.name {
+                                if !d.dimensions.is_empty() {
+                                    return None;
+                                }
+                                let next_storage = format!("{}.{}", access.storage, member.name);
+                                if let Some((elem_ty, dims, w)) =
+                                    self.declared_packed_type(&m.data_type)
+                                {
+                                    access.storage = next_storage;
+                                    access.offset = 0;
+                                    access.width = w;
+                                    access.elem_width = w;
+                                    access.dimensions = dims;
+                                    access.element_type = std::rc::Rc::new(elem_ty);
+                                    access.is_signed = super::elaborate::is_type_signed_resolved(
+                                        &m.data_type,
+                                        &self.module.typedef_types,
+                                    );
+                                    access.has_packed_or_member = true;
+                                    return Some(access);
+                                }
+                                if let DataType::Struct(su2) = self.resolve_dt_ref(&m.data_type)
+                                    && !su2.packed
+                                {
+                                    access.storage = next_storage;
+                                    access.unpacked_struct = Some(su2.clone());
+                                    access.element_type =
+                                        std::rc::Rc::new(DataType::Struct(su2.clone()));
+                                    access.has_packed_or_member = true;
+                                    return Some(access);
+                                }
+                                return None;
+                            }
+                        }
+                    }
+                    return None;
+                }
                 if access.unpacked != 0 || !access.dimensions.is_empty() {
                     return None;
                 }
@@ -2250,6 +2687,7 @@ impl Simulator {
                             access.is_signed = *is_signed;
                             access.dimensions = dimensions.to_vec();
                             access.element_type = std::rc::Rc::clone(element);
+                            access.has_packed_or_member = true;
                             Some(access)
                         }
                         None => None,
@@ -2311,6 +2749,7 @@ impl Simulator {
                             access.is_signed = is_signed;
                             access.dimensions = dimensions;
                             access.element_type = element_rc;
+                            access.has_packed_or_member = true;
                             return Some(access);
                         }
                     }
@@ -2344,6 +2783,7 @@ impl Simulator {
                     cur = base;
                 }
                 ExprKind::Ident(h) => break h,
+                ExprKind::This if has_member && !self.no_class_objects() => return true,
                 _ => return false,
             }
         };
@@ -2351,16 +2791,39 @@ impl Simulator {
             return false;
         }
         let head = h.path[0].name.name.as_str();
-        if matches!(head, "this" | "super") {
+        if h.path.len() == 1
+            && (Self::aref_parts(head).is_some() || Self::qref_parts(head).is_some())
+        {
+            return true;
+        }
+        if self.ref_redirect_possible()
+            && h.path.len() == 1
+            && self
+                .ref_alias_stack
+                .last()
+                .and_then(|m| m.get(head))
+                .is_some_and(|s| Self::aref_parts(s).is_some() || Self::qref_parts(s).is_some())
+        {
             return false;
+        }
+        if matches!(head, "this" | "super") {
+            return !self.no_class_objects()
+                && h.path.len() >= 2
+                && self.coll_member_possible(&h.path.last().unwrap().name.name);
         }
         if !self.no_class_objects()
             && h.path.len() == 1
             && (self.this_prop_hides(head) || self.bare_name_is_class_channel(head))
         {
-            return false;
+            return self.this_prop_hides(head) && self.coll_member_possible(head);
         }
         if has_member {
+            return true;
+        }
+        if !self.no_class_objects()
+            && h.path.len() >= 2
+            && self.coll_member_possible(&h.path.last().unwrap().name.name)
+        {
             return true;
         }
         if select_count == 1 && h.path.len() < 2 {
@@ -2474,6 +2937,14 @@ impl Simulator {
         }
         let value = if let Some((class, spec, member)) = &access.static_target {
             self.static_read_in(class, spec.clone(), member)?
+        } else if let Some((assoc_name, key)) = &access.assoc_target {
+            match self
+                .assoc_get_scalar(assoc_name, key)
+                .or_else(|| self.assoc_default_val(assoc_name))
+            {
+                Some(v) => v,
+                None => return Some(self.invalid_packed_access_val(&access)),
+            }
         } else {
             match self.packed_local_value(&access.storage) {
                 Some(v) => v,
@@ -2523,9 +2994,15 @@ impl Simulator {
         if access.invalid {
             return Some(false);
         }
+        if partial.as_ref().is_some_and(|p| p.is_empty()) {
+            return Some(false);
+        }
         let single = [(access.offset, 0, access.width)];
         let pieces: &[(u32, u32, u32)] = partial.as_deref().unwrap_or(&single);
-        if access.static_target.is_none() && self.forced_names.contains(&access.storage) {
+        if access.static_target.is_none()
+            && access.assoc_target.is_none()
+            && self.forced_names.contains(&access.storage)
+        {
             return Some(false);
         }
         let fitted = if value.has_xz()
@@ -2537,6 +3014,56 @@ impl Simulator {
         } else {
             value.resize_for_assign(fit_w)
         };
+        if let Some((assoc_name, key)) = access.assoc_target.clone() {
+            if assoc_name.contains('[') && !self.is_associative_array(&assoc_name) {
+                if !self.ensure_row(&assoc_name) {
+                    return Some(false);
+                }
+            }
+            let existing = self.assoc_get_scalar(&assoc_name, &key);
+            let fresh = existing.is_none();
+            let mut stored = existing
+                .or_else(|| self.assoc_default_val(&assoc_name))
+                .unwrap_or_else(|| {
+                    let w = self
+                        .assoc_elem_width(&assoc_name)
+                        .unwrap_or(access.elem_width)
+                        .max(1);
+                    if super::elaborate::is_type_two_state_resolved(
+                        &access.element_type,
+                        &self.module.typedef_types,
+                    ) {
+                        Value::zero(w)
+                    } else {
+                        Value::new(w)
+                    }
+                });
+            for &(dst, _, w) in pieces {
+                if dst.checked_add(w)? > stored.width {
+                    return None;
+                }
+            }
+            let mut changed = false;
+            for &(dst, src, w) in pieces {
+                changed |= stored.copy_bits_from(dst as usize, &fitted, src as usize, w as usize);
+            }
+            if changed || fresh {
+                let mut fitted_elem = self.fit_assoc_elem_val(&assoc_name, stored);
+                if super::elaborate::is_type_two_state_resolved(
+                    &access.element_type,
+                    &self.module.typedef_types,
+                ) && fitted_elem.has_xz()
+                {
+                    fitted_elem = fitted_elem.to_two_state();
+                }
+                let wrote = self.assoc_set_scalar(&assoc_name, key, fitted_elem);
+                if wrote || fresh {
+                    self.touch_queue(&assoc_name);
+                }
+                return Some(wrote || fresh);
+            }
+            return Some(false);
+        }
         if access.static_target.is_none() && pieces.len() == 1 {
             let (dst, src, w) = pieces[0];
             if let Some(store) = self.whole_var_store(&access.storage) {
@@ -2552,10 +3079,14 @@ impl Simulator {
                     VarStore::Frame
                         if self.packed_local_static_key(&access.storage).is_none() =>
                     {
-                        if let Some(cur) = self
+                        if self
                             .local_stack
-                            .last_mut()
-                            .and_then(|f| f.get_mut(&access.storage))
+                            .last()
+                            .is_some_and(|f| f.contains_key(&access.storage))
+                            && let Some(cur) = self
+                                .local_stack
+                                .last_mut()
+                                .and_then(|f| f.make_mut().get_mut(&access.storage))
                         {
                             if dst.checked_add(w)? > cur.width {
                                 return None;
@@ -2572,12 +3103,24 @@ impl Simulator {
                 }
             }
         }
+        if let Some((base_name, key)) = access.assoc_struct_owner.clone()
+            && self.packed_local_value(&access.storage).is_none()
+            && let Some(su) = self.queue_elem_struct(&base_name)
+        {
+            let elem_prefix = Self::name_with_key(&base_name, &key.to_canon_string());
+            self.init_assoc_struct_elem_defaults(&base_name, key, &elem_prefix, &su);
+        }
         let mut stored = if let Some((class, spec, member)) = &access.static_target {
             self.static_read_in(class, spec.clone(), member)?
         } else {
             match self.packed_local_value(&access.storage) {
                 Some(v) => v,
-                None if access.from_unpacked => return Some(false),
+                None if access.from_unpacked => {
+                    if !access.has_packed_or_member && partial.is_none() {
+                        return None;
+                    }
+                    return Some(false);
+                }
                 None => return None,
             }
         };
@@ -2625,6 +3168,23 @@ impl Simulator {
         }
         let stored = if let Some((class, spec, member)) = &access.static_target {
             self.static_read_in(class, spec.clone(), member)?
+        } else if let Some((assoc_name, key)) = &access.assoc_target {
+            match self
+                .assoc_get_scalar(assoc_name, key)
+                .or_else(|| self.assoc_default_val(assoc_name))
+            {
+                Some(v) => v,
+                None => {
+                    return Some(if super::elaborate::is_type_two_state_resolved(
+                        &access.element_type,
+                        &self.module.typedef_types,
+                    ) {
+                        Value::zero(fit_w)
+                    } else {
+                        Value::new(fit_w)
+                    });
+                }
+            }
         } else {
             match self.packed_local_value(&access.storage) {
                 Some(v) => v,
@@ -2787,9 +3347,9 @@ impl Simulator {
         };
         let nm = self.resolve_hier_name(h);
         let dims = self.module.packed_full_dims.get(&*nm)?;
-        let mut udepth = if let Some((sh, _)) = self.module.arrays_nd.get(&*nm) {
+        let mut udepth = if let Some((sh, _)) = self.array_nd_opt(&*nm) {
             sh.len()
-        } else if self.module.arrays_2d.contains_key(&*nm) {
+        } else if self.has_array_2d(&*nm) {
             2
         } else if self.has_array_entry(&*nm)
             || self.has_dynamic_array(&*nm)
@@ -3353,12 +3913,7 @@ impl Simulator {
             {
                 let nm = self.resolve_hier_name(h).into_owned();
                 let nm = self.instance_assoc_member(&nm).unwrap_or(nm);
-                let shape: Option<(Vec<(i64, i64)>, u32)> =
-                    if let Some(&(d0, d1, w)) = self.module.arrays_2d.get(&nm) {
-                        Some((vec![d0, d1], w))
-                    } else {
-                        self.module.arrays_nd.get(&nm).map(|(sh, w)| (sh.clone(), *w))
-                    };
+                let shape = self.array_any_nd_opt(&nm);
                 if let Some((dims, w)) = shape
                     && dims.len() >= 2
                 {
@@ -3430,9 +3985,7 @@ impl Simulator {
                 }
             }
             if let Some(nm) = self.array_operand_name(lv) {
-                if self.module.arrays_nd.contains_key(&nm)
-                    || self.module.arrays_2d.contains_key(&nm)
-                {
+                if self.has_array_2d_or_nd(&nm) {
                     return Err(rand_csp::CspOutcome::NotApplicable);
                 }
                 let dynamic = self.has_dynamic_array(&nm)
@@ -4312,16 +4865,16 @@ impl Simulator {
                             let n = (hi - lo).unsigned_abs() + 1;
                             return Value::from_u64(n * ew as u64, 32);
                         }
-                        if let Some(&((a0, a1), (b0, b1), ew)) = self.module.arrays_2d.get(&*name) {
+                        if let Some(((a0, a1), (b0, b1), ew)) = self.array_2d_opt(&*name) {
                             let n = ((a1 - a0).unsigned_abs() + 1) * ((b1 - b0).unsigned_abs() + 1);
                             return Value::from_u64(n * ew as u64, 32);
                         }
-                        if let Some((shape, ew)) = self.module.arrays_nd.get(&*name) {
+                        if let Some((shape, ew)) = self.array_nd_opt(&*name) {
                             let n: u64 = shape
                                 .iter()
                                 .map(|(l, h)| (h - l).unsigned_abs() + 1)
                                 .product();
-                            return Value::from_u64(n * *ew as u64, 32);
+                            return Value::from_u64(n * ew as u64, 32);
                         }
                         // §8.25/§6.18: a typedef of a parameterized class
                         // (`typedef logic [W-1:0] r;`) is sized by the
@@ -4575,7 +5128,7 @@ impl Simulator {
                         if let Some(nm) = self
                             .array_operand_name(base)
                             .filter(|n| self.has_dynamic_array(n))
-                            && let Some(&(_, (b0, b1), ew)) = self.module.arrays_2d.get(&nm)
+                            && let Some((_, (b0, b1), ew)) = self.array_2d_opt(&nm)
                         {
                             let n = (b1 - b0).unsigned_abs() + 1;
                             return Value::from_u64(n * ew as u64, 32);
@@ -4715,11 +5268,20 @@ impl Simulator {
                     let code = self.eval_expr(c).to_u64().unwrap_or(54) as u8;
                     drv.push((code, k, v));
                 }
-                let ds =
-                    self.eval_strength_drivers(w, drv.into_iter().map(|(c, k, v)| (c, Some(k), v)));
+                // Reuse the simulator's strength-resolve buffer (#1871 P2.3):
+                // a strength-resolved continuous assign re-evaluates this
+                // folded RHS each settle, and the resolved `Value`s are the
+                // only heap-heavy part of the result.
+                let mut scratch = std::mem::take(&mut self.strength_resolve_scratch);
+                self.eval_strength_drivers(
+                    w,
+                    drv.iter().map(|&(c, k, v)| (c, Some(k), v)),
+                    &mut scratch,
+                );
+                self.strength_resolve_scratch = scratch;
                 let mut out = Value::zero(w);
                 for i in 0..w as usize {
-                    let strength = Self::resolve_strength_bit(&ds, i, wired_and);
+                    let strength = Self::resolve_strength_bit(&self.strength_resolve_scratch, i, wired_and);
                     out.set_bit(i, Self::strength_value_bit(strength));
                 }
                 out
@@ -5006,6 +5568,16 @@ impl Simulator {
                     total += w;
                 }
                 Value::from_f64(if total > 0.0 { sum / total } else { 0.0 })
+            }
+            "$__xz_checker_random_value" => {
+                let width = args.first().and_then(|e| self.eval_expr(e).to_u64())
+                    .and_then(|width| u32::try_from(width).ok())
+                    .filter(|&width| width <= super::elaborate::max_packed_width())
+                    .unwrap_or(0);
+                let words: Vec<_> = (0..width.div_ceil(64))
+                    .map(|_| u64::from(self.rng_u32()) | (u64::from(self.rng_u32()) << 32))
+                    .collect();
+                Value::from_words(&words, width)
             }
             "$urandom" => {
                 if let Some(seed_arg) = args.first() {
@@ -5388,7 +5960,7 @@ impl Simulator {
                 let mut out = if v.is_real {
                     Self::real_to_int(v.to_f64(), w)
                 } else {
-                    v.resize(w)
+                    v.resize_for_assign(w)
                 };
                 // §6.24.1: a 2-state target type takes x/z bits as 0.
                 if super::elaborate::is_type_two_state_resolved(&dt, &self.module.typedef_types) {
@@ -5420,7 +5992,7 @@ impl Simulator {
                         Some(a) => self.eval_expr(a),
                         None => Value::zero(w),
                     };
-                    return v.resize(w);
+                    return v.resize_for_assign(w);
                 }
                 // §6.24.1: an integral target (typedef, enum, or a constant
                 // size) is the operand's context width — see the type-cast
@@ -5946,9 +6518,8 @@ impl Simulator {
             "$stacktrace" => Value::from_string(&self.stacktrace_text()),
             // A `$name` a VPI module registered as a system FUNCTION.
             // Checked last so a builtin always wins.
-            _ if vpi_systf_is_func(name) => {
-                let self_ptr = self as *mut Simulator;
-                vpi_call_systf(self_ptr, name, args, expr.span).unwrap_or_else(|| Value::zero(32))
+            _ if self.vpi_systf_is_func(name) => {
+                self.vpi_call_systf(name, args, expr.span).unwrap_or_else(|| Value::zero(32))
             }
             // §16.9.3 / §16.5.1 `$sampled(e)`: the sampled value of `e` in
             // the current time slot — its value as of the Preponed region,
@@ -5997,10 +6568,9 @@ impl Simulator {
             // §38.36.3 cbUnresolvedSystf may register the name.
             _ if self.vpi_cb_mask != 0
                 && self.vpi_resolve_unknown_systf(name)
-                && vpi_systf_is_func(name) =>
+                && self.vpi_systf_is_func(name) =>
             {
-                let self_ptr = self as *mut Simulator;
-                vpi_call_systf(self_ptr, name, args, expr.span).unwrap_or_else(|| Value::zero(32))
+                self.vpi_call_systf(name, args, expr.span).unwrap_or_else(|| Value::zero(32))
             }
             _ => {
                 self.warn_unknown_system_task(name, args);
@@ -6134,8 +6704,8 @@ impl Simulator {
         }
         let elem_w = self.array_bounds_opt(aname)
             .map(|(_, _, w)| w)
-            .or_else(|| self.module.arrays_2d.get(aname).map(|&(_, _, w)| w))
-            .or_else(|| self.module.arrays_nd.get(aname).map(|(_, w)| *w))
+            .or_else(|| self.array_2d_opt(aname).map(|(_, _, w)| w))
+            .or_else(|| self.array_nd_opt(aname).map(|(_, w)| w))
             .or_else(|| {
                 self.signal_name_to_id
                     .get(aname)
@@ -6358,7 +6928,11 @@ impl Simulator {
                         }
                         Dim::Dyn | Dim::Queue => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 let sz = if row.is_empty() {
                                     0
                                 } else {
@@ -6370,7 +6944,11 @@ impl Simulator {
                         }
                         Dim::Assoc(_) => {
                             if dim == 1 {
-                                let row = self.flat_member_name(arg).unwrap_or_default();
+                                let row = self
+                                    .coll_elem_expr_key(arg)
+                                    .or_else(|| self.array_operand_name(arg))
+                                    .or_else(|| self.flat_member_name(arg))
+                                    .unwrap_or_default();
                                 return if row.is_empty() {
                                     Self::signed_x32()
                                 } else {
@@ -6438,7 +7016,7 @@ impl Simulator {
             && matches!(&arg.kind, ExprKind::MemberAccess { expr, .. }
                 if matches!(expr.kind, ExprKind::Specialization { .. }))
             && let Some(store) = self.array_operand_name(arg)
-            && let Some(bounds) = self.module.unpacked_decl_dims.get(&store)
+            && let Some(bounds) = self.unpacked_decl_dims_opt(&store)
             && let Some(&(left, right)) = bounds.first()
         {
             let dims = super::elaborate::TypeQueryDims {
@@ -6471,51 +7049,57 @@ impl Simulator {
             let aname = aname.as_ref();
             if let Some(shape) = self.coll_shape_of(aname).cloned() {
                 if dim <= shape.dims.len() {
-                    return match &shape.dims[dim - 1] {
-                        Dim::Fixed(Some((l, r))) => {
-                            let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                            let result = match sn {
-                                "$left" => *l,
-                                "$right" => *r,
-                                "$low" => lo,
-                                "$high" => hi,
-                                "$size" => hi - lo + 1,
-                                "$increment" => if *l >= *r { 1 } else { -1 },
-                                _ => 0,
-                            };
-                            Self::signed_int32(result)
-                        }
-                        Dim::Dyn | Dim::Queue => {
-                            if dim == 1 {
-                                Self::dynamic_query_result(sn, self.get_queue_size(aname))
-                            } else {
-                                Self::signed_x32()
+                    let unresolved_fixed = matches!(shape.dims[dim - 1], Dim::Fixed(None))
+                        && self.extra_fixed_dims_for(aname).is_some();
+                    if !unresolved_fixed {
+                        return match &shape.dims[dim - 1] {
+                            Dim::Fixed(Some((l, r))) => {
+                                let (lo, hi) = ((*l).min(*r), (*l).max(*r));
+                                let result = match sn {
+                                    "$left" => *l,
+                                    "$right" => *r,
+                                    "$low" => lo,
+                                    "$high" => hi,
+                                    "$size" => hi - lo + 1,
+                                    "$increment" => if *l >= *r { 1 } else { -1 },
+                                    _ => 0,
+                                };
+                                Self::signed_int32(result)
                             }
-                        }
-                        Dim::Assoc(_) => {
-                            if dim == 1 {
-                                self.eval_assoc_dim_query(sn, aname)
-                            } else {
-                                Self::signed_x32()
+                            Dim::Dyn | Dim::Queue => {
+                                if dim == 1 {
+                                    Self::dynamic_query_result(sn, self.get_queue_size(aname))
+                                } else {
+                                    Self::signed_x32()
+                                }
                             }
-                        }
-                        Dim::Fixed(None) => Self::signed_x32(),
-                    };
+                            Dim::Assoc(_) => {
+                                if dim == 1 {
+                                    self.eval_assoc_dim_query(sn, aname)
+                                } else {
+                                    Self::signed_x32()
+                                }
+                            }
+                            Dim::Fixed(None) => Self::signed_x32(),
+                        };
+                    }
                 }
             }
             let n_unpacked = self.unpacked_dim_count(aname);
             if dim <= n_unpacked {
                 let decl_sel = self
-                    .module
-                    .unpacked_decl_dims
-                    .get(aname)
+                    .unpacked_decl_dims_opt(aname)
                     .and_then(|d| d.get(dim - 1))
-                    .copied();
+                    .copied()
+                    .or_else(|| {
+                        self.unpacked_decl_dims_of(aname)
+                            .and_then(|d| d.get(dim - 1).copied())
+                    });
                 let (lo, hi, descending) = if let Some((l, r)) = decl_sel {
                     (l.min(r), l.max(r), l >= r)
                 } else if let Some((l, h)) = self.fixed_unpacked_dim_at(aname, dim - 1) {
                     let desc = l == h
-                        || (dim == 1 && self.module.descending_arrays.contains(aname));
+                        || (dim == 1 && self.is_descending_array(aname));
                     (l, h, desc)
                 } else {
                     return Self::signed_x32();
@@ -6567,8 +7151,8 @@ impl Simulator {
             }
             let elem_w = self.array_bounds_opt(aname)
                 .map(|(_, _, w)| w)
-                .or_else(|| self.module.arrays_2d.get(aname).map(|&(_, _, w)| w))
-                .or_else(|| self.module.arrays_nd.get(aname).map(|(_, w)| *w));
+                .or_else(|| self.array_2d_opt(aname).map(|(_, _, w)| w))
+                .or_else(|| self.array_nd_opt(aname).map(|(_, w)| w));
             let packed_w = if let Some(w) = elem_w {
                 w
             } else if let Some(&id) = self.signal_name_to_id.get(aname) {

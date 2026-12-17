@@ -10,11 +10,23 @@ pub struct SimOutput {
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct NbaEntry {
+    pub(super) value: Value,
+    pub(super) resolved_id: Option<usize>,
+    /// §10.4.2 / §6.21 / §8.14 / §7.8.6 / §10.10: cold context for a
+    /// partial / selected / collection / class-property or whole-unpacked
+    /// NBA. Boxed so the common whole-signal NBA (only `value` +
+    /// `resolved_id`) stays ~64–80 B instead of ~350 B inline. A fast NBA
+    /// (see `NbaEntry::value`/`resolved_id`) leaves this `None`.
+    pub(super) slow: Option<Box<NbaSlow>>,
+}
+
+/// The cold, rarely-simultaneously-set fields of an `NbaEntry`, boxed behind
+/// it so a hot whole-signal NBA does not carry ~280 B of `Option`s inline.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct NbaSlow {
     /// §10.10: captured elements of a whole unpacked-array assignment.
     pub(super) elements: Option<Vec<Value>>,
     pub(super) lhs: Option<Expression>,
-    pub(super) value: Value,
-    pub(super) resolved_id: Option<usize>,
     /// §6.21: persistent-store key when the target is a `static` subroutine
     /// local, resolved AT SCHEDULE TIME.
     ///
@@ -56,6 +68,36 @@ pub(super) struct NbaEntry {
     /// With the root's declared class, which selects a property a derived
     /// class redeclares (§8.14), when one is known.
     pub(super) root_frame: Option<(String, Value, Option<String>)>,
+    /// §7.8.6 / §10.4: the storage name a COLLECTION local's bare name had in
+    /// the frame that scheduled the NBA (`bagel` → `@bagel#7`).
+    ///
+    /// The commit runs `assign_value` after that frame's `local_dyn` entry is
+    /// gone, so `bagel[32][15:8] <= 8'h11` inside a task resolved `bagel` to
+    /// nothing (or to a same-named module variable) and the write was dropped,
+    /// while the blocking form in the same task worked. Re-pushing the binding
+    /// for the apply resolves the associative store, exactly as `root_frame`
+    /// pins an object-handle root.
+    pub(super) local_rename: Option<(String, String)>,
+}
+
+/// A future-time (§4.9.4) delayed NBA stored in the single
+/// `Simulator::delayed_nba_map`, keyed by `(due_time, nba_seq_counter)`.
+/// Whole-signal writes (`v <= #d x` of a resolved signal) commit directly
+/// through `signal_table`; partial / selected / collection / class-property
+/// / unpacked writes carry a full slow `NbaEntry`. Unifying both streams into
+/// ONE ordered map restores §4.6/§10.4.2 FIFO-of-scheduling order across them
+/// (the key's `seq` is monotonic across every NBA, whole or partial) and
+/// makes `next_delayed_time`/`delayed_nba_due` O(1) rather than linear scans
+/// of two disjoint `Vec`s omitted for byte-for-byte equivalence (#1872 P2
+/// item 2).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) enum DelayedNba {
+    /// A whole-signal NBA (`v <= #d x`) of a resolved signal:
+    /// `(signal_id, value)`.
+    Whole { id: usize, val: Value },
+    /// A partial / selected / collection / class-property / unpacked NBA
+    /// whose commit needs its captured declaration context.
+    Partial(NbaEntry),
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -139,6 +181,14 @@ pub(super) const EDGE_HOLD: u8 = 2;
 pub(super) struct NbaFast {
     pub(super) signal_id: usize,
     pub(super) value: Value,
+    /// Bit mask of the affected bits, for a PARTIAL (bit/range select) NBA.
+    /// `None` means the whole vector is written (§10.4.2: the value
+    /// snapshot is authoritative). A partial NBA commits only the masked
+    /// bits, merged against the LIVE vector in the NBA region, so a same-
+    /// region blocking write to the vector's other bits survives (#1872 P1
+    /// item 5): without a mask a partial write snapshotted the whole
+    /// pre-edge vector and wiped unrelated bits on commit.
+    pub(super) mask: Option<Value>,
     /// Source block index. Used by the parallel-dispatch merge to
     /// recover sequential block-evaluation order before applying NBAs;
     /// without it the partition path could re-order writes across
@@ -158,8 +208,12 @@ pub(super) struct ParallelBlockSlice {
     pub(super) nba_dup: bool,
 }
 
+// SAFETY: edge dispatch makes these views only for compiled blocks it keeps
+// alive and immutable until its scoped worker threads have joined. Workers
+// read pure bytecode from the shared instruction stream and own their registers.
 unsafe impl Send for ParallelBlockSlice {}
 
+// SAFETY: sharing this descriptor grants only the same scoped read access.
 unsafe impl Sync for ParallelBlockSlice {}
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -183,6 +237,8 @@ pub(super) struct EdgeSensitiveBlock {
     /// Preferred over sensitivity-derived scopes (a port-connected clock's
     /// sensitivity collapses to the PARENT's signal and yields none).
     pub(super) scope: String,
+    /// Unique §9.7 process id assigned to this `always` block.
+    pub(super) pid: usize,
 }
 
 /// A child-module always block of the `@(...) body` shape, kept as its
@@ -535,7 +591,9 @@ impl InstanceEventWaiters {
         for k in Self::keys_of(&w) {
             self.by_key.entry(k.clone()).or_default().insert(seq);
         }
-        self.by_pid.entry(w.pid).or_default().push(seq);
+        if !is_intra_nba_pid(w.pid) {
+            self.by_pid.entry(w.pid).or_default().push(seq);
+        }
         self.entries.insert(seq, w);
     }
 
@@ -560,7 +618,9 @@ impl InstanceEventWaiters {
                 }
             }
         }
-        if let Some(seqs) = self.by_pid.get_mut(&w.pid) {
+        if !is_intra_nba_pid(w.pid)
+            && let Some(seqs) = self.by_pid.get_mut(&w.pid)
+        {
             seqs.retain(|&s| s != seq);
             if seqs.is_empty() {
                 self.by_pid.remove(&w.pid);
@@ -658,6 +718,11 @@ pub(super) const CB_SAMPLE_PREFIX: &str = "__xz_cbsample.";
 /// bound to an expression (`__xz_cbop.sum.0`), and the unresolvable net name
 /// the clockvar itself is registered under. Unreachable from SV source.
 pub(super) const CB_OPERAND_PREFIX: &str = "__xz_cbop.";
+
+/// Hidden per-class-static proxy signals so combinational and event readers
+/// of `Class::static_prop` (or static methods reading statics) re-trigger on
+/// writes to that static cell.
+pub(super) const STATIC_PROXY_PREFIX: &str = "__xz_static.";
 
 /// IEEE 1800-2023 §14.4: `#1step` in the clocking skew maps. An input with no
 /// declared skew samples with 1step too (§14.3 default), so the default-input
@@ -791,7 +856,7 @@ impl NbaFastIndex {
     #[inline(always)]
     pub(super) fn get(&self, id: usize) -> Option<usize> {
         let e = if id < self.dense_entries.len() {
-            unsafe { *self.dense_entries.get_unchecked(id) }
+            self.dense_entries[id]
         } else if self.sparse_entries.is_empty() {
             return None;
         } else {

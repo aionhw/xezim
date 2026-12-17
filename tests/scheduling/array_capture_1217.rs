@@ -47,7 +47,7 @@ endmodule
     assert!(
         out.output
             .iter()
-            .any(|s| s.message == "d='{1, 2, 3} h='{5, 6, 7} k='{3, 4} m='{1, 2, 9} n='{1, 2, 8}"),
+            .any(|s| s.message == "d='{1, 2, 3} h='{5, 7} k='{3, 4} m='{1, 2, 9} n='{1, 2, 8}"),
         "{:?}",
         out.output
     );

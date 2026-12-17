@@ -252,7 +252,38 @@ thread_local! {}
 // §8.9, §10.4.2 (#1846): a nonblocking assignment to a static class array element is sized by
 // the class's store; #1810: wire array_first_id / array_nd_first_id into compiled free functions;
 // #1867: ref formal inlining gate; #1879: ArrayOperand::Dense carries elem_two_state.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_319f;
+// §16.3, §16.4 (#1855): immediate and deferred assertions of an instance carry its file;
+// §7.2.1, §11.5.1 (core #341): parameters folded from constant-function selects.
+// §6.11.3, §7.2, §8.25 (#1714): ClassMemberRef::agg_width/agg_signed, a compiled struct-member
+// property store, and a string type-parameter return kept whole.
+// §7.4.1, §7.8.6, §8.4, §10.4: an associative element of a multi-dim or non-zero-based packed
+// element type folds every select label against its own declared dimension; a collection local
+// hides a same-named class property; and a nonblocking part-select write to a collection local
+// commits through the rename its storage carried in the scheduling frame.
+// §9.4.2 (#1920): the process-FSM For gate admits only bodies that suspend on `#` delays —
+// an `@`/`wait` body keeps the AST path — and the task-called delay-loop gate requires an
+// `automatic` callee that holds the loop. §16.3 (#1920): a bare immediate
+// assert/assume/cover lowers to `AssertImm` instead of a statement fallback.
+// §8.4, §13.4.1: the return variable of a method returning a class handle starts as null.
+// §16.3, §20.12 (#1954, #1955): a rejected `AssertImm` predicate's insns are dropped, and a
+// predicate that writes keeps the statement fallback.
+// §6.18, §8.13, §8.25: a base-class type parameter bound by a subclass resolves from the
+// instance's class, so a member chain through such a property types at compile time.
+// §8.25, §7.2: a type-parameter formal bound to an unpacked struct declines.
+// §12.4, §12.7.5, §13.4: preserve X-condition branches and the packed
+// layout of an inlined callee's own variables.
+// §6.16.3, §7.4.5 (#1824, #1891): resolve the result type of a call and
+// preserve the unpacked rank of fixed class arrays before indexing.
+// §11.8.1 (#1921): constant select conditions retain relational operand signedness.
+// Fall back for expression increments whose lvalue indices have side effects.
+// §6.20.2: class parameters can resolve to fixed unpacked arrays.
+// §11.5.1, §11.6.1: widen signed select labels and conditional arms.
+// §11.6.1: use the element width after all unpacked dimensions are indexed.
+// §9.4: classify user task suspension from the declared body.
+// §6.19, §8.25: resolve declared enum members and class specializations.
+// §8.25, §13.5: honor typedef targets and evaluate arguments once.
+// §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -276,6 +307,17 @@ const INTRA_SAVED_MARKER: &str = "$__xz_intra_saved";
 /// per element); `INTRA_RELEASE_MARKER` frees the items after the store.
 const INTRA_KEPT_MARKER: &str = "$__xz_intra_kept";
 const INTRA_RELEASE_MARKER: &str = "$__xz_intra_release";
+/// Sentinel pid for nonblocking intra-assignment event waits (`a <= @(e) b`)
+/// parked without allocating a virtual process pid or growing `finished_pids`.
+/// Condition-waiter slots carve out a sub-range `[INTRA_NBA_PID_MIN, INTRA_NBA_PID)`
+/// so concurrent `a <= @(obj.prop) b` waiters keep distinct gate-map keys.
+const INTRA_NBA_PID: usize = usize::MAX;
+const INTRA_NBA_PID_MIN: usize = usize::MAX - (1 << 30);
+
+#[inline]
+pub(super) fn is_intra_nba_pid(pid: usize) -> bool {
+    pid >= INTRA_NBA_PID_MIN
+}
 /// Internal `$__xz_vc_changed(idx, expr)`: true once `expr` differs from the
 /// value stashed in `Simulator::vc_saved[idx]` when a value-change event
 /// control (`@prop` on a non-event class property) was armed. Never
@@ -409,7 +451,7 @@ macro_rules! write_sig_done {
         // assignment path to one branch; only real value changes advance
         // the generation.
         if __wsig_changed
-            && !$self.active_force_exprs.is_empty()
+            && (!$self.active_force_exprs.is_empty() || !$self.proc_assign_exprs.is_empty())
             && __wsig_id < $self.active_force_signal_epochs.len()
         {
             $self.active_force_signal_epochs[__wsig_id] =
@@ -656,7 +698,12 @@ macro_rules! write_sig {
 // a stream of a class handle, an associative array or a collection of collections, are left to
 // the run time; §7.4.5, §8.9: multi-dimensional static class arrays are one store of elements;
 // #1867/#1877/#1879: ref formal inlining gate, explicit `always @ sig` routing, and 2-state array OOB.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB096";
+// §7.6, §10.3, §10.7 (#1865): a row driven by a whole 1-D or same-shape N-D unpacked array is
+// expanded per element; §9.4.2 (#1878): a block that reads its clock as data stays out of the
+// edge-engine skip; §16.3 (#1855): instance assertions report their own file.
+// §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
+// §11.8.1 (#1921): constant select conditions retain relational operand signedness.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB101";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -723,6 +770,7 @@ mod enum_receivers;
 mod event_waiters;
 mod event_loop;
 mod stall_progress;
+mod delayed_queue;
 mod expression_types;
 mod expressions;
 mod file_io;
@@ -821,8 +869,32 @@ mod erased_size {
 pub struct Simulator {
     pub signals: SignalMap,
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
-    /// Signals currently under force/release control (LRM §9.3.1).
+    /// Signals currently under force/release control (LRM §9.3.1). This is
+    /// the EFFECTIVE override layer — the value that drives the target right
+    /// now (a `force` wins over a procedural `assign` until release).
     forced_signals: HashMap<usize, Value>,
+    /// Targets under procedural continuous `assign`/`deassign` (§10.6.1),
+    /// the layer BELOW `force`. Values here are what would drive the target
+    /// once any active force is released. Kept separate from
+    /// `forced_signals` so `assign`/`assign`/`deassign` and
+    /// `force`/`release` maintain independent override state.
+    proc_assign_signals: HashMap<usize, Value>,
+    /// Name-keyed targets under procedural continuous `assign` (§10.6.1).
+    proc_assign_names: HashSet<String>,
+    /// Expression-backed procedural continuous assigns (§10.6.1). Parallel
+    /// to `active_force_exprs`, but for the assign layer below `force`.
+    proc_assign_exprs: Vec<ActiveForceExpr>,
+    /// Whether `proc_assign_exprs` still needs a refresh scan, and its
+    /// unresolved-expression tally (mirrors `force_refresh_done_gen` /
+    /// `unresolved_force_count` for the assign layer).
+    proc_assign_refresh_done_gen: u64,
+    unresolved_proc_assign_count: usize,
+    /// `XEZIM_DEPOSIT_STICKY`: nets carrying a VPI deposit that outlives the
+    /// design's own driver updates, kept as a pull-strength contribution.
+    sticky_net_deposits: HashMap<usize, Value>,
+    /// `XEZIM_DEPOSIT_STICKY_DEBUG`: report each sticky deposit and merge.
+    #[serde(skip)]
+    sticky_dbg: bool,
     /// Per-signal combinational writer counts retained from `writers_by_sig`
     /// in `comb_compilation` for `$countdrivers` (§20.14, #1839).
     #[serde(skip)]
@@ -845,9 +917,23 @@ pub struct Simulator {
     /// also in `forced_signals` (so ordinary writes drop) and has a
     /// `partial` `active_force_exprs` entry that re-merges the drivers.
     partial_forces: HashMap<usize, PartialForce>,
+    /// §10.6.2 ids holding an active whole-value `force` (the layer ABOVE
+    /// any procedural `assign`). `forced_signals` holds the EFFECTIVE
+    /// override (which includes a re-established proc-assign after a
+    /// release); this set distinguishes a genuine force so a proc-assign
+    /// refresh knows when its value is suppressed by a force above it.
+    force_active_ids: HashSet<usize>,
     /// Nets released while a settle pass was running (the entry table is
     /// taken out then); re-driven when the pass ends.
     pending_release_ids: Vec<usize>,
+    /// Scratch boolean arrays reused across `refresh_active_forces` /
+    /// `refresh_proc_assigns` so a pass that runs on every settle (any entry
+    /// with an unresolved read defeats the epoch fast-exit) does not allocate
+    /// two fresh `Vec<bool>`s each call. Length tracks the active entry count.
+    #[serde(skip)]
+    refresh_scratch_a: Vec<bool>,
+    #[serde(skip)]
+    refresh_scratch_b: Vec<bool>,
     /// §10.6.2: the comb entries that write each signal, by entry index in
     /// table order, for re-driving a released net. Built at the first
     /// release from `comb_entries` (whose read and write lists are fixed once
@@ -1035,6 +1121,12 @@ pub struct Simulator {
     active_force_skips: u64,
     /// Fast signal table: indexed by signal_id for O(1) access.
     signal_table: Vec<Value>,
+    /// The natural/undriven value each NET was registered with (`z`, or the
+    /// 0/1 pull of a tri0/tri1), `None` for non-net signals. Parallel to
+    /// `signal_table`. A `release` of a net with no continuous driver returns
+    /// it to this value (§6.6.1/§10.6.2), since nothing else would re-drive
+    /// it.
+    signal_default_values: Vec<Option<Value>>,
     /// Packed byte storage for admitted large narrow arrays; cells addressed
     /// by ids at or above `PACKED_BASE` (see `PackedMem`). Empty unless
     /// `XEZIM_PACKED_MEM=1`.
@@ -1117,7 +1209,7 @@ pub struct Simulator {
     /// Element names of virtual-name arrays, built on first request by
     /// `name_for_id` (append-only: entries are never replaced or removed,
     /// which is what lets it hand out `&str` borrowed from `&self`).
-    elem_name_cache: RefCell<HashMap<usize, Box<str>>>,
+    elem_name_cache: RefCell<HashMap<usize, std::sync::Arc<str>>>,
     /// Indices into `module.instances`, sorted by instance path. Hierarchical
     /// upward-name resolution probes instance paths repeatedly; binary search
     /// avoids a full instance-list scan without duplicating the long paths.
@@ -1196,6 +1288,11 @@ pub struct Simulator {
     /// collapsed into a shared id. The dropped connect made them wire-typed
     /// for a dump, and the shared id can't carry per-name typing.
     collapsed_port_children: HashSet<String>,
+    /// The net group each net is joined into by whole-net identity port
+    /// connections that kept their own propagation step
+    /// (`vpi_api::port_net_peers`); built on the first VPI deposit.
+    #[serde(skip)]
+    port_net_peers: Option<HashMap<usize, Rc<[usize]>>>,
     /// §23.3.3, §6.8: whether each renamed input port's formal is 2-state,
     /// by the formal's path without the top module's prefix (from
     /// `ElaboratedModule::input_port_actuals`); see `alias_t0_kind`.
@@ -1209,6 +1306,15 @@ pub struct Simulator {
     /// `DeferredAlways`); empty once `classify_always_blocks` has run.
     #[serde(skip)]
     deferred_always: Vec<DeferredAlways>,
+    /// `static`-variable declaration hoists collected from always blocks during
+    /// `classify_always_blocks`. Kept separate from `module.static_init_blocks`
+    /// so the always-block statics run AFTER module/package non-constant
+    /// declaration initializers (they must observe module-level inits), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Flushed into `static_init_blocks` once module decl inits are extracted
+    /// at compile time, so it is always empty by the first checkpoint.
+    #[serde(skip, default)]
+    deferred_always_static_hoists: Vec<super::elaborate::InitialBlock>,
     /// Sparse: signal_id → declared user type name (e.g. class/struct
     /// type for `MyClass h;`). Only populated for signals where the
     /// elaborator recorded a non-None `type_name` on the source
@@ -1350,6 +1456,27 @@ pub struct Simulator {
     /// edge-detect the clock signal each loop iteration; `pending`
     /// queues consequents deferred by `|=>` or `##N`.
     sva_sites: Vec<SvaClockedSite>,
+    /// §16.9.5 (#1717): for each sequence-monitor site (`kind == 3`), the
+    /// canonical event name its match fires (`fire_named_event`), keyed by
+    /// the site's `stat_key`. Not saved: monitors re-register on restore.
+    #[serde(skip)]
+    seq_monitor_names: std::collections::HashMap<usize, String>,
+    /// §16.9.5 (#1717): sequence-monitor event names whose matches settled
+    /// during this `tick_sva_sites_inner` pass, fired after the site loop
+    /// releases its borrows (`fire_named_event` needs `&mut self`).
+    #[serde(skip)]
+    seq_monitor_fired: Vec<String>,
+    /// §16.9.5 (#1717): one or more sequence monitors matched this slot, so
+    /// the event loop must run an edge pass right after the Observed region
+    /// to wake `@(seq)` waiters (parked on the backing signal) in-slot.
+    #[serde(skip)]
+    seq_monitor_wake: bool,
+    /// §16.13.6: the last name component of each named sequence whose
+    /// `triggered` / `matched` can be tracked (clocked, no formal arguments),
+    /// so a read of any other `x.triggered` is turned away before any work.
+    /// Derived from the design at setup.
+    #[serde(skip)]
+    seq_endpoint_leaves: HashSet<String>,
     /// §16.10: the local variables of the attempt thread being evaluated,
     /// read through slot markers (see `sva_bind_locals`).
     sva_lv: Vec<Value>,
@@ -1397,6 +1524,14 @@ pub struct Simulator {
     sva_edge_counts: [u64; 3],
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
+    /// §16.13: while a multiclocked site steps its attempts, the clocks
+    /// that ticked (bit `k` for clock `k`); all ones otherwise.
+    #[serde(skip)]
+    sva_clk_mask: u64,
+    /// §16.13: while a multiclocked site compiles, its clocks (0 the
+    /// leading one, whose events the site holds).
+    #[serde(skip)]
+    sva_mc_clocks: Option<Vec<Vec<crate::ast::stmt::EventExpr>>>,
     /// §16.12.14: `sva_advance` runs in a time step without a tick of the
     /// site, so only asynchronous abort conditions are checked and nothing
     /// else advances (`sva_abort_step_site`).
@@ -1543,13 +1678,13 @@ pub struct Simulator {
     /// slot, held for resumption in the Reactive region — after `apply_nba` and
     /// `tick_clocking_blocks` — instead of running in the Active region with the
     /// raw edge. See `EventWaiter::is_clocking`.
-    deferred_clocking_conts: Vec<(usize, ProcCont)>,
+    deferred_clocking_conts: PidVec<ProcCont>,
     /// §9.4.2.3/§14.13: clocking-event waiters (`@(cb iff g)`) whose edge
     /// fired this slot but whose `iff` guard is judged only once the block
     /// has sampled — the clocking event, and so its guard, occurs after the
     /// clockvars update. Each entry holds the waiter and the guard of the
     /// term that fired; see `resolve_deferred_clocking_guards`.
-    deferred_clocking_guarded: Vec<(EventWaiter, Rc<Expression>)>,
+    deferred_clocking_guarded: PidIndexedVec<(EventWaiter, Rc<Expression>)>,
     /// LRM §4.4 "reactive region" — drained AFTER the observed region
     /// has fired and BEFORE the postponed region runs. In a strict LRM
     /// implementation this hosts `program`-block procedural code so a
@@ -1573,7 +1708,7 @@ pub struct Simulator {
     program_initials_live: HashMap<String, usize>,
     /// §24.3: program-process continuations woken in the Active region (an
     /// edge, a delay, a join), held for this slot's Reactive region.
-    reactive_conts: Vec<(usize, ProcCont)>,
+    reactive_conts: PidVec<ProcCont>,
     /// Set while `drain_reactive_region` runs program processes.
     in_reactive_drain: bool,
     /// §7.9.11: the `default:` value of a class associative-array member
@@ -1716,20 +1851,32 @@ pub struct Simulator {
     pub sdf_select: Option<super::sdf::DelaySelect>,
     /// Per-signal delay in sim ticks (0 = no delay). Indexed by signal_id.
     sdf_delays: Vec<u64>,
+    /// SDF interconnect overrides keyed by receiver signal and packed bit.
+    sdf_interconnect_bits: HashMap<usize, Arc<HashMap<usize, [u64; 12]>>>,
     /// Pending delayed signal updates: (time, signal_id, value)
     // A mask limits a delayed update to the bits its driver owns (§10.3.3).
-    delayed_updates: Vec<(u64, usize, Value, Option<Value>)>,
+    delayed_updates: delayed_queue::DelayedQueue,
     /// §10.3.3 / §28.16: some net may hold more than one pending update in
     /// `delayed_updates` (select drivers due at different times, see
     /// `schedule_delayed_slice_chain`). Cleared when no update is pending.
     delayed_slice_chains: bool,
-    /// §4.9.4: future-time NBA updates (`a <= #d v`). Kept SEPARATE from
-    /// `delayed_updates` (gate/CA transport, an ACTIVE-region event at
-    /// maturity): these commit in the target slot's NBA region, after that
-    /// slot's Active reads.
-    delayed_nba: Vec<(u64, usize, Value)>,
-    /// Future NBA writes whose targets require captured declaration context.
-    delayed_nba_queue: Vec<(u64, NbaEntry)>,
+    /// §4.9.4 ENTRIES: future-time NBA updates (`a <= #d v`). Kept
+    /// SEPARATE from `delayed_updates` (gate/CA transport, an ACTIVE-region
+    /// event at maturity): these commit in the target slot's NBA region,
+    /// after that slot's Active reads. ONE ordered map for whole writes and
+    /// partial/context writes (see `DelayedNba`) so the §4.6/§10.4.2
+    /// FIFO-of-scheduling order is the map's natural `(due_time, seq)`
+    /// iteration order and `next_delayed_time`/`delayed_nba_due` are O(1)
+    /// instead of linear scans of two disjoint `Vec`s (#1872 P2 item 2).
+    delayed_nba_map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
+    /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
+    /// stamped with the next value when it is scheduled so the NBA region
+    /// can restore §4.6/§10.4.2 FIFO order across the unified delayed map
+    /// (the key `(due_time, seq)` orders whole writes and partial writes by
+    /// due time then scheduling order). Current-slot (`nba_fast`/`nba_queue`)
+    /// order is already insertion order, so only the delayed stream needs
+    /// the stamp.
+    nba_seq_counter: u64,
     /// NBA writes into PACKED-ARENA cells (issue #147). A packed cell has no
     /// `signal_table` slot, so it cannot ride `nba_fast` (apply indexes the
     /// per-signal tables) — and committing immediately gave NBAs into big
@@ -1738,13 +1885,25 @@ pub struct Simulator {
     /// entries exist only between an edge exec and the same tick's NBA
     /// region. Last-write-wins by linear scan.
     packed_nba: Vec<(usize, u64, u64)>,
+    /// O(1) `eid -> packed_nba` position, mirroring `NbaFastIndex`, so the
+    /// last-write-wins probe is a hash lookup instead of a linear scan — the
+    /// queue can hold thousands of pending cells between edge-exec and the
+    /// NBA region, turning the old `.iter_mut().find()` into O(N^2)
+    /// insertion (#1872 P2 item 3). Wiped whenever `packed_nba` is drained.
+    packed_nba_index: HashMap<usize, u32>,
     /// Wide (`> 64`-bit) NBA writes into `PackedMem` cells.
     packed_wide_nba: Vec<(usize, Value)>,
+    /// O(1) `eid -> packed_wide_nba` position (#1872 P2 item 3); see
+    /// `packed_nba_index`.
+    packed_wide_nba_index: HashMap<usize, u32>,
     /// Combinational entries reading each `PackedMem` segment (indexed by `packed_seg_idx`).
     packed_seg_deps: Vec<Vec<u32>>,
     /// Per-segment dirty flags & queue for waking `packed_seg_deps` readers.
     packed_seg_dirty: Vec<bool>,
     dirty_packed_segs: Vec<usize>,
+    /// Sorted disjoint `(first_id, end_id, entry_indices)` for large non-packed
+    /// unpacked arrays read as whole or dynamically indexed arrays (#1716).
+    sig_range_deps: Vec<(usize, usize, Vec<u32>)>,
     /// §29 per-instance UDP runtime state, indexed by `CombItem::Udp{idx}`.
     udp_runtime: Vec<UdpRuntime>,
     /// True when the design contains any UDP instance — forces the serial
@@ -1812,6 +1971,11 @@ pub struct Simulator {
     class_gc_runs: usize,
     #[serde(skip)]
     class_metadata_keys: heap_gc::ClassMetadataKeys,
+    /// Set once any class instance holds a struct/aggregate-nested collection
+    /// in its per-object `extra` map. Cheap guard for the `parse_class_extra_coll`
+    /// fast path so class-only designs with no nested collections pay one
+    /// boolean test. Serialized so the fast path stays correct after restore.
+    has_extra_class_colls: bool,
     /// LRM §25.8 virtual-interface bindings.
     /// Key: `(class_instance_handle, property_name)`.
     /// Value: `(bound_iface_inst_name, modport_opt)`. The modport is
@@ -1855,6 +2019,12 @@ pub struct Simulator {
     /// A virtual-interface handle token has been stored in a collection
     /// element (see `queue_eval_arg`): receivers may then resolve BY VALUE.
     vif_tokens_stored: bool,
+    /// Active package/unit `let` expansion chain (by name) for cycle
+    /// detection (issue #2029 #7): §11.13 forbids recursive `let`
+    /// declarations, direct or mutual. A `let_call_ctx`/`exec_let_call`
+    /// re-enter a name already in this chain, so report a clean
+    /// elaboration/simulation error instead of overflowing the stack.
+    let_call_chain: Vec<String>,
     /// Memo for transitive blocking-task detection (pure-LRM mode only): maps a
     /// subroutine name to whether its body — following calls — eventually hits a
     /// blocking construct (`#`/`@`/`wait`/`fork…join[_any]`). Lets a task that
@@ -1988,11 +2158,6 @@ pub struct Simulator {
     /// `static_cell_width` per static cell key (class tables are fixed at
     /// run time, and a key names one specialization).
     static_cell_width_cache: std::cell::RefCell<HashMap<String, Option<(u32, bool)>>>,
-    /// Tracks class names currently being constructed via the `type_id::create()`
-    /// shortcut, to prevent infinite recursion when a parameterized
-    /// class's constructor or static initializers re-enter `type_id::create()`
-    /// for the same class.
-    type_id_create_in_progress: HashSet<String>,
     /// Tracks which `(base, sig)` specializations have already had their
     /// static-call initializers run. Per §8.25/§6.21, each parameterized-class
     /// specialization has its own set of static properties, and side-effecting
@@ -2003,15 +2168,6 @@ pub struct Simulator {
     /// Concrete module/package typedef references, excluding aliases hoisted
     /// from generic class definitions without an active specialization.
     referenced_class_typedefs: Vec<DataType>,
-    /// Object handles currently mid-`register()` in a factory. Guards
-    /// against RE-ENTRANT registration: a factory `register(obj)` whose
-    /// first statement `obj.get_type_name()` triggers a parameterized
-    /// class specialization's lazy static init, which itself calls
-    /// `factory.register(obj)` for the SAME object. The re-entrant call is
-    /// skipped so the OUTER call performs the single registration — without
-    /// it, the outer call resumes and finds the type already stored, emitting
-    /// a spurious UVM `TPRGED` warning.
-    factory_reg_in_progress: std::collections::HashSet<usize>,
     /// (handle, class) whose constructor body is currently executing —
     /// unqualified calls on `this` bind within that class's chain (§8.7).
     ctor_class_stack: Vec<(usize, String)>,
@@ -2226,7 +2382,7 @@ pub struct Simulator {
     code_cov_toggle_names: Vec<String>,
     /// Call stack for tracking 'this' and local variables.
     this_stack: Vec<Option<usize>>,
-    local_stack: Vec<HashMap<String, Value>>,
+    local_stack: Vec<LocalFrame>,
     /// Open block scopes; see `ProcessContext::block_scope_saves`.
     block_scope_saves: Vec<BlockScopeSave>,
     /// `(body address, frame generation)` of the synchronous loop body whose
@@ -2285,9 +2441,12 @@ pub struct Simulator {
     /// Current covergroup instance if in sampling context.
     cg_this: Option<usize>,
     /// Processes waiting for join
-    join_waiters: Vec<JoinWaiter>,
+    join_waiters: PidIndexedVec<JoinWaiter>,
     /// Map from child PID -> parent PID
     process_parents: HashMap<usize, usize>,
+    /// Derived reverse index: parent PID -> direct child PIDs (O(1) child lookup).
+    /// Maintained alongside `process_parents`; rebuilt on checkpoint restore.
+    parent_children: HashMap<usize, Vec<usize>>,
     /// §9.7 (#1718): original children of an already-finished process whose
     /// `process_parents` entries were re-parented up to a grandparent, so
     /// `p.kill()` on the finished process still terminates its live descendants.
@@ -2352,6 +2511,12 @@ pub struct Simulator {
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
     pending_ret_collection: Option<String>,
+    /// Reusable per-eval buffer for the strength drivers of a `$__sres*`
+    /// resolved net. A strength-resolved continuous assign re-evaluates its
+    /// folded RHS on every settle of its drivers, so keeping this one Vec
+    /// (the `Value`s it holds are heap-allocated beyond the first few words)
+    /// avoids two fresh allocations per strength-net evaluation (#1871 P2.3).
+    strength_resolve_scratch: Vec<(i8, i8, Option<bool>, Value)>,
     /// Static receiver class of an in-flight virtual method call so omitted
     /// default arguments evaluate using the static handle type (§8.20).
     pending_call_static_class: Option<String>,
@@ -2535,6 +2700,12 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
+    /// (see [`write_tracking::name_bit`]). A leaf whose two bits are not both
+    /// set in this word names no ambiguous package name, so `resolve_hier_name`
+    /// may take its memo without hashing the set. Only ever a false-positive
+    /// filter: a saturated word falls back to the exact `contains` lookup.
+    pkg_ambiguous_filter: u64,
     /// §26.3: every package enum member as `pkg::member` -> (value, width),
     /// for the bytecode compiler. The inliner spells a member two packages
     /// both declare as `pkg.member`; compiled blocks used to resolve that to
@@ -3002,6 +3173,8 @@ pub struct Simulator {
     /// no blocking call); see `order_time0_processes`.
     t0_timing_free: HashSet<usize>,
     t0_event_heads: HashSet<usize>,
+    /// Simple, leading always event controls armed before the t=0 settle.
+    t0_structural_wait_heads: HashSet<usize>,
     /// Time-0 activation index of each process queued at time 0, consulted
     /// by `clock_rank_on_pop` until the first drain settles the generators.
     t0_pid_ord: HashMap<usize, usize>,
@@ -3027,6 +3200,14 @@ pub struct Simulator {
     event_queue: TimingWheel,
     next_pid: usize,
     current_pid: usize,
+    /// Dense bitset of pids owned by non-scheduled `always` blocks
+    /// (`edge_blocks` and combinational `AlwaysBlock`/`CompiledAlwaysBlock`),
+    /// so `proc_status`/`proc_suspend`/`proc_resume`/`proc_kill` identify them
+    /// in O(1) without touching the hot `is_pid_suspended` path.
+    always_pid_bits: Vec<u64>,
+    /// True once any `always` block pid has been killed or suspended, keeping
+    /// the normal RTL dispatch path to a single predicted-not-taken check.
+    always_inactive_any: bool,
     /// Monotonic counter assigning each pushed local call-frame a unique
     /// generation (see `local_gen_stack`). Used to tell apart two different
     /// method activations that reuse the same `local_stack` slot index — e.g.
@@ -3109,6 +3290,12 @@ pub struct Simulator {
     /// child's spawn — the named blocks the child was forked inside.
     fork_spawn_cont: HashMap<usize, ProcCont>,
     fork_spawn_prune_at: usize,
+    /// §9.6.2: per active SYNCHRONOUS named block, the fork..join_none
+    /// children spawned inside it. The synchronous exec_statement interpreter
+    /// does not populate `fork_spawn_cont`/`named_block_frames`, so a block
+    /// disable there could not find its own fork children; this stack records
+    /// them so the disable kills the children (and its descendants).
+    sync_named_block_children: Vec<Vec<usize>>,
     /// §9.6.2: processes unwound out of a named block or task by another
     /// process's `disable`, applied when each next runs.
     pending_block_disable: HashMap<usize, String>,
@@ -3190,43 +3377,50 @@ pub struct Simulator {
     t0_delay_deferred: HashSet<usize>,
     /// Prepared frames for loops that suspend once per iteration.
     suspended_loop_frames: HashMap<usize, HashMap<(usize, usize), Arc<[Statement]>>>,
-    /// Bytecode cached for non-suspending process loops after their enclosing
-    /// local frame is known. Stored behind `Arc` so execution borrows via a
-    /// refcount bump instead of removing and re-inserting the `HashMap` entry
-    /// on every iteration (#1719).
+    /// Interned IDs for `process_scope_hint` strings (`0` = empty/no scope),
+    /// letting scope-shared execution caches use compact `Copy` keys without
+    /// allocating on lookup.
+    scope_hint_ids: HashMap<String, u32>,
+    /// Bytecode cached for non-suspending process loops, keyed by
+    /// `(scope_id, locals_sig, span.start, span.end)` so sibling/fork processes
+    /// sharing a scope reuse one compiled `Arc<CompiledBlock>` (#1719).
     process_loop_bytecode:
-        HashMap<(usize, usize, usize), Option<Arc<super::bytecode::CompiledBlock>>>,
-    /// Processes owning an entry in the four per-process execution caches
-    /// (`process_loop_bytecode`, `process_cond_bytecode`, `forever_cont_cache`,
-    /// `forever_sens_cache`), so releasing one that owns none skips the scan.
+        HashMap<(u32, u64, usize, usize), Option<Arc<super::bytecode::CompiledBlock>>>,
+    /// Processes owning an entry in the per-process execution caches
+    /// (`forever_cont_cache`, `forever_sens_cache`), so releasing one that owns
+    /// none skips the scan.
     exec_cache_pids: HashSet<usize>,
     /// Bytecode cached for the CONDITION of a per-cycle self-check `if` whose
     /// statement as a whole cannot compile (e.g. its fail branch touches a
-    /// name-keyed initial-scope variable). The condition — typically a wide
-    /// compare against an inlinable helper call — is the hot part; the chosen
-    /// branch still executes through the AST path.
+    /// name-keyed initial-scope variable). Keyed by `(scope_id, span.start,
+    /// span.end)` so fork children in the same scope share one block (#1719).
     /// The u8 is the SELF-AUDIT countdown: the first activations evaluate the
     /// condition through BOTH the bytecode and the AST and compare; any
     /// disagreement permanently pins the span to the AST (None). Only
     /// side-effect-free conditions are cached, so the double evaluation is
     /// unobservable.
     process_cond_bytecode: HashMap<
-        (usize, usize, usize),
+        (u32, usize, usize),
         Option<(Arc<super::bytecode::CompiledBlock>, super::bytecode::RegId, u8)>,
     >,
     /// SV-2023: PIDs killed by `disable fork` — skip dispatch on these.
-    killed_pids: HashSet<usize>,
+    killed_pids: PidBitSet,
     /// Next simulated time `growth_trace` prints at.
     growth_trace_next: u64,
     /// §9.7 `process` class: PIDs that have completed execution (child_finished).
-    finished_pids: HashSet<usize>,
+    finished_pids: PidBitSet,
     /// §9.7 `process` class: PIDs explicitly suspended via `suspend()`. The
     /// continuation + original delay info is in `suspended_proc_info`.
     suspended_pids: HashSet<usize>,
     /// §9.7: detailed resumption info for each suspended pid.
     suspended_proc_info: HashMap<usize, SuspendedProc>,
+    /// Active SV function call depth (self-suspend inside functions has no effect).
+    in_function_depth: u32,
+    /// Set when `proc_suspend` suspends the currently executing process so
+    /// `run_process_stmts_inner` parks the post-statement continuation.
+    self_suspend_pending: bool,
     /// §9.7 `process::await()`: processes waiting for another's termination.
-    await_waiters: Vec<AwaitWaiter>,
+    await_waiters: PidIndexedVec<AwaitWaiter>,
     /// Names of init-declared (automatic) `for`-loop variables that — because
     /// the enclosing process had no local frame — currently live in the signal
     /// table. A `fork` child must capture these BY VALUE at fork time so the
@@ -3636,6 +3830,13 @@ pub struct Simulator {
     /// constant condition (`wait(0)`) reads no name and is never re-checked.
     /// `None` keeps the unconditional re-schedule (RTL signals, calls).
     cond_waiter_gate: HashMap<usize, Option<Box<[u64]>>>,
+    /// Per signal-gated parked condition waiter: watched `signal_id`s in
+    /// `signal_table` (sorted & deduped). Kept indexed in `event_waiters`
+    /// (`WATCH_COND`) so the waiter is only woken when one of those signals
+    /// receives a write.
+    cond_waiter_sig_gate: HashMap<usize, Box<[usize]>>,
+    /// Scratch buffer for signal IDs dirtied since the last condition check.
+    cond_dirty_scratch: Vec<u32>,
     /// Timestamp of each UNGATED parked waiter's last unconditional re-check
     /// by a re-pass drain (`drain_condition_waiters(_, from_repass: true)`);
     /// see that method for why one re-check per timestamp is enough.
@@ -3655,7 +3856,7 @@ pub struct Simulator {
     /// `uvm_wait_for_nba_region`: `nba <= next_nba; @(nba)` where `nba` is a
     /// procedural variable). Resumed in `run_one_tick` after all active +
     /// inactive (`#0`) deltas have settled and `apply_nba` has committed.
-    nba_region_waiters: Vec<(usize, ProcCont)>,
+    nba_region_waiters: PidVec<ProcCont>,
     /// Bumped whenever a `wait(expr)` condition evaluates true (a parked waiter
     /// proceeds). The condition-waiter fixpoint uses it to detect "no progress
     /// this round" and stop (genuine stall).
@@ -3687,7 +3888,7 @@ pub struct Simulator {
     /// expression to receive the value, and the post-get continuation
     /// statements. `put` drains a waiter, assigns the value into its lvalue,
     /// and re-schedules the continuation at the current time.
-    mailbox_get_waiters: HashMap<usize, std::collections::VecDeque<MailboxGetWaiter>>,
+    mailbox_get_waiters: WaiterQueueMap<MailboxGetWaiter>,
     /// IEEE 1800-2023 §9.3.2: a fork child's WRITES to the parent's automatic
     /// variables must be visible to the parent after the child finishes. xezim
     /// gives each child a COPY of the parent's locals (see
@@ -3696,7 +3897,7 @@ pub struct Simulator {
     /// that the child only INHERITED (never wrote) — which the parent may have
     /// child CHANGED relative to this baseline.
     /// Immutable fork-time snapshots are shared across process resumptions.
-    fork_baselines: HashMap<usize, Arc<Vec<HashMap<String, Value>>>>,
+    fork_baselines: HashMap<usize, Arc<Vec<LocalFrame>>>,
     /// Automatic collection storage retained by surviving fork children.
     fork_collection_captures: HashMap<usize, HashSet<String>>,
     /// Number of live children capturing each key in
@@ -3722,17 +3923,24 @@ pub struct Simulator {
     /// child's changed values back INTO `self.signals` (true shared storage,
     /// per §6.21's enclosing-scope rule).
     fork_signal_captures: HashMap<usize, Vec<String>>,
+    /// Derived inverted index: captured signal name -> pids that captured it.
+    /// Rebuilt from `fork_signal_captures` on checkpoint restore.
+    fork_signal_capture_pids: HashMap<String, Vec<usize>>,
     /// Processes blocked in `semaphore.get()` on an under-full semaphore.
-    semaphore_get_waiters: HashMap<usize, std::collections::VecDeque<SemGetWaiter>>,
+    semaphore_get_waiters: WaiterQueueMap<SemGetWaiter>,
     /// IEEE 1800-2017 §9.4.5 intra-assignment delay (`lhs = #d rhs`): RHS
     /// values captured at statement execution, keyed by the slot index baked
     /// into the synthesized `$__xz_intra_saved(idx)` continuation. Taken
     /// (removed) when the delayed assignment fires.
     intra_saved: HashMap<u64, Value>,
     intra_saved_next: u64,
+    /// Sequence counter for condition-waiter keys of virtual-PID-free NBA
+    /// intra-assignment waits (`a <= @(obj.prop) b`).
+    intra_cond_next: u32,
     /// Armed values of value-change waits on class properties (see
     /// `VC_CHANGED_MARKER`); removed when the wait resumes.
     vc_saved: HashMap<u64, (usize, Value)>,
+    vc_saved_next: u64,
     /// LRM §15.5.3: per-named-event last-trigger time. `e.triggered`
     /// returns 1 iff its dense stamp matches the current simulation time
     /// (i.e. the event has been triggered in the same time slot as the
@@ -4616,6 +4824,11 @@ pub struct Simulator {
     armed_input_blocks: Vec<u32>,
     armed_input_masks: Vec<u64>,
     edge_block_armed: Vec<u8>,
+    /// Sorted `(written_sig_id, edge_block_idx)` pairs for gateable edge
+    /// blocks, enabling targeted snapshot invalidation on §10.6.2 `release`
+    /// of a flop output variable (the block that WRITES the forced output must
+    /// be re-armed so it re-drives `q` on the next clock edge).
+    edge_block_write_pairs: Vec<(u32, u32)>,
     /// Edge blocks whose work was folded into a merged block: their
     /// sensitivities are cleared, so they never fire again. The skip census
     /// must ignore them wholesale — counting their ORIGINAL statement's
@@ -4714,8 +4927,12 @@ pub struct Simulator {
     settle_inject_sum: Vec<u64>,
     /// A `return <virtual interface>` left this bound instance name for the next assignment.
     pending_vif_return: Option<String>,
-    /// Static lvalue widths of bare-leaf identifiers, per identifier span (see infer_lhs_width).
-    lhs_leaf_width_cache: HashMap<(usize, usize), u32>,
+    /// Static lvalue widths of bare-leaf identifiers, per identifier span AND
+    /// resolved hierarchical name (see infer_lhs_width). The name discriminator
+    /// stops a cross-file span collision from returning one file's width for
+    /// another's same-offset identifier (#1872 P1 item 4): each source parses
+    /// in its own 0-based byte space, so unrelated nodes can share spans.
+    lhs_leaf_width_cache: HashMap<(usize, usize, String), u32>,
     /// See `blocking_cont_frame`. Keyed by `(node_addr, kind)` and retains
     /// the owning `Arc<[Statement]>` alongside the prepared continuation frame
     /// so the AST node address stays valid and cannot be recycled, while all
@@ -4731,6 +4948,10 @@ pub struct Simulator {
     #[allow(clippy::type_complexity)]
     task_frame_cache:
         HashMap<(usize, usize, usize), (std::rc::Rc<TaskDeclaration>, Option<Arc<[Statement]>>)>,
+    /// Shared immutable bodies for flat blocking tasks (`!needs_frame`, keyed
+    /// by declaration pointer). Keeps `task_frame_cache` scoped to
+    /// fork/nested-block sites while avoiding per-call `td.items.to_vec()` clones.
+    flat_task_frame_cache: HashMap<usize, Arc<[Statement]>>,
     /// See `class_task_body_frame`.
     #[allow(clippy::type_complexity)]
     class_task_frame_cache:
@@ -4858,10 +5079,8 @@ pub struct Simulator {
     #[serde(skip)]
     vpi_argv: Vec<*mut libc::c_char>,
     /// Cache of DPI scope handles keyed by hierarchical scope name.
-    /// Each value is a `Box<DpiScope>` raw pointer handed out to C code
-    /// via `svGetScopeFromName` and recovered in `svGetNameFromScope`.
     #[serde(skip)]
-    dpi_scopes: HashMap<String, *mut libc::c_void>,
+    dpi_scopes: DpiScopes,
     prof_psettle_calls: u64,
     prof_psettle_deferred: u64,
     /// cbValueChange index (§38.36.1): watched signal id -> ids of the
@@ -4894,6 +5113,8 @@ pub struct Simulator {
     /// client registers callbacks.
     #[serde(skip)]
     vpi_cb: Box<vpi_cb::VpiCbState>,
+    #[serde(skip)]
+    vpi_systfs: vpi_api::VpiSystfState,
     /// Assertion callback registry (IEEE 1800-2017 Clause 39,
     /// `vpi_assert.rs`). Untouched unless a VPI client registers assertion
     /// callbacks.
@@ -5140,22 +5361,9 @@ pub struct Simulator {
 }
 
 impl Drop for Simulator {
-    /// Release heap allocations that aren't tracked by Rust's lifetime
-    /// machinery: the `Box<DpiScope>` pointers `svGetScopeFromName` hands out.
-    ///
-    /// `dpi_scopes` owns `Box`-es that were leaked to the C side. Drop them
-    /// here so the simulator's exit doesn't leak them per-test. (Callback
-    /// handles belong to the client, which frees them with `vpi_remove_cb`
-    /// or `vpi_free_object`; the registry itself is plain owned data.)
     fn drop(&mut self) {
-        // Scope handles
-        for (_name, ptr) in self.dpi_scopes.drain() {
-            if !ptr.is_null() {
-                unsafe {
-                    drop(Box::from_raw(ptr as *mut DpiScope));
-                }
-            }
-        }
+        // Release registration records before the owning C libraries unload.
+        self.vpi_systfs = vpi_api::VpiSystfState::default();
     }
 }
 

@@ -522,3 +522,37 @@ endmodule
     assert!(text.contains("hierarchical name 'u_dut.u_regs.bus_state' does not resolve: 'bus_state' is not declared in 'top.u_dut.u_regs'"), "{text}");
     assert!(!text.contains("'bus' is not declared"), "{text}");
 }
+
+/// §23.8, §14.3: undeclared interface members also fail in connection and
+/// clocking declarations, before the design can run.
+#[test]
+fn missing_interface_names_in_port_and_clocking_declarations() {
+    let valid = r#"
+interface iface(input logic clk);
+    logic a;
+    clocking cb @(posedge clk);
+        input a;
+    endclocking
+endinterface
+module leaf(input logic i, output wire o);
+    assign o = i;
+endmodule
+module tb;
+    logic clk = 0;
+    wire q;
+    iface bus(clk);
+    leaf u(.i(bus.a), .o(q));
+    initial #1 $finish;
+endmodule
+"#;
+    for (case, src, expected) in [
+        ("port_input", valid.replace(".i(bus.a)", ".i(bus.missing)"), "'missing' is not declared in 'tb.bus'"),
+        ("port_output", valid.replace(".o(q)", ".o(bus.missing)"), "'missing' is not declared in 'tb.bus'"),
+        ("clocking", valid.replace("input a;", "input missing;"), "clocking item 'missing' does not name a signal"),
+    ] {
+        let (ok, text) = run(case, &src, &["--no-cache"]);
+        assert!(!ok && text.contains(expected), "{case}: {text}");
+    }
+    let (ok, text) = run("valid_interface_names", valid, &["--no-cache"]);
+    assert!(ok, "{text}");
+}

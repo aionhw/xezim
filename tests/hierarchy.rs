@@ -451,6 +451,8 @@ mod nonansi_child_port_width_572;
 
 #[path = "hierarchy/clocking_unpacked_array_input.rs"]
 mod clocking_unpacked_array_input;
+#[path = "hierarchy/clock_read_as_data_gating.rs"]
+mod clock_read_as_data_gating;
 #[path = "hierarchy/nested_iface_vif_612.rs"]
 mod nested_iface_vif_612;
 #[path = "hierarchy/own_definition_name_assign_target.rs"]
@@ -500,6 +502,8 @@ mod time0_port_edge;
 mod child_constant_checks_893;
 #[path = "hierarchy/child_constant_package_scope_721.rs"]
 mod child_constant_package_scope_721;
+#[path = "hierarchy/const_fn_imported_param_actual.rs"]
+mod const_fn_imported_param_actual;
 #[path = "hierarchy/const_function_instance_scope_721.rs"]
 mod const_function_instance_scope_721;
 #[path = "hierarchy/declared_type_sharing_721.rs"]
@@ -510,6 +514,10 @@ mod generate_rename_scope;
 
 #[path = "hierarchy/generate_array_localparam.rs"]
 mod generate_array_localparam;
+#[path = "hierarchy/generate_localparam_packed_pattern.rs"]
+mod generate_localparam_packed_pattern;
+#[path = "hierarchy/generate_genvar_local_width.rs"]
+mod generate_genvar_local_width;
 
 #[path = "hierarchy/instance_array_struct_ports.rs"]
 mod instance_array_struct_ports;
@@ -605,3 +613,7 @@ mod modport_omitted_signal_1759;
 mod non_ansi_shared_inout_net_316;
 #[path = "hierarchy/sibling_wildcard_import_enum_318.rs"]
 mod sibling_wildcard_import_enum_318;
+#[path = "hierarchy/nested_generate_scope_read_sensitivity.rs"]
+mod nested_generate_scope_read_sensitivity;
+#[path = "hierarchy/generate_implicit_port_connections.rs"]
+mod generate_implicit_port_connections;

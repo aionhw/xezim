@@ -88,6 +88,11 @@ impl Simulator {
         if !self.active_force_exprs.is_empty() {
             self.refresh_active_forces();
         }
+        // §10.6.1: expression-RHS procedural continuous assigns (the layer
+        // below force) likewise track their operands.
+        if !self.proc_assign_exprs.is_empty() {
+            self.refresh_proc_assigns();
+        }
         // §29: sequential UDPs mutate per-instance state during evaluation,
         // which the parallel/BSP isolated eval (`&self`, view-based) cannot do.
         // Force the serial fixpoint path whenever the design contains any UDP.
@@ -108,6 +113,9 @@ impl Simulator {
         }
         if !self.active_force_exprs.is_empty() {
             self.refresh_active_forces();
+        }
+        if !self.proc_assign_exprs.is_empty() {
+            self.refresh_proc_assigns();
         }
         // §38.36.1: continuous assignments settle without `write_sig!`, so
         // watched values are compared here; releases are reported once the
@@ -175,7 +183,7 @@ impl Simulator {
             let mut index: HashMap<usize, Vec<u32>> = HashMap::default();
             for (eidx, entry) in self.comb_entries.iter().enumerate() {
                 for &w in &entry.cold.write_signal_ids {
-                    let writers = index.entry(w).or_default();
+                    let writers = index.entry(w as usize).or_default();
                     // An entry that lists a signal twice is one writer.
                     if writers.last() != Some(&(eidx as u32)) {
                         writers.push(eidx as u32);
@@ -241,7 +249,7 @@ impl Simulator {
             if entry.cold.read_signal_ids.is_empty() {
                 constant_drivers.push(entry.clone());
             } else {
-                sources.extend(entry.cold.read_signal_ids.iter().copied());
+                sources.extend(entry.cold.read_signal_ids.iter().map(|&x| x as usize));
             }
         }
         for src_id in sources {
@@ -291,7 +299,9 @@ impl Simulator {
     pub(super) fn bsp_after_write(&mut self, id: usize) {
         self.note_edge_write(id);
         vcd_mark!(self, id);
-        if !self.active_force_exprs.is_empty() && id < self.active_force_signal_epochs.len() {
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
             self.active_force_signal_epochs[id] =
                 self.active_force_signal_epochs[id].wrapping_add(1);
             self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
@@ -301,6 +311,9 @@ impl Simulator {
     pub(super) fn settle_combinatorial_bsp(&mut self) {
         if self.settling || !self.dirty_any {
             return;
+        }
+        if !self.sig_range_deps.is_empty() {
+            return self.settle_combinatorial_inner();
         }
         let num_entries = self.comb_entries.len();
         if self.comb_level.len() != num_entries || num_entries == 0 {
@@ -475,72 +488,41 @@ impl Simulator {
                             .min(par_scratch.len())
                             .max(1);
                         let chunk = par_scratch.len().div_ceil(nthreads);
-                        let view_ptr = view.as_mut_ptr() as usize;
-                        let view_len = view.len();
-                        let widths: &[u32] = &self.signal_widths;
-                        let signed: &[bool] = &self.signal_signed;
-                        let shortreal_signals = &self.shortreal_signals;
                         let two_state: &[bool] = &self.signal_two_state;
-                        let gate_driven: &[bool] = &self.signal_gate_driven;
-                        let n2id = &self.signal_name_to_id;
-                        let afi = &self.array_first_id;
-                        // comb_entries' AST variants hold Cell/OnceCell (not
-                        // Sync), so the slice can't cross threads by ref. Pass a
-                        // raw ptr: SAFE because threads only READ par_safe items
-                        // (Compiled/copy/gate — no Cell), and comb_entries is not
-                        // mutated during the scope.
-                        let entries_ptr = self.comb_entries.as_ptr() as usize;
-                        let entries_len = self.comb_entries.len();
-                        let scratch: &[usize] = &par_scratch;
-                        let results: Vec<Vec<u32>> = std::thread::scope(|s| {
-                            let mut handles = Vec::new();
-                            let mut start = 0usize;
-                            while start < scratch.len() {
-                                let end = (start + chunk).min(scratch.len());
-                                let part = &scratch[start..end];
-                                start = end;
+                        let copies: Vec<_> = par_scratch.iter().map(|&i| {
+                            super::isolated_gates::parallel_copy(&self.comb_entries[i].item)
+                                .expect("parallel eligibility only admits resolved copies")
+                        }).collect();
+                        let input = view.as_slice();
+                        // Workers read the finalized earlier levels and return
+                        // values. The main thread is the only signal writer.
+                        let results: Vec<_> = std::thread::scope(|s| {
+                            let mut handles = Vec::with_capacity(nthreads);
+                            for part in copies.chunks(chunk) {
                                 handles.push(s.spawn(move || {
-                                    // SAFETY: par_safe → single-writer, so the
-                                    // dst signals written by this thread's
-                                    // entries are disjoint from every other
-                                    // thread's. Reads hit lower, finalized
-                                    // levels. `view` outlives the scope.
-                                    let v = unsafe {
-                                        std::slice::from_raw_parts_mut(
-                                            view_ptr as *mut Value,
-                                            view_len,
-                                        )
-                                    };
-                                    let entries = unsafe {
-                                        std::slice::from_raw_parts(
-                                            entries_ptr as *const CombEntry,
-                                            entries_len,
-                                        )
-                                    };
-                                    let mut vm: Vec<Value> = Vec::new();
-                                    let mut d: Vec<u32> = Vec::new();
-                                    for &eidx in part {
-                                        Self::eval_comb_item_isolated(
-                                            &entries[eidx].item,
-                                            widths,
-                                            signed,
-                                            shortreal_signals,
-                                            two_state,
-                                            gate_driven,
-                                            n2id,
-                                            afi,
-                                            v,
-                                            &mut vm,
-                                            &mut d,
-                                        );
+                                    let mut writes = Vec::new();
+                                    for &(src, dsts) in part {
+                                        let (v, x) = input[src].raw_bits();
+                                        for &dst in dsts {
+                                            let (v, x) = if two_state.get(dst).copied().unwrap_or(false) {
+                                                (v & !x, 0)
+                                            } else {
+                                                (v, x)
+                                            };
+                                            if input[dst].raw_bits() != (v, x) {
+                                                writes.push((dst, v, x));
+                                            }
+                                        }
                                     }
-                                    d
+                                    writes
                                 }));
                             }
                             handles.into_iter().map(|h| h.join().unwrap()).collect()
                         });
-                        for d in &results {
-                            dirtied.extend_from_slice(d);
+                        for (id, v, x) in results.into_iter().flatten() {
+                            if view[id].set_inline_bits(v, x) {
+                                dirtied.push(id as u32);
+                            }
                         }
                         // Bookkeeping for changed signals (isolated writes only
                         // touched `view`).
@@ -835,6 +817,51 @@ impl Simulator {
     /// level-BSP settle driver share one implementation. `entry` borrows the
     /// caller's (taken) comb-entry list, not `self`. Behavior is identical to
     /// the former inline arms (signal_table writes + dirty bookkeeping).
+    /// Per-AST-eval CA timing: only profile when `profile_timing` is on; the
+    /// count is meaningful regardless but only consumed by verbose chatter.
+    #[inline]
+    fn prof_ast_ca(&mut self, t: &Option<std::time::Instant>) {
+        if let Some(t) = t {
+            self.prof_settle_ca_ns += t.elapsed().as_nanos() as u64;
+        }
+        self.prof_settle_ca_count += 1;
+    }
+
+    /// A continuous assign whose RHS is an untyped assignment pattern and
+    /// whose target is an unpacked aggregate (whole record, unpacked-struct
+    /// member, unpacked-array member) is spread member-wise across the leaf
+    /// signals, mirroring the procedural blocking path in execution.rs. Called
+    /// from `eval_ast_comb_entry` only when `eval_pattern_for_lvalue` could
+    /// not re-pack the target (returned None) and there is no delay.
+    fn spread_ast_ca_pattern(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(rhs).kind else {
+            return false;
+        };
+        if items.is_empty() {
+            return false;
+        }
+        if matches!(&lhs.kind, ExprKind::Ident(_)) {
+            self.pattern_aggregate_names(lhs)
+                .into_iter()
+                .any(|n| self.assign_pattern_aggregate(&n, items))
+        } else {
+            self.assign_pattern_element(lhs, rhs)
+                || match self.flat_member_name(lhs) {
+                    Some(flat) => self.assign_pattern_flat(&flat, items),
+                    None => false,
+                }
+        }
+    }
+
+    /// Per-AST-eval always-block timing (see [`Self::prof_ast_ca`]).
+    #[inline]
+    fn prof_ast_ab(&mut self, t: &Option<std::time::Instant>) {
+        if let Some(t) = t {
+            self.prof_settle_ab_ns += t.elapsed().as_nanos() as u64;
+        }
+        self.prof_settle_ab_count += 1;
+    }
+
     pub(super) fn eval_ast_comb_entry(&mut self, entry: &CombEntry) {
         match &entry.item {
             CombItem::ContAssign {
@@ -849,7 +876,7 @@ impl Simulator {
                 }
                 let delay_target = delay_target.as_deref().copied();
                 let scope_hint = entry.cold.scope_hint.clone();
-                let t_entry = std::time::Instant::now();
+                let t_entry = self.profile_timing.then(std::time::Instant::now);
                 let saved_hint = self.name_resolve_hint.borrow().clone();
                 // §23.6: top-scope work must clear the caller's instance hint.
                 *self.name_resolve_hint.borrow_mut() = scope_hint.clone();
@@ -860,7 +887,7 @@ impl Simulator {
                     // entry's pre-resolved write id breaks that cycle. Without
                     // it, a submodule pattern CA (`assign r = '{hi: p.lo,…}`)
                     // read its operands UNSCOPED and produced x.
-                    let hint_id = lhs_id.or_else(|| entry.cold.write_signal_ids.first().copied());
+                    let hint_id = lhs_id.or_else(|| entry.cold.write_signal_ids.first().map(|&x| x as usize));
                     if let Some(id) = hint_id {
                         if let Some(full) = self.name_opt(id) {
                             if let Some((parent, _)) = full.rsplit_once('.') {
@@ -932,8 +959,7 @@ impl Simulator {
                             }
                             self.timescale_scope_override = saved_ts;
                             *self.name_resolve_hint.borrow_mut() = saved_hint;
-                            self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                            self.prof_settle_ca_count += 1;
+                            self.prof_ast_ca(&t_entry);
                             return;
                         }
                     }
@@ -942,9 +968,34 @@ impl Simulator {
                 if rhs_is_call {
                     self.pending_ret_collection = None;
                 }
-                let val = match self.eval_pattern_for_lvalue(lhs, rhs) {
-                    Some(v) => v.resize(w),
-                    None => self.eval_expr_ctx(rhs, w).resize(w),
+                let packed_pattern = self.eval_pattern_for_lvalue(lhs, rhs);
+                let rvalue_unpacked = self.unpacked_pattern(rhs);
+                // §10.9/§10.10: an untyped assignment pattern on an unpacked
+                // aggregate target whose leaves are separate signals (an
+                // unpacked struct member, an unpacked-array member, a whole
+                // record) is spread member-wise — `eval_pattern_for_lvalue`
+                // above can only re-pack a target it can view as packed, so
+                // it returns None for these and the fallback `eval_expr_ctx`
+                // collapses the whole pattern into one scalar, zeroing the
+                // leaves (`assign s.p = '{default:6};` gave 0,0,0,0 instead
+                // of 6,6,6,6). Mirror the procedural blocking path: spread
+                // across the flattened leaf names immediately. Only when
+                // there is no delay — a delayed assign must stay on the
+                // collapse path (which is what it did before).
+                if *explicit_delay == 0
+                    && delay_exprs.is_none()
+                    && packed_pattern.is_none()
+                    && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
+                    && self.spread_ast_ca_pattern(lhs, rhs)
+                {
+                    self.timescale_scope_override = saved_ts;
+                    *self.name_resolve_hint.borrow_mut() = saved_hint;
+                    self.prof_ast_ca(&t_entry);
+                    return;
+                }
+                let val = match packed_pattern {
+                    Some(v) => v.resize_for_assign(w),
+                    None => self.eval_expr_ctx(rhs, w).resize_for_assign(w),
                 };
                 if rhs_is_call
                     && *explicit_delay == 0
@@ -954,8 +1005,7 @@ impl Simulator {
                 {
                     self.timescale_scope_override = saved_ts;
                     *self.name_resolve_hint.borrow_mut() = saved_hint;
-                    self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                    self.prof_settle_ca_count += 1;
+                    self.prof_ast_ca(&t_entry);
                     return;
                 }
                 let runtime = delay_exprs.as_deref().map(|exprs| self.eval_driver_delays(exprs));
@@ -987,20 +1037,43 @@ impl Simulator {
                 if let Some(ids) = copy_ids {
                     if self.packed_array_copy_values.get(&ids) == Some(&val) {
                         *self.name_resolve_hint.borrow_mut() = saved_hint;
-                        self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                        self.prof_settle_ca_count += 1;
+                        self.prof_ast_ca(&t_entry);
                         return;
                     }
                     self.packed_array_copy_values.insert(ids, val.clone());
                 }
-                if runtime.is_some() || delay > 0
-                    || delay_target.is_some_and(|t| t.select_delays.is_some())
-                    || lhs_id.is_some_and(|id| {
-                        self.gate_fall_delay_by_id.contains_key(&id)
-                            || self.gate_off_delay_by_id.contains_key(&id)
-                    })
+                // Runtime-annotatable vector receivers keep the same time-zero
+                // initialization as the direct port-copy path. Explicit HDL
+                // delays still apply to initialization (§10.3.3).
+                let initialize_sdf_input = self.time == 0 && delay > 0 && *explicit_delay == 0
+                    && runtime.is_none()
+                    && lhs_id.is_some_and(|id| self.is_annotatable_vector_port(id));
+                if let Some(id) = lhs_id
+                    && self.time > 0
+                    && self.has_sdf_interconnect_bits(id)
+                {
+                    let value = self.fit_value_to_signal(id, &val);
+                    self.schedule_sdf_interconnect_bits(id, value);
+                } else if !initialize_sdf_input
+                    && (runtime.is_some() || delay > 0
+                        || delay_target.is_some_and(|t| t.select_delays.is_some())
+                        || lhs_id.is_some_and(|id| {
+                            self.gate_fall_delay_by_id.contains_key(&id)
+                                || self.gate_off_delay_by_id.contains_key(&id)
+                        }))
                 {
                     if let Some(id) = lhs_id {
+                        // §10.3.3: a delayed continuous assignment must still
+                        // normalize real<->integral like the immediate path
+                        // (a `real` target driven by an int, or an int target
+                        // driven by a real) before the value is scheduled.
+                        let val = if self.signal_real[id] {
+                            self.fit_value_to_signal(id, &val)
+                        } else if val.is_real {
+                            Self::real_to_int(val.to_f64(), self.signal_widths[id])
+                        } else {
+                            val
+                        };
                         if self.signal_table[id] != val {
                             if !self.delayed_update_pending_is(id, &val) {
                                 self.schedule_delayed_transition(id, val, delay, delay_target,
@@ -1037,17 +1110,23 @@ impl Simulator {
                     self.assign_value(lhs, &val);
                 }
                 *self.name_resolve_hint.borrow_mut() = saved_hint;
-                self.prof_settle_ca_ns += t_entry.elapsed().as_nanos() as u64;
-                self.prof_settle_ca_count += 1;
+                self.prof_ast_ca(&t_entry);
             }
             CombItem::AlwaysBlock { stmt, .. } => {
+                let always_pid = entry.cold.always_pid;
+                if self.always_inactive_any
+                    && always_pid.is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    return;
+                }
                 let scope_hint = entry.cold.scope_hint.clone();
-                let t_entry = std::time::Instant::now();
+                let t_entry = self.profile_timing.then(std::time::Instant::now);
                 let saved_hint = self.name_resolve_hint.borrow().clone();
                 // §23.6: top-scope work must clear the caller's instance hint.
                 *self.name_resolve_hint.borrow_mut() = scope_hint.clone();
                 self.settle_prev_values.clear();
                 for &id in &entry.cold.write_signal_ids {
+                    let id = id as usize;
                     self.settle_prev_values
                         .push((id, self.signal_table[id].clone()));
                 }
@@ -1056,7 +1135,11 @@ impl Simulator {
                 // None would inherit the last scheduled process's timescale.
                 let saved_ts = self.timescale_scope_override.take();
                 self.timescale_scope_override = Some(scope_hint.clone().unwrap_or_default());
+                let saved_pid = always_pid.map(|p| std::mem::replace(&mut self.current_pid, p));
                 self.exec_statement(stmt);
+                if let Some(p) = saved_pid {
+                    self.current_pid = p;
+                }
                 self.timescale_scope_override = saved_ts;
                 *self.name_resolve_hint.borrow_mut() = saved_hint;
                 for i in 0..self.settle_prev_values.len() {
@@ -1069,8 +1152,7 @@ impl Simulator {
                         self.dirty_any = true;
                     }
                 }
-                self.prof_settle_ab_ns += t_entry.elapsed().as_nanos() as u64;
-                self.prof_settle_ab_count += 1;
+                self.prof_ast_ab(&t_entry);
             }
             _ => {}
         }
@@ -1112,7 +1194,17 @@ impl Simulator {
             .or_else(|| self.drive_select_bits(lhs).map(|(id, lo, width, _)| (id, lo, width)));
         if let Some((id, lo, width)) = slice {
             let value = value.resize(width);
-            let fall_off = runtime.or(target.and_then(|t| t.select_delays));
+            let fall_off = runtime
+                .or(target.and_then(|t| t.select_delays))
+                .or_else(|| {
+                    // §10.3.3: a concatenation or packed-struct member
+                    // reaches here without a select_delays target; fall and
+                    // turn-off delays were recorded per constituent net in
+                    // `comb_compilation` and apply per slice.
+                    let f = self.gate_fall_delay_by_id.get(&id).copied();
+                    let o = self.gate_off_delay_by_id.get(&id).copied();
+                    (f.or(o)).map(|_| (f, o))
+                });
             let delay = if let Some((fall, off)) = fall_off {
                 let old = self.signal_table[id]
                     .range_select((lo + width - 1) as usize, lo as usize);
@@ -1132,6 +1224,43 @@ impl Simulator {
         }
     }
 
+    /// §28.16 fused vector net delay (issue #1871, P2.2): evaluates the
+    /// whole per-bit net-delay stage in one dispatch. Reads the driver-side
+    /// copy `src`, and for every bit whose 1-bit delayed signal disagrees
+    /// schedules that signal's transition — through the SAME
+    /// `schedule_delayed_cont_lhs` inertial path the per-bit stages used.
+    /// Bit `k` of `src` lands on `dst_bits[k]` (lsb-first). Every bit runs the
+    /// bare-id whole-signal logic: if the bit already reads the new value the
+    /// pending update (if any) is cancelled — the §PR1943 pulse filter — and
+    /// otherwise the bit is scheduled inertially with the per-transition delay
+    /// from the net's rise/fall/turn-off triplet. Identical by construction to
+    /// the lowered per-bit `ContAssign` stages it replaces.
+    fn eval_net_delay(&mut self, src: usize, dst_bits: &[usize], rise: u64) {
+        let src_val = self.signal_table[src].clone();
+        let mut k = 0usize;
+        for &dst in dst_bits {
+            let nbit = src_val.get_bit(k);
+            let val = match nbit {
+                LogicBit::Zero => Value::zero(1),
+                LogicBit::One => Value::from_u64(1, 1),
+                LogicBit::X => Value::all_x(1),
+                LogicBit::Z => Value::all_z(1),
+            };
+            let val = self.fit_value_to_signal(dst, &val);
+            // Mirror the per-bit stage's bare-id scheduling: whole-signal
+            // inertial, computing the per-transition delay. Passing runtime=None
+            // makes schedule_delayed_transition read the per-driver fall / turn-off
+            // bounds from gate_fall_delay_by_id / gate_off_delay_by_id — exactly the
+            // maps the replaced per-bit stages consulted (§10.3.3 / §28.16).
+            if self.signal_table[dst] == val {
+                self.cancel_delayed(dst);
+            } else if !self.delayed_update_pending_is(dst, &val) {
+                self.schedule_delayed_transition(dst, val, rise, None, None);
+            }
+            k += 1;
+        }
+    }
+
     /// Full `&mut self` eval of one comb entry against `signal_table` (used by
     /// the BSP driver as the fallback for entries the isolated evaluator can't
     /// handle — exotic compiled insns — and for AST entries). Mirrors the
@@ -1143,8 +1272,21 @@ impl Simulator {
             CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => {
                 self.eval_ast_comb_entry(entry);
             }
+            CombItem::NetDelay {
+                src,
+                dst_bits,
+                rise,
+            } => self.eval_net_delay(*src, dst_bits, *rise),
             CombItem::CompiledContAssign { compiled, .. }
             | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                if self.always_inactive_any
+                    && entry
+                        .cold
+                        .always_pid
+                        .is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    return;
+                }
                 // Inside a settle the file is already the settle's own; a
                 // `release`, a force refresh or a time-0 replay outside one
                 // can run while a compiled caller waits (§13.4).
@@ -1159,7 +1301,11 @@ impl Simulator {
                         compiled.instructions.len(),
                     )
                 };
-                // §20.3.1, §20.3.3: statement fallbacks in top blocks need the top unit.
+                // §20.3.1, §20.3.3: statement fallbacks run in the block's
+                // own unit (the top unit for a top block). An instance's
+                // block needs its scope installed too: outside it, its
+                // fallbacks took the unit and source file of whichever
+                // process ran last (`current_module_def`, `current_src_file`).
                 let saved_ts = if compiled.has_fallback
                     && matches!(entry.item, CombItem::CompiledContAssign { .. })
                 {
@@ -1167,14 +1313,23 @@ impl Simulator {
                         entry.cold.rhs_time_scope.as_deref().unwrap_or_default().to_owned(),
                     ))
                 } else if compiled.has_fallback
-                    && entry.cold.scope_hint.is_none()
                     && matches!(entry.item, CombItem::CompiledAlwaysBlock { .. })
                 {
-                    Some(self.timescale_scope_override.replace(String::new()))
+                    Some(
+                        self.timescale_scope_override
+                            .replace(entry.cold.scope_hint.clone().unwrap_or_default()),
+                    )
                 } else {
                     None
                 };
+                let saved_pid = entry
+                    .cold
+                    .always_pid
+                    .map(|p| std::mem::replace(&mut self.current_pid, p));
                 self.exec_insns(insns);
+                if let Some(p) = saved_pid {
+                    self.current_pid = p;
+                }
                 if let Some(saved_ts) = saved_ts {
                     self.timescale_scope_override = saved_ts;
                 }
@@ -1673,7 +1828,7 @@ impl Simulator {
                 .cold
                 .write_signal_ids
                 .iter()
-                .any(|&id| !self.signal_gate_driven.get(id).copied().unwrap_or(true)),
+                .any(|&id| !self.signal_gate_driven.get(id as usize).copied().unwrap_or(true)),
             _ => false,
         }
     }
@@ -1687,12 +1842,12 @@ impl Simulator {
     /// the out-of-range `u32::MAX` entry, which only keeps the list
     /// non-empty; an id out of range of `dirty_signals` (the drain skips it)
     /// is listed as that marker too.
-    fn defer_proc_reads(&mut self, ids: &[usize], mut marker: bool) {
+    fn defer_proc_reads(&mut self, ids: impl IntoIterator<Item = usize>, mut marker: bool) {
         let n = self.dirty_signals.len();
         if self.deferred_proc_seen.len() < n.div_ceil(64) {
             self.deferred_proc_seen.resize(n.div_ceil(64), 0);
         }
-        for &id in ids {
+        for id in ids {
             if id >= n {
                 marker = true;
                 continue;
@@ -1801,6 +1956,7 @@ impl Simulator {
         let dep_offsets = std::mem::take(&mut self.comb_dep_offsets);
         let dep_entries = std::mem::take(&mut self.comb_dep_entries);
         let mut dep_edges = std::mem::take(&mut self.comb_dep_edges);
+        let sig_range_deps = std::mem::take(&mut self.sig_range_deps);
         debug_assert_eq!(dep_edges.len(), dep_entries.len());
         let tree_sig = std::mem::take(&mut self.is_clock_tree_signal);
         let tree_entry = std::mem::take(&mut self.is_clock_tree_entry);
@@ -1917,6 +2073,18 @@ impl Simulator {
                                 }
                             }
                         }
+                        if let Some(rdeps) = Self::sig_range_deps_in(&sig_range_deps, id) {
+                            for &eidx_u32 in rdeps {
+                                let eidx = eidx_u32 as usize;
+                                if skip_deferred_at_t0 && entries[eidx].defer_at_time0 {
+                                    continue;
+                                }
+                                if !triggered[eidx] {
+                                    triggered[eidx] = true;
+                                    next_list.push(eidx);
+                                }
+                            }
+                        }
                     }
                 }
             };
@@ -2018,6 +2186,7 @@ impl Simulator {
             self.comb_dep_offsets = dep_offsets;
             self.comb_dep_entries = dep_entries;
             self.comb_dep_edges = dep_edges;
+            self.sig_range_deps = sig_range_deps;
             self.is_clock_tree_signal = tree_sig;
             self.is_clock_tree_entry = tree_entry;
             self.settle_triggered = triggered;
@@ -2302,6 +2471,48 @@ impl Simulator {
                         }
                     }
                 }
+                if __chg != 0
+                    && let Some(__rdeps) = Self::sig_range_deps_in(&sig_range_deps, __tid)
+                {
+                    for &__dep_u32 in __rdeps {
+                        let __dep = __dep_u32 as usize;
+                        if __dep == $eidx
+                            && (matches!(
+                                entries[__dep].item,
+                                CombItem::AlwaysBlock {
+                                    is_always_comb: true,
+                                    ..
+                                } | CombItem::CompiledAlwaysBlock {
+                                    is_always_comb: true,
+                                    ..
+                                }
+                            ) || self
+                                .comb_self_exempt
+                                .get(__dep)
+                                .copied()
+                                .unwrap_or_else(|| entries[__dep].reads_own_writes()))
+                        {
+                            continue;
+                        }
+                        debug_assert!(__dep < triggered.len());
+                        if !unsafe { *triggered.get_unchecked(__dep) } {
+                            unsafe { *triggered.get_unchecked_mut(__dep) = true };
+                            if __dep > $eidx {
+                                unsafe {
+                                    *inject_bits.get_unchecked_mut(__dep >> 6) |=
+                                        1u64 << (__dep & 63);
+                                    *inject_sum.get_unchecked_mut(__dep >> 12) |=
+                                        1u64 << ((__dep >> 6) & 63);
+                                }
+                                if __dep < next_inject {
+                                    next_inject = __dep;
+                                }
+                            } else {
+                                next_list.push(__dep);
+                            }
+                        }
+                    }
+                }
             }};
         }
         // `mark_dirty_id`'s activity-monitor half, for the write paths that
@@ -2323,7 +2534,10 @@ impl Simulator {
         // pre-eval value would otherwise re-trigger each other forever.
         let mut net_snap: Vec<(usize, Value)> = Vec::new();
 
-        for _iteration in 0..limit {
+        // A converged batch can spend its last propagation pass before its
+        // read-only observers run. Let that observer pass complete.
+        while total_iters < limit || obs_pass_next {
+            let _iteration = total_iters;
             total_iters += 1;
             let mut evaluated_any = false;
             let obs_pass = std::mem::take(&mut obs_pass_next);
@@ -2538,6 +2752,14 @@ impl Simulator {
                 // later this pass (or next), the entry is re-triggered by
                 // the worklist propagation below.
                 triggered[eidx] = false;
+                if self.always_inactive_any
+                    && entries[eidx]
+                        .cold
+                        .always_pid
+                        .is_some_and(|p| self.is_always_pid_inactive(p))
+                {
+                    continue;
+                }
                 if !fast_no_guard {
                     if self.proc_settle_defer
                         && (matches!(
@@ -2561,7 +2783,7 @@ impl Simulator {
                             && !defer_changed.is_empty()
                         {
                             if defer_listed < defer_changed.len() {
-                                self.defer_proc_reads(&defer_changed[defer_listed..], false);
+                                self.defer_proc_reads(defer_changed[defer_listed..].iter().copied(), false);
                                 defer_listed = defer_changed.len();
                             }
                             continue;
@@ -2573,9 +2795,21 @@ impl Simulator {
                                 }
                             }
                         }
+                        for &seg in &entries[eidx].cold.read_packed_segs {
+                            if seg < self.packed_seg_dirty.len() && !self.packed_seg_dirty[seg] {
+                                self.packed_seg_dirty[seg] = true;
+                                self.dirty_packed_segs.push(seg);
+                            }
+                            self.dirty_any = true;
+                        }
+                        if !entries[eidx].cold.read_sig_ranges.is_empty() {
+                            for &(lo, _) in &entries[eidx].cold.read_sig_ranges {
+                                self.defer_proc_reads([lo], false);
+                            }
+                        }
                         let reads = &entries[eidx].cold.read_signal_ids;
                         self.defer_proc_reads(
-                            reads,
+                            reads.iter().map(|&x| x as usize),
                             entries[eidx].has_unresolved_reads && reads.is_empty(),
                         );
                         continue;
@@ -2608,6 +2842,7 @@ impl Simulator {
                         CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
                     ) {
                         for &wid in &entries[eidx].cold.write_signal_ids {
+                            let wid = wid as usize;
                             if let Some(v) = self.signal_table.get(wid) {
                                 net_snap.push((wid, v.clone()));
                             }
@@ -2788,13 +3023,13 @@ impl Simulator {
                     } else if self.ts_has_overflow
                         && let Some(CombPlan::Ts(ts)) = self.comb_plan.get(eidx)
                     {
-                        let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
+                        let ts = std::sync::Arc::clone(ts);
                         if !ts_keep_recs {
                             self.ts_rec_n = 0;
                         }
                         self.ts_direct_writes = true;
                         self.ts_cur_eidx = eidx as u32;
-                        let ok = self.ts_guard_and_exec(unsafe { &*tp });
+                        let ok = self.ts_guard_and_exec(&ts);
                         self.ts_direct_writes = false;
                         if !ok && self.ts_last_xbail {
                             self.ts_xbail_note(0, eidx);
@@ -2978,19 +3213,24 @@ impl Simulator {
                                 // §10.7 fit to the destination net type (2-state X/Z
                                 // drop, real<->int, sign/X-extend, net signedness).
                                 let resized = self.fit_value_to_signal(*dst_id, &src_val);
-                                if self.signal_table[*dst_id] != resized {
-                                    let delay = self.sdf_delays.get(*dst_id).copied().unwrap_or(0);
-                                    if delay > 0 && self.time > 0 {
+                                let delay = self.sdf_delays.get(*dst_id).copied().unwrap_or(0);
+                                if delay > 0 && self.time > 0 {
+                                    // §28.16 inertial delay: a value back at the net's
+                                    // own cancels the pending update; one already
+                                    // pending keeps its time.
+                                    if self.signal_table[*dst_id] == resized {
+                                        self.cancel_delayed(*dst_id);
+                                    } else if !self.delayed_update_pending_is(*dst_id, &resized) {
                                         self.schedule_delayed(*dst_id, resized);
-                                    } else {
-                                        write_sig!(self, *dst_id, resized);
-                                        self.table_modified = true;
-                                        if capture_churn {
-                                            churn.push((*dst_id, eidx));
-                                        }
-                                        note_toggle!(*dst_id);
-                                        trigger_deps!(*dst_id, eidx, u64::MAX);
                                     }
+                                } else if self.signal_table[*dst_id] != resized {
+                                    write_sig!(self, *dst_id, resized);
+                                    self.table_modified = true;
+                                    if capture_churn {
+                                        churn.push((*dst_id, eidx));
+                                    }
+                                    note_toggle!(*dst_id);
+                                    trigger_deps!(*dst_id, eidx, u64::MAX);
                                 }
                             }
                             n_dc += 1;
@@ -3075,7 +3315,20 @@ impl Simulator {
                                 self.note_comb_ran_in_process(eidx, &entries[eidx]);
                             }
                         }
+                        CombItem::NetDelay {
+                            src,
+                            dst_bits,
+                            rise,
+                        } => self.eval_net_delay(*src, dst_bits, *rise),
                         CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                            if self.always_inactive_any
+                                && entries[eidx]
+                                    .cold
+                                    .always_pid
+                                    .is_some_and(|p| self.is_always_pid_inactive(p))
+                            {
+                                continue;
+                            }
                             // §20.3.1, §20.3.3: native statements can also fall
                             // back to the interpreter. Only top needs an override
                             // before native dispatch; the VM and two-state hooks
@@ -3156,7 +3409,14 @@ impl Simulator {
                                                 .unwrap_or_default(),
                                         )
                                     });
+                                    let saved_pid = entries[eidx]
+                                        .cold
+                                        .always_pid
+                                        .map(|p| std::mem::replace(&mut self.current_pid, p));
                                     self.exec_insns(insns);
+                                    if let Some(p) = saved_pid {
+                                        self.current_pid = p;
+                                    }
                                     if let Some(prev) = saved_vm_ts {
                                         self.timescale_scope_override = prev;
                                     }
@@ -3572,6 +3832,7 @@ impl Simulator {
         self.comb_dep_offsets = dep_offsets;
         self.comb_dep_entries = dep_entries;
         self.comb_dep_edges = dep_edges;
+        self.sig_range_deps = sig_range_deps;
         self.is_clock_tree_signal = tree_sig;
         self.is_clock_tree_entry = tree_entry;
         self.settle_inject_bits = inject_bits;

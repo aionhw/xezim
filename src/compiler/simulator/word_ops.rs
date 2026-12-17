@@ -401,47 +401,62 @@ pub(super) fn vm_add_sub(a: &Value, b: &Value, sub: bool) -> Option<(u64, u64, u
     Some((r & vm_mask(w), 0, w, signed))
 }
 
-/// `Value::bitwise_and`.
+/// `Value::bitwise_and` (keeps `is_signed` when both operands are signed and
+/// sign-extends a narrower signed operand to the wider width, §11.8.1).
 #[inline(always)]
 pub(super) fn vm_bitand(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
-    let (av, ax, aw, _) = vm_hdr(a)?;
-    let (bv, bx, bw, _) = vm_hdr(b)?;
+    let (av, ax, aw, asg) = vm_hdr(a)?;
+    let (bv, bx, bw, bsg) = vm_hdr(b)?;
     let w = aw.max(bw);
-    if ax == 0 && bx == 0 {
-        Some((av & bv, 0, w, false))
+    let signed = asg && bsg;
+    let av = vm_operand_bits(av, ax, aw, asg, signed, w);
+    let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
+    let any_xz = ax | bx;
+    let m = vm_mask(w);
+    if any_xz == 0 {
+        Some(((av & bv) & m, 0, w, signed))
     } else {
-        let any_xz = ax | bx;
         let result_val = av & bv & !any_xz;
         let result_xz = any_xz & !((!av & !ax) | (!bv & !bx)); // known 0 kills X
-        Some((result_val, result_xz & vm_mask(w), w, false))
+        Some((result_val & m, result_xz & m, w, signed))
     }
 }
 
-/// `Value::bitwise_or`.
+/// `Value::bitwise_or` (keeps `is_signed` when both operands are signed and
+/// sign-extends a narrower signed operand to the wider width, §11.8.1).
 #[inline(always)]
 pub(super) fn vm_bitor(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
-    let (av, ax, aw, _) = vm_hdr(a)?;
-    let (bv, bx, bw, _) = vm_hdr(b)?;
+    let (av, ax, aw, asg) = vm_hdr(a)?;
+    let (bv, bx, bw, bsg) = vm_hdr(b)?;
     let w = aw.max(bw);
-    if ax == 0 && bx == 0 {
-        Some((av | bv, 0, w, false))
+    let signed = asg && bsg;
+    let av = vm_operand_bits(av, ax, aw, asg, signed, w);
+    let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
+    let any_xz = ax | bx;
+    let m = vm_mask(w);
+    if any_xz == 0 {
+        Some(((av | bv) & m, 0, w, signed))
     } else {
-        let any_xz = ax | bx;
         let result_val = (av | bv) & !any_xz;
         let known_one = (av & !ax) | (bv & !bx);
         let result_xz = any_xz & !known_one; // known 1 kills X
-        Some((result_val | known_one, result_xz & vm_mask(w), w, false))
+        Some(((result_val | known_one) & m, result_xz & m, w, signed))
     }
 }
 
-/// `Value::bitwise_xor`.
+/// `Value::bitwise_xor` (keeps `is_signed` when both operands are signed and
+/// sign-extends a narrower signed operand to the wider width, §11.8.1).
 #[inline(always)]
 pub(super) fn vm_bitxor(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
-    let (av, ax, aw, _) = vm_hdr(a)?;
-    let (bv, bx, bw, _) = vm_hdr(b)?;
+    let (av, ax, aw, asg) = vm_hdr(a)?;
+    let (bv, bx, bw, bsg) = vm_hdr(b)?;
     let w = aw.max(bw);
+    let signed = asg && bsg;
+    let av = vm_operand_bits(av, ax, aw, asg, signed, w);
+    let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
     let any_xz = ax | bx;
-    Some(((av ^ bv) & !any_xz, any_xz & vm_mask(w), w, false))
+    let m = vm_mask(w);
+    Some((((av ^ bv) & !any_xz) & m, any_xz & m, w, signed))
 }
 
 /// `Value::bitwise_not` (keeps `is_signed`, unlike the binary bitwise ops).

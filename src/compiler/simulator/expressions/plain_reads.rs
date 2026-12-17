@@ -292,6 +292,12 @@ impl Simulator {
         if h.path.len() != 1 || h.root.is_some() || self.ref_redirect_hot || self.name_stats_on {
             return None;
         }
+        // §11.13: a free identifier of a design-element `let` body binds in
+        // its declaring scope — never a caller block local or class property.
+        // Defer to the full read path, which routes it to the module signal.
+        if h.module_scoped {
+            return None;
+        }
         let seg = &h.path[0];
         if !seg.selects.is_empty() {
             return None;
@@ -541,7 +547,7 @@ impl Simulator {
     /// `h.m(args)`: `h` a name `plain_ident_read` resolves to a live object
     /// and `m` a method some class declares, none declares static, and no
     /// interceptor of the call dispatch names (the builtin collection, enum,
-    /// string, mailbox, randomization, process, factory and coverage
+    /// string, mailbox, randomization, process and coverage
     /// methods). The dispatch's other arms key on such a method name or on a
     /// receiver that is a package, class, type parameter, typedef,
     /// collection, interface alias or subroutine scope; `h` is none of those,
@@ -597,10 +603,6 @@ impl Simulator {
                     | "try_put"
                     | "peek"
                     | "try_peek"
-                    | "get_next_item"
-                    | "create"
-                    | "create_component_by_name"
-                    | "create_object_by_name"
                     | "get_coverage"
                     | "get_inst_coverage"
                     | "start"
@@ -794,8 +796,7 @@ impl Simulator {
         }
         let r = self.resolve_hier_name(h);
         !(self.has_array_entry(&*r)
-            || self.module.arrays_2d.contains_key(&*r)
-            || self.module.arrays_nd.contains_key(&*r)
+            || self.has_array_2d_or_nd(&*r)
             || self.has_assoc_entry(&*r))
     }
 

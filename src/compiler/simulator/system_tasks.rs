@@ -113,11 +113,37 @@ impl Simulator {
             }
             ExprKind::Unary { op, operand } => match op {
                 UnaryOp::PreIncr | UnaryOp::PostIncr => {
+                    // §11.4.2: an inc/dec lvalue's index expression is
+                    // evaluated once for the read and the write together, not
+                    // once per. Fold side-effecting indices before both.
+                    let own;
+                    let operand: &Expression = match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own = f;
+                            &own
+                        }
+                        None => operand,
+                    };
                     let v = self.eval_expr(operand);
                     let nv = v.add(&Self::inc_dec_step(&v));
                     self.assign_value(operand, &nv);
                 }
                 UnaryOp::PreDecr | UnaryOp::PostDecr => {
+                    // §11.4.2, index evaluated once across read and write.
+                    let own;
+                    let operand: &Expression = match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own = f;
+                            &own
+                        }
+                        None => operand,
+                    };
                     let v = self.eval_expr(operand);
                     let nv = v.sub(&Self::inc_dec_step(&v));
                     self.assign_value(operand, &nv);
@@ -616,11 +642,21 @@ impl Simulator {
                 self.monitor_arg_prev = None; // force immediate print
                 self.check_monitor();
             }
-            // §20.2 `$exit` waits for all program blocks to finish and then
-            // behaves as `$finish`. xezim models program blocks loosely (their
-            // initial blocks run in the reactive region of the same event
-            // loop), so plain `$finish` semantics are the accurate mapping.
-            "$finish" | "$stop" | "$exit" => {
+            // §24.7 `$exit` ends the calling program only: its processes (and
+            // their descendants) terminate, the other programs run on, and
+            // the run ends by the implicit `$finish` once every program has
+            // exited. Called from a thread that does not originate in a
+            // program's initial procedure it "shall be ignored", and a
+            // warning may say so.
+            "$exit" => {
+                if !self.program_exit(self.current_pid) {
+                    self.warn_system_task_once(
+                        name,
+                        "Warning: $exit ignored — it was not called from a program initial procedure (IEEE 1800-2023 §24.7)",
+                    );
+                }
+            }
+            "$finish" | "$stop" => {
                 // §20.2: xezim has no interactive mode; `$stop` ends the batch
                 // run, reports cbEnterInteractive to VPI, and marks `saw_stop`
                 // so the CLI distinguishes it from `$finish`.
@@ -1129,10 +1165,9 @@ impl Simulator {
                         .push(super::checkpoint::CheckpointOp::Save(path));
                 }
             }
-            "$sreadmemb" | "$sreadmemh" => {
-                let msg = format!("Warning: {} ignored — memory left unchanged", name);
-                self.warn_system_task_once(name, &msg);
-            }
+            // Annex D: the data come from the string arguments.
+            "$sreadmemb" => self.sread_memory(args, 2),
+            "$sreadmemh" => self.sread_memory(args, 16),
             "$getpattern" => {
                 self.warn_system_task_once(
                     name,
@@ -1155,16 +1190,14 @@ impl Simulator {
             }
             // A `$name` a VPI module registered with `vpi_register_systf`.
             // Checked last so a builtin always wins.
-            _ if vpi_systf_registered(name) => {
-                let self_ptr = self as *mut Simulator;
+            _ if self.vpi_systf_registered(name) => {
                 let span = vpi_api::take_task_call_span();
-                vpi_call_systf(self_ptr, name, args, span);
+                self.vpi_call_systf(name, args, span);
             }
             // §38.36.3 cbUnresolvedSystf may register the name.
             _ if self.vpi_cb_mask != 0 && self.vpi_resolve_unknown_systf(name) => {
-                let self_ptr = self as *mut Simulator;
                 let span = vpi_api::take_task_call_span();
-                vpi_call_systf(self_ptr, name, args, span);
+                self.vpi_call_systf(name, args, span);
             }
             _ => {
                 self.warn_unknown_system_task(name, args);
@@ -2262,6 +2295,10 @@ impl Simulator {
     /// string-collection property (`h.q[k]`, `this.q[k]`). Gated by one
     /// `string_props` hash probe so ordinary dotted array reads pay O(1).
     pub(super) fn string_prop_char_receiver(&mut self, expr: &Expression) -> bool {
+        let base = Self::unparen(expr);
+        if matches!(base.kind, ExprKind::Call { .. }) {
+            return self.string_chain_scalar(base);
+        }
         let mut root = expr;
         let mut selects = 0usize;
         while let ExprKind::Index { expr: base, .. } = &root.kind {
@@ -2681,8 +2718,7 @@ impl Simulator {
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// The shape of the variable or property `root` (a select-free name) as
@@ -3002,7 +3038,8 @@ impl Simulator {
         use crate::ast::types::{DataType, SimpleType};
         // Use the same ownership rules as execution. A local SV declaration
         // can hide a bare imported alias while an explicit package stays bound.
-        let dpi_key = self.package_dpi_call_key(func).map(std::borrow::Cow::Owned)
+        let package_key = self.package_dpi_call_key(func);
+        let dpi_key = package_key.as_deref().map(std::borrow::Cow::Borrowed)
             .or_else(|| match &func.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 =>
                     self.resolve_dpi_call_name(&h.path[0].name.name, None),
@@ -3012,6 +3049,18 @@ impl Simulator {
             return matches!(&spec.proto, crate::ast::decl::DPIProto::Function(fd)
                 if matches!(self.dpi_resolve_typedef(&fd.return_type),
                     DataType::Simple { kind: SimpleType::String, .. }));
+        }
+        // §21.2.1.2, §26.3: the package-qualified function's return type
+        // determines the printable form, including within a class method.
+        if let Some(key) = package_key.as_deref()
+            && let Some((pkg, name)) = key.rsplit_once("::")
+            && let Some(fd) = self.module.functions.get(key).or_else(|| {
+                self.module.functions.get(name).filter(|_| {
+                    self.module.pkg_subr_owner.get(name).is_some_and(|owner| owner == pkg)
+                })
+            })
+        {
+            return self.frame_formal_is_string_in(&fd.return_type, pkg);
         }
         // A plain module/package FUNCTION with a `string` return type
         // (`$display("%s", where_am_i())`) — not a class method at all.
@@ -3795,6 +3844,7 @@ impl Simulator {
                                     if flat.contains('.') {
                                         let ident = HierarchicalIdentifier {
                                             root: None,
+                                            module_scoped: false,
                                             path: vec![HierPathSegment {
                                                 name: crate::ast::Identifier {
                                                     name: flat.clone(),

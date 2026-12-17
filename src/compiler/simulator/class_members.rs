@@ -47,9 +47,7 @@ impl Simulator {
                 .then(|| self.instance_assoc_member(&h.path[0].name.name))
                 .flatten()
         })?;
-        (key.contains("::")
-            && (self.module.arrays_2d.contains_key(&key) || self.module.arrays_nd.contains_key(&key)))
-        .then_some(key)
+        (key.contains("::") && self.has_array_2d_or_nd(&key)).then_some(key)
     }
 
     /// §8.9: the shared store key of a static class array of any number of
@@ -141,6 +139,7 @@ impl Simulator {
             let class_ref = Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: spec.0.clone(),
@@ -183,6 +182,7 @@ impl Simulator {
         let flat_root = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![seg(&spec.0), seg(member)],
                 span: root.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -254,10 +254,50 @@ impl Simulator {
         Expression::new(kind, e.span)
     }
 
+    fn static_proxy_store(&mut self, key: &str, val: &Value, notify: bool) {
+        let proxy = format!("{}{}", STATIC_PROXY_PREFIX, key);
+        if let Some(&id) = self.signal_name_to_id.get(proxy.as_str()) {
+            let w = self.signal_widths[id];
+            let nv = if val.is_real
+                || val.width == w
+                || self.signal_is_string.get(id).copied().unwrap_or(false)
+            {
+                val.clone()
+            } else {
+                val.resize(w)
+            };
+            if self.signal_table[id] != nv {
+                write_sig!(self, id, nv);
+            }
+            if notify {
+                self.mark_dirty_id(id);
+                self.note_edge_write(id);
+                self.table_modified = true;
+            }
+        }
+    }
+
+    /// Sync a static property's proxy signal during startup / lazy init without
+    /// firing change notifications.
+    pub(super) fn sync_static_proxy_init(&mut self, key: &str, val: &Value) {
+        self.static_proxy_store(key, val, false);
+    }
+
+    /// Propagate a runtime write of static property `key` to its proxy signal.
+    pub(super) fn notify_static_proxy_write(&mut self, key: &str, val: &Value) {
+        self.static_proxy_store(key, val, true);
+    }
+
     pub(super) fn class_static_set(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
+            if !self.class_statics.contains_key(&key) {
+                let _ = self.class_static_get(start_class, prop);
+            }
             let val = self.fit_static_cell(&key, prop, val);
-            self.class_statics.insert(key, val);
+            let prev = self.class_statics.insert(key.clone(), val.clone());
+            if prev.as_ref() != Some(&val) {
+                self.notify_static_proxy_write(&key, &val);
+            }
             true
         } else {
             false
@@ -1810,6 +1850,7 @@ impl Simulator {
                     let arr_ident = Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: h.root.clone(),
+                            module_scoped: h.module_scoped,
                             path: vec![HierPathSegment {
                                 name: h.path[0].name.clone(),
                                 selects: Vec::new(),
@@ -6011,6 +6052,7 @@ impl Simulator {
                     return Some(Expression::new(
                         ExprKind::Ident(HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path,
                             span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -6023,61 +6065,5 @@ impl Simulator {
                 _ => return None,
             }
         }
-    }
-
-    /// Resolution of `C::type_id::create`.
-    /// A class `C` registers itself with a class factory via a typedef
-    /// `typedef <registry>#(T,"N") type_id;`. The net effect of
-    /// `C::type_id::create(...)` is to construct the registered type `T`
-    /// (the first type argument). Returns the leaf class name `T` when
-    /// `class_name`'s `type_id` typedef is such a `*registry*` TypeReference,
-    /// else `None`.
-    pub(super) fn resolve_type_id_target_class(&self, class_name: &str) -> Option<String> {
-        let cd = self.module.classes.get(class_name)?;
-        let dt = cd.typedef_targets.get("type_id")?;
-        if let DataType::TypeReference {
-            name, type_args, ..
-        } = dt
-        {
-            if name.name.name.contains("registry") {
-                if let Some(first) = type_args.first() {
-                    // The first type arg is the registered class. It can be:
-                    //   1. A plain `Ident` (non-parameterized class): my_comp
-                    //   2. A `Specialization` (parameterized class): C#(T)
-                    //      — e.g. `resource_db_default_impl_t#(T)`
-                    //        whose `type_id` typedef is
-                    //        `object_registry#(resource_db_default_impl_t#(T), "...")`
-                    // Extract the leaf class name from whichever form.
-                    let leaf_opt = match &first.kind {
-                        ExprKind::Ident(hier) => Some(hier.path.last().unwrap().name.name.clone()),
-                        ExprKind::Specialization { base, .. } => {
-                            if let ExprKind::Ident(hier) = &base.kind {
-                                Some(hier.path.last().unwrap().name.name.clone())
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    };
-                    if let Some(leaf) = leaf_opt {
-                        // The registered type is often a class-local typedef
-                        // alias, not the class itself — e.g. a class declaring
-                        //   typedef Sequencer#(REQ,RSP) this_type;
-                        // so type_id's first arg is `this_type`. Resolve one
-                        // level through the class's own typedef table to the
-                        // underlying class name (else `this_type` is not a
-                        // class and the factory create returns null → ports
-                        // are never built → null handle build error).
-                        if let Some(DataType::TypeReference { name: real, .. }) =
-                            cd.typedef_targets.get(&leaf)
-                        {
-                            return Some(real.name.name.clone());
-                        }
-                        return Some(leaf);
-                    }
-                }
-            }
-        }
-        None
     }
 }

@@ -84,6 +84,7 @@ struct DpiAmbient {
     unwinding: bool,
     rps_depth: usize,
     active_sim: *mut Simulator,
+    active_sim_borrowed: bool,
     active_scope: *mut libc::c_void,
 }
 
@@ -597,6 +598,7 @@ impl Simulator {
             unwinding: self.dpi_unwinding,
             rps_depth: RPS_DEPTH.with(|c| c.get()),
             active_sim: ACTIVE_SIMULATOR.with(|c| c.get()),
+            active_sim_borrowed: ACTIVE_SIM_BORROWED.with(|b| b.get()),
             active_scope: ACTIVE_SCOPE.with(|c| c.get()),
         }
     }
@@ -624,6 +626,7 @@ impl Simulator {
         self.dpi_unwinding = a.unwinding;
         RPS_DEPTH.with(|c| c.set(a.rps_depth));
         ACTIVE_SIMULATOR.with(|c| c.set(a.active_sim));
+        ACTIVE_SIM_BORROWED.with(|b| b.set(a.active_sim_borrowed));
         ACTIVE_SCOPE.with(|c| c.set(a.active_scope));
     }
 
@@ -651,8 +654,8 @@ impl Simulator {
         if scope.is_null() {
             return Some(id);
         }
-        let name = dpi_scope_name(scope);
-        let rel = vpi_strip_top(self, &name);
+        let name = self.dpi_scopes.name(scope)?;
+        let rel = vpi_strip_top(self, name);
         let within = |inst: &str| {
             inst.is_empty()
                 || rel == inst
@@ -677,17 +680,6 @@ impl Simulator {
         }
         best.map(|(i, _)| i).or(pkg)
     }
-}
-
-/// The name a DPI scope handle stands for ("" for none).
-pub(super) fn dpi_scope_name(scope: *mut libc::c_void) -> String {
-    if scope.is_null() {
-        return String::new();
-    }
-    // SAFETY: scope handles are the `DpiScope`s `svGetScopeFromName` and
-    // the import call hand out, never freed while the simulator lives.
-    let s = unsafe { &*(scope as *const DpiScope) };
-    String::from_utf8_lossy(&s.name[..s.name_len]).into_owned()
 }
 
 /// §35.9 / H.9.5: true while the current imported subroutine runs in the

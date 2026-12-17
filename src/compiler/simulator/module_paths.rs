@@ -185,9 +185,67 @@ fn annotate_path_delays(current: [u64; 12], arc: &crate::compiler::sdf::PinDelay
 }
 
 impl Simulator {
+    /// §30.4: delay a procedurally written output variable at its output
+    /// connection, preserving immediate reads of the variable inside the
+    /// driving module. A plain output connection can drive a net or a
+    /// variable in the parent.
+    fn path_output_connections(&self, dsts: &[&String]) -> Vec<(String, String)> {
+        let vars: HashMap<&str, usize> = dsts
+            .iter()
+            .filter(|d| !self.module.nets.contains(d.as_str()))
+            .enumerate()
+            .map(|(i, d)| (d.as_str(), i))
+            .collect();
+        if vars.is_empty() {
+            return Vec::new();
+        }
+        // Per variable: (continuously driven, its whole-output connections).
+        let mut seen: Vec<(bool, Vec<String>)> = vec![(false, Vec::new()); vars.len()];
+        for ca in &self.module.continuous_assigns {
+            if let Some(lhs) = ca.lhs_ident_name()
+                && let Some(&i) = vars.get(lhs.as_ref())
+            {
+                seen[i].0 = true;
+            }
+            // Elaboration emits PlainLink with rhs_parent_scoped=false
+            // for a whole-signal output port connection.
+            if let Some((lhs, rhs, false)) = ca.as_plain_link()
+                && let Some(&i) = vars.get(rhs.as_str())
+            {
+                seen[i].1.push(lhs.to_string());
+            }
+        }
+        let mut moved = Vec::new();
+        for (dst, i) in vars {
+            let (driven, readers) = &seen[i];
+            if !driven
+                && let [parent] = readers.as_slice()
+            {
+                moved.push((dst.to_string(), parent.clone()));
+            }
+        }
+        moved
+    }
+
     /// Resolve specify module paths to their runtime nets and watches.
     pub(super) fn build_module_paths(&mut self, map_delay: impl Fn(u64) -> u64) {
-        let paths = std::mem::take(&mut self.module.module_paths);
+        let dsts: Vec<&String> = self.module.module_paths.keys().collect();
+        let moved = self.path_output_connections(&dsts);
+        let mut paths = std::mem::take(&mut self.module.module_paths);
+        for (dst, parent) in moved {
+            if let Some(p) = paths.remove(&dst) {
+                paths.entry(parent.clone()).or_default().extend(p);
+            }
+            if let (Some(&from), Some(&to)) = (
+                self.signal_name_to_id.get(dst.as_str()),
+                self.signal_name_to_id.get(parent.as_str()),
+            ) && from < self.sdf_delays.len()
+                && to < self.sdf_delays.len()
+            {
+                self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
+                self.sdf_delays[from] = 0;
+            }
+        }
         let mut names: Vec<&String> = paths.keys().collect();
         names.sort();
         let mut mp = ModulePaths {
@@ -265,7 +323,22 @@ impl Simulator {
         } else {
             format!("{base}.")
         };
+        // §32.4.1: constructs read and not annotated (`PATHPULSE`, a `DEVICE`
+        // without a port, ...) leave the design's own values in place.
+        let mut skipped: Vec<&str> = Vec::new();
+        for kw in sdf.cells.iter().flat_map(|c| &c.skipped) {
+            if !skipped.contains(&kw.as_str()) {
+                skipped.push(kw);
+            }
+        }
+        if !skipped.is_empty() {
+            eprintln!(
+                "Warning: SDF constructs not annotated: {}",
+                skipped.join(", ")
+            );
+        }
         let mut unmatched = 0;
+        let mut missed: Vec<String> = Vec::new();
         sdf.cells = sdf
             .cells
             .into_iter()
@@ -286,7 +359,10 @@ impl Simulator {
                                 .then_some(base.as_str()),
                         )
                         .collect();
-                    unmatched += usize::from(paths.is_empty());
+                    if paths.is_empty() {
+                        unmatched += 1;
+                        keep_sdf_example(&mut missed, format!("* ({})", cell.cell_type));
+                    }
                     paths
                         .into_iter()
                         .map(|path| {
@@ -317,13 +393,17 @@ impl Simulator {
                         vec![cell]
                     } else {
                         unmatched += 1;
+                        keep_sdf_example(&mut missed, format!("{} ({})", path, cell.cell_type));
                         Vec::new()
                     }
                 }
             })
             .collect();
         if unmatched != 0 {
-            eprintln!("[SDF] {unmatched} CELL entries matched no instance");
+            eprintln!(
+                "[SDF] {unmatched} CELL entries matched no instance: {}",
+                sdf_examples(&missed)
+            );
         }
         crate::compiler::sdf::annotate_sdf(&sdf, self.tick_s, select)
     }
@@ -337,21 +417,28 @@ impl Simulator {
         };
         let mut matched = 0;
         let mut unmatched = 0;
+        let mut missed: Vec<String> = Vec::new();
         for (name, arcs) in &ann.pin_delays {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 unmatched += arcs.len();
+                keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
             if let Some(mp) = &mut self.module_paths
                 && let Some(table) = mp.table_of(id)
             {
                 for arc in arcs {
+                    // §32.4.1: a DEVICE delay names no input, and delays every
+                    // path into the output.
+                    let any_src = arc.input.port.is_empty();
                     let src = self.signal_name_to_id.get(arc.input.port.as_str()).copied();
                     let mut hit = false;
                     for path in &mut mp.tables[table] {
-                        if src.is_none_or(|src| {
-                            !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == src)
-                        }) || arc
+                        if !any_src
+                            && src.is_none_or(|src| {
+                                !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == src)
+                            })
+                            || arc
                             .input
                             .edge
                             .as_deref()
@@ -368,7 +455,10 @@ impl Simulator {
                         hit = true;
                         path.delays = annotate_path_delays(path.delays, arc);
                     }
-                    unmatched += usize::from(!hit);
+                    if !hit {
+                        unmatched += 1;
+                        keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
+                    }
                 }
                 self.sdf_delays[id] = mp.tables[table]
                     .iter()
@@ -388,44 +478,107 @@ impl Simulator {
             matched += 1;
         }
         for (name, arcs) in &ann.interconnect_delays {
-            let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
+            let Some((id, bit)) = self.sdf_interconnect_terminal(name) else {
                 unmatched += arcs.len();
+                keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
+            let mut hit = false;
             for arc in arcs {
-                let src = self.sdf_interconnect_source(&arc.input.port);
-                if src.is_none() || src == Some(id) {
+                // §32.4.4: PORT and NETDELAY name no source; the delay is from
+                // every source on the net.
+                if !arc.input.port.is_empty()
+                    && self.sdf_interconnect_terminal(&arc.input.port)
+                        .is_none_or(|(src, _)| src == id)
+                {
                     unmatched += 1;
+                    keep_sdf_example(&mut missed, format!("{} -> {}", arc.input.port, name));
                     continue;
                 }
-                let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
-                self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
-                self.gate_fall_delay_by_id.insert(id, delays[1]);
+                hit = true;
+                if let Some(bit) = bit {
+                    let bits = self.sdf_interconnect_bits.entry(id).or_default();
+                    let delay = Arc::make_mut(bits)
+                        .entry(bit)
+                        .or_insert([self.sdf_delays[id]; 12]);
+                    *delay = annotate_path_delays(*delay, arc);
+                } else {
+                    let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
+                    self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
+                    self.gate_fall_delay_by_id.insert(id, delays[1]);
+                }
             }
-            matched += 1;
+            matched += usize::from(hit);
         }
         eprintln!("[SDF] annotated {matched} signals with delays");
         if unmatched != 0 {
-            eprintln!("[SDF] {unmatched} delay entries matched no path");
+            eprintln!(
+                "[SDF] {unmatched} delay entries matched no path: {}",
+                sdf_examples(&missed)
+            );
+        }
+        // IEEE 1497: an SDF file that matches nothing leaves every delay at
+        // its specify value. Say so plainly, as the run otherwise looks like
+        // an annotated one. A file of TIMINGCHECK entries alone carries no
+        // delays to apply.
+        if matched == 0 && (unmatched != 0 || ann.timing_limits.is_empty()) {
+            eprintln!(
+                "Warning: SDF annotation applied no delays: no delay entry matched the design. Check the annotation scope, and that the SDF instance and signal names and its DIVIDER match the netlist"
+            );
         }
     }
 
-    /// An SDF INTERCONNECT source may identify one bit of a vector port
-    /// (§32.4.4). The packed vector has a signal ID, but its bits do not.
-    fn sdf_interconnect_source(&self, terminal: &str) -> Option<usize> {
+    /// A selected SDF terminal identifies a storage bit of the vector
+    /// (§32.4.4). Declared indices may start above zero or ascend.
+    fn sdf_interconnect_terminal(&self, terminal: &str) -> Option<(usize, Option<usize>)> {
         if let Some(id) = self.resolve_signal_id(terminal) {
-            return Some(id);
+            return Some((id, None));
         }
         let (base, select) = terminal.strip_suffix(']')?.rsplit_once('[')?;
         let base = base.strip_suffix('\\').unwrap_or(base);
-        let label = select.strip_suffix('\\').unwrap_or(select).parse::<i64>().ok()?;
+        let label = select
+            .strip_suffix('\\')
+            .unwrap_or(select)
+            .parse::<i64>()
+            .ok()?;
         let id = self.resolve_signal_id(base)?;
         if self.signal_real[id] {
             return None;
         }
-        let width = self.signal_widths[id];
-        let (left, right) = super::event_bits::vector_decl_dim(&self.module, base, width)?;
-        (left.min(right)..=left.max(right)).contains(&label).then_some(id)
+        let (left, right) =
+            super::event_bits::vector_decl_dim(&self.module, base, self.signal_widths[id])?;
+        (left.min(right)..=left.max(right))
+            .contains(&label)
+            .then(|| (id, Some(label.abs_diff(right) as usize)))
+    }
+
+    pub(super) fn is_annotatable_vector_port(&self, id: usize) -> bool {
+        self.preserve_sdf_wiring
+            && self.signal_widths[id] > 1
+            && self.name_opt(id).is_some_and(|name| {
+                matches!(
+                    self.vpi_port_directions.get(name),
+                    Some(PortDirection::Input | PortDirection::Inout)
+                )
+            })
+    }
+
+    pub(super) fn has_sdf_interconnect_bits(&self, id: usize) -> bool {
+        !self.sdf_interconnect_bits.is_empty() && self.sdf_interconnect_bits.contains_key(&id)
+    }
+
+    /// Keep the per-bit transition delay and the pending pulse state independent
+    /// for each bit. The same scheduler handles transitions of a specify path.
+    pub(super) fn schedule_sdf_interconnect_bits(&mut self, id: usize, value: Value) {
+        let rise = self.sdf_delays[id];
+        let fall = self.gate_fall_delay_by_id.get(&id).copied().unwrap_or(rise);
+        let delays = self.sdf_interconnect_bits[&id].clone();
+        self.schedule_transition_bits(id, value, |bit, transition| {
+            delays.get(&bit).map_or_else(
+                || if transition == 1 { fall } else { rise },
+                |bit_delays| bit_delays[transition],
+            )
+        });
     }
 
     /// When the path's inputs last changed on a qualifying edge.
@@ -523,17 +676,31 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn schedule_module_path(&mut self, id: usize, k: usize, val: Value) {
         let delays = self.module_path_delays(k);
+        self.schedule_transition_bits(id, val, |_, transition| {
+            delays.map_or(0, |delays| delays[transition])
+        });
+    }
+
+    fn schedule_transition_bits(
+        &mut self,
+        id: usize,
+        val: Value,
+        delay: impl Fn(usize, usize) -> u64,
+    ) {
         let old = self.signal_table[id].clone();
         // The net's queued updates, oldest first; each carries every bit
         // changed by the ones before it.
-        let mut pending: Vec<(u64, Value)> = self
-            .delayed_updates
-            .iter()
-            .filter(|(_, sid, _, _)| *sid == id)
-            .map(|(t, _, v, _)| (*t, v.clone()))
-            .collect();
-        pending.sort_by_key(|(t, _)| *t);
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        let mut pending: Vec<(u64, Value)> = Vec::new();
+        if self.delayed_updates.count_of(id) != 0 {
+            pending = self
+                .delayed_updates
+                .iter()
+                .filter(|(_, sid, _, _)| *sid == id)
+                .map(|(t, _, v, _)| (*t, v.clone()))
+                .collect();
+            pending.sort_by_key(|(t, _)| *t);
+            self.delayed_updates.cancel(id);
+        }
         let width = (old.width as usize).min(val.width as usize);
         // (when, bit) for every bit that changes.
         let mut when: Vec<(u64, usize)> = Vec::new();
@@ -547,7 +714,7 @@ impl Simulator {
                 .filter(|(_, v)| v.get_bit_code(b) == to)
                 .and_then(|_| pending.iter().find(|(_, v)| v.get_bit_code(b) == to))
                 .map(|(t, _)| *t);
-            let at = in_flight.unwrap_or_else(|| self.time + delays.map_or(0, |ds| ds[t]));
+            let at = in_flight.unwrap_or_else(|| self.time.saturating_add(delay(b, t)));
             when.push((at, b));
         }
         when.sort_unstable_by_key(|&(t, b)| (t, b));
@@ -577,4 +744,21 @@ impl Simulator {
             self.delayed_updates.push((at, id, v, None));
         }
     }
+}
+
+/// Keep the first three examples in lexical order and one overflow marker.
+fn keep_sdf_example(missed: &mut Vec<String>, example: String) {
+    let slot = missed.partition_point(|s| s < &example);
+    if slot < 4 {
+        missed.insert(slot, example);
+        missed.truncate(4);
+    }
+}
+
+fn sdf_examples(missed: &[String]) -> String {
+    let mut text = missed[..missed.len().min(3)].join(", ");
+    if missed.len() > 3 {
+        text.push_str(", ...");
+    }
+    text
 }

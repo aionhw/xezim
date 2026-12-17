@@ -126,21 +126,26 @@ impl Simulator {
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, v, x, lo, hi);
             target.set_inline_bits(new_v, new_x);
             target.is_signed = self.signal_signed[id];
+            super::bytecode_runtime::nba_mask_union_range(
+                &mut self.nba_fast[i], self.signal_widths[id], lo as i64, hi as i64,
+            );
         } else {
             let (base_v, base_x) = self.signal_table[id].raw_bits();
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, v, x, lo, hi);
-            if new_v == base_v && new_x == base_x {
-                self.prof_nba_elided += 1;
-            } else {
-                let mut nv = Value::from_inline(new_v, new_x, self.signal_widths[id]);
-                nv.is_signed = self.signal_signed[id];
-                self.nba_fast_index.insert(id, self.nba_fast.len());
-                self.nba_fast.push(NbaFast {
-                    block_index: 0,
-                    signal_id: id,
-                    value: nv,
-                });
-            }
+            // §10.4.2: NBA is the last assignment in the time step — always
+            // queue (commit-time elision drops a no-op), carrying the mask.
+            let mut nv = Value::from_inline(new_v, new_x, self.signal_widths[id]);
+            nv.is_signed = self.signal_signed[id];
+            let nba_mask = super::bytecode_runtime::nba_range_mask(
+                self.signal_widths[id], lo as i64, hi as i64,
+            );
+            self.nba_fast_index.insert(id, self.nba_fast.len());
+            self.nba_fast.push(NbaFast {
+                block_index: 0,
+                signal_id: id,
+                value: nv,
+                mask: Some(nba_mask),
+            });
         }
     }
 
@@ -148,19 +153,25 @@ impl Simulator {
         let n = (hi - lo + 1) as usize;
         if let Some(i) = self.nba_fast_index.get(id) {
             self.nba_fast[i].value.splice_bits64(lo as usize, v, x, n);
+            super::bytecode_runtime::nba_mask_union_range(
+                &mut self.nba_fast[i], self.signal_widths[id], lo as i64, hi as i64,
+            );
         } else {
             let mut nv = self.signal_table[id].clone();
-            if !nv.splice_bits64(lo as usize, v, x, n) {
-                self.prof_nba_elided += 1;
-            } else {
-                nv.is_signed = self.signal_signed[id];
-                self.nba_fast_index.insert(id, self.nba_fast.len());
-                self.nba_fast.push(NbaFast {
-                    block_index: 0,
-                    signal_id: id,
-                    value: nv,
-                });
-            }
+            nv.splice_bits64(lo as usize, v, x, n);
+            // §10.4.2: NBA is the last assignment in the time step — always
+            // queue (commit-time elision drops a no-op), carrying the mask.
+            nv.is_signed = self.signal_signed[id];
+            let nba_mask = super::bytecode_runtime::nba_range_mask(
+                self.signal_widths[id], lo as i64, hi as i64,
+            );
+            self.nba_fast_index.insert(id, self.nba_fast.len());
+            self.nba_fast.push(NbaFast {
+                block_index: 0,
+                signal_id: id,
+                value: nv,
+                mask: Some(nba_mask),
+            });
         }
     }
 
@@ -170,16 +181,19 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn exec_two_state_x(&mut self, insns: &[TsInsn], num_regs: u32) -> bool {
         let n = num_regs as usize;
-        if self.ts_regs.len() < n {
-            self.ts_regs.resize(n, 0);
-        }
-        if self.ts_xregs.len() < n {
-            self.ts_xregs.resize(n, 0);
-        }
-        // Same discipline as the two-state executors: the register vectors
-        // never reallocate inside the block and no callee touches them.
-        let vp: *mut u64 = self.ts_regs.as_mut_ptr();
-        let xp: *mut u64 = self.ts_xregs.as_mut_ptr();
+        let mut values = Self::take_ts_registers(&mut self.ts_regs, n);
+        let mut xz = Self::take_ts_registers(&mut self.ts_xregs, n);
+        let ok = self.exec_two_state_x_inner(insns, &mut values, &mut xz);
+        self.ts_regs = values;
+        self.ts_xregs = xz;
+        ok
+    }
+
+    fn exec_two_state_x_inner(
+        &mut self, insns: &[TsInsn], values: &mut [u64], xz: &mut [u64],
+    ) -> bool {
+        let vp = values.as_mut_ptr();
+        let xp = xz.as_mut_ptr();
         macro_rules! v {
             ($i:expr) => {
                 (*vp.add($i as usize))
@@ -202,6 +216,8 @@ impl Simulator {
         while pc < len {
             let insn = &insns[pc];
             pc += 1;
+            // SAFETY: the compiler supplies register indices within the
+            // detached banks. Neither allocation can move during execution.
             unsafe {
                 match insn {
                     TsInsn::LoadSig { d, sig } => set!(*d, self.sig_planes(*sig)),
@@ -450,7 +466,8 @@ impl Simulator {
                     TsInsn::LoadSigBrNz { dl, sig, t } => {
                         let (v, x) = self.sig_planes(*sig);
                         set!(*dl, (v, x));
-                        if t3(v, x) == Some(true) {
+                        // Jump unless definite zero, as `BrNz` below.
+                        if t3(v, x) != Some(false) {
                             pc = *t as usize;
                             continue;
                         }
@@ -689,8 +706,14 @@ impl Simulator {
                             continue;
                         }
                     }
+                    // §12.4: `BranchUnlessZero` (the fused `LogNot` +
+                    // `BranchIfFalse` of `if (!r)`) jumps unless the
+                    // condition is a definite 0, as in the four-state VM,
+                    // the JIT and the AOT code: `!r` with r = x is x, which
+                    // is false, so the branch to the else arm is taken.
+                    // Jumping only on a definite 1 ran the then-arm on x.
                     TsInsn::BrNz { s, t } => {
-                        if t3(v!(*s), x!(*s)) == Some(true) {
+                        if t3(v!(*s), x!(*s)) != Some(false) {
                             pc = *t as usize;
                             continue;
                         }

@@ -144,7 +144,6 @@ pub(super) struct RetPlan {
     /// tables).
     pub(super) is_string: Option<bool>,
     /// The declared type is `string` (declaration only).
-    pub(super) decl_string: bool,
     /// `dyn_ret_type` of the call path (declaration only).
     pub(super) dyn_ret: Option<DataType>,
     /// `unpacked_struct_of` (type tables).
@@ -219,8 +218,14 @@ pub(super) struct DeclaredPackedAccess {
     pub(super) params: Option<DeclScope>,
     pub(super) is_signed: bool,
     pub(super) static_target: Option<(String, Option<(String, String)>, String)>,
+    pub(super) assoc_target: Option<(String, crate::compiler::simulator::assoc_store::AssocKey)>,
+    pub(super) assoc_struct_owner:
+        Option<(String, crate::compiler::simulator::assoc_store::AssocKey)>,
+    pub(super) unpacked_dims: Vec<crate::compiler::elaborate::Dim>,
+    pub(super) unpacked_struct: Option<crate::ast::types::StructUnionType>,
     pub(super) offset: u32,
     pub(super) width: u32,
+    pub(super) elem_width: u32,
     pub(super) dimensions: Vec<(i64, i64)>,
     pub(super) element_type: std::rc::Rc<DataType>,
     pub(super) unpacked: usize,
@@ -231,6 +236,10 @@ pub(super) struct DeclaredPackedAccess {
     /// True when the root began with an unpacked dimension, so a missing
     /// element storage cell indicates an out-of-bounds element access.
     pub(super) from_unpacked: bool,
+    /// True once at least one packed index, range select, or struct member
+    /// step has been applied (pure unpacked element accesses stay on the
+    /// collection paths).
+    pub(super) has_packed_or_member: bool,
 }
 
 /// A known static root either supports packed access or retains its own path.
@@ -282,6 +291,7 @@ pub(super) struct BlockScopeSave {
     pub(super) string_kinds: Vec<(String, Option<bool>)>,
     /// Virtual-interface aliases hidden by this block.
     pub(super) vif_aliases: Vec<(String, Option<String>)>,
+    pub(super) ref_shadowed: Vec<RefBindingShadow>,
     /// A suspend-aware for/foreach loop closes its variable scope at the same sentinel.
     pub(super) loop_vars: Vec<LoopVarSnapshot>,
     pub(super) owns_loop_frame: bool,
@@ -300,6 +310,15 @@ pub(super) struct BlockScopeSave {
     /// Legacy checkpoint slot. Collection captures now track which
     /// declarations outlive the block.
     pub(super) pid_mark: usize,
+}
+
+/// Reference-formal routing hidden by a block-local declaration.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct RefBindingShadow {
+    pub(super) name: String,
+    pub(super) binding: Option<Expression>,
+    pub(super) alias: Option<String>,
+    pub(super) identity: bool,
 }
 
 /// Deferred teardown for an inlined blocking task/method call: the work

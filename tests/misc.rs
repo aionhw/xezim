@@ -13,8 +13,16 @@
 
 #[path = "misc/control_socket.rs"]
 mod control_socket;
+#[path = "misc/always_process_identity.rs"]
+mod always_process_identity;
+#[path = "misc/process_kill_finished.rs"]
+mod process_kill_finished;
+#[path = "misc/process_state_enum.rs"]
+mod process_state_enum;
 #[path = "misc/always_timing_lint_forms.rs"]
 mod always_timing_lint_forms;
+#[path = "misc/language_and_upf_regressions.rs"]
+mod language_and_upf_regressions;
 #[path = "misc/batch20_standalone_fixes.rs"]
 mod batch20_standalone_fixes;
 #[path = "misc/stop_batch_exit_and_message.rs"]
@@ -73,6 +81,8 @@ mod child_decl_init_and_wide_rand;
 mod cli_files;
 #[path = "misc/cli_max_time_units.rs"]
 mod cli_max_time_units;
+#[path = "misc/cli_version.rs"]
+mod cli_version;
 #[path = "misc/max_time_end_time.rs"]
 mod max_time_end_time;
 #[path = "misc/command_file_runtime_argv.rs"]
@@ -83,6 +93,8 @@ mod clocked_loop_case_nest_compiled;
 mod code_coverage;
 #[path = "misc/comb_regvar_loop_fallback.rs"]
 mod comb_regvar_loop_fallback;
+#[path = "misc/compiled_write_path_gates.rs"]
+mod compiled_write_path_gates;
 #[path = "misc/compliance_tests.rs"]
 mod compliance_tests;
 #[path = "misc/const_chain_fold.rs"]
@@ -461,6 +473,8 @@ mod class_collection_storage;
 mod class_queue_locators;
 #[path = "misc/cli_compat_args.rs"]
 mod cli_compat_args;
+#[path = "misc/compat_defaults.rs"]
+mod compat_defaults;
 #[path = "misc/cross_checked_constructs.rs"]
 mod cross_checked_constructs;
 #[path = "misc/dead_giant_declaration_elision.rs"]
@@ -473,6 +487,8 @@ mod elaboration_shape_fixes;
 mod env_var_registry;
 #[path = "misc/exit_codes.rs"]
 mod exit_codes;
+#[path = "misc/force_through_scalar_buffer.rs"]
+mod force_through_scalar_buffer;
 #[path = "misc/fresh_audit_finds.rs"]
 mod fresh_audit_finds;
 #[path = "misc/hier_force_holds_against_drivers.rs"]
@@ -733,3 +749,21 @@ mod batch21_standalone_fixes;
 
 #[path = "misc/batch22_core_and_sva_fixes.rs"]
 mod batch22_core_and_sva_fixes;
+
+#[path = "misc/process_await_and_suspend.rs"]
+mod process_await_and_suspend;
+
+#[path = "misc/process_illegal_new_and_extends.rs"]
+mod process_illegal_new_and_extends;
+
+#[path = "misc/fork_scale_perf.rs"]
+mod fork_scale_perf;
+
+#[path = "misc/proc_fsm_general_initial.rs"]
+mod proc_fsm_general_initial;
+
+#[path = "misc/sreadmem_strings.rs"]
+mod sreadmem_strings;
+
+#[path = "misc/timing_scope_issue_regressions.rs"]
+mod timing_scope_issue_regressions;

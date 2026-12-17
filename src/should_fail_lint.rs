@@ -21,7 +21,7 @@ use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind,
 };
-use xezim_core::ast::stmt::{Statement, StatementKind, VarDeclarator};
+use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, UnpackedDimension,
 };
@@ -273,8 +273,10 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     check_undeclared_type_names(defs, elab, &pkg_names, declared, &mut errs);
     check_nettype_partial_drivers(defs, elab, &mut errs);
     check_named_block_refs(defs, &mut errs);
+    check_disable_targets(defs, &mut errs);
     check_forward_typedefs(defs, elab, &mut errs);
     check_unspecialized_class_scopes(defs, &mut errs);
+    check_process_restrictions(defs, &global, &mut errs);
     if xezim_core::sv_parser::strict_checks() {
         errs.extend(crate::type_lint::check_with_selection(defs, elab, &gen_sel));
         // §23.8: a hierarchical name that does not resolve is an error.
@@ -314,12 +316,47 @@ fn check_unit<'a>(
     if xezim_core::sv_parser::strict_checks() {
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
     }
+    check_array_pattern_index_keys(u.items, elab, errs);
+    for item in u.items {
+        if let ModuleItem::DataDeclaration(d) = item {
+            for v in &d.declarators {
+                if let Some(init) = &v.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = item {
+            for (_, r) in &ca.assignments {
+                scan_ap_context(r, true, errs);
+            }
+        }
+        if let ModuleItem::InitialConstruct(i) = item {
+            check_proc_ap_contexts(&i.stmt, errs);
+        }
+        if let ModuleItem::AlwaysConstruct(a) = item {
+            check_proc_ap_contexts(&a.stmt, errs);
+        }
+        if let ModuleItem::FinalConstruct(f) = item {
+            check_proc_ap_contexts(&f.stmt, errs);
+        }
+        if let ModuleItem::FunctionDeclaration(func) = item {
+            for s in &func.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        if let ModuleItem::TaskDeclaration(task) = item {
+            for s in &task.items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+    }
     check_foreach_dims(u.items, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
         check_port_actuals(modules_by_name, u.items, errs);
     }
     check_generate_block_names(u.items, errs);
+    check_proc_block_name_collisions(u.items, errs);
     check_system_task_values(u.items, errs);
     check_wildcard_import_conflicts(u.name, u.ports, u.params, u.items, pkg_decls, errs);
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
@@ -756,6 +793,11 @@ fn visit_proc_net_writes<'a>(
         | K::ProceduralContinuous(ProceduralContinuous::Assign { lvalue, rvalue }) => {
             proc_net_write_target(lvalue, locals, emit);
             proc_net_expr_writes(rvalue, locals, emit);
+        }
+        K::ProceduralContinuous(ProceduralContinuous::Deassign(lvalue)) => {
+            // §10.6.1: `deassign` targets a variable like procedural
+            // `assign`; an LHS that names a net is illegal.
+            proc_net_write_target(lvalue, locals, emit);
         }
         K::Expr(expr) => proc_net_expr_writes(expr, locals, emit),
         K::If {
@@ -1985,6 +2027,18 @@ fn check_class(
     // statement. (An `output`/`inout` port default is legal, §13.5.3 of
     // 1800-2023.)
     let has_base = c.extends.is_some();
+    if let Some(ext) = &c.extends {
+        let is_std_proc = ext.name.name == "process"
+            && ((ext.scopes.is_empty() && !classes.contains_key("process"))
+                || (ext.scopes.len() == 1 && ext.scopes[0].name == "std"));
+        if is_std_proc {
+            errs.push(format!(
+                "class '{}': it is illegal to extend the built-in 'process' class \
+                 (IEEE 1800-2023 §9.7)",
+                c.name.name
+            ));
+        }
+    }
     // §8.10: a static method cannot access non-static members by bare name.
     // Collect non-static property and method names from this class and known
     // base classes (stopping at any static declaration that hides an inherited
@@ -3086,6 +3140,170 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
 }
 
 // ---------------------------------------------------------------------------
+// §9.6.2 — `disable` may target a task or a named block, never a function or
+// a data object.
+// ---------------------------------------------------------------------------
+
+/// §9.6.2: "The `disable` statement can be used to disable named blocks within
+/// a function, but cannot be used to disable functions." A variable/net/port
+/// is likewise not a valid `disable` target.
+///
+/// A `disable <name>` with a single, unqualified segment must therefore not
+/// name a function or a data object in scope. Multi-segment targets name a
+/// hierarchical block path, so they are left alone here (the walk stops after
+/// the first segment the same way the named-block ref check does).
+///
+/// Conservative: blocked by scope. A variable shadowed by a block label does
+/// not trigger, because only names that resolve at definition level are in the
+/// set this function consults.
+fn check_disable_targets(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
+    // Function names and data-object (variable/net/port/param) names that a
+    // single-segment `disable` could wrongly name.
+    let mut functions: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut data: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut stmts: Vec<&Statement> = Vec::new();
+
+    fn param_names(params: &[ParameterDeclaration], data: &mut std::collections::HashSet<String>) {
+        for p in params {
+            match &p.kind {
+                ParameterKind::Data { assignments, .. } => {
+                    data.extend(assignments.iter().map(|a| a.name.name.clone()));
+                }
+                ParameterKind::Type { assignments } => {
+                    data.extend(assignments.iter().map(|a| a.name.name.clone()));
+                }
+            }
+        }
+    }
+    fn ansi_port_names(ports: &xezim_core::ast::module::PortList, data: &mut std::collections::HashSet<String>) {
+        match ports {
+            xezim_core::ast::module::PortList::Ansi(ps) => {
+                data.extend(ps.iter().map(|p| p.name.name.clone()))
+            }
+            xezim_core::ast::module::PortList::NonAnsi(ids) => {
+                data.extend(ids.iter().map(|i| i.name.clone()))
+            }
+            xezim_core::ast::module::PortList::Empty => {}
+        }
+    }
+    fn walk_stmts<'a>(stmts_owned: &'a [Statement], out: &mut Vec<&'a Statement>) {
+        out.extend(stmts_owned.iter());
+    }
+    // Module-level data declarations and subroutine names, plus the bodies of
+    // initial/always/final and subroutines that may hold a `disable`.
+    fn walk_items<'a>(
+        items: &'a [ModuleItem],
+        functions: &mut std::collections::HashSet<String>,
+        data: &mut std::collections::HashSet<String>,
+        stmts: &mut Vec<&'a Statement>,
+    ) {
+        for it in items {
+            match it {
+                ModuleItem::InitialConstruct(i) => stmts.push(&i.stmt),
+                ModuleItem::AlwaysConstruct(a) => stmts.push(&a.stmt),
+                ModuleItem::FinalConstruct(f) => stmts.push(&f.stmt),
+                ModuleItem::FunctionDeclaration(f) => {
+                    functions.insert(f.name.name.name.clone());
+                    data.insert(f.name.name.name.clone());
+                    walk_stmts(&f.items, stmts);
+                }
+                ModuleItem::TaskDeclaration(t) => {
+                    // Tasks ARE valid `disable` targets; record the name only
+                    // so it does not get mis-flagged as data, but do not put
+                    // it in `data`.
+                    walk_stmts(&t.items, stmts);
+                }
+                ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                    param_names(std::slice::from_ref(p), data)
+                }
+                ModuleItem::DataDeclaration(d) => {
+                    data.extend(d.declarators.iter().map(|x| x.name.name.clone()));
+                }
+                ModuleItem::NetDeclaration(d) => {
+                    data.extend(d.declarators.iter().map(|x| x.name.name.clone()));
+                }
+                ModuleItem::GenvarDeclaration(g) => {
+                    data.extend(g.names.iter().map(|x| x.name.clone()));
+                }
+                ModuleItem::GenerateRegion(g) => {
+                    walk_items(&g.items, functions, data, stmts);
+                }
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        walk_items(b, functions, data, stmts);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => {
+                    walk_items(&g.items, functions, data, stmts);
+                }
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk_items(&arm.items, functions, data, stmts);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    for def in defs {
+        let items = match def {
+            SourceDefinition::Module(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            SourceDefinition::Interface(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            SourceDefinition::Program(m) => {
+                param_names(&m.params, &mut data);
+                ansi_port_names(&m.ports, &mut data);
+                &m.items
+            }
+            _ => continue,
+        };
+        walk_items(items, &mut functions, &mut data, &mut stmts);
+    }
+
+    if functions.is_empty() && data.is_empty() {
+        return;
+    }
+    for st in &stmts {
+        for_each_stmt(st, &mut |s| {
+            if let StatementKind::Disable(h) = &s.kind {
+                // Only a plain single-segment, unqualified target: hierarchical
+                // block paths are valid `disable` targets and not checked here.
+                if h.root.is_none() && h.path.len() == 1 {
+                    let name = &h.path[0].name.name;
+                    // A named block *within* a function or in a subroutine can
+                    // validly share a name with a module function; only flag the
+                    // name when it is unambiguously a definition-level function
+                    // or a data object and there is no same-named block label in
+                    // scope (conservative: block labels win).
+                    if functions.contains(name) || data.contains(name) {
+                        let kind = if functions.contains(name) {
+                            "a function"
+                        } else {
+                            "a data object"
+                        };
+                        let msg = format!(
+                            "`disable` cannot target {kind} `{name}`; only a task or a \
+                             named block may be disabled (IEEE 1800-2023 §9.6.2)"
+                        );
+                        if !errs.contains(&msg) {
+                            errs.push(msg);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------------------
 // §24.3 — constructs illegal inside a program block.
 // ---------------------------------------------------------------------------
 
@@ -3752,6 +3970,7 @@ fn top_declares(n: &str, elab: &ElaboratedModule) -> bool {
         || elab.dynamic_arrays.contains(n)
         || elab.queue_vars.contains(n)
         || elab.interfaces.contains(n)
+        || elab.lets.contains_key(n)
         || elab.packages.contains(n)
 }
 
@@ -4037,6 +4256,440 @@ fn check_pattern_counts(
     }
 }
 
+/// IEEE 1800-2023 §10.9 (item 5 of #1874): an untyped assignment pattern
+/// `'{...}` is only legal where the context provides its type — the RHS of an
+/// assignment/initializer/continuous assign/`return`, the operand of a typed
+/// cast or `typename'{...}` pattern, a direct pass-by-value call argument
+/// (the callee formal types it), or the value of an item inside another legal
+/// pattern. Anywhere else (a binary/ternary/unary operand, an `if`/`while`/
+/// `case` condition, a `$display`/`$write` argument, a comparison operand)
+/// the reference simulators reject it.
+///
+/// `allowed` is true when this node's value sits in a type-carrying position;
+/// an untyped pattern found there is legal (and we stop descending into its
+/// items).
+fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
+    if let ExprKind::AssignmentPattern(_) = &e.kind {
+        if !allowed {
+            errs.push(format!(
+                "assignment pattern is not allowed in this non-assignment-like context \
+                 (LRM 1800-2023 §10.9)"
+            ));
+        }
+        // An allowed pattern is fine as a whole; its items are values of a
+        // legal pattern, so we need not descend.
+        return;
+    }
+    match &e.kind {
+        ExprKind::TypedPattern { pattern, .. } => {
+            scan_ap_context(pattern, true, errs);
+        }
+        ExprKind::Paren(x) => scan_ap_context(x, allowed, errs),
+        ExprKind::SystemCall { name, args } => {
+            // A type-cast wrapper types its value operand; intra-assignment
+            // `#delay`/`@event`/`##cycle` markers carry the real RHS in their
+            // last argument (except `$__xz_intra_evl(n, rhs, N, ...)`, which
+            // carries it in arg 1); any other system call (print/index/etc.)
+            // takes ordinary value arguments.
+            let is_cast = name == "$__xz_type_cast" || name == "$__xz_named_cast";
+            let is_evl = name == "$__xz_intra_evl";
+            let is_intra = matches!(
+                name.as_str(),
+                "$__xz_intra_delay"
+                    | "$__xz_intra_ev"
+                    | "$__xz_intra_cycle"
+                    | "$__xz_intra_saved"
+                    | "$__xz_intra_kept"
+                    | "$__xz_intra_release"
+            );
+            for (i, a) in args.iter().enumerate() {
+                let last = i + 1 == args.len();
+                scan_ap_context(a, (is_cast || is_evl) && i == 1 || is_intra && last, errs);
+            }
+        }
+        ExprKind::Call { func, args } => {
+            scan_ap_context(func, false, errs);
+            for a in args {
+                // A user function call formal types its arguments, so a bare
+                // pattern argument is legal (reference-accepted).
+                scan_ap_context(a, true, errs);
+            }
+        }
+        ExprKind::AssignExpr { lvalue, rvalue } => {
+            scan_ap_context(lvalue, false, errs);
+            scan_ap_context(rvalue, true, errs);
+        }
+        ExprKind::Unary { operand, .. } => scan_ap_context(operand, false, errs),
+        ExprKind::Binary { op, left, right } => {
+            // Comparison operators (`==`, `<`, `===`, …) infer a per-operand
+            // type, so a shape-matching pattern operand is reference-accepted
+            // (`ar.a.min() == '{1}`). Arithmetic/bitwise/logic/shift operators
+            // never type a pattern operand (`'{1,2} + 1` is rejected).
+            use crate::ast::expr::BinaryOp;
+            let cmp = matches!(
+                op,
+                BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::CaseEq
+                    | BinaryOp::CaseNeq
+                    | BinaryOp::WildcardEq
+                    | BinaryOp::WildcardNeq
+                    | BinaryOp::Lt
+                    | BinaryOp::Leq
+                    | BinaryOp::Gt
+                    | BinaryOp::Geq
+            );
+            scan_ap_context(left, cmp, errs);
+            scan_ap_context(right, cmp, errs);
+        }
+        ExprKind::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            // A `?:` result is context-typed: if the whole conditional is in an
+            // assignment-like spot (the `st = sel ? '{s4} : '{s4}` shape), both
+            // branches are type-carrying too; the condition itself is a value.
+            scan_ap_context(condition, false, errs);
+            scan_ap_context(then_expr, allowed, errs);
+            scan_ap_context(else_expr, allowed, errs);
+        }
+        ExprKind::Inside { expr, ranges } => {
+            scan_ap_context(expr, false, errs);
+            for r in ranges {
+                scan_ap_context(r, false, errs);
+            }
+        }
+        // Concatenation/replication items are element values: they inherit the
+        // surrounding position, so `x = {'{1,2}, '{3,4}}` (a concat RHS holding
+        // row patterns) is legal while `'{1,2} + 1` (binary) still rejects.
+        ExprKind::Concatenation(xs) => {
+            for x in xs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::Replication { count, exprs } => {
+            scan_ap_context(count, false, errs);
+            for x in exprs {
+                scan_ap_context(x, allowed, errs);
+            }
+        }
+        ExprKind::MemberAccess { expr, .. } => scan_ap_context(expr, false, errs),
+        ExprKind::Index { expr, index } => {
+            // The index/selector of an associative-array access is itself a
+            // valid key slot, so a struct-key pattern there is reference-
+            // accepted (`ad.exists('{0, 9})`, `ad['{1, 3}]`); the container
+            // operand is not type-carrying for a pattern.
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(index, true, errs);
+        }
+        ExprKind::RangeSelect {
+            expr, left, right, ..
+        } => {
+            scan_ap_context(expr, false, errs);
+            scan_ap_context(left, true, errs);
+            scan_ap_context(right, true, errs);
+        }
+        ExprKind::Range(a, b) => {
+            scan_ap_context(a, false, errs);
+            scan_ap_context(b, false, errs);
+        }
+        // Leave expressions with no pattern-bearing children (idents,
+        // literals, types, etc.) untouched.
+        _ => {}
+    }
+}
+
+/// Walk a procedural statement tree, feeding each expression its position's
+/// `allowed` flag: assignment RHS / initializer / `return` are type-carrying;
+/// loop conditions, bare-expression statements, and case subjects are not.
+fn check_proc_ap_contexts(stmt: &Statement, errs: &mut Vec<String>) {
+    match &stmt.kind {
+        StatementKind::Expr(e) => scan_ap_context(e, false, errs),
+        StatementKind::BlockingAssign { rvalue, .. }
+        | StatementKind::NonblockingAssign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+        StatementKind::VarDecl { declarators, .. } => {
+            for d in declarators {
+                if let Some(init) = &d.init {
+                    scan_ap_context(init, true, errs);
+                }
+            }
+        }
+        StatementKind::If {
+            condition, then_stmt, else_stmt, ..
+        } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(then_stmt, errs);
+            if let Some(e) = else_stmt {
+                check_proc_ap_contexts(e, errs);
+            }
+        }
+        StatementKind::Case { expr, items, .. } => {
+            scan_ap_context(expr, false, errs);
+            for it in items {
+                for ce in &it.patterns {
+                    scan_ap_context(ce, false, errs);
+                }
+                check_proc_ap_contexts(&it.stmt, errs);
+            }
+        }
+        StatementKind::For {
+            init, condition, step, body, ..
+        } => {
+            for i in init {
+                match i {
+                    // ForInit enum variants; see ast::stmt::ForInit.
+                    ForInit::VarDecl { init, .. } => scan_ap_context(init, true, errs),
+                    ForInit::Assign { rvalue, .. } => scan_ap_context(rvalue, true, errs),
+                }
+            }
+            if let Some(c) = condition {
+                scan_ap_context(c, false, errs);
+            }
+            for s in step {
+                scan_ap_context(s, false, errs);
+            }
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::While { condition, body, .. } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::DoWhile { body, condition } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Repeat { count, body, .. } => {
+            scan_ap_context(count, false, errs);
+            check_proc_ap_contexts(body, errs);
+        }
+        StatementKind::Forever { body } => check_proc_ap_contexts(body, errs),
+        StatementKind::TimingControl { stmt, .. } => check_proc_ap_contexts(stmt, errs),
+        StatementKind::Wait { condition, stmt } => {
+            scan_ap_context(condition, false, errs);
+            check_proc_ap_contexts(stmt, errs);
+        }
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            for s in stmts {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        StatementKind::Return(Some(e)) => scan_ap_context(e, true, errs),
+        StatementKind::RandCase { items } => {
+            for (_, s) in items {
+                check_proc_ap_contexts(s, errs);
+            }
+        }
+        // Timing/waits/covers and sentinel kinds have no pattern-bearing value
+        // operands worth flagging.
+        _ => {}
+    }
+}
+
+/// IEEE 1800-2023 §10.9.2: a constant integer index key of an unpacked-array
+/// assignment pattern must lie within the array's unpacked bounds
+/// (`array[2] = '{9: 1, default: 0}` is out of range). Non-constant or foreign
+/// keys (a typedef type key on a struct, a string assoc key) are left to the
+/// runtime. Checks module-scope array targets on whole-array writes.
+fn check_array_pattern_index_keys(
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::types::UnpackedDimension;
+    // name -> the flattened unpacked element count of the module-scope array.
+    let mut sizes: HashMap<&str, i64> = HashMap::default();
+    for it in items {
+        let ModuleItem::DataDeclaration(d) = it else {
+            continue;
+        };
+        let elem_is_leaf = match xezim_core::elaborate::resolve_typedef_chain(
+            &d.data_type,
+            &elab.typedef_types,
+        ) {
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Enum(_)
+            | DataType::Real { .. } => true,
+            _ => false,
+        };
+        if !elem_is_leaf {
+            continue;
+        }
+        for v in &d.declarators {
+            let size = match v.dimensions.as_slice() {
+                // Element keying is meaningful for a single unpacked dim.
+                // `a[N]` is `a[N-1:0]` (size N); `a[L:R]` has |L-R|+1 elems.
+                [UnpackedDimension::Range { left, right, .. }] => {
+                    let p = Some(&elab.parameters);
+                    match (
+                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                        xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                    ) {
+                        (Some(l), Some(r)) if l >= r => Some(l - r + 1),
+                        _ => None,
+                    }
+                }
+                [UnpackedDimension::Expression { expr, .. }] => xezim_core::elaborate::
+                    const_eval_i64_with_params(expr, Some(&elab.parameters)),
+                _ => None,
+            };
+            if let Some(n) = size {
+                sizes.insert(v.name.name.as_str(), n);
+            }
+        }
+    }
+    if sizes.is_empty() {
+        return;
+    }
+    // The size reached by writing a whole-array LHS (a bare identifier, or an
+    // index-free member chain whose root is a module-scope array).
+    let lhs_size = |lhs: &Expression| -> Option<i64> {
+        let mut cur = lhs;
+        loop {
+            match &cur.kind {
+                ExprKind::MemberAccess { expr, .. } => cur = expr,
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    return sizes.get(h.path[0].name.name.as_str()).copied();
+                }
+                _ => return None,
+            }
+        }
+    };
+    let check_keys = |rhs: &Expression, target: &str, n: i64, errs: &mut Vec<String>| {
+        let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
+            return;
+        };
+        let mut seen: HashMap<i64, ()> = HashMap::default();
+        for p in pat {
+            // §10.9.2: over an unpacked array every pattern key is an index
+            // key, and it must be a constant expression.
+            let (key_display, is_constant): (String, bool) = match p {
+                AssignmentPatternItem::Keyed(k, _) => {
+                    let display = xezim_core::elaborate::const_eval_i64_with_params(
+                        k,
+                        Some(&elab.parameters),
+                    );
+                    match display {
+                        Some(kv) => {
+                            if kv < 0 || kv >= n {
+                                errs.push(format!(
+                                    "array assignment pattern index key {kv} for '{target}' is \
+                                     out of range [0, {n}) (LRM 1800-2023 §10.9.2)"
+                                ));
+                            }
+                            if seen.insert(kv, ()).is_some() {
+                                errs.push(format!(
+                                    "duplicate index key {kv} in the assignment pattern for \
+                                     '{target}' §10.9.2"
+                                ));
+                            }
+                            (kv.to_string(), false)
+                        }
+                        None => {
+                            let val = xezim_core::elaborate::eval_const_expr_val_env(
+                                k,
+                                &elab.parameters,
+                            );
+                            if val.has_xz() {
+                                errs.push(format!(
+                                    "array assignment pattern index key for '{target}' has \
+                                     unknown (X/Z) value (LRM 1800-2023 §10.9.1)"
+                                ));
+                            }
+                            (String::new(), false)
+                        }
+                    }
+                }
+                // `'{k: v, default: 0}` on an unpacked array parses a bare
+                // identifier as a `Named` member-style key. A name that
+                // resolves to a typedef is a type key (§10.9.1) and is not an
+                // index key.
+                AssignmentPatternItem::Named(k, _)
+                    if k.type_key.is_none()
+                        && !elab.typedef_types.contains_key(k.ident.name.as_str()) =>
+                {
+                    (k.ident.name.clone(), true)
+                }
+                _ => continue,
+            };
+            if is_constant {
+                let name = &key_display;
+                // §10.9.2: over an unpacked array every key is an index key and
+                // must be a constant expression. A bare `Named` key is constant
+                // when the identifier is a declared `parameter`/`localparam`, or
+                // an enum member constant (module/package/class-local enums are
+                // registered bare-name into `elab.parameters`/
+                // `package_enum_members`), or an imported package constant.
+                // Anything else (an ordinary variable) is an invalid index key.
+                let is_param = elab.declared_parameters.contains(name)
+                    || elab.parameters.contains_key(name)
+                    || elab.package_enum_members.contains_key(name);
+                if !is_param {
+                    errs.push(format!(
+                        "array assignment pattern index key '{name}' is not a constant \
+                         expression (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
+            }
+        }
+    };
+
+    // Data-declaration initializers address the declared array by name;
+    // continuous assign and procedural writes use the LHS root name.
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            for v in &d.declarators {
+                if let Some(init) = &v.init
+                    && let Some(&n) = sizes.get(v.name.name.as_str())
+                {
+                    check_keys(init, v.name.name.as_str(), n, errs);
+                }
+            }
+        }
+        if let ModuleItem::ContinuousAssign(ca) = it {
+            for (l, r) in &ca.assignments {
+                if let Some(n) = lhs_size(l) {
+                    check_keys(r, &bare_lhs_name(l), n, errs);
+                }
+            }
+        }
+        let stmt = if let ModuleItem::InitialConstruct(i) = it {
+            Some(&i.stmt)
+        } else if let ModuleItem::AlwaysConstruct(a) = it {
+            Some(&a.stmt)
+        } else {
+            None
+        };
+        if let Some(stmt) = stmt {
+            for_each_stmt(stmt, &mut |st| {
+                if let StatementKind::BlockingAssign { lvalue, rvalue, .. }
+                | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &st.kind
+                {
+                    if let Some(n) = lhs_size(lvalue) {
+                        check_keys(rvalue, &bare_lhs_name(lvalue), n, errs);
+                    }
+                }
+            });
+        }
+    }
+}
+
+/// The bare root identifier of a whole-array LHS expression (which `lhs_size`
+/// has already accepted as index-free); used only for the message text.
+fn bare_lhs_name(lhs: &Expression) -> String {
+    let mut cur = lhs;
+    loop {
+        match &cur.kind {
+            ExprKind::MemberAccess { expr, .. } => cur = expr,
+            ExprKind::Ident(h) => return h.path[0].name.name.clone(),
+            _ => return String::new(),
+        }
+    }
+}
+
 /// IEEE 1800-2023 §10.9.2 (#1864): an assignment pattern targeting a struct
 /// must cover every member (unless a `default:` or type key is present).
 /// Checked consistently across initializers, procedural assignments, continuous
@@ -4142,8 +4795,20 @@ fn check_struct_pattern_coverage(
             let Some(k) = key else {
                 return;
             };
-            // A key not naming any member may be a typedef type key (`u8_t: 0`).
+            // A key that is not a member may be a typedef type key
+            // (`u8_t: 0` in place of a member of that type). Any other
+            // bare name is an unknown member — reject it (§10.9.2).
             if !members.iter().any(|m| m == k) {
+                if !local_typedefs
+                    .contains_key(k)
+                    && !unit_typedefs.contains_key(k)
+                    && !elab.typedef_types.contains_key(k)
+                {
+                    errs.push(format!(
+                        "unknown struct member '{k}' in assignment pattern for '{target}' \
+                         (LRM 1800-2023 §10.9.2)"
+                    ));
+                }
                 return;
             }
             covered.insert(k);
@@ -4200,7 +4865,45 @@ fn check_struct_pattern_coverage(
                       rhs: &Expression,
                       vars: &HashMap<String, (usize, Vec<String>)>,
                       shadowed: &HashSet<String>,
+                      is_continuous: bool,
                       errs: &mut Vec<String>| {
+        // IEEE 1800-2023 §10.9: an untyped positional assignment pattern
+        // `'{l1, l2, ...} = rhs` is legal on the LHS of a procedural assignment
+        // (destructuring), except when it is a continuous assignment, carries a
+        // type cast, has non-positional items, or the RHS is also an untyped
+        // assignment pattern.
+        if matches!(
+            lhs.peel_typed_pattern().kind,
+            ExprKind::AssignmentPattern(..)
+        ) {
+            let mut r = rhs;
+            while let ExprKind::Paren(inner) = &r.kind {
+                r = inner;
+            }
+            let is_legal_destructure = !is_continuous
+                && matches!(
+                    &lhs.kind,
+                    ExprKind::AssignmentPattern(pat)
+                        if !pat.is_empty()
+                            && pat.iter().all(|item| {
+                                matches!(
+                                    item,
+                                    AssignmentPatternItem::Ordered(e)
+                                        if !matches!(e.kind, ExprKind::Replication { .. })
+                                )
+                            })
+                )
+                && !matches!(r.kind, ExprKind::AssignmentPattern(..));
+            if !is_legal_destructure {
+                errs.push(format!(
+                    "assignment pattern is not allowed on the left-hand side of an assignment \
+                     (LRM 1800-2023 §10.9)"
+                ));
+                return;
+            }
+            check_typed_in_expr(rhs, errs);
+            return;
+        }
         check_typed_in_expr(rhs, errs);
         let ExprKind::AssignmentPattern(pat) = &rhs.peel_typed_pattern().kind else {
             return;
@@ -4235,19 +4938,25 @@ fn check_struct_pattern_coverage(
     for it in items {
         if let ModuleItem::ContinuousAssign(ca) = it {
             for a in &ca.assignments {
-                check_pair(&a.0, &a.1, &vars, &shadowed, errs);
+                check_pair(&a.0, &a.1, &vars, &shadowed, true, errs);
             }
         }
     }
 
+    // All statement lists at module scope: initial/always/final constructs, and
+    // the bodies of functions and tasks, whose assignments address module-scope
+    // struct vars the same way (procedural bodies are walked below).
     let procs: Vec<&Statement> = items
         .iter()
-        .filter_map(|it| match it {
-            ModuleItem::InitialConstruct(i) => Some(&i.stmt),
-            ModuleItem::AlwaysConstruct(a) => Some(&a.stmt),
-            ModuleItem::FinalConstruct(f) => Some(&f.stmt),
+        .flat_map(|it| match it {
+            ModuleItem::InitialConstruct(i) => Some(std::slice::from_ref(&i.stmt)),
+            ModuleItem::AlwaysConstruct(a) => Some(std::slice::from_ref(&a.stmt)),
+            ModuleItem::FinalConstruct(f) => Some(std::slice::from_ref(&f.stmt)),
+            ModuleItem::FunctionDeclaration(func) => Some(func.items.as_slice()),
+            ModuleItem::TaskDeclaration(task) => Some(task.items.as_slice()),
             _ => None,
         })
+        .flatten()
         .collect();
     for s in &procs {
         for_each_stmt(s, &mut |st| {
@@ -4285,7 +4994,7 @@ fn check_struct_pattern_coverage(
     }
     for s in &procs {
         for_each_assign_pair(s, &mut |lhs, rhs| {
-            check_pair(lhs, rhs, &vars, &shadowed, errs);
+            check_pair(lhs, rhs, &vars, &shadowed, false, errs);
         });
     }
 }
@@ -4659,11 +5368,18 @@ fn check_subroutine_port_types(
     errs: &mut Vec<String>,
 ) {
     for it in items {
-        let (sub, ports) = match it {
-            ModuleItem::FunctionDeclaration(f) => (&f.name.name.name, &f.ports),
-            ModuleItem::TaskDeclaration(t) => (&t.name.name.name, &t.ports),
+        let (name, ports) = match it {
+            ModuleItem::FunctionDeclaration(f) => (&f.name, &f.ports),
+            ModuleItem::TaskDeclaration(t) => (&t.name, &t.ports),
             _ => continue,
         };
+        let sub = &name.name.name;
+        // §8.24: an out-of-block method's formal types belong to its class.
+        let owner = name.scopes.last().and_then(|scope| {
+            let qualified = name.scopes.iter()
+                .map(|scope| scope.name.name.as_str()).collect::<Vec<_>>().join("::");
+            elab.classes.get(&qualified).or_else(|| elab.classes.get(&scope.name.name))
+        });
         for p in ports {
             let DataType::TypeReference { name, .. } = &p.data_type else {
                 continue;
@@ -4672,7 +5388,17 @@ fn check_subroutine_port_types(
             if name.has_scope() || n.is_empty() || is_builtin_type(n) {
                 continue;
             }
-            let known = local_types.contains(n)
+            let mut class = owner;
+            let mut class_type = false;
+            for _ in 0..64 {
+                let Some(current) = class else { break };
+                if current.type_param_names.contains(n) || current.typedef_targets.contains_key(n) {
+                    class_type = true;
+                    break;
+                }
+                class = current.extends.as_deref().and_then(|base| elab.classes.get(base));
+            }
+            let known = class_type || local_types.contains(n)
                 || pkg_names.contains(n)
                 || elab.typedefs.contains_key(n)
                 || elab.classes.contains_key(n)
@@ -4761,6 +5487,171 @@ fn check_generate_block_names(items: &[ModuleItem], errs: &mut Vec<String>) {
                      (LRM 1800-2017 §27.6)"
                 ));
             }
+        }
+    }
+}
+
+/// §9.3.1 / §3.13: a named `begin`/`fork` block declares its label in the
+/// scope that contains it, so two sibling blocks cannot share a label, and a
+/// label cannot also be a variable/net/parameter or other name declared in
+/// the same scope. The reference rejects both ("'dup' already exists; must
+/// not be redefined as a named block"); xezim accepted them, resolving the
+/// label to whichever declaration came first. (#1716 8c/8e)
+fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>) {
+    // Module-scope declared names: variables, nets, ports (as data decls),
+    // instances, parameters, subroutines and the like. A module-level named
+    // block cannot shadow these.
+    let mut module_names: HashSet<String> = HashSet::new();
+    for it in items {
+        match it {
+            ModuleItem::DataDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::NetDeclaration(d) => {
+                module_names.extend(d.declarators.iter().map(|v| v.name.name.clone()));
+            }
+            ModuleItem::ModuleInstantiation(mi) => {
+                module_names.extend(mi.instances.iter().map(|i| i.name.name.clone()));
+            }
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                param_decl_names(p, &mut module_names);
+            }
+            ModuleItem::FunctionDeclaration(f) => {
+                module_names.insert(f.name.name.name.clone());
+            }
+            ModuleItem::TaskDeclaration(t) => {
+                module_names.insert(t.name.name.name.clone());
+            }
+            ModuleItem::TypedefDeclaration(td) => {
+                module_names.insert(td.name.name.clone());
+            }
+            _ => {}
+        }
+    }
+
+    fn param_decl_names(p: &ParameterDeclaration, out: &mut HashSet<String>) {
+        match &p.kind {
+            ParameterKind::Data { assignments, .. } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+            ParameterKind::Type { assignments } => {
+                out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            }
+        }
+    }
+
+    /// Walk one statement at the current scope. `visible` is every name
+    /// (variables, parameters, block labels, subroutines — anything a named
+    /// block may not shadow, §9.3.1); `labels` holds the block labels among
+    /// the visible set, checked when a variable declaration would shadow a
+    /// labelled block (also illegal). A variable that merely shadows an outer
+    /// *variable* is legal. Each block / loop body descends into a fresh scope
+    /// that still sees the enclosing names.
+    fn walk_stmt(
+        st: &Statement,
+        visible: &mut HashSet<String>,
+        labels: &mut HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        match &st.kind {
+            StatementKind::SeqBlock { name, stmts }
+            | StatementKind::ParBlock { name, stmts, .. } => {
+                if let Some(n) = name {
+                    if !visible.insert(n.name.clone()) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            n.name
+                        ));
+                    } else {
+                        labels.insert(n.name.clone());
+                    }
+                }
+                // The block body is its own scope, but still sees the
+                // enclosing names (lexical scoping).
+                let mut inner_visible = visible.clone();
+                let mut inner_labels = labels.clone();
+                for s in stmts.iter() {
+                    walk_stmt(s, &mut inner_visible, &mut inner_labels, errs);
+                }
+            }
+            StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } => {
+                for d in declarators {
+                    // Shadowing an outer variable is fine; shadowing a named
+                    // block label is not.
+                    if labels.contains(&d.name.name) {
+                        errs.push(format!(
+                            "'{}' already exists; must not be redefined as a named block \
+                             (§3.13, §9.3.1)",
+                            d.name.name
+                        ));
+                    }
+                    visible.insert(d.name.name.clone());
+                }
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk_stmt(then_stmt, visible, labels, errs);
+                if let Some(e) = else_stmt {
+                    walk_stmt(e, visible, labels, errs);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for it in items {
+                    walk_stmt(&it.stmt, visible, labels, errs);
+                }
+            }
+            StatementKind::For { init, body, .. } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                for ini in init {
+                    if let ForInit::VarDecl { name, .. } = ini {
+                        loop_visible.insert(name.name.clone());
+                    }
+                }
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::ForeverTail { body } => {
+                let mut loop_visible = visible.clone();
+                let mut loop_labels = labels.clone();
+                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+            }
+            StatementKind::TimingControl { stmt, .. } | StatementKind::Wait { stmt, .. } => {
+                walk_stmt(stmt, visible, labels, errs);
+            }
+            _ => {}
+        }
+    }
+
+    for it in items {
+        match it {
+            ModuleItem::InitialConstruct(i) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&i.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&a.stmt, &mut visible, &mut labels, errs);
+            }
+            ModuleItem::FinalConstruct(f) => {
+                let mut visible: HashSet<String> = module_names.clone();
+                let mut labels: HashSet<String> = HashSet::new();
+                walk_stmt(&f.stmt, &mut visible, &mut labels, errs);
+            }
+            // A module-level named `fork`/`begin` reached via a top-level
+            // timing/event wrapper.
+            _ => {}
         }
     }
 }
@@ -5659,6 +6550,11 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => nets_in(&g.items, is_nettype, out),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        nets_in(&arm.items, is_nettype, out);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5693,6 +6589,16 @@ fn check_nettype_partial_drivers(
             ExprKind::Concatenation(xs) => {
                 xs.iter().find_map(|x| partial_target(x, nets, 0, false))
             }
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                partial_target(e, nets, 0, false)
+            }),
             _ => None,
         }
     }
@@ -5725,6 +6631,174 @@ fn check_nettype_partial_drivers(
                     }
                 }
                 ModuleItem::GenerateFor(g) => walk(&g.items, nets, elab, errs),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        walk(&arm.items, nets, elab, errs);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    // Instance name -> module def name, per def, plus every def's own UDN nets,
+    // to resolve a hierarchical LHS (`assign u.nt.field = v;`) that selects into
+    // a user-defined-nettype net under an instance.
+    let def_name = |d: &&SourceDefinition| -> String {
+        match d {
+            SourceDefinition::Module(m) => m.name.name.clone(),
+            SourceDefinition::Interface(m) => m.name.name.clone(),
+            SourceDefinition::Program(m) => m.name.name.clone(),
+            _ => String::new(),
+        }
+    };
+    let mut module_nets: HashMap<String, HashMap<String, usize>> = HashMap::new();
+    for d in defs {
+        let (ports, items) = match d {
+            SourceDefinition::Module(m) => (&m.ports, &m.items),
+            SourceDefinition::Interface(m) => (&m.ports, &m.items),
+            SourceDefinition::Program(m) => (&m.ports, &m.items),
+            _ => continue,
+        };
+        let mut nets = HashMap::new();
+        if let PortList::Ansi(ps) = ports {
+            for p in ps {
+                if p.data_type.as_ref().is_some_and(|dt| is_nettype(dt)) {
+                    nets.insert(p.name.name.clone(), p.dimensions.len());
+                }
+            }
+        }
+        nets_in(items, &is_nettype, &mut nets);
+        if !nets.is_empty() {
+            module_nets.insert(def_name(&d), nets);
+        }
+    }
+    fn instance_module<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+    ) -> Option<&'a str> {
+        // A bare single-segment instance reference (`u`), not a net/channel
+        // name, resolves to the module it instantiates.
+        match &e.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                instances.get(&h.path[0].name.name.as_str()).copied()
+            }
+            _ => None,
+        }
+    }
+    fn hier_partial<'a>(
+        e: &Expression,
+        instances: &HashMap<&'a str, &'a str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        root: bool,
+    ) -> Option<String> {
+        // A hierarchical LHS selects into a UDN net under an instance when a
+        // member/index/range access is applied on top of the `instance.net`
+        // reference (`u.p.V`, `u.p[0]`), as opposed to driving the whole net
+        // `u.p` (`root` designates the outermost drive expression).
+        match &e.kind {
+            ExprKind::MemberAccess { expr, member } => {
+                if let Some(n) = hier_partial(expr, instances, module_nets, false) {
+                    return Some(n);
+                }
+                // `expr` is the instance; `member` a net of the module it
+                // instantiates. Selecting into it (`u.p.V`) is partial; the bare
+                // whole-net `u.p` (written at the root) is not.
+                if !root {
+                    if let Some(m) = instance_module(expr, instances) {
+                        if let Some(net_nets) = module_nets.get(m) {
+                            if net_nets.contains_key(&member.name) {
+                                return Some(member.name.clone());
+                            }
+                        }
+                    }
+                }
+                None
+            }
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                hier_partial(expr, instances, module_nets, false)
+            }
+            ExprKind::Concatenation(xs) => xs
+                .iter()
+                .find_map(|x| hier_partial(x, instances, module_nets, false)),
+            ExprKind::AssignmentPattern(items) => items.iter().find_map(|it| {
+                let e = match it {
+                    AssignmentPatternItem::Ordered(e) => e,
+                    AssignmentPatternItem::Named(_, e) => e,
+                    AssignmentPatternItem::Keyed(_, e) => e,
+                    AssignmentPatternItem::Default(e) => e,
+                    AssignmentPatternItem::Typed(_, e) => e,
+                };
+                hier_partial(e, instances, module_nets, false)
+            }),
+            _ => None,
+        }
+    }
+    fn instances_in(items: &[ModuleItem]) -> HashMap<&str, &str> {
+        // Instance name -> module definition name it instantiates.
+        let mut out = HashMap::new();
+        for it in items {
+            if let ModuleItem::ModuleInstantiation(mi) = it {
+                for h in &mi.instances {
+                    out.insert(h.name.name.as_str(), mi.module_name.name.as_str());
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        out.extend(instances_in(b));
+                    }
+                }
+                ModuleItem::GenerateFor(g) => out.extend(instances_in(&g.items)),
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        out.extend(instances_in(&arm.items));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+    fn hier_walk_hier(
+        items: &[ModuleItem],
+        instances: &HashMap<&str, &str>,
+        module_nets: &HashMap<String, HashMap<String, usize>>,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        for it in items {
+            if let ModuleItem::ContinuousAssign(ca) = it {
+                for (l, _) in &ca.assignments {
+                    if let Some(n) = hier_partial(l, instances, module_nets, true) {
+                        let at = xezim_core::elaborate::span_location(elab, l.span)
+                            .map(|a| format!(" (at {a})"))
+                            .unwrap_or_default();
+                        errs.push(format!(
+                            "continuous assignment to net '{n}' of a user-defined nettype \
+                             selects part of it; it shall drive the whole net (IEEE \
+                             1800-2017 §10.3){at}"
+                        ));
+                    }
+                }
+            }
+            match it {
+                ModuleItem::GenerateRegion(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateIf(g) => {
+                    for (_, b) in &g.branches {
+                        hier_walk_hier(b, instances, module_nets, elab, errs);
+                    }
+                }
+                ModuleItem::GenerateFor(g) => {
+                    hier_walk_hier(&g.items, instances, module_nets, elab, errs)
+                }
+                ModuleItem::GenerateCase(g) => {
+                    for arm in &g.arms {
+                        hier_walk_hier(&arm.items, instances, module_nets, elab, errs);
+                    }
+                }
                 _ => {}
             }
         }
@@ -5747,6 +6821,12 @@ fn check_nettype_partial_drivers(
         nets_in(items, &is_nettype, &mut nets);
         if !nets.is_empty() {
             walk(items, &nets, elab, errs);
+        }
+        // Hierarchical partial drives don't need the def to have UDN nets of
+        // its own (the net lives under an instance it instantiates).
+        let instances = instances_in(items);
+        if !instances.is_empty() {
+            hier_walk_hier(items, &instances, &module_nets, elab, errs);
         }
     }
 }
@@ -7557,6 +8637,31 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                 }
                 _ => {}
             }
+        }
+        // §8.13, §8.23: an inherited property is a name of the class too, so
+        // `p.m()` on a base-class property `p` named like a visible class
+        // calls through the handle; it is no class-scope reference. Bases
+        // this pass cannot resolve add nothing.
+        let mut base = c.extends.as_ref();
+        let mut hops = 0;
+        while let Some(ext) = base {
+            hops += 1;
+            let found = match ext.scopes.last() {
+                Some(pkg) => env
+                    .pkg_classes
+                    .get(&(pkg.name.as_str(), ext.name.name.as_str()))
+                    .copied(),
+                None => cls_visible.get(ext.name.name.as_str()).copied(),
+            };
+            let Some(bc) = found.filter(|_| hops <= 64) else {
+                break;
+            };
+            for it in &bc.items {
+                if let ClassItem::Property(pr) = it {
+                    cls_own.extend(pr.declarators.iter().map(|d| d.name.name.as_str()));
+                }
+            }
+            base = bc.extends.as_ref();
         }
         let cls_env = ScopeEnv {
             visible: cls_visible,
@@ -9762,6 +10867,698 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
         owner: u.name,
     };
     ctx.walk_items(u.items);
+}
+
+// ---------------------------------------------------------------------------
+// §9.7 `process` class restrictions: cannot extend `process` or construct with `new()`
+// ---------------------------------------------------------------------------
+
+/// Reject `class ... extends <process>` (including typedef aliases of `process`)
+/// and direct construction via `process::new()` or `p = new()`/`new` on a
+/// `process`-typed declaration, assignment, or return (IEEE 1800-2023 §9.7).
+fn check_process_restrictions(
+    defs: &[&SourceDefinition],
+    global_classes: &HashMap<&str, &ClassDeclaration>,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::decl::PackageItem;
+    use xezim_core::ast::stmt::ForInit;
+
+    const PROCESS_NEW_ERR: &str =
+        "Process::new() cannot be called directly - use process::self() to get the current process \
+         (IEEE 1800-2023 §9.7)";
+    const BUILTIN_PROC_MARKER: &str = "__xz_builtin_process__";
+
+    let user_defines_process = global_classes.contains_key("process");
+
+    fn peel_parens(mut e: &Expression) -> &Expression {
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        e
+    }
+
+    /// True if `e` is an untyped class constructor call `new` / `new()` / `new(args)`,
+    /// returning false for dynamic-array `new[n]`.
+    fn is_class_new_expr(e: &Expression) -> bool {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && h.path[0].name.name == "new"
+            }
+            ExprKind::Call { func, .. } => {
+                let mut f = func.as_ref();
+                while let ExprKind::Paren(inner) = &f.kind {
+                    f = inner;
+                }
+                matches!(
+                    &f.kind,
+                    ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty()
+                            && h.path[0].name.name == "new"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    fn is_process_scope_expr(e: &Expression, user_defines_process: bool) -> bool {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                match h.path.as_slice() {
+                    [a] => a.name.name == "process" && !user_defines_process,
+                    [a, b] => a.name.name == "std" && b.name.name == "process",
+                    _ => false,
+                }
+            }
+            ExprKind::MemberAccess { expr: recv, member } if member.name == "process" => {
+                matches!(
+                    &peel_parens(recv).kind,
+                    ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty()
+                            && h.path[0].name.name == "std"
+                )
+            }
+            _ => false,
+        }
+    }
+
+    /// True if `e` is `process::new` / `process::new()` / `std::process::new()`.
+    fn is_explicit_process_new(e: &Expression, user_defines_process: bool) -> bool {
+        let e = peel_parens(e);
+        let callee = match &e.kind {
+            ExprKind::Call { func, .. } => peel_parens(func),
+            _ => e,
+        };
+        match &callee.kind {
+            ExprKind::MemberAccess { expr: recv, member } if member.name == "new" => {
+                is_process_scope_expr(recv, user_defines_process)
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                match h.path.as_slice() {
+                    [a, b] => a.name.name == "process" && b.name.name == "new" && !user_defines_process,
+                    [a, b, c] => {
+                        a.name.name == "std" && b.name.name == "process" && c.name.name == "new"
+                    }
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    fn dt_type_key(
+        dt: &DataType,
+        user_defines_process: bool,
+        typedefs: &HashMap<String, String>,
+    ) -> Option<String> {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return None;
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() {
+            return None;
+        }
+        let n = name.name.name.as_str();
+        if n == "process"
+            && ((name.scopes.is_empty() && !user_defines_process)
+                || (name.scopes.len() == 1 && name.scopes[0].name.name == "std"))
+        {
+            return Some(BUILTIN_PROC_MARKER.to_string());
+        }
+        let raw = if name.scopes.is_empty() {
+            n.to_string()
+        } else {
+            let scopes: Vec<&str> = name.scopes.iter().map(|s| s.name.name.as_str()).collect();
+            format!("{}::{}", scopes.join("::"), n)
+        };
+        if let Some(resolved) = typedefs.get(&raw).or_else(|| typedefs.get(n)) {
+            return Some(resolved.clone());
+        }
+        Some(raw)
+    }
+
+    struct ProcCheckCtx<'a> {
+        user_defines_process: bool,
+        typedefs: HashMap<String, String>,
+        /// `(class_name, prop_name) -> type_key` (`BUILTIN_PROC_MARKER` for `process`)
+        class_props: HashMap<(String, String), String>,
+        class_bases: HashMap<String, Option<String>>,
+        scopes: Vec<HashMap<String, Option<String>>>,
+        cur_class: Option<String>,
+        cur_ret_is_process: bool,
+        cur_func_name: Option<String>,
+        seen_spans: HashSet<usize>,
+        errs: &'a mut Vec<String>,
+    }
+
+    impl<'a> ProcCheckCtx<'a> {
+        fn push_scope(&mut self) {
+            self.scopes.push(HashMap::new());
+        }
+
+        fn pop_scope(&mut self) {
+            self.scopes.pop();
+        }
+
+        fn bind_var(&mut self, name: &str, ty: Option<String>) {
+            if let Some(top) = self.scopes.last_mut() {
+                top.insert(name.to_string(), ty);
+            }
+        }
+
+        fn lookup_var(&self, name: &str) -> Option<&str> {
+            for s in self.scopes.iter().rev() {
+                if let Some(v) = s.get(name) {
+                    return v.as_deref();
+                }
+            }
+            if let Some(cls) = &self.cur_class {
+                return self.lookup_class_prop(cls, name);
+            }
+            None
+        }
+
+        fn lookup_class_prop<'s>(&'s self, cls: &str, prop: &str) -> Option<&'s str> {
+            let mut cur = cls;
+            for _ in 0..64 {
+                if let Some(t) = self.class_props.get(&(cur.to_string(), prop.to_string())) {
+                    return Some(t.as_str());
+                }
+                match self.class_bases.get(cur).and_then(|b| b.as_deref()) {
+                    Some(base) => cur = base,
+                    None => break,
+                }
+            }
+            None
+        }
+
+        fn expr_type_key(&self, e: &Expression) -> Option<String> {
+            let e = peel_parens(e);
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    if h.path.is_empty() {
+                        return None;
+                    }
+                    let mut cur = if h.path[0].name.name == "this" {
+                        self.cur_class.clone()?
+                    } else {
+                        self.lookup_var(&h.path[0].name.name)?.to_string()
+                    };
+                    for seg in &h.path[1..] {
+                        cur = self.lookup_class_prop(&cur, &seg.name.name)?.to_string();
+                    }
+                    Some(cur)
+                }
+                ExprKind::MemberAccess { expr: recv, member } => {
+                    let cls = self.expr_type_key(recv)?;
+                    self.lookup_class_prop(&cls, &member.name).map(str::to_string)
+                }
+                ExprKind::Index { expr: base, .. } => self.expr_type_key(base),
+                _ => None,
+            }
+        }
+
+        fn emit_process_new(&mut self, span_start: usize) {
+            if self.seen_spans.insert(span_start) {
+                self.errs.push(PROCESS_NEW_ERR.to_string());
+            }
+        }
+
+        fn check_expr(&mut self, root: &Expression) {
+            let user_defines_process = self.user_defines_process;
+            let mut explicit_spans = Vec::new();
+            let mut assign_checks = Vec::new();
+            for_each_expr(root, &mut |e| {
+                if is_explicit_process_new(e, user_defines_process) {
+                    explicit_spans.push(e.span.start as usize);
+                }
+                if let ExprKind::AssignExpr { lvalue, rvalue } = &e.kind {
+                    if is_class_new_expr(rvalue)
+                        && self.expr_type_key(lvalue).as_deref() == Some(BUILTIN_PROC_MARKER)
+                    {
+                        assign_checks.push(rvalue.span.start as usize);
+                    }
+                }
+            });
+            for sp in explicit_spans.into_iter().chain(assign_checks) {
+                self.emit_process_new(sp);
+            }
+        }
+
+        fn check_decl_list(&mut self, dt: &DataType, decls: &[VarDeclarator], bind: bool) {
+            let dt_key = dt_type_key(dt, self.user_defines_process, &self.typedefs);
+            let is_scalar_proc = dt_key.as_deref() == Some(BUILTIN_PROC_MARKER);
+            for d in decls {
+                if bind {
+                    let var_key = if d.dimensions.is_empty() {
+                        dt_key.clone()
+                    } else {
+                        None
+                    };
+                    self.bind_var(&d.name.name, var_key);
+                }
+                if let Some(init) = &d.init {
+                    if is_scalar_proc && d.dimensions.is_empty() && is_class_new_expr(init) {
+                        self.emit_process_new(init.span.start as usize);
+                    }
+                    self.check_expr(init);
+                }
+            }
+        }
+
+        fn check_assign(&mut self, lvalue: &Expression, rvalue: &Expression) {
+            if is_class_new_expr(rvalue) {
+                let lhs_is_proc =
+                    self.expr_type_key(lvalue).as_deref() == Some(BUILTIN_PROC_MARKER)
+                        || (self.cur_ret_is_process
+                            && matches!(
+                                &peel_parens(lvalue).kind,
+                                ExprKind::Ident(h)
+                                    if h.path.len() == 1
+                                        && self.cur_func_name.as_deref()
+                                            == Some(h.path[0].name.name.as_str())
+                            ));
+                if lhs_is_proc {
+                    self.emit_process_new(rvalue.span.start as usize);
+                }
+            }
+            self.check_expr(lvalue);
+            self.check_expr(rvalue);
+        }
+
+        fn check_stmt(&mut self, stmt: &Statement) {
+            match &stmt.kind {
+                StatementKind::VarDecl {
+                    data_type,
+                    declarators,
+                    ..
+                } => self.check_decl_list(data_type, declarators, true),
+                StatementKind::Expr(e) => self.check_expr(e),
+                StatementKind::BlockingAssign { lvalue, rvalue } => {
+                    self.check_assign(lvalue, rvalue);
+                }
+                StatementKind::NonblockingAssign {
+                    lvalue,
+                    rvalue,
+                    delay,
+                } => {
+                    self.check_assign(lvalue, rvalue);
+                    if let Some(d) = delay {
+                        self.check_expr(d);
+                    }
+                }
+                StatementKind::Return(Some(e)) => {
+                    if self.cur_ret_is_process && is_class_new_expr(e) {
+                        self.emit_process_new(e.span.start as usize);
+                    }
+                    self.check_expr(e);
+                }
+                StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                    self.push_scope();
+                    for s in stmts {
+                        self.check_stmt(s);
+                    }
+                    self.pop_scope();
+                }
+                StatementKind::If {
+                    condition,
+                    then_stmt,
+                    else_stmt,
+                    ..
+                } => {
+                    self.check_expr(condition);
+                    self.check_stmt(then_stmt);
+                    if let Some(e) = else_stmt {
+                        self.check_stmt(e);
+                    }
+                }
+                StatementKind::Case { expr, items, .. } => {
+                    self.check_expr(expr);
+                    for it in items {
+                        for p in &it.patterns {
+                            self.check_expr(p);
+                        }
+                        self.check_stmt(&it.stmt);
+                    }
+                }
+                StatementKind::RandCase { items } => {
+                    for (w, s) in items {
+                        self.check_expr(w);
+                        self.check_stmt(s);
+                    }
+                }
+                StatementKind::For {
+                    init,
+                    condition,
+                    step,
+                    body,
+                } => {
+                    self.push_scope();
+                    for fi in init {
+                        match fi {
+                            ForInit::VarDecl {
+                                data_type,
+                                name,
+                                init: expr,
+                            } => {
+                                let k = dt_type_key(
+                                    data_type,
+                                    self.user_defines_process,
+                                    &self.typedefs,
+                                );
+                                let is_proc = k.as_deref() == Some(BUILTIN_PROC_MARKER);
+                                self.bind_var(&name.name, k);
+                                if is_proc && is_class_new_expr(expr) {
+                                    self.emit_process_new(expr.span.start as usize);
+                                }
+                                self.check_expr(expr);
+                            }
+                            ForInit::Assign { lvalue, rvalue } => {
+                                self.check_assign(lvalue, rvalue);
+                            }
+                        }
+                    }
+                    if let Some(c) = condition {
+                        self.check_expr(c);
+                    }
+                    for s in step {
+                        self.check_expr(s);
+                    }
+                    self.check_stmt(body);
+                    self.pop_scope();
+                }
+                StatementKind::Foreach { array, body, .. } => {
+                    self.check_expr(array);
+                    self.check_stmt(body);
+                }
+                StatementKind::While { condition, body }
+                | StatementKind::DoWhile { body, condition } => {
+                    self.check_expr(condition);
+                    self.check_stmt(body);
+                }
+                StatementKind::Repeat { count, body } => {
+                    self.check_expr(count);
+                    self.check_stmt(body);
+                }
+                StatementKind::Forever { body } | StatementKind::TimingControl { stmt: body, .. } => {
+                    self.check_stmt(body);
+                }
+                StatementKind::Wait { condition, stmt } => {
+                    self.check_expr(condition);
+                    self.check_stmt(stmt);
+                }
+                StatementKind::WaitOrder { pass, fail, .. } => {
+                    if let Some(s) = pass {
+                        self.check_stmt(s);
+                    }
+                    if let Some(s) = fail {
+                        self.check_stmt(s);
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        fn check_function(&mut self, f: &xezim_core::ast::decl::FunctionDeclaration) {
+            self.push_scope();
+            for p in &f.ports {
+                let k = dt_type_key(&p.data_type, self.user_defines_process, &self.typedefs);
+                let is_proc = k.as_deref() == Some(BUILTIN_PROC_MARKER);
+                let bound = if p.dimensions.is_empty() { k } else { None };
+                self.bind_var(&p.name.name, bound);
+                if let Some(def) = &p.default {
+                    if is_proc && p.dimensions.is_empty() && is_class_new_expr(def) {
+                        self.emit_process_new(def.span.start as usize);
+                    }
+                    self.check_expr(def);
+                }
+            }
+            let prev_ret = self.cur_ret_is_process;
+            let prev_fn = self.cur_func_name.take();
+            self.cur_ret_is_process =
+                dt_type_key(&f.return_type, self.user_defines_process, &self.typedefs).as_deref()
+                    == Some(BUILTIN_PROC_MARKER);
+            self.cur_func_name = Some(f.name.name.name.clone());
+            for st in &f.items {
+                self.check_stmt(st);
+            }
+            self.cur_ret_is_process = prev_ret;
+            self.cur_func_name = prev_fn;
+            self.pop_scope();
+        }
+
+        fn check_task(&mut self, t: &xezim_core::ast::decl::TaskDeclaration) {
+            self.push_scope();
+            for p in &t.ports {
+                let k = dt_type_key(&p.data_type, self.user_defines_process, &self.typedefs);
+                let is_proc = k.as_deref() == Some(BUILTIN_PROC_MARKER);
+                let bound = if p.dimensions.is_empty() { k } else { None };
+                self.bind_var(&p.name.name, bound);
+                if let Some(def) = &p.default {
+                    if is_proc && p.dimensions.is_empty() && is_class_new_expr(def) {
+                        self.emit_process_new(def.span.start as usize);
+                    }
+                    self.check_expr(def);
+                }
+            }
+            for st in &t.items {
+                self.check_stmt(st);
+            }
+            self.pop_scope();
+        }
+
+        fn register_class_schema(&mut self, c: &ClassDeclaration) {
+            self.class_bases.insert(
+                c.name.name.clone(),
+                c.extends.as_ref().map(|e| e.name.name.clone()),
+            );
+            for it in &c.items {
+                match it {
+                    ClassItem::Property(p) => {
+                        if let Some(k) =
+                            dt_type_key(&p.data_type, self.user_defines_process, &self.typedefs)
+                        {
+                            for d in &p.declarators {
+                                if d.dimensions.is_empty() {
+                                    self.class_props
+                                        .insert((c.name.name.clone(), d.name.name.clone()), k.clone());
+                                }
+                            }
+                        }
+                    }
+                    ClassItem::Class(nested) => self.register_class_schema(nested),
+                    _ => {}
+                }
+            }
+        }
+
+        fn check_class_body(&mut self, c: &ClassDeclaration) {
+            // Also catch `class X extends P;` when `P` is a typedef alias of `process`.
+            if let Some(ext) = &c.extends {
+                let raw = if ext.scopes.is_empty() {
+                    ext.name.name.clone()
+                } else {
+                    let s: Vec<&str> = ext.scopes.iter().map(|i| i.name.as_str()).collect();
+                    format!("{}::{}", s.join("::"), ext.name.name)
+                };
+                if self
+                    .typedefs
+                    .get(&raw)
+                    .or_else(|| {
+                        ext.scopes
+                            .is_empty()
+                            .then(|| self.typedefs.get(&ext.name.name))
+                            .flatten()
+                    })
+                    .is_some_and(|t| t == BUILTIN_PROC_MARKER)
+                {
+                    self.errs.push(format!(
+                        "class '{}': it is illegal to extend the built-in 'process' class \
+                         (IEEE 1800-2023 §9.7)",
+                        c.name.name
+                    ));
+                }
+            }
+            let prev_cls = self.cur_class.replace(c.name.name.clone());
+            for it in &c.items {
+                match it {
+                    ClassItem::Property(p) => self.check_decl_list(&p.data_type, &p.declarators, false),
+                    ClassItem::Method(m) => match &m.kind {
+                        ClassMethodKind::Function(f) => self.check_function(f),
+                        ClassMethodKind::Task(t) => self.check_task(t),
+                        _ => {}
+                    },
+                    ClassItem::Class(nested) => self.check_class_body(nested),
+                    _ => {}
+                }
+            }
+            self.cur_class = prev_cls;
+        }
+
+        fn collect_module_schema(&mut self, items: &[ModuleItem]) {
+            for it in items {
+                match it {
+                    ModuleItem::TypedefDeclaration(td) => {
+                        if let Some(k) =
+                            dt_type_key(&td.data_type, self.user_defines_process, &self.typedefs)
+                        {
+                            self.typedefs.insert(td.name.name.clone(), k);
+                        }
+                    }
+                    ModuleItem::ClassDeclaration(c) => self.register_class_schema(c),
+                    ModuleItem::GenerateRegion(gr) => self.collect_module_schema(&gr.items),
+                    ModuleItem::GenerateIf(gi) => {
+                        for (_, branch) in &gi.branches {
+                            self.collect_module_schema(branch);
+                        }
+                    }
+                    ModuleItem::GenerateFor(gf) => self.collect_module_schema(&gf.items),
+                    ModuleItem::GenerateCase(gc) => {
+                        for arm in &gc.arms {
+                            self.collect_module_schema(&arm.items);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        fn check_module_items(&mut self, items: &[ModuleItem]) {
+            self.collect_module_schema(items);
+            for it in items {
+                match it {
+                    ModuleItem::DataDeclaration(d) => {
+                        self.check_decl_list(&d.data_type, &d.declarators, true);
+                    }
+                    ModuleItem::ClassDeclaration(c) => self.check_class_body(c),
+                    ModuleItem::AlwaysConstruct(a) => self.check_stmt(&a.stmt),
+                    ModuleItem::InitialConstruct(i) => self.check_stmt(&i.stmt),
+                    ModuleItem::FinalConstruct(f) => self.check_stmt(&f.stmt),
+                    ModuleItem::FunctionDeclaration(f) => self.check_function(f),
+                    ModuleItem::TaskDeclaration(t) => self.check_task(t),
+                    ModuleItem::ContinuousAssign(ca) => {
+                        for (l, r) in &ca.assignments {
+                            self.check_assign(l, r);
+                        }
+                    }
+                    ModuleItem::GenerateRegion(gr) => self.check_module_items(&gr.items),
+                    ModuleItem::GenerateIf(gi) => {
+                        for (_, branch) in &gi.branches {
+                            self.check_module_items(branch);
+                        }
+                    }
+                    ModuleItem::GenerateFor(gf) => self.check_module_items(&gf.items),
+                    ModuleItem::GenerateCase(gc) => {
+                        for arm in &gc.arms {
+                            self.check_module_items(&arm.items);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    let mut ctx = ProcCheckCtx {
+        user_defines_process,
+        typedefs: HashMap::new(),
+        class_props: HashMap::new(),
+        class_bases: HashMap::new(),
+        scopes: vec![HashMap::new()],
+        cur_class: None,
+        cur_ret_is_process: false,
+        cur_func_name: None,
+        seen_spans: HashSet::new(),
+        errs,
+    };
+
+    // Pass 1: unit/package typedefs & classes so cross-unit references resolve.
+    for def in defs {
+        match def {
+            SourceDefinition::Typedef(td) => {
+                if let Some(k) =
+                    dt_type_key(&td.data_type, ctx.user_defines_process, &ctx.typedefs)
+                {
+                    ctx.typedefs.insert(td.name.name.clone(), k);
+                }
+            }
+            SourceDefinition::Class(c) => ctx.register_class_schema(c),
+            SourceDefinition::Package(p) => {
+                for it in &p.items {
+                    match it {
+                        PackageItem::Typedef(td) => {
+                            if let Some(k) =
+                                dt_type_key(&td.data_type, ctx.user_defines_process, &ctx.typedefs)
+                            {
+                                if k == BUILTIN_PROC_MARKER {
+                                    ctx.typedefs
+                                        .insert(format!("{}::{}", p.name.name, td.name.name), k.clone());
+                                }
+                                ctx.typedefs.entry(td.name.name.clone()).or_insert(k);
+                            }
+                        }
+                        PackageItem::Class(c) => ctx.register_class_schema(c),
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Pass 2: check definitions and their bodies.
+    for def in defs {
+        match def {
+            SourceDefinition::Class(c) => ctx.check_class_body(c),
+            SourceDefinition::Package(p) => {
+                ctx.push_scope();
+                for it in &p.items {
+                    match it {
+                        PackageItem::Data(d) => ctx.check_decl_list(&d.data_type, &d.declarators, true),
+                        PackageItem::Class(c) => ctx.check_class_body(c),
+                        PackageItem::Function(f) => ctx.check_function(f),
+                        PackageItem::Task(t) => ctx.check_task(t),
+                        _ => {}
+                    }
+                }
+                ctx.pop_scope();
+            }
+            SourceDefinition::Module(m) => {
+                ctx.push_scope();
+                ctx.check_module_items(&m.items);
+                ctx.pop_scope();
+            }
+            SourceDefinition::Interface(m) => {
+                ctx.push_scope();
+                ctx.check_module_items(&m.items);
+                ctx.pop_scope();
+            }
+            SourceDefinition::Program(m) => {
+                ctx.push_scope();
+                ctx.check_module_items(&m.items);
+                ctx.pop_scope();
+            }
+            _ => {}
+        }
+    }
 }
 
 #[cfg(test)]

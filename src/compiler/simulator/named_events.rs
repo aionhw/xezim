@@ -137,7 +137,9 @@ impl Simulator {
         if Self::decode_event_handle_value(v).is_none() {
             return false;
         }
-        self.local_stack[idx].insert(name.to_string(), Self::encode_event_handle_value(canon));
+        self.local_stack[idx]
+            .make_mut()
+            .insert(name.to_string(), Self::encode_event_handle_value(canon));
         true
     }
 
@@ -692,6 +694,13 @@ impl Simulator {
         if let Some(k) = self.static_class_event_key(e) {
             return Some(self.instance_slot_triggered_now(&k, now));
         }
+        // §16.13.6: an assertion can read a sequence's end point in the
+        // Observed region before its associated named event is fired.
+        if self.active_sva_site.is_some()
+            && let Some(value) = self.seq_method_read(e, "triggered")
+        {
+            return Some(value.is_true());
+        }
         let mut keys: Vec<String> = Vec::new();
         if let Some(k) = self.event_ref_key(e) {
             keys.push(k);
@@ -988,6 +997,12 @@ impl Simulator {
                     || self.expr_has_non_event_prop(then_expr)
                     || self.expr_has_non_event_prop(else_expr)
             }
+            // §9.4.2, §11.4.12: a concatenation or replication of class
+            // properties (`@({a, cfg.p})`) waits for a change of its value
+            // like any other expression of them.
+            ExprKind::Concatenation(parts) | ExprKind::Replication { exprs: parts, .. } => {
+                parts.iter().any(|p| self.expr_has_non_event_prop(p))
+            }
             ExprKind::Call { func, .. } => {
                 // §9.4.2 (#1717): event control on an object method call
                 // (`@(p.get_status())`) or aggregate method (`@(AOR.size())`,
@@ -1270,6 +1285,10 @@ impl Simulator {
                 return self.edge_wait_operand(left) || self.edge_wait_operand(right);
             }
             ExprKind::Unary { operand, .. } => return self.edge_wait_operand(operand),
+            // §9.4.2: an edge of a concatenation is the edge of its LSB.
+            ExprKind::Concatenation(parts) | ExprKind::Replication { exprs: parts, .. } => {
+                return parts.iter().any(|p| self.edge_wait_operand(p));
+            }
             ExprKind::Conditional {
                 condition,
                 then_expr,
@@ -1458,8 +1477,8 @@ impl Simulator {
         iff: Option<Expression>,
     ) -> Expression {
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         let num = |v: u64| {
@@ -1499,8 +1518,8 @@ impl Simulator {
             expr
         };
         let val = self.eval_expr(&expr);
-        let idx = self.intra_saved_next;
-        self.intra_saved_next += 1;
+        let idx = self.vc_saved_next;
+        self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
         let span = expr.span;
         Expression::new(

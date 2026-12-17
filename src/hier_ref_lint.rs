@@ -25,11 +25,11 @@ use std::rc::Rc;
 use xezim_core::SourceDefinition;
 use xezim_core::ast::Span;
 use xezim_core::ast::decl::{DPIProto, ModuleItem};
-use xezim_core::ast::expr::{AssignmentPatternItem, ExprKind, Expression};
+use xezim_core::ast::expr::{AssignmentPatternItem, ExprKind, Expression, HierRoot};
 use xezim_core::ast::stmt::{
     EventControl, ForInit, ProceduralContinuous, Statement, StatementKind, TimingControl,
 };
-use xezim_core::elaborate::{ElaboratedModule, RewriteCtx};
+use xezim_core::elaborate::{ContinuousAssignment, ElaboratedModule, RewriteCtx};
 
 /// One component of a hierarchical name: its identifier and the flat-key
 /// rendering of its selects (`[1]`, empty for none), or `None` when a select
@@ -52,6 +52,7 @@ impl Seg {
 struct Ref {
     segs: Vec<Seg>,
     span: Span,
+    port_actual: bool,
 }
 
 /// A body's references and the scope they resolve from.
@@ -148,7 +149,8 @@ impl<'a> Names<'a> {
         for it in keys {
             items.extend(it.map(|k| k.as_str()));
         }
-        items.extend(elab.port_aliases.values().map(|v| v.as_str()));
+        // An alias key names the declared formal. The actual's spelling
+        // alone does not declare a signal (for example a missing iface member).
         let insts: HashMap<&'a str, &'a str> = elab
             .instances
             .iter()
@@ -516,13 +518,17 @@ fn seg(name: &str) -> Seg {
 /// anything else (a call result, a cast, a concatenation...). A name the
 /// inliner pinned to the parent scope (a port connection pasted into the
 /// child) is not the child's to resolve.
-fn segments(e: &Expression) -> Option<Vec<Seg>> {
+fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
     match &e.kind {
         ExprKind::Ident(h) => {
-            if h.root.is_some() || h.path.is_empty() {
+            let rooted_actual = port_actual && h.root == Some(HierRoot::Root);
+            if h.root.is_some() && !rooted_actual || h.path.is_empty() {
                 return None;
             }
             let mut out = Vec::with_capacity(h.path.len() + 1);
+            if rooted_actual {
+                out.push(seg("$root"));
+            }
             for s in &h.path {
                 let mut x = seg(&s.name.name);
                 for sel in &s.selects {
@@ -533,12 +539,12 @@ fn segments(e: &Expression) -> Option<Vec<Seg>> {
             Some(out)
         }
         ExprKind::MemberAccess { expr, member } => {
-            let mut out = segments(expr)?;
+            let mut out = segments(expr, port_actual)?;
             out.push(seg(&member.name));
             Some(out)
         }
         ExprKind::Index { expr, index } => {
-            let mut out = segments(expr)?;
+            let mut out = segments(expr, port_actual)?;
             select(out.last_mut()?, index);
             Some(out)
         }
@@ -601,20 +607,24 @@ fn scope_args(name: &str) -> bool {
 /// Collect the hierarchical references of an expression: its dotted names
 /// of two or more components.
 fn expr_refs(e: &Expression, out: &mut Vec<Ref>) {
-    if let Some(segs) = segments(e) {
-        if segs.len() > 1 {
+    expr_refs_in(e, out, false);
+}
+
+fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
+    if let Some(segs) = segments(e, port_actual) {
+        if segs.len() > 1 + usize::from(segs[0].name == "$root") {
             // An index node's span can start at its `[`; report from the
             // name's first component.
             let span = Span {
                 start: start(e).min(e.span.start),
                 end: e.span.end,
             };
-            out.push(Ref { segs, span });
+            out.push(Ref { segs, span, port_actual });
         }
-        selects(e, &mut |x| expr_refs(x, out));
+        selects(e, &mut |x| expr_refs_in(x, out, port_actual));
         return;
     }
-    let mut each = |x: &Expression| expr_refs(x, out);
+    let mut each = |x: &Expression| expr_refs_in(x, out, port_actual);
     match &e.kind {
         ExprKind::Unary { operand, .. } => each(operand),
         ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
@@ -969,14 +979,36 @@ pub fn check(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> Vec<String>
         );
     }
     for ca in &elab.continuous_assigns {
-        // Only assignments the source spells out; port connections and
-        // gates are elaboration's own.
-        if let Some(f) = ca.as_full()
-            && let Some((_, scope)) = f.origin()
-        {
+        let Some(f) = ca.as_full() else { continue };
+        if let Some((_, scope)) = f.origin() {
             let mut refs = Vec::new();
             expr_refs(&f.lhs, &mut refs);
             expr_refs(&f.rhs, &mut refs);
+            add(Rc::new(refs), scope.to_string(), None, None);
+            continue;
+        }
+        // §23.3.3: a directional port connection is a generated assignment.
+        // Its actual was written in the instance's containing scope.
+        let (formal, actual) = if f.rhs_parent_scoped {
+            (&f.lhs, &f.rhs)
+        } else if f.rhs.span == Span::dummy() && f.lhs.span != Span::dummy() {
+            (&f.rhs, &f.lhs)
+        } else {
+            continue;
+        };
+        if let Some(scope) = ContinuousAssignment::plain_ident_name(formal)
+            .and_then(parent)
+            .and_then(parent)
+        {
+            let mut refs = Vec::new();
+            expr_refs_in(actual, &mut refs, true);
+            add(Rc::new(refs), scope.to_string(), None, None);
+        }
+    }
+    for actual in &elab.input_port_actuals {
+        if let Some(scope) = parent(actual.formal()).and_then(parent) {
+            let mut refs = Vec::new();
+            expr_refs_in(actual.actual(), &mut refs, true);
             add(Rc::new(refs), scope.to_string(), None, None);
         }
     }
@@ -1066,7 +1098,7 @@ pub fn check(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> Vec<String>
             );
         }
     }
-    if bodies.is_empty() {
+    if bodies.is_empty() && elab.clocking_blocks.is_empty() {
         return Vec::new();
     }
     let mut names = Names::new(defs, elab);
@@ -1083,6 +1115,36 @@ pub fn check(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> Vec<String>
     let debug = std::env::var_os("XEZIM_HIER_REF_DEBUG").is_some();
     let mut seen = HashSet::new();
     let mut errs = Vec::new();
+    for (key, block) in &elab.clocking_blocks {
+        let scope = parent(key).unwrap_or("");
+        let owner = names.owner(scope);
+        for sig in &block.signals {
+            let name = sig.name.name.as_str();
+            if sig.bound_to.is_some() || !sig.bound.is_upward() {
+                continue;
+            }
+            let mut visible = Some(scope);
+            let mut declared = names.item(name);
+            while let Some(s) = visible.filter(|_| !declared) {
+                declared = names.item(&join(s, name));
+                visible = parent(s);
+            }
+            if declared {
+                continue;
+            }
+            let msg = format!(
+                "clocking item '{name}' does not name a signal in '{}' (IEEE 1800-2023 §14.3)",
+                names.show(scope),
+            );
+            let err = match xezim_core::elaborate::span_location_of(elab, sig.name.span, owner) {
+                Some(l) => format!("{l}: error: {msg}"),
+                None => format!("error: {msg}"),
+            };
+            if seen.insert(err.clone()) {
+                errs.push((owner, sig.name.span.start, err));
+            }
+        }
+    }
     for b in &bodies {
         for r in b.refs.iter() {
             let head = r.segs[0].name.as_str();
@@ -1101,6 +1163,9 @@ pub fn check(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> Vec<String>
                 eprintln!("[HIER-REF] {:?}: {} {}", b.scope, full.join("."), what);
             }
             let Err(m) = res else { continue };
+            if r.port_actual && !elab.interfaces.contains(names.owner(&m.scope)) {
+                continue;
+            }
             let owner = b.owner.unwrap_or_else(|| names.owner(&b.scope));
             let msg = format!(
                 "hierarchical name '{}' does not resolve: '{}' is not declared in '{}' \

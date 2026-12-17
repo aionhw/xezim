@@ -235,11 +235,9 @@ impl Simulator {
                 return None;
             }
         } else if let Some(nu) = self
-            .module
-            .arrays_2d
-            .contains_key(root)
+            .has_array_2d(root)
             .then_some(2)
-            .or_else(|| self.module.arrays_nd.get(root).map(|(s, _)| s.len()))
+            .or_else(|| self.array_nd_opt(root).map(|(s, _)| s.len()))
         {
             // §7.4.1: an element of a multi-dimensional unpacked array
             // (`s3[1][0].f0[1]`) is the signal named by all its unpacked

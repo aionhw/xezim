@@ -15,6 +15,11 @@ mod supply_set_primary;
 #[path = "upf/isolation_root_domain.rs"]
 mod isolation_root_domain;
 
+#[path = "upf/corruption_boundaries.rs"]
+mod corruption_boundaries;
+#[path = "upf/isolation_inputs.rs"]
+mod isolation_inputs;
+
 #[path = "upf/retention_variable_exempt.rs"]
 mod retention_variable_exempt;
 

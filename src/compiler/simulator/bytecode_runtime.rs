@@ -5,6 +5,445 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// A full-width mask `Value` with 1-bits in `low..=high` (inclusive), used to
+/// mark the affected bits of a partial (bit/range) NBA so the NBA-region
+/// commit writes only them (#1872 P1 item 5).
+pub(super) fn nba_range_mask(sig_w: u32, low: i64, high: i64) -> Value {
+    let mut m = Value::zero(sig_w);
+    let max = sig_w.saturating_sub(1) as i64;
+    let l = low.max(0) as usize;
+    let h = high.max(0).min(max) as usize;
+    for i in l..=h {
+        m.set_bit_code(i, 1);
+    }
+    m
+}
+
+/// Union `low..=high` into `entry.mask`. A previous WHOLE-vector entry (mask
+/// `None`) already determines every bit, so it stays `None` — the partial
+/// just patches that entry's value bits; only an existing PARTIAL mask grows.
+pub(super) fn nba_mask_union_range(entry: &mut NbaFast, sig_w: u32, low: i64, high: i64) {
+    if let Some(m) = &mut entry.mask {
+        if m.width != sig_w {
+            *m = m.resize(sig_w);
+        }
+        let max = sig_w.saturating_sub(1) as i64;
+        let l = low.max(0) as usize;
+        let h = high.max(0).min(max) as usize;
+        for i in l..=h {
+            m.set_bit_code(i, 1);
+        }
+    }
+}
+
+/// Union a single `idx` into `entry.mask` (see `nba_mask_union_range`).
+pub(super) fn nba_mask_union_bit(entry: &mut NbaFast, sig_w: u32, idx: usize) {
+    if let Some(m) = &mut entry.mask {
+        if m.width != sig_w {
+            *m = m.resize(sig_w);
+        }
+        m.set_bit_code(idx, 1);
+    }
+}
+
+    /// Shared four-state pure-register + PC dispatch arms, byte-identical in both
+    /// isolated evaluators. A width/signedness/§11.5.x fix here lands in both
+    /// `exec_insns_isolated` and `exec_comb_block_isolated` at once.
+    ///
+    /// Rust forbids a macro in match-pattern position from expanding to
+    /// `pat => body` arms, so this macro owns the `match` itself and splices the
+    /// caller's mode-specific arms via the trailing `{ $($mode_arms)* }` fragment.
+    macro_rules! vm_dispatch_isolated {
+        ($insn:expr, $r:ident, $p:ident, { $($mode_arms:tt)* }) => {
+            match $insn {
+Insn::WaitDelayReg(..) | Insn::WaitEdge(..) => {
+    debug_assert!(false, "wait insn in isolated comb exec");
+    break;
+}
+Insn::LoadClassMember(..) | Insn::StoreClassMember(..) => {
+    debug_assert!(false, "class-member insn in isolated comb exec");
+    break;
+}
+Insn::LoadCollElem(..) | Insn::StoreCollElem(..) => {
+    debug_assert!(false, "collection-elem insn in isolated comb exec");
+    break;
+}
+Insn::InitLocalColl(..) => {
+    debug_assert!(false, "InitLocalColl in isolated comb exec");
+    break;
+}
+Insn::Cast(..) => {
+    debug_assert!(false, "cast insn in isolated comb exec");
+    break;
+}
+Insn::ForeachKeys(..) | Insn::ForeachNext(..) => {
+    debug_assert!(false, "foreach insn in isolated comb exec");
+    break;
+}
+Insn::RetCollection(..) | Insn::AssignPendingColl(..) => {
+    debug_assert!(false, "ret-collection insn in isolated comb exec");
+    break;
+}
+Insn::LoadConst(dest, val) => {
+    $r[*dest as usize] = (**val).clone();
+}
+Insn::Resize(reg, width) => {
+    let r = *reg as usize;
+    if $r[r].width != *width {
+        let resized = $r[r].resize_for_assign(*width);
+        $r[r] = resized;
+    }
+}
+Insn::Add(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].add(&$r[*r as usize]);
+}
+Insn::Sub(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].sub(&$r[*r as usize]);
+}
+Insn::Mul(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].mul(&$r[*r as usize]);
+}
+Insn::Div(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].div(&$r[*r as usize]);
+}
+Insn::Mod(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].modulo(&$r[*r as usize]);
+}
+Insn::BitAnd(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].bitwise_and(&$r[*r as usize]);
+}
+Insn::BitOr(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].bitwise_or(&$r[*r as usize]);
+}
+Insn::BitXor(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].bitwise_xor(&$r[*r as usize]);
+}
+Insn::BitXnor(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize]
+        .bitwise_xor(&$r[*r as usize])
+        .bitwise_not();
+}
+Insn::LogAnd(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].logic_and(&$r[*r as usize]);
+}
+Insn::LogOr(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].logic_or(&$r[*r as usize]);
+}
+Insn::Eq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].is_equal(&$r[*r as usize]);
+}
+Insn::Neq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].is_not_equal(&$r[*r as usize]);
+}
+Insn::CaseEq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].case_eq(&$r[*r as usize]);
+}
+Insn::CaseLut(d, src, lut) => {
+    let s = &$r[*src as usize];
+    let hit = if s.has_xz() {
+        None
+    } else {
+        s.to_u64().and_then(|i| lut.table.get(i as usize))
+    };
+    $r[*d as usize] = hit.unwrap_or(&lut.default).clone();
+}
+Insn::BinOpConstAdd2(a) => {
+    $r[a.d1 as usize] = $r[a.s1 as usize].add(&a.k1);
+    $r[a.d2 as usize] = $r[a.s2 as usize].add(&a.k2);
+}
+Insn::BinOpConst(d, s, k, kind) => {
+    use super::bytecode::BinOpConstKind as K;
+    let (d, s) = (*d as usize, *s as usize);
+    match kind {
+        K::Add => $r[d] = $r[s].add(&**k),
+        K::Eq => $r[d] = $r[s].is_equal(&**k),
+        K::CaseEq => $r[d] = $r[s].case_eq(&**k),
+        K::Xor => $r[d] = $r[s].bitwise_xor(&**k),
+        K::And => $r[d] = $r[s].bitwise_and(&**k),
+        K::Or => $r[d] = $r[s].bitwise_or(&**k),
+        K::Mul => $r[d] = $r[s].mul(&**k),
+        K::Sub => $r[d] = $r[s].sub(&**k),
+    }
+}
+Insn::CasezEq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].casez_eq(&$r[*r as usize]);
+}
+Insn::CasexEq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].casex_eq(&$r[*r as usize]);
+}
+Insn::Lt(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].less_than(&$r[*r as usize]);
+}
+Insn::Leq(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].less_equal(&$r[*r as usize]);
+}
+Insn::Gt(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].greater_than(&$r[*r as usize]);
+}
+Insn::Geq(d, l, r) => {
+    $r[*d as usize] =
+        $r[*l as usize].greater_equal(&$r[*r as usize]);
+}
+Insn::Shl(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].shift_left(&$r[*r as usize]);
+}
+Insn::Shr(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].shift_right(&$r[*r as usize]);
+}
+Insn::AShr(d, l, r) => {
+    $r[*d as usize] =
+        $r[*l as usize].arith_shift_right(&$r[*r as usize]);
+}
+Insn::BitNot(d, s) => {
+    $r[*d as usize] = $r[*s as usize].bitwise_not();
+}
+Insn::LogNot(d, s) => {
+    $r[*d as usize] = $r[*s as usize].logic_not();
+}
+Insn::Negate(d, s) => {
+    $r[*d as usize] = Self::negate_value(&$r[*s as usize]);
+}
+Insn::ReduceAnd(d, s) => {
+    $r[*d as usize] = $r[*s as usize].reduce_and();
+}
+Insn::ReduceOr(d, s) => {
+    $r[*d as usize] = $r[*s as usize].reduce_or();
+}
+Insn::ReduceXor(d, s) => {
+    $r[*d as usize] = $r[*s as usize].reduce_xor();
+}
+Insn::BitSelect(d, base, idx) => {
+    // §11.5.1: an x/z or negative index reads x.
+    $r[*d as usize] = match $r[*idx as usize].to_index() {
+        Some(i) if i >= 0 => $r[*base as usize].bit_select(i as usize),
+        _ => Value::new(1),
+    };
+}
+Insn::BitSelectConst(d, base, idx) => {
+    $r[*d as usize] = $r[*base as usize].bit_select(*idx as usize);
+}
+Insn::RangeSelectW(d, base, idx, w, up) => {
+    // §11.5.1: an x/z index reads a whole-x select of the
+    // declared width; otherwise the bounds are formed here.
+    let dv = match $r[*idx as usize].to_index() {
+        None => Value::new(*w),
+        Some(i) => {
+            let i = i as i32 as i64;
+            let (lo, hi) = if *up {
+                (i, i + *w as i64 - 1)
+            } else {
+                (i - *w as i64 + 1, i)
+            };
+            oob_range_select(&$r[*base as usize], hi, lo)
+        }
+    };
+    $r[*d as usize] = dv;
+}
+Insn::RangeSelect(d, base, l, r) => {
+    // §11.5.1: bounds are 32-bit index arithmetic; a `[l -: W]`
+    // whose low bound went negative wraps to a large u32. Recover
+    // the signed value and, only when the low bound is <0, take
+    // the x-filling signed path (the fast path handles the common
+    // in-range + high-overrun cases).
+    // §11.5.1: an x/z bound selects nothing: whole-x at the
+    // select's width, recovered from the masked bound values
+    // (an indexed form's bounds differ by the constant width
+    // even when the base is unknown).
+    let (av, bv) = (&$r[*l as usize], &$r[*r as usize]);
+    let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
+        let a = av.to_u64().unwrap_or(0) as u32 as i32 as i64;
+        let b = bv.to_u64().unwrap_or(0) as u32 as i32 as i64;
+        $r[*d as usize] = Value::new(((a - b).unsigned_abs() + 1) as u32);
+        $p += 1;
+        continue;
+    };
+    let (a, b) = (a as i32 as i64, b as i32 as i64);
+    let (lo, hi) = (a.min(b), a.max(b));
+    $r[*d as usize] = oob_range_select(&$r[*base as usize], hi, lo);
+}
+Insn::RangeSelectConst(d, base, l, r) => {
+    $r[*d as usize] = oob_range_select(
+        &$r[*base as usize],
+        (*l).max(*r) as i64,
+        (*l).min(*r) as i64,
+    );
+}
+Insn::Concat(d, part_regs) => {
+    // `concat(&clones)` is literally `concat_refs(slice.iter())`
+    // (see `Value::concat`), so the `Vec<Value>` — and the heap
+    // allocation every `Wide` clone in it performs — was pure
+    // overhead. Borrow the registers directly.
+    let result =
+        Value::concat_refs(part_regs.iter().map(|r| &$r[*r as usize]));
+    $r[*d as usize] = result;
+}
+Insn::Replicate(d, s, n) => {
+    let val = $r[*s as usize].clone();
+    if *n == 0 {
+        $r[*d as usize] = Value::zero(0);
+    } else if *n == 1 {
+        // §11.8.1: "Concatenation results are unsigned, regardless
+        // of the operands." `{1{x}}` is still a concatenation, so it
+        // must not hand the operand's sign flag through.
+        let mut result = val;
+        result.is_signed = false;
+        $r[*d as usize] = result;
+    } else {
+        let result = Value::concat_refs(std::iter::repeat_n(&val, *n as usize));
+        $r[*d as usize] = result;
+    }
+}
+Insn::BranchIfFalse(reg, target) => {
+    if !$r[*reg as usize].is_true() {
+        $p = *target as usize;
+        continue;
+    }
+}
+Insn::BranchUnlessZero(reg, target) => {
+    // Fused LogNot+BranchIfFalse: jump unless DEFINITE zero —
+    // exact composition of logic_not with !is_true (X branches).
+    if $r[*reg as usize].is_nonzero() != Some(false) {
+        $p = *target as usize;
+        continue;
+    }
+}
+Insn::Select(dest, cond, then_r, else_r) => {
+    // §11.4.11 + §5.7.1: a fill branch ('z/'1/...) takes the
+    // width of the other branch (tristate lowering builds
+    // `cond ? then : 'z`; a 1-bit z leaking through would
+    // zero-extend at the assign instead of z-filling).
+    {
+        let (tw, tf) = (
+            $r[*then_r as usize].width,
+            $r[*then_r as usize].is_fill,
+        );
+        let (ew, ef) = (
+            $r[*else_r as usize].width,
+            $r[*else_r as usize].is_fill,
+        );
+        if tf && !ef {
+            $r[*then_r as usize] = $r[*then_r as usize].resize(ew);
+        } else if ef && !tf {
+            $r[*else_r as usize] = $r[*else_r as usize].resize(tw);
+        }
+    }
+    let v = match $r[*cond as usize].is_nonzero() {
+        Some(true) => $r[*then_r as usize].clone(),
+        Some(false) => $r[*else_r as usize].clone(),
+        None => $r[*then_r as usize].merge_unknown(&$r[*else_r as usize]),
+    };
+    $r[*dest as usize] = v;
+}
+Insn::Jump(target) => {
+    $p = *target as usize;
+    continue;
+}
+Insn::CaseJump(src, cj) => {
+    // Compile gate guarantees the selector is unsigned and
+    // <=64 bits, so raw numeric dispatch matches the ===
+    // chain it replaces; any x/z bit matches no constant
+    // pattern -> default (table holes also hold default).
+    let s = &$r[*src as usize];
+    let t = if s.has_xz() {
+        cj.default
+    } else {
+        match s.to_u64() {
+            Some(i) => cj.table.get(i as usize).copied().unwrap_or(cj.default),
+            None => cj.default,
+        }
+    };
+    $p = t as usize;
+    continue;
+}
+Insn::CaseMaskJump(src, mj) => {
+    // Dispatch on the always-defined window; any x/z there
+    // (or non-inline storage) walks the full chain instead.
+    let s = &$r[*src as usize];
+    let t = match s.inline_bits() {
+        Some((v, xz)) if !s.is_fill => {
+            let m = if s.width >= 64 {
+                u64::MAX
+            } else {
+                (1u64 << s.width) - 1
+            };
+            let wmask = (1u64 << mj.width) - 1;
+            if ((xz & m) >> mj.lo) & wmask == 0 {
+                mj.table[(((v & m) >> mj.lo) & wmask) as usize]
+            } else {
+                mj.xz_path
+            }
+        }
+        _ => mj.xz_path,
+    };
+    $p = t as usize;
+    continue;
+}
+Insn::Format(dst, f) => {
+    $r[*dst as usize] = Self::exec_format(f, $r);
+}
+Insn::StrOp(dst, kind, args) => {
+    $r[*dst as usize] = Self::exec_str_op(*kind, args, $r);
+}
+Insn::Move(d, s) => {
+    $r[*d as usize] = $r[*s as usize].clone();
+}
+Insn::MoveResize(d, s, w) => {
+    // Exact composition of Move+Resize, including the Resize
+    // arm's runtime same-width skip (which preserves a fill
+    // value's `is_fill` verbatim).
+    let sv = &$r[*s as usize];
+    $r[*d as usize] = if sv.width != *w {
+        sv.resize_for_assign(*w)
+    } else {
+        sv.clone()
+    };
+}
+Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
+    use super::bytecode::BinOpConstKind as K;
+    let a = &$r[*src as usize];
+    let res = match kind {
+        K::Eq => a.is_equal(k),
+        K::CaseEq => a.case_eq(k),
+        _ => unreachable!("constant branch requires an equality comparison"),
+    };
+    if !res.is_true() {
+        $p = *target as usize;
+        continue;
+    }
+}
+Insn::CmpBranch(kind, l, r, _tmp, target) => {
+    use super::bytecode::CmpKind as CK;
+    let a = &$r[*l as usize];
+    let b = &$r[*r as usize];
+    let res = match kind {
+        CK::Eq => a.is_equal(b),
+        CK::Neq => a.is_not_equal(b),
+        CK::CaseEq => a.case_eq(b),
+        CK::Lt => a.less_than(b),
+        CK::Leq => a.less_equal(b),
+        CK::Gt => a.greater_than(b),
+        CK::Geq => a.greater_equal(b),
+    };
+    if !res.is_true() {
+        $p = *target as usize;
+        continue;
+    }
+}
+Insn::SetSigned(reg) => {
+    $r[*reg as usize].is_signed = true;
+}
+Insn::ClearSigned(reg) => {
+    $r[*reg as usize].is_signed = false;
+}
+Insn::DropXz(reg) => drop_xz(&mut $r[*reg as usize]),
+Insn::Pow(d, l, r) => {
+    $r[*d as usize] = $r[*l as usize].power(&$r[*r as usize]);
+}
+                $($mode_arms)*
+            }
+        };
+    }
+
 impl Simulator {
     /// Materialize auxiliary interpreter caller frames on demand when a light
     /// direct VM frame (`is_light_vm`) falls through to an AST method call.
@@ -88,17 +527,9 @@ impl Simulator {
         let mut pc: usize = 0;
         let len = insns.len();
         while pc < len {
-            match &insns[pc] {
+            vm_dispatch_isolated!(&insns[pc], vm_regs, pc, {
                 // Process-FSM wait insns never appear in comb/edge blocks;
                 // an isolated evaluator cannot suspend — stop the block.
-                Insn::WaitDelayReg(..) | Insn::WaitEdge(..) => {
-                    debug_assert!(false, "wait insn in isolated comb exec");
-                    break;
-                }
-                Insn::LoadClassMember(..) | Insn::StoreClassMember(..) => {
-                    debug_assert!(false, "class-member insn in isolated comb exec");
-                    break;
-                }
                 Insn::CallMethod(..)
                 | Insn::CallScopedMethod(..)
                 | Insn::CallStaticScoped(..)
@@ -113,29 +544,6 @@ impl Simulator {
                 Insn::CallCollMethod(..) => {
                     debug_assert!(false, "class-member insn in isolated comb exec");
                     break;
-                }
-                Insn::LoadCollElem(..) | Insn::StoreCollElem(..) => {
-                    debug_assert!(false, "collection-elem insn in isolated comb exec");
-                    break;
-                }
-                Insn::InitLocalColl(..) => {
-                    debug_assert!(false, "InitLocalColl in isolated comb exec");
-                    break;
-                }
-                Insn::Cast(..) => {
-                    debug_assert!(false, "cast insn in isolated comb exec");
-                    break;
-                }
-                Insn::ForeachKeys(..) | Insn::ForeachNext(..) => {
-                    debug_assert!(false, "foreach insn in isolated comb exec");
-                    break;
-                }
-                Insn::RetCollection(..) | Insn::AssignPendingColl(..) => {
-                    debug_assert!(false, "ret-collection insn in isolated comb exec");
-                    break;
-                }
-                Insn::LoadConst(dest, val) => {
-                    vm_regs[*dest as usize] = (**val).clone();
                 }
                 Insn::LoadSignal(dest, sig_id) => {
                     let sig_id = &(*sig_id as usize);
@@ -154,192 +562,11 @@ impl Simulator {
                     debug_assert!(false, "static-local insn in isolated exec");
                     break;
                 }
-                Insn::Resize(reg, width) => {
-                    let r = *reg as usize;
-                    if vm_regs[r].width != *width {
-                        let resized = vm_regs[r].resize_for_assign(*width);
-                        vm_regs[r] = resized;
-                    }
-                }
-                Insn::Add(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].add(&vm_regs[*r as usize]);
-                }
-                Insn::Sub(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].sub(&vm_regs[*r as usize]);
-                }
-                Insn::Mul(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].mul(&vm_regs[*r as usize]);
-                }
-                Insn::Div(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].div(&vm_regs[*r as usize]);
-                }
-                Insn::Mod(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].modulo(&vm_regs[*r as usize]);
-                }
-                Insn::BitAnd(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_and(&vm_regs[*r as usize]);
-                }
-                Insn::BitOr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_or(&vm_regs[*r as usize]);
-                }
-                Insn::BitXor(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_xor(&vm_regs[*r as usize]);
-                }
-                Insn::BitXnor(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize]
-                        .bitwise_xor(&vm_regs[*r as usize])
-                        .bitwise_not();
-                }
-                Insn::LogAnd(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].logic_and(&vm_regs[*r as usize]);
-                }
-                Insn::LogOr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].logic_or(&vm_regs[*r as usize]);
-                }
-                Insn::Eq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].is_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Neq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].is_not_equal(&vm_regs[*r as usize]);
-                }
-                Insn::CaseEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].case_eq(&vm_regs[*r as usize]);
-                }
-                Insn::CaseLut(d, src, lut) => {
-                    let s = &vm_regs[*src as usize];
-                    let hit = if s.has_xz() {
-                        None
-                    } else {
-                        s.to_u64().and_then(|i| lut.table.get(i as usize))
-                    };
-                    vm_regs[*d as usize] = hit.unwrap_or(&lut.default).clone();
-                }
                 // Fused `LoadConst` + binop. Character-for-character the
                 // `Add`/`Eq`/`CaseEq` arms above with `&vm_regs[r]` replaced by
                 // the embedded constant, which the elided `LoadConst` would
                 // have cloned into `vm_regs[r]` verbatim — so the 4-state,
                 // signedness and §5.7.1 `is_fill` rules cannot drift.
-                Insn::BinOpConstAdd2(a) => {
-                    vm_regs[a.d1 as usize] = vm_regs[a.s1 as usize].add(&a.k1);
-                    vm_regs[a.d2 as usize] = vm_regs[a.s2 as usize].add(&a.k2);
-                }
-                Insn::BinOpConst(d, s, k, kind) => {
-                    use super::bytecode::BinOpConstKind as K;
-                    let (d, s) = (*d as usize, *s as usize);
-                    match kind {
-                        K::Add => vm_regs[d] = vm_regs[s].add(&**k),
-                        K::Eq => vm_regs[d] = vm_regs[s].is_equal(&**k),
-                        K::CaseEq => vm_regs[d] = vm_regs[s].case_eq(&**k),
-                        K::Xor => vm_regs[d] = vm_regs[s].bitwise_xor(&**k),
-                        K::And => vm_regs[d] = vm_regs[s].bitwise_and(&**k),
-                        K::Or => vm_regs[d] = vm_regs[s].bitwise_or(&**k),
-                        K::Mul => vm_regs[d] = vm_regs[s].mul(&**k),
-                        K::Sub => vm_regs[d] = vm_regs[s].sub(&**k),
-                    }
-                }
-                Insn::CasezEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].casez_eq(&vm_regs[*r as usize]);
-                }
-                Insn::CasexEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].casex_eq(&vm_regs[*r as usize]);
-                }
-                Insn::Lt(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].less_than(&vm_regs[*r as usize]);
-                }
-                Insn::Leq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].less_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Gt(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].greater_than(&vm_regs[*r as usize]);
-                }
-                Insn::Geq(d, l, r) => {
-                    vm_regs[*d as usize] =
-                        vm_regs[*l as usize].greater_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Shl(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].shift_left(&vm_regs[*r as usize]);
-                }
-                Insn::Shr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].shift_right(&vm_regs[*r as usize]);
-                }
-                Insn::AShr(d, l, r) => {
-                    vm_regs[*d as usize] =
-                        vm_regs[*l as usize].arith_shift_right(&vm_regs[*r as usize]);
-                }
-                Insn::BitNot(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].bitwise_not();
-                }
-                Insn::LogNot(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].logic_not();
-                }
-                Insn::Negate(d, s) => {
-                    vm_regs[*d as usize] = Self::negate_value(&vm_regs[*s as usize]);
-                }
-                Insn::ReduceAnd(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_and();
-                }
-                Insn::ReduceOr(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_or();
-                }
-                Insn::ReduceXor(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_xor();
-                }
-                Insn::BitSelect(d, base, idx) => {
-                    // §11.5.1: an x/z or negative index reads x.
-                    vm_regs[*d as usize] = match vm_regs[*idx as usize].to_index() {
-                        Some(i) if i >= 0 => vm_regs[*base as usize].bit_select(i as usize),
-                        _ => Value::new(1),
-                    };
-                }
-                Insn::BitSelectConst(d, base, idx) => {
-                    vm_regs[*d as usize] = vm_regs[*base as usize].bit_select(*idx as usize);
-                }
-                Insn::RangeSelectW(d, base, idx, w, up) => {
-                    // §11.5.1: an x/z index reads a whole-x select of the
-                    // declared width; otherwise the bounds are formed here.
-                    let dv = match vm_regs[*idx as usize].to_index() {
-                        None => Value::new(*w),
-                        Some(i) => {
-                            let i = i as i32 as i64;
-                            let (lo, hi) = if *up {
-                                (i, i + *w as i64 - 1)
-                            } else {
-                                (i - *w as i64 + 1, i)
-                            };
-                            oob_range_select(&vm_regs[*base as usize], hi, lo)
-                        }
-                    };
-                    vm_regs[*d as usize] = dv;
-                }
-                Insn::RangeSelect(d, base, l, r) => {
-                    // §11.5.1: bounds are 32-bit index arithmetic; a `[l -: W]`
-                    // whose low bound went negative wraps to a large u32. Recover
-                    // the signed value and, only when the low bound is <0, take
-                    // the x-filling signed path (the fast path handles the common
-                    // in-range + high-overrun cases).
-                    // §11.5.1: an x/z bound selects nothing: whole-x at the
-                    // select's width, recovered from the masked bound values
-                    // (an indexed form's bounds differ by the constant width
-                    // even when the base is unknown).
-                    let (av, bv) = (&vm_regs[*l as usize], &vm_regs[*r as usize]);
-                    let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
-                        let a = av.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        let b = bv.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        vm_regs[*d as usize] = Value::new(((a - b).unsigned_abs() + 1) as u32);
-                        pc += 1;
-                        continue;
-                    };
-                    let (a, b) = (a as i32 as i64, b as i32 as i64);
-                    let (lo, hi) = (a.min(b), a.max(b));
-                    vm_regs[*d as usize] = oob_range_select(&vm_regs[*base as usize], hi, lo);
-                }
-                Insn::RangeSelectConst(d, base, l, r) => {
-                    vm_regs[*d as usize] = oob_range_select(
-                        &vm_regs[*base as usize],
-                        (*l).max(*r) as i64,
-                        (*l).min(*r) as i64,
-                    );
-                }
                 // Fused load+select (finish() peephole).
                 Insn::LoadSignalRangeDyn(d, sig_id, lo_reg, w) => {
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
@@ -372,37 +599,6 @@ impl Simulator {
                     let sig_id = &(*sig_id as usize);
                     vm_regs[*d as usize] = signal_table[*sig_id].bit_select(*idx as usize);
                 }
-                Insn::Concat(d, part_regs) => {
-                    // `concat(&clones)` is literally `concat_refs(slice.iter())`
-                    // (see `Value::concat`), so the `Vec<Value>` — and the heap
-                    // allocation every `Wide` clone in it performs — was pure
-                    // overhead. Borrow the registers directly.
-                    let result =
-                        Value::concat_refs(part_regs.iter().map(|r| &vm_regs[*r as usize]));
-                    vm_regs[*d as usize] = result;
-                }
-                Insn::Replicate(d, s, n) => {
-                    let val = vm_regs[*s as usize].clone();
-                    if *n == 0 {
-                        vm_regs[*d as usize] = Value::zero(0);
-                    } else if *n == 1 {
-                        // §11.8.1: "Concatenation results are unsigned, regardless
-                        // of the operands." `{1{x}}` is still a concatenation, so it
-                        // must not hand the operand's sign flag through.
-                        let mut result = val;
-                        result.is_signed = false;
-                        vm_regs[*d as usize] = result;
-                    } else {
-                        let result = Value::concat_refs(std::iter::repeat_n(&val, *n as usize));
-                        vm_regs[*d as usize] = result;
-                    }
-                }
-                Insn::BranchIfFalse(reg, target) => {
-                    if !vm_regs[*reg as usize].is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
                 Insn::NbaAssignConst(sig_id, k, _width) => {
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
@@ -415,20 +611,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = (**k).clone();
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != **k {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: (**k).clone(),
                             block_index,
-                        });
-                    }
-                }
-                Insn::BranchUnlessZero(reg, target) => {
-                    // Fused LogNot+BranchIfFalse: jump unless DEFINITE zero —
-                    // exact composition of logic_not with !is_true (X branches).
-                    if vm_regs[*reg as usize].is_nonzero() != Some(false) {
-                        pc = *target as usize;
-                        continue;
+                         mask: None,
+});
                     }
                 }
                 Insn::BranchIfSignalFalse(sig_id, target, bit) => {
@@ -447,83 +637,6 @@ impl Simulator {
                         pc = *target as usize;
                         continue;
                     }
-                }
-                Insn::Select(dest, cond, then_r, else_r) => {
-                    // §11.4.11 + §5.7.1: a fill branch ('z/'1/...) takes the
-                    // width of the other branch (tristate lowering builds
-                    // `cond ? then : 'z`; a 1-bit z leaking through would
-                    // zero-extend at the assign instead of z-filling).
-                    {
-                        let (tw, tf) = (
-                            vm_regs[*then_r as usize].width,
-                            vm_regs[*then_r as usize].is_fill,
-                        );
-                        let (ew, ef) = (
-                            vm_regs[*else_r as usize].width,
-                            vm_regs[*else_r as usize].is_fill,
-                        );
-                        if tf && !ef {
-                            vm_regs[*then_r as usize] = vm_regs[*then_r as usize].resize(ew);
-                        } else if ef && !tf {
-                            vm_regs[*else_r as usize] = vm_regs[*else_r as usize].resize(tw);
-                        }
-                    }
-                    let v = match vm_regs[*cond as usize].is_nonzero() {
-                        Some(true) => vm_regs[*then_r as usize].clone(),
-                        Some(false) => vm_regs[*else_r as usize].clone(),
-                        None => vm_regs[*then_r as usize].merge_unknown(&vm_regs[*else_r as usize]),
-                    };
-                    vm_regs[*dest as usize] = v;
-                }
-                Insn::Jump(target) => {
-                    pc = *target as usize;
-                    continue;
-                }
-                Insn::CaseJump(src, cj) => {
-                    // Compile gate guarantees the selector is unsigned and
-                    // <=64 bits, so raw numeric dispatch matches the ===
-                    // chain it replaces; any x/z bit matches no constant
-                    // pattern -> default (table holes also hold default).
-                    let s = &vm_regs[*src as usize];
-                    let t = if s.has_xz() {
-                        cj.default
-                    } else {
-                        match s.to_u64() {
-                            Some(i) => cj.table.get(i as usize).copied().unwrap_or(cj.default),
-                            None => cj.default,
-                        }
-                    };
-                    pc = t as usize;
-                    continue;
-                }
-                Insn::CaseMaskJump(src, mj) => {
-                    // Dispatch on the always-defined window; any x/z there
-                    // (or non-inline storage) walks the full chain instead.
-                    let s = &vm_regs[*src as usize];
-                    let t = match s.inline_bits() {
-                        Some((v, xz)) if !s.is_fill => {
-                            let m = if s.width >= 64 {
-                                u64::MAX
-                            } else {
-                                (1u64 << s.width) - 1
-                            };
-                            let wmask = (1u64 << mj.width) - 1;
-                            if ((xz & m) >> mj.lo) & wmask == 0 {
-                                mj.table[(((v & m) >> mj.lo) & wmask) as usize]
-                            } else {
-                                mj.xz_path
-                            }
-                        }
-                        _ => mj.xz_path,
-                    };
-                    pc = t as usize;
-                    continue;
-                }
-                Insn::Format(dst, f) => {
-                    vm_regs[*dst as usize] = Self::exec_format(f, vm_regs);
-                }
-                Insn::StrOp(dst, kind, args) => {
-                    vm_regs[*dst as usize] = Self::exec_str_op(*kind, args, vm_regs);
                 }
                 Insn::NbaAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);
@@ -560,12 +673,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -584,12 +699,29 @@ impl Simulator {
                         // change (else it would have been elided already);
                         // this update may or may not return to no-op state
                         // but apply_nba's slot check will catch it.
-                        let mut new_val = nba_out[i].value.clone();
-                        for bit_pos in low..=high {
-                            new_val
-                                .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
+                        // Patch the accumulated value IN PLACE with a single
+                        // slice op (#1872 P2 item 5). The previous code cloned
+                        // the whole wide value once per partial write; for a
+                        // wide signal that made the merge O(width) in the bit
+                        // count and the dominant allocator cost in the
+                        // isolated-bytecode partial-NBA hot path.
+                        let sig_w = signal_table[*sig_id].width;
+                        nba_out[i]
+                            .value
+                            .copy_bits_from(low as usize, &val, 0, (high - low + 1) as usize);
+                        // A previous whole-vector entry already determines
+                        // every bit, so a later partial to the same block
+                        // just patches those bits (mask stays None).  A
+                        // previous PARTIAL entry unions this range into its
+                        // mask so the commit writes both sets of bits.
+                        if let Some(existing_mask) = &mut nba_out[i].mask {
+                            if existing_mask.width != sig_w {
+                                *existing_mask = existing_mask.resize(sig_w);
+                            }
+                            for bit_pos in low..=high {
+                                existing_mask.set_bit_code(bit_pos as usize, 1);
+                            }
                         }
-                        nba_out[i].value = new_val;
                     } else {
                         // No queue entry: build the merged value from
                         // signal_table and elide if the range bits already
@@ -613,15 +745,20 @@ impl Simulator {
                         }
                         if let Some(start) = first_diff {
                             let mut new_val = signal_table[*sig_id].clone();
+                            // Partial writes must be masked so the commit
+                            // touches ONLY the affected bits (#1872 P1 item 5).
+                            let mut nba_mask = Value::zero(signal_table[*sig_id].width);
                             for bit_pos in start..=high {
                                 new_val.set_bit(
                                     bit_pos as usize,
                                     val.get_bit((bit_pos - low) as usize),
                                 );
+                                nba_mask.set_bit_code(bit_pos as usize, 1);
                             }
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -634,17 +771,27 @@ impl Simulator {
                         let bit = vm_regs[*val_reg as usize].get_bit(0);
                         let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                         if let Some(i) = existing {
-                            let mut new_val = nba_out[i].value.clone();
-                            new_val.set_bit(idx, bit);
-                            nba_out[i].value = new_val;
+                            // In-place single-bit patch (#1872 P2 item 5): no
+                            // whole-wide clone on merge.
+                            nba_out[i].value.set_bit(idx, bit);
+                            if let Some(existing_mask) = &mut nba_out[i].mask {
+                                if existing_mask.width != signal_table[*sig_id].width {
+                                    *existing_mask =
+                                        existing_mask.resize(signal_table[*sig_id].width);
+                                }
+                                existing_mask.set_bit_code(idx, 1);
+                            }
                         } else {
                             let cur = &signal_table[*sig_id];
                             if cur.get_bit(idx) != bit {
                                 let mut new_val = cur.clone();
                                 new_val.set_bit(idx, bit);
+                                let mut nba_mask = Value::zero(cur.width);
+                                nba_mask.set_bit_code(idx, 1);
                                 nba_out.push(NbaFast {
                                     signal_id: *sig_id,
                                     value: new_val,
+                                    mask: Some(nba_mask),
                                     block_index,
                                 });
                             }
@@ -726,12 +873,14 @@ impl Simulator {
                             None
                         } {
                             nba_out[i].value = val;
+                            nba_out[i].mask = None;
                         } else if is_packed_id(eid) || signal_table[eid] != val {
                             nba_out.push(NbaFast {
                                 signal_id: eid,
                                 value: val,
                                 block_index,
-                            });
+                             mask: None,
+});
                         }
                     }
                 }
@@ -776,70 +925,17 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if signal_table[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
-                Insn::Move(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].clone();
-                }
-                Insn::MoveResize(d, s, w) => {
-                    // Exact composition of Move+Resize, including the Resize
-                    // arm's runtime same-width skip (which preserves a fill
-                    // value's `is_fill` verbatim).
-                    let sv = &vm_regs[*s as usize];
-                    vm_regs[*d as usize] = if sv.width != *w {
-                        sv.resize_for_assign(*w)
-                    } else {
-                        sv.clone()
-                    };
-                }
-                Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
-                    use super::bytecode::BinOpConstKind as K;
-                    let a = &vm_regs[*src as usize];
-                    let res = match kind {
-                        K::Eq => a.is_equal(k),
-                        K::CaseEq => a.case_eq(k),
-                        _ => unreachable!("constant branch requires an equality comparison"),
-                    };
-                    if !res.is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
-                Insn::CmpBranch(kind, l, r, _tmp, target) => {
-                    use super::bytecode::CmpKind as CK;
-                    let a = &vm_regs[*l as usize];
-                    let b = &vm_regs[*r as usize];
-                    let res = match kind {
-                        CK::Eq => a.is_equal(b),
-                        CK::Neq => a.is_not_equal(b),
-                        CK::CaseEq => a.case_eq(b),
-                        CK::Lt => a.less_than(b),
-                        CK::Leq => a.less_equal(b),
-                        CK::Gt => a.greater_than(b),
-                        CK::Geq => a.greater_equal(b),
-                    };
-                    if !res.is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
-                Insn::SetSigned(reg) => {
-                    vm_regs[*reg as usize].is_signed = true;
-                }
-                Insn::ClearSigned(reg) => {
-                    vm_regs[*reg as usize].is_signed = false;
-                }
-                Insn::DropXz(reg) => drop_xz(&mut vm_regs[*reg as usize]),
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
-                Insn::Pow(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].power(&vm_regs[*r as usize]);
-                }
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
                 | Insn::EvalExprFallback(..)
@@ -847,6 +943,7 @@ impl Simulator {
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
                 | Insn::BlockingAssign(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignString(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
@@ -854,7 +951,8 @@ impl Simulator {
                 | Insn::NbaAssignRangeDyn(..)
                 | Insn::BlockingAssignArray(..)
                 | Insn::NbaAssignArrayRange(..)
-                | Insn::BlockingAssignArrayRange(..) => {
+                | Insn::BlockingAssignArrayRange(..)
+                | Insn::AssertImm(..) => {
                     unreachable!(
                         "parallel block should not contain fallback/blocking/NbaRangeDyn instructions"
                     );
@@ -862,7 +960,7 @@ impl Simulator {
                 // Parallel eligibility keeps instrumented blocks sequential;
                 // an isolated run has no counters to add to.
                 Insn::Nop | Insn::CovHit(_) => {}
-            }
+            });
             pc += 1;
         }
         nba_out
@@ -914,17 +1012,9 @@ impl Simulator {
         let mut pc: usize = 0;
         let len = insns.len();
         while pc < len {
-            match &insns[pc] {
+            vm_dispatch_isolated!(&insns[pc], vm_regs, pc, {
                 // Process-FSM wait insns never appear in comb/edge blocks;
                 // an isolated evaluator cannot suspend — stop the block.
-                Insn::WaitDelayReg(..) | Insn::WaitEdge(..) => {
-                    debug_assert!(false, "wait insn in isolated comb exec");
-                    break;
-                }
-                Insn::LoadClassMember(..) | Insn::StoreClassMember(..) => {
-                    debug_assert!(false, "class-member insn in isolated comb exec");
-                    break;
-                }
                 Insn::CallMethod(..)
                 | Insn::CallScopedMethod(..)
                 | Insn::CallStaticScoped(..)
@@ -939,29 +1029,6 @@ impl Simulator {
                 Insn::CallCollMethod(..) => {
                     debug_assert!(false, "CallCollMethod insn in isolated comb exec");
                     break;
-                }
-                Insn::InitLocalColl(..) => {
-                    debug_assert!(false, "InitLocalColl in isolated comb exec");
-                    break;
-                }
-                Insn::LoadCollElem(..) | Insn::StoreCollElem(..) => {
-                    debug_assert!(false, "collection-elem insn in isolated comb exec");
-                    break;
-                }
-                Insn::Cast(..) => {
-                    debug_assert!(false, "cast insn in isolated comb exec");
-                    break;
-                }
-                Insn::ForeachKeys(..) | Insn::ForeachNext(..) => {
-                    debug_assert!(false, "foreach insn in isolated comb exec");
-                    break;
-                }
-                Insn::RetCollection(..) | Insn::AssignPendingColl(..) => {
-                    debug_assert!(false, "ret-collection insn in isolated comb exec");
-                    break;
-                }
-                Insn::LoadConst(dest, val) => {
-                    vm_regs[*dest as usize] = (**val).clone();
                 }
                 Insn::LoadSignal(dest, sig_id) => {
                     let sig_id = &(*sig_id as usize);
@@ -981,192 +1048,11 @@ impl Simulator {
                     unsupported = true;
                     break;
                 }
-                Insn::Resize(reg, width) => {
-                    let r = *reg as usize;
-                    if vm_regs[r].width != *width {
-                        let resized = vm_regs[r].resize_for_assign(*width);
-                        vm_regs[r] = resized;
-                    }
-                }
-                Insn::Add(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].add(&vm_regs[*r as usize]);
-                }
-                Insn::Sub(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].sub(&vm_regs[*r as usize]);
-                }
-                Insn::Mul(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].mul(&vm_regs[*r as usize]);
-                }
-                Insn::Div(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].div(&vm_regs[*r as usize]);
-                }
-                Insn::Mod(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].modulo(&vm_regs[*r as usize]);
-                }
-                Insn::BitAnd(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_and(&vm_regs[*r as usize]);
-                }
-                Insn::BitOr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_or(&vm_regs[*r as usize]);
-                }
-                Insn::BitXor(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].bitwise_xor(&vm_regs[*r as usize]);
-                }
-                Insn::BitXnor(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize]
-                        .bitwise_xor(&vm_regs[*r as usize])
-                        .bitwise_not();
-                }
-                Insn::LogAnd(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].logic_and(&vm_regs[*r as usize]);
-                }
-                Insn::LogOr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].logic_or(&vm_regs[*r as usize]);
-                }
-                Insn::Eq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].is_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Neq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].is_not_equal(&vm_regs[*r as usize]);
-                }
-                Insn::CaseEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].case_eq(&vm_regs[*r as usize]);
-                }
-                Insn::CaseLut(d, src, lut) => {
-                    let s = &vm_regs[*src as usize];
-                    let hit = if s.has_xz() {
-                        None
-                    } else {
-                        s.to_u64().and_then(|i| lut.table.get(i as usize))
-                    };
-                    vm_regs[*d as usize] = hit.unwrap_or(&lut.default).clone();
-                }
                 // Fused `LoadConst` + binop. Character-for-character the
                 // `Add`/`Eq`/`CaseEq` arms above with `&vm_regs[r]` replaced by
                 // the embedded constant, which the elided `LoadConst` would
                 // have cloned into `vm_regs[r]` verbatim — so the 4-state,
                 // signedness and §5.7.1 `is_fill` rules cannot drift.
-                Insn::BinOpConstAdd2(a) => {
-                    vm_regs[a.d1 as usize] = vm_regs[a.s1 as usize].add(&a.k1);
-                    vm_regs[a.d2 as usize] = vm_regs[a.s2 as usize].add(&a.k2);
-                }
-                Insn::BinOpConst(d, s, k, kind) => {
-                    use super::bytecode::BinOpConstKind as K;
-                    let (d, s) = (*d as usize, *s as usize);
-                    match kind {
-                        K::Add => vm_regs[d] = vm_regs[s].add(&**k),
-                        K::Eq => vm_regs[d] = vm_regs[s].is_equal(&**k),
-                        K::CaseEq => vm_regs[d] = vm_regs[s].case_eq(&**k),
-                        K::Xor => vm_regs[d] = vm_regs[s].bitwise_xor(&**k),
-                        K::And => vm_regs[d] = vm_regs[s].bitwise_and(&**k),
-                        K::Or => vm_regs[d] = vm_regs[s].bitwise_or(&**k),
-                        K::Mul => vm_regs[d] = vm_regs[s].mul(&**k),
-                        K::Sub => vm_regs[d] = vm_regs[s].sub(&**k),
-                    }
-                }
-                Insn::CasezEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].casez_eq(&vm_regs[*r as usize]);
-                }
-                Insn::CasexEq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].casex_eq(&vm_regs[*r as usize]);
-                }
-                Insn::Lt(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].less_than(&vm_regs[*r as usize]);
-                }
-                Insn::Leq(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].less_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Gt(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].greater_than(&vm_regs[*r as usize]);
-                }
-                Insn::Geq(d, l, r) => {
-                    vm_regs[*d as usize] =
-                        vm_regs[*l as usize].greater_equal(&vm_regs[*r as usize]);
-                }
-                Insn::Shl(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].shift_left(&vm_regs[*r as usize]);
-                }
-                Insn::Shr(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].shift_right(&vm_regs[*r as usize]);
-                }
-                Insn::AShr(d, l, r) => {
-                    vm_regs[*d as usize] =
-                        vm_regs[*l as usize].arith_shift_right(&vm_regs[*r as usize]);
-                }
-                Insn::BitNot(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].bitwise_not();
-                }
-                Insn::LogNot(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].logic_not();
-                }
-                Insn::Negate(d, s) => {
-                    vm_regs[*d as usize] = Self::negate_value(&vm_regs[*s as usize]);
-                }
-                Insn::ReduceAnd(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_and();
-                }
-                Insn::ReduceOr(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_or();
-                }
-                Insn::ReduceXor(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].reduce_xor();
-                }
-                Insn::BitSelect(d, base, idx) => {
-                    // §11.5.1: an x/z or negative index reads x.
-                    vm_regs[*d as usize] = match vm_regs[*idx as usize].to_index() {
-                        Some(i) if i >= 0 => vm_regs[*base as usize].bit_select(i as usize),
-                        _ => Value::new(1),
-                    };
-                }
-                Insn::BitSelectConst(d, base, idx) => {
-                    vm_regs[*d as usize] = vm_regs[*base as usize].bit_select(*idx as usize);
-                }
-                Insn::RangeSelectW(d, base, idx, w, up) => {
-                    // §11.5.1: an x/z index reads a whole-x select of the
-                    // declared width; otherwise the bounds are formed here.
-                    let dv = match vm_regs[*idx as usize].to_index() {
-                        None => Value::new(*w),
-                        Some(i) => {
-                            let i = i as i32 as i64;
-                            let (lo, hi) = if *up {
-                                (i, i + *w as i64 - 1)
-                            } else {
-                                (i - *w as i64 + 1, i)
-                            };
-                            oob_range_select(&vm_regs[*base as usize], hi, lo)
-                        }
-                    };
-                    vm_regs[*d as usize] = dv;
-                }
-                Insn::RangeSelect(d, base, l, r) => {
-                    // §11.5.1: bounds are 32-bit index arithmetic; a `[l -: W]`
-                    // whose low bound went negative wraps to a large u32. Recover
-                    // the signed value and, only when the low bound is <0, take
-                    // the x-filling signed path (the fast path handles the common
-                    // in-range + high-overrun cases).
-                    // §11.5.1: an x/z bound selects nothing: whole-x at the
-                    // select's width, recovered from the masked bound values
-                    // (an indexed form's bounds differ by the constant width
-                    // even when the base is unknown).
-                    let (av, bv) = (&vm_regs[*l as usize], &vm_regs[*r as usize]);
-                    let (Some(a), Some(b)) = (av.to_index(), bv.to_index()) else {
-                        let a = av.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        let b = bv.to_u64().unwrap_or(0) as u32 as i32 as i64;
-                        vm_regs[*d as usize] = Value::new(((a - b).unsigned_abs() + 1) as u32);
-                        pc += 1;
-                        continue;
-                    };
-                    let (a, b) = (a as i32 as i64, b as i32 as i64);
-                    let (lo, hi) = (a.min(b), a.max(b));
-                    vm_regs[*d as usize] = oob_range_select(&vm_regs[*base as usize], hi, lo);
-                }
-                Insn::RangeSelectConst(d, base, l, r) => {
-                    vm_regs[*d as usize] = oob_range_select(
-                        &vm_regs[*base as usize],
-                        (*l).max(*r) as i64,
-                        (*l).min(*r) as i64,
-                    );
-                }
                 // Fused load+select (finish() peephole).
                 Insn::LoadSignalRangeDyn(d, sig_id, lo_reg, w) => {
                     // §11.5.1: an x/z offset selects nothing — whole-x at the
@@ -1191,37 +1077,6 @@ impl Simulator {
                     let sig_id = &(*sig_id as usize);
                     vm_regs[*d as usize] = view[*sig_id].bit_select(*idx as usize);
                 }
-                Insn::Concat(d, part_regs) => {
-                    // `concat(&clones)` is literally `concat_refs(slice.iter())`
-                    // (see `Value::concat`), so the `Vec<Value>` — and the heap
-                    // allocation every `Wide` clone in it performs — was pure
-                    // overhead. Borrow the registers directly.
-                    let result =
-                        Value::concat_refs(part_regs.iter().map(|r| &vm_regs[*r as usize]));
-                    vm_regs[*d as usize] = result;
-                }
-                Insn::Replicate(d, s, n) => {
-                    let val = vm_regs[*s as usize].clone();
-                    if *n == 0 {
-                        vm_regs[*d as usize] = Value::zero(0);
-                    } else if *n == 1 {
-                        // §11.8.1: "Concatenation results are unsigned, regardless
-                        // of the operands." `{1{x}}` is still a concatenation, so it
-                        // must not hand the operand's sign flag through.
-                        let mut result = val;
-                        result.is_signed = false;
-                        vm_regs[*d as usize] = result;
-                    } else {
-                        let result = Value::concat_refs(std::iter::repeat_n(&val, *n as usize));
-                        vm_regs[*d as usize] = result;
-                    }
-                }
-                Insn::BranchIfFalse(reg, target) => {
-                    if !vm_regs[*reg as usize].is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
                 Insn::NbaAssignConst(sig_id, k, _width) => {
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
@@ -1233,20 +1088,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = (**k).clone();
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != **k {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: (**k).clone(),
                             block_index,
-                        });
-                    }
-                }
-                Insn::BranchUnlessZero(reg, target) => {
-                    // Fused LogNot+BranchIfFalse: jump unless DEFINITE zero —
-                    // exact composition of logic_not with !is_true (X branches).
-                    if vm_regs[*reg as usize].is_nonzero() != Some(false) {
-                        pc = *target as usize;
-                        continue;
+                         mask: None,
+});
                     }
                 }
                 Insn::BranchIfSignalFalse(sig_id, target, bit) => {
@@ -1261,139 +1110,7 @@ impl Simulator {
                         continue;
                     }
                 }
-                Insn::Select(dest, cond, then_r, else_r) => {
-                    // §11.4.11 + §5.7.1: a fill branch ('z/'1/...) takes the
-                    // width of the other branch (tristate lowering builds
-                    // `cond ? then : 'z`; a 1-bit z leaking through would
-                    // zero-extend at the assign instead of z-filling).
-                    {
-                        let (tw, tf) = (
-                            vm_regs[*then_r as usize].width,
-                            vm_regs[*then_r as usize].is_fill,
-                        );
-                        let (ew, ef) = (
-                            vm_regs[*else_r as usize].width,
-                            vm_regs[*else_r as usize].is_fill,
-                        );
-                        if tf && !ef {
-                            vm_regs[*then_r as usize] = vm_regs[*then_r as usize].resize(ew);
-                        } else if ef && !tf {
-                            vm_regs[*else_r as usize] = vm_regs[*else_r as usize].resize(tw);
-                        }
-                    }
-                    let v = match vm_regs[*cond as usize].is_nonzero() {
-                        Some(true) => vm_regs[*then_r as usize].clone(),
-                        Some(false) => vm_regs[*else_r as usize].clone(),
-                        None => vm_regs[*then_r as usize].merge_unknown(&vm_regs[*else_r as usize]),
-                    };
-                    vm_regs[*dest as usize] = v;
-                }
-                Insn::Jump(target) => {
-                    pc = *target as usize;
-                    continue;
-                }
-                Insn::CaseJump(src, cj) => {
-                    // Compile gate guarantees the selector is unsigned and
-                    // <=64 bits, so raw numeric dispatch matches the ===
-                    // chain it replaces; any x/z bit matches no constant
-                    // pattern -> default (table holes also hold default).
-                    let s = &vm_regs[*src as usize];
-                    let t = if s.has_xz() {
-                        cj.default
-                    } else {
-                        match s.to_u64() {
-                            Some(i) => cj.table.get(i as usize).copied().unwrap_or(cj.default),
-                            None => cj.default,
-                        }
-                    };
-                    pc = t as usize;
-                    continue;
-                }
-                Insn::CaseMaskJump(src, mj) => {
-                    // Dispatch on the always-defined window; any x/z there
-                    // (or non-inline storage) walks the full chain instead.
-                    let s = &vm_regs[*src as usize];
-                    let t = match s.inline_bits() {
-                        Some((v, xz)) if !s.is_fill => {
-                            let m = if s.width >= 64 {
-                                u64::MAX
-                            } else {
-                                (1u64 << s.width) - 1
-                            };
-                            let wmask = (1u64 << mj.width) - 1;
-                            if ((xz & m) >> mj.lo) & wmask == 0 {
-                                mj.table[(((v & m) >> mj.lo) & wmask) as usize]
-                            } else {
-                                mj.xz_path
-                            }
-                        }
-                        _ => mj.xz_path,
-                    };
-                    pc = t as usize;
-                    continue;
-                }
-                Insn::Format(dst, f) => {
-                    vm_regs[*dst as usize] = Self::exec_format(f, vm_regs);
-                }
-                Insn::StrOp(dst, kind, args) => {
-                    vm_regs[*dst as usize] = Self::exec_str_op(*kind, args, vm_regs);
-                }
-                Insn::Move(d, s) => {
-                    vm_regs[*d as usize] = vm_regs[*s as usize].clone();
-                }
-                Insn::MoveResize(d, s, w) => {
-                    // Exact composition of Move+Resize, including the Resize
-                    // arm's runtime same-width skip (which preserves a fill
-                    // value's `is_fill` verbatim).
-                    let sv = &vm_regs[*s as usize];
-                    vm_regs[*d as usize] = if sv.width != *w {
-                        sv.resize_for_assign(*w)
-                    } else {
-                        sv.clone()
-                    };
-                }
-                Insn::CmpBranchConst(kind, src, k, _tmp, target) => {
-                    use super::bytecode::BinOpConstKind as K;
-                    let a = &vm_regs[*src as usize];
-                    let res = match kind {
-                        K::Eq => a.is_equal(k),
-                        K::CaseEq => a.case_eq(k),
-                        _ => unreachable!("constant branch requires an equality comparison"),
-                    };
-                    if !res.is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
-                Insn::CmpBranch(kind, l, r, _tmp, target) => {
-                    use super::bytecode::CmpKind as CK;
-                    let a = &vm_regs[*l as usize];
-                    let b = &vm_regs[*r as usize];
-                    let res = match kind {
-                        CK::Eq => a.is_equal(b),
-                        CK::Neq => a.is_not_equal(b),
-                        CK::CaseEq => a.case_eq(b),
-                        CK::Lt => a.less_than(b),
-                        CK::Leq => a.less_equal(b),
-                        CK::Gt => a.greater_than(b),
-                        CK::Geq => a.greater_equal(b),
-                    };
-                    if !res.is_true() {
-                        pc = *target as usize;
-                        continue;
-                    }
-                }
-                Insn::SetSigned(reg) => {
-                    vm_regs[*reg as usize].is_signed = true;
-                }
-                Insn::ClearSigned(reg) => {
-                    vm_regs[*reg as usize].is_signed = false;
-                }
-                Insn::DropXz(reg) => drop_xz(&mut vm_regs[*reg as usize]),
                 Insn::RealToInt(reg) => real_to_int_reg(&mut vm_regs[*reg as usize]),
-                Insn::Pow(d, l, r) => {
-                    vm_regs[*d as usize] = vm_regs[*l as usize].power(&vm_regs[*r as usize]);
-                }
                 Insn::LoadArrayElem(dest, array_name, idx_reg) => {
                     // §7.4.6 / §11.5.1: an UNKNOWN index reads x, NOT element 0.
                     // `to_u64()` returns None for an x/z value, and the old
@@ -1624,12 +1341,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 // Fused LoadSignal + LoadArrayElem + NbaAssign — see the
@@ -1667,12 +1386,14 @@ impl Simulator {
                         None
                     } {
                         nba_out[i].value = val;
+                        nba_out[i].mask = None;
                     } else if view[*sig_id] != val {
                         nba_out.push(NbaFast {
                             signal_id: *sig_id,
                             value: val,
                             block_index,
-                        });
+                         mask: None,
+});
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -1686,12 +1407,20 @@ impl Simulator {
                     let val = vm_regs[*val_reg as usize].resize(w);
                     let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                     if let Some(i) = existing {
-                        let mut new_val = nba_out[i].value.clone();
-                        for bit_pos in low..=high {
-                            new_val
-                                .set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
+                        // In-place range patch (#1872 P2 item 5): no whole-wide
+                        // clone on merge.
+                        let sig_w = view[*sig_id].width;
+                        nba_out[i]
+                            .value
+                            .copy_bits_from(low as usize, &val, 0, (high - low + 1) as usize);
+                        if let Some(existing_mask) = &mut nba_out[i].mask {
+                            if existing_mask.width != sig_w {
+                                *existing_mask = existing_mask.resize(sig_w);
+                            }
+                            for bit_pos in low..=high {
+                                existing_mask.set_bit_code(bit_pos as usize, 1);
+                            }
                         }
-                        nba_out[i].value = new_val;
                     } else {
                         // Compare FIRST (no clone): flop reloads usually match, and
                         // the unconditional clone of a wide signal (1 byte/bit Vec)
@@ -1711,15 +1440,18 @@ impl Simulator {
                         }
                         if let Some(start) = first_diff {
                             let mut new_val = view[*sig_id].clone();
+                            let mut nba_mask = Value::zero(view[*sig_id].width);
                             for bit_pos in start..=high {
                                 new_val.set_bit(
                                     bit_pos as usize,
                                     val.get_bit((bit_pos - low) as usize),
                                 );
+                                nba_mask.set_bit_code(bit_pos as usize, 1);
                             }
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -1732,15 +1464,24 @@ impl Simulator {
                         let bit = vm_regs[*val_reg as usize].get_bit(0);
                         let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                         if let Some(i) = existing {
-                            let mut new_val = nba_out[i].value.clone();
-                            new_val.set_bit(idx, bit);
-                            nba_out[i].value = new_val;
+                            // In-place single-bit patch (#1872 P2 item 5): no
+                            // whole-wide clone on merge.
+                            nba_out[i].value.set_bit(idx, bit);
+                            if let Some(existing_mask) = &mut nba_out[i].mask {
+                                if existing_mask.width != view[*sig_id].width {
+                                    *existing_mask = existing_mask.resize(view[*sig_id].width);
+                                }
+                                existing_mask.set_bit_code(idx, 1);
+                            }
                         } else if view[*sig_id].get_bit(idx) != bit {
                             let mut new_val = view[*sig_id].clone();
                             new_val.set_bit(idx, bit);
+                            let mut nba_mask = Value::zero(view[*sig_id].width);
+                            nba_mask.set_bit_code(idx, 1);
                             nba_out.push(NbaFast {
                                 signal_id: *sig_id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                                 block_index,
                             });
                         }
@@ -1773,12 +1514,14 @@ impl Simulator {
                             None
                         } {
                             nba_out[i].value = val;
+                            nba_out[i].mask = None;
                         } else if view[eid] != val {
                             nba_out.push(NbaFast {
                                 signal_id: eid,
                                 value: val,
                                 block_index,
-                            });
+                             mask: None,
+});
                         }
                     }
                 }
@@ -1800,6 +1543,7 @@ impl Simulator {
                 // this match is the safety net for porting the exec loops to a
                 // new instruction representation, so it must not have a hole.
                 Insn::NbaAssignRangeDyn(..)
+                | Insn::BlockingAssignDelayed(..)
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
@@ -1807,10 +1551,11 @@ impl Simulator {
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
-                | Insn::CovHit(..) => {
+                | Insn::CovHit(..)
+                | Insn::AssertImm(..) => {
                     unsupported = true;
                 }
-            }
+            });
             pc += 1;
         }
         (nba_out, unsupported)
@@ -1849,7 +1594,7 @@ impl Simulator {
             .write_signal_ids
             .iter()
             .take(3)
-            .filter_map(|&id| self.name_opt(id))
+            .filter_map(|&id| self.name_opt(id as usize))
             .collect();
         format!(
             "{}#{} scope={} writes={}",
@@ -1913,7 +1658,9 @@ impl Simulator {
     /// comb path sets before evaluating the entry (`%m`, bare-name hint).
     #[cold]
     #[inline(never)]
-    pub(super) fn ts_fallback_enter(&mut self) -> Option<(Option<String>, Option<String>)> {
+    pub(super) fn ts_fallback_enter(
+        &mut self,
+    ) -> Option<(Option<String>, Option<String>, Option<usize>)> {
         let e = self.ts_cur_eidx as usize;
         if e == u32::MAX as usize {
             return None;
@@ -1927,6 +1674,7 @@ impl Simulator {
             self.comb_entries.get(e)
         };
         let hint = entry.and_then(|en| en.cold.scope_hint.clone());
+        let always_pid = entry.and_then(|en| en.cold.always_pid);
         let is_always = entry.is_some_and(|en| {
             matches!(
                 en.item,
@@ -1935,6 +1683,7 @@ impl Simulator {
         });
         let prev_hint = self.name_resolve_hint.borrow().clone();
         let prev_ts = self.timescale_scope_override.take();
+        let prev_pid = always_pid.map(|pid| std::mem::replace(&mut self.current_pid, pid));
         self.set_m_block_scope(hint.as_deref());
         if hint.is_some() {
             *self.name_resolve_hint.borrow_mut() = hint.clone();
@@ -1946,13 +1695,19 @@ impl Simulator {
         } else {
             hint
         };
-        Some((prev_hint, prev_ts))
+        Some((prev_hint, prev_ts, prev_pid))
     }
 
     #[cold]
     #[inline(never)]
-    pub(super) fn ts_fallback_exit(&mut self, saved: Option<(Option<String>, Option<String>)>) {
-        if let Some((prev_hint, prev_ts)) = saved {
+    pub(super) fn ts_fallback_exit(
+        &mut self,
+        saved: Option<(Option<String>, Option<String>, Option<usize>)>,
+    ) {
+        if let Some((prev_hint, prev_ts, prev_pid)) = saved {
+            if let Some(pid) = prev_pid {
+                self.current_pid = pid;
+            }
             *self.name_resolve_hint.borrow_mut() = prev_hint;
             self.timescale_scope_override = prev_ts;
         }
@@ -2122,10 +1877,8 @@ impl Simulator {
         match self.ts_edge.get(block_idx) {
             Some(TsSlot::No) => {}
             Some(TsSlot::Yes(ts)) => {
-                // Raw view instead of an `Arc` clone per fire: the slot is
-                // only replaced below, after the executor has returned.
-                let tp: *const super::bytecode::TwoStateBlock = std::sync::Arc::as_ptr(ts);
-                let ok = self.ts_guard_and_exec(unsafe { &*tp });
+                let ts = std::sync::Arc::clone(ts);
+                let ok = self.ts_guard_and_exec(&ts);
                 if ok {
                     return true;
                 }
@@ -2173,29 +1926,34 @@ impl Simulator {
                 }
             }
         }
-        let (insns_ptr, insns_len, num_regs) = match &self.compiled_edge_blocks[block_idx] {
-            Some(cb) => (
-                cb.instructions.as_ptr(),
-                cb.instructions.len(),
-                cb.num_regs as usize,
-            ),
-            None => return false,
+        let Some(block) = self.compiled_edge_blocks[block_idx].take() else {
+            return false;
         };
-        if self.vm_regs.len() < num_regs {
+        let num_regs = block.num_regs as usize;
+        // The block runs in the CURRENT register window, resized up to its
+        // register count. Restore the window length afterwards: a length
+        // left behind makes the next `push_vec_frame` (a process-FSM wake)
+        // refuse its O(1) buffer swap and clone the whole FSM frame in and
+        // out instead — on a clocked design that is one clone per wake per
+        // edge-block register. The buffer CONTENTS past the restored length
+        // stay, so a later fire of the same block still sees its own stale
+        // registers exactly as before.
+        let saved_len = self.vm_regs.len();
+        if saved_len < num_regs {
             self.vm_regs.resize(num_regs, Value::zero(1));
         }
-        let insns = unsafe { std::slice::from_raw_parts(insns_ptr, insns_len) };
+        let at = self.prof_insns_executed;
+        self.exec_insns(&block.instructions);
+        self.vm_regs.restore_len(saved_len);
+        self.compiled_edge_blocks[block_idx] = Some(block);
+
         if self.trace_comb_paths {
-            let at = self.prof_insns_executed;
-            self.exec_insns(insns);
             if block_idx >= self.edge_path_counts.len() {
                 self.edge_path_counts.resize(block_idx + 1, [0; 2]);
             }
             self.edge_path_counts[block_idx][0] += 1;
             self.edge_path_counts[block_idx][1] += self.prof_insns_executed - at;
-            return true;
         }
-        self.exec_insns(insns);
         true
     }
 
@@ -2420,6 +2178,7 @@ impl Simulator {
                         args.push(Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
+                                module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier {
                                         name: nm.clone(),
@@ -2791,6 +2550,7 @@ impl Simulator {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(HierarchicalIdentifier {
                                         root: None,
+                                        module_scoped: false,
                                         path: vec![HierPathSegment {
                                             name: crate::ast::Identifier {
                                                 name: member.to_string(),
@@ -2845,6 +2605,7 @@ impl Simulator {
                                 let lhs = Expression::new(
                                     ExprKind::Ident(HierarchicalIdentifier {
                                         root: None,
+                                        module_scoped: false,
                                         path: vec![HierPathSegment {
                                             name: crate::ast::Identifier {
                                                 name: member.to_string(),
@@ -2894,6 +2655,7 @@ impl Simulator {
                             let lhs = Expression::new(
                                 ExprKind::Ident(HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![HierPathSegment {
                                         name: crate::ast::Identifier {
                                             name: member.to_string(),
@@ -3239,6 +3001,7 @@ impl Simulator {
     #[inline]
     pub(super) fn exec_insns(&mut self, insns: &[super::bytecode::Insn]) {
         use super::bytecode::Insn;
+
         // Process-FSM resume point; 0 (the ordinary case) unless
         // `run_proc_fsm` set it just before this call.
         let mut pc: usize = std::mem::take(&mut self.fsm_start_pc) as usize;
@@ -3438,7 +3201,21 @@ impl Simulator {
                         self.vm_regs[*dest as usize] = Value::new(32);
                         break;
                     }
-                    let value = if mref.lexical_class.is_some() {
+                    let value =
+                        if let Some(w) = mref.agg_width {
+                            // An UNPACKED-STRUCT instance-property member
+                            // cell (`p.<member>` in the unslotted side map).
+                            // Mirrors the interpreter's
+                            // `ClassAggRef::Unpacked` read: the absent-cell
+                            // default is `Value::zero(w.max(1))`, not
+                            // `Value::zero(1)`.
+                            self.heap
+                                .get(h)
+                                .and_then(|o| o.as_ref())
+                                .and_then(|inst| inst.get_unslotted_prop(mref.field.as_ref()))
+                                .cloned()
+                                .unwrap_or_else(|| Value::zero(w.max(1)))
+                        } else if mref.lexical_class.is_some() {
                         // A shadowed member of the method's lexical class
                         // resolves at runtime against the object's leaf class
                         // (§8.14): the copy `base` declares when a descendant
@@ -3481,6 +3258,27 @@ impl Simulator {
                     } else {
                         None
                     };
+                    if let Some(w) = mref.agg_width {
+                        // An UNPACKED-STRUCT instance-property member cell
+                        // (`p.<member>` in the unslotted side map). Mirrors
+                        // the interpreter's `ClassAggRef::Unpacked` write +
+                        // `fit_member_cell(key, w.max(1), val)`: the member
+                        // is admitted integral (non-string/non-real), so
+                        // `resize_for_assign` is exact and no string-overflow
+                        // guard is needed, and no real conversion. The cell
+                        // holds the member's own signedness (§6.11.3), not
+                        // the right-hand side's. The cell is the whole store:
+                        // the declared-property path below finds no property
+                        // named `p.<member>` and would write the unfitted
+                        // value over it.
+                        let mut nv = self.vm_regs[*value as usize].resize_for_assign(w.max(1));
+                        nv.is_signed = mref.agg_signed;
+                        if let Some(Some(o)) = self.heap.get_mut(h) {
+                            o.insert_unslotted_prop(mref.field.to_string(), nv);
+                        }
+                        pc += 1;
+                        continue;
+                    }
                     // Fit the value to the member's DECLARED width and
                     // signedness exactly as the interpreter's `obj.member = e`
                     // write does (`fit_class_prop`) — otherwise a compiled
@@ -4071,15 +3869,18 @@ impl Simulator {
                         // that happened to match the old value, which is how
                         // `x <= a; if (rst) {x,y} <= 0;` kept `a` under reset.
                         self.nba_fast[i].value = (**k).clone();
-                    } else if self.signal_table[*sig_id] != **k {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: NBA is the last assignment in the time step;
+                        // schedule-time elision against stale signal_table is
+                        // removed; commit-time elision drops the no-op.
                         self.nba_fast_index.insert(*sig_id, self.nba_fast.len());
                         self.nba_fast.push(NbaFast {
                             block_index: 0,
                             signal_id: *sig_id,
                             value: (**k).clone(),
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 Insn::BranchUnlessZero(reg, target) => {
@@ -4206,6 +4007,7 @@ impl Simulator {
                 Insn::NbaAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);
                     let val = self.vm_regs[*val_reg as usize].resize_for_assign(*width);
+
                     // Eval-time elision: skip the queue push when the
                     // value already matches signal_table.  See the
                     // exec_insns_isolated sibling.  Bumps prof_nba_elided.
@@ -4216,7 +4018,13 @@ impl Simulator {
                     // the queued entry instead.
                     if let Some(i) = self.nba_fast_index.get(*sig_id) {
                         self.nba_fast[i].value = val;
-                    } else if self.signal_table[*sig_id] != val {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: the NBA is the LAST assignment in the time
+                        // step, so schedule-time elision against the (now-)
+                        // stale signal_table is removed — a same-region
+                        // blocking write must be overridden. Commit-time
+                        // elision in `apply_nba_entry` still drops a no-op.
                         // Update nba_fast_index too so a follow-up partial-range
                         // or bit NBA to the same signal merges into THIS new
                         // whole-value entry, not into a stale earlier partial.
@@ -4225,9 +4033,8 @@ impl Simulator {
                             block_index: 0,
                             signal_id: *sig_id,
                             value: val,
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 // Fused `LoadSignal ; LoadArrayElem ; NbaAssign` — an RTL
@@ -4263,13 +4070,15 @@ impl Simulator {
                         let sig_id = *sig_id as usize;
                         if let Some(i) = self.nba_fast_index.get(sig_id) {
                             self.nba_fast[i].value = val;
+                            self.nba_fast[i].mask = None;
                         } else if self.signal_table[sig_id] != val {
                             self.nba_fast_index.insert(sig_id, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: sig_id,
                                 value: val,
-                            });
+                             mask: None,
+});
                         }
                         pc += 1;
                         continue;
@@ -4294,15 +4103,18 @@ impl Simulator {
                     let sig_id = *sig_id as usize;
                     if let Some(i) = self.nba_fast_index.get(sig_id) {
                         self.nba_fast[i].value = val;
-                    } else if self.signal_table[sig_id] != val {
+                        self.nba_fast[i].mask = None;
+                    } else {
+                        // §10.4.2: NBA is the last assignment in the time step
+                        // — schedule-time elision against stale signal_table is
+                        // removed; commit-time elision drops the no-op.
                         self.nba_fast_index.insert(sig_id, self.nba_fast.len());
                         self.nba_fast.push(NbaFast {
                             block_index: 0,
                             signal_id: sig_id,
                             value: val,
+                            mask: None,
                         });
-                    } else {
-                        self.prof_nba_elided += 1;
                     }
                 }
                 Insn::NbaAssignRange(sig_id, hi, lo, val_reg) => {
@@ -4346,41 +4158,57 @@ impl Simulator {
                             );
                             target.set_inline_bits(new_v, new_x);
                             target.is_signed = self.signal_signed[id];
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i],
+                                self.signal_widths[id],
+                                low as i64,
+                                high as i64,
+                            );
                         } else {
                             let (base_v, base_x) = self.signal_table[id].raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high,
                             );
-                            if new_v == base_v && new_x == base_x {
-                                // No change — elide.
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val =
-                                    Value::from_inline(new_v, new_x, self.signal_widths[id]);
-                                new_val.is_signed = self.signal_signed[id];
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
-                        }
-                    } else if let Some(i) = self.nba_fast_index.get(id) {
-                        let target = &mut self.nba_fast[i].value;
-                        target.copy_bits_from(low as usize, &val, 0, w as usize);
-                    } else {
-                        let mut new_val = self.signal_table[id].clone();
-                        if new_val.copy_bits_from(low as usize, &val, 0, w as usize) {
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step — schedule-time elision against stale
+                            // signal_table removed; commit-time elision drops
+                            // the no-op. Partial write carries its bit-mask.
+                            let mut new_val =
+                                Value::from_inline(new_v, new_x, self.signal_widths[id]);
+                            new_val.is_signed = self.signal_signed[id];
+                            let nba_mask =
+                                nba_range_mask(self.signal_widths[id], low as i64, high as i64);
                             self.nba_fast_index.insert(id, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: id,
                                 value: new_val,
+                                mask: Some(nba_mask),
                             });
-                        } else {
-                            self.prof_nba_elided += 1;
                         }
+                    } else if let Some(i) = self.nba_fast_index.get(id) {
+                        let target = &mut self.nba_fast[i].value;
+                        target.copy_bits_from(low as usize, &val, 0, w as usize);
+                        nba_mask_union_range(
+                            &mut self.nba_fast[i],
+                            self.signal_widths[id],
+                            low as i64,
+                            high as i64,
+                        );
+                    } else {
+                        let mut new_val = self.signal_table[id].clone();
+                        new_val.copy_bits_from(low as usize, &val, 0, w as usize);
+                        // §10.4.2: NBA is the last assignment in the time step
+                        // — always queue (commit-time elision drops a no-op).
+                        let nba_mask =
+                            nba_range_mask(self.signal_widths[id], low as i64, high as i64);
+                        self.nba_fast_index.insert(id, self.nba_fast.len());
+                        self.nba_fast.push(NbaFast {
+                            block_index: 0,
+                            signal_id: id,
+                            value: new_val,
+                            mask: Some(nba_mask),
+                        });
                     }
                 }
                 Insn::NbaAssignRangeDyn(sig_id, hi_reg, lo_reg, val_reg) => {
@@ -4422,20 +4250,19 @@ impl Simulator {
                     let copy_count = high_eff.saturating_add(1).saturating_sub(low) as usize;
 
                     if low == 0 && high_eff + 1 >= sig_w {
-                        // Whole-signal write — same elision as the simple
-                        // Insn::NbaAssign.
+                        // Whole-signal write — §10.4.2 (NBA last in the time
+                        // step): schedule-time elision against stale
+                        // signal_table is removed; commit-time elision drops
+                        // the no-op.
                         let mut v = val.resize_for_assign(sig_w);
                         v.is_signed = self.signal_signed[id];
-                        if self.signal_table[id] != v {
-                            self.nba_fast_index.insert(id, self.nba_fast.len());
-                            self.nba_fast.push(NbaFast {
-                                block_index: 0,
-                                signal_id: id,
-                                value: v,
-                            });
-                        } else {
-                            self.prof_nba_elided += 1;
-                        }
+                        self.nba_fast_index.insert(id, self.nba_fast.len());
+                        self.nba_fast.push(NbaFast {
+                            block_index: 0,
+                            signal_id: id,
+                            value: v,
+                            mask: None,
+                        });
                     } else if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
                         if let Some(i) = self.nba_fast_index.get(id) {
@@ -4446,40 +4273,47 @@ impl Simulator {
                             );
                             target.set_inline_bits(new_v, new_x);
                             target.is_signed = self.signal_signed[id];
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i], sig_w, low as i64, high_eff as i64,
+                            );
                         } else {
                             let (base_v, base_x) = self.signal_table[id].raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high_eff,
                             );
-                            if new_v == base_v && new_x == base_x {
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val = Value::from_inline(new_v, new_x, sig_w);
-                                new_val.is_signed = self.signal_signed[id];
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
+                            // §10.4.2: NBA is the last assignment in the time step.
+                            let mut new_val = Value::from_inline(new_v, new_x, sig_w);
+                            new_val.is_signed = self.signal_signed[id];
+                            let nba_mask =
+                                nba_range_mask(sig_w, low as i64, high_eff as i64);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     } else {
                         if let Some(i) = self.nba_fast_index.get(id) {
                             let target = &mut self.nba_fast[i].value;
                             target.copy_bits_from(low as usize, &val, 0, copy_count);
+                            nba_mask_union_range(
+                                &mut self.nba_fast[i], sig_w, low as i64, high_eff as i64,
+                            );
                         } else {
                             let mut new_val = self.signal_table[id].clone();
-                            if new_val.copy_bits_from(low as usize, &val, 0, copy_count) {
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            } else {
-                                self.prof_nba_elided += 1;
-                            }
+                            new_val.copy_bits_from(low as usize, &val, 0, copy_count);
+                            // §10.4.2: NBA is the last assignment in the time step.
+                            let nba_mask =
+                                nba_range_mask(sig_w, low as i64, high_eff as i64);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     }
                 }
@@ -4494,21 +4328,22 @@ impl Simulator {
                         );
                         if let Some(i) = self.nba_fast_index.get(id) {
                             self.nba_fast[i].value.set_bit(idx, bit);
+                            nba_mask_union_bit(&mut self.nba_fast[i], self.signal_widths[id], idx);
                         } else {
-                            // Single-bit elision: if the bit is already what
-                            // we're about to write, skip the queue push.
-                            if self.signal_table[id].get_bit(idx) == bit {
-                                self.prof_nba_elided += 1;
-                            } else {
-                                let mut new_val = self.signal_table[id].clone();
-                                new_val.set_bit(idx, bit);
-                                self.nba_fast_index.insert(id, self.nba_fast.len());
-                                self.nba_fast.push(NbaFast {
-                                    block_index: 0,
-                                    signal_id: id,
-                                    value: new_val,
-                                });
-                            }
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step — always queue (commit-time elision drops a
+                            // no-op), carrying the bit-mask.
+                            let mut new_val = self.signal_table[id].clone();
+                            new_val.set_bit(idx, bit);
+                            let mut nba_mask = Value::zero(self.signal_widths[id]);
+                            nba_mask.set_bit_code(idx, 1);
+                            self.nba_fast_index.insert(id, self.nba_fast.len());
+                            self.nba_fast.push(NbaFast {
+                                block_index: 0,
+                                signal_id: id,
+                                value: new_val,
+                                mask: Some(nba_mask),
+                            });
                         }
                     }
                 }
@@ -4584,6 +4419,14 @@ impl Simulator {
                     // NOT pessimized by `has_forbidden`.
                     let s = payload.0.clone();
                     self.exec_statement(&s);
+                }
+                Insn::AssertImm(pred, data) => {
+                    // #1920: immediate assertion — tally the site and, on
+                    // failure, print the default report. Out of line (the
+                    // `cov_count` precedent) so this loop stays as it is
+                    // without assertions.
+                    let v = self.vm_regs[*pred as usize].clone();
+                    self.vm_assert_imm(&v, data);
                 }
                 Insn::BlockingAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);
@@ -4704,6 +4547,33 @@ impl Simulator {
                             write_sig!(self, id, val);
                             self.table_modified = true;
                         }
+                    }
+                }
+                Insn::BlockingAssignDelayed(sig_id, val_reg, delay) => {
+                    // §10.3.3 pure explicit-`#N` whole-net continuous
+                    // assignment, compiled to bytecode. Mirror the AST
+                    // delayed branch exactly: normalize real<->integral, then
+                    // compare against the CURRENT committed value for
+                    // glitch/termination detection and either schedule the
+                    // inertial transition or cancel a pending one (the
+                    // scheduler owns the actual commit + downstream
+                    // re-evaluation when it matures). No forced-signal check:
+                    // a delayed CA never drives a forced target.
+                    let id = *sig_id as usize;
+                    let src = &self.vm_regs[*val_reg as usize];
+                    let val = if self.signal_real[id] {
+                        self.fit_value_to_signal(id, src)
+                    } else if src.is_real {
+                        Self::real_to_int(src.to_f64(), self.signal_widths[id])
+                    } else {
+                        src.clone()
+                    };
+                    if self.signal_table[id] != val {
+                        if !self.delayed_update_pending_is(id, &val) {
+                            self.schedule_delayed_transition(id, val, *delay, None, None);
+                        }
+                    } else {
+                        self.cancel_delayed(id);
                     }
                 }
                 Insn::BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
@@ -5078,15 +4948,19 @@ impl Simulator {
                             }
                         } else if let Some(i) = self.nba_fast_index.get(eid) {
                             self.nba_fast[i].value = val;
-                        } else if self.signal_table[eid] != val {
+                            self.nba_fast[i].mask = None;
+                        } else {
+                            // §10.4.2: NBA is the last assignment in the time
+                            // step; schedule-time elision against stale
+                            // signal_table removed; commit-time elision drops
+                            // the no-op.
                             self.nba_fast_index.insert(eid, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,
                                 signal_id: eid,
                                 value: val,
+                                mask: None,
                             });
-                        } else {
-                            self.prof_nba_elided += 1;
                         }
                     }
                 }
@@ -5210,15 +5084,19 @@ impl Simulator {
                             v.is_signed = self.signal_signed[eid];
                             if let Some(i) = self.nba_fast_index.get(eid) {
                                 self.nba_fast[i].value = v;
-                            } else if self.signal_table[eid] != v {
+                                self.nba_fast[i].mask = None;
+                            } else {
+                                // §10.4.2: NBA is the last assignment in the
+                                // time step; schedule-time elision against stale
+                                // signal_table removed; commit-time elision
+                                // drops the no-op.
                                 self.nba_fast_index.insert(eid, self.nba_fast.len());
                                 self.nba_fast.push(NbaFast {
                                     block_index: 0,
                                     signal_id: eid,
                                     value: v,
+                                    mask: None,
                                 });
-                            } else {
-                                self.prof_nba_elided += 1;
                             }
                         } else {
                             if let Some(i) = self.nba_fast_index.get(eid) {
@@ -5229,6 +5107,15 @@ impl Simulator {
                                         val.get_bit((bit_pos - low) as usize),
                                     );
                                 }
+                                // §10.4.2 partial NBA into an existing queue
+                // entry: union this range into the pending mask (#1872 P1
+                // item 5) so the commit writes both sets of bits.
+                nba_mask_union_range(
+                    &mut self.nba_fast[i],
+                    self.signal_widths[eid],
+                    low as i64,
+                    high_eff as i64,
+                );
                             } else {
                                 // Compare FIRST (no clone): flop reloads usually match, and
                                 // the unconditional clone of a wide signal (1 byte/bit Vec)
@@ -5254,14 +5141,39 @@ impl Simulator {
                                             val.get_bit((bit_pos - low) as usize),
                                         );
                                     }
+                                    // §10.4.2 partial NBA: commit only the
+                                    // written bits against the live vector.
+                                    let nba_mask =
+                                        nba_range_mask(sig_w, low as i64, high_eff as i64);
                                     self.nba_fast_index.insert(eid, self.nba_fast.len());
                                     self.nba_fast.push(NbaFast {
                                         block_index: 0,
                                         signal_id: eid,
                                         value: new_val,
+                                        mask: Some(nba_mask),
                                     });
                                 } else {
-                                    self.prof_nba_elided += 1;
+                                    // §10.4.2: the NBA is the last assignment in
+                                    // the time step, so even a bit-range NBA must
+                                    // be queued (commit-time elision drops a
+                                    // genuine no-op) — a same-region blocking
+                                    // write to those bits must be overridden.
+                                    let mut new_val = self.signal_table[eid].clone();
+                                    for bit_pos in low..=high_eff {
+                                        new_val.set_bit(
+                                            bit_pos as usize,
+                                            val.get_bit((bit_pos - low) as usize),
+                                        );
+                                    }
+                                    let nba_mask =
+                                        nba_range_mask(sig_w, low as i64, high_eff as i64);
+                                    self.nba_fast_index.insert(eid, self.nba_fast.len());
+                                    self.nba_fast.push(NbaFast {
+                                        block_index: 0,
+                                        signal_id: eid,
+                                        value: new_val,
+                                        mask: Some(nba_mask),
+                                    });
                                 }
                             }
                         }

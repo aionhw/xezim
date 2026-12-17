@@ -319,6 +319,21 @@ enum Rel {
     Ne,
 }
 
+#[derive(Clone, Copy, Debug)]
+enum CountedValue {
+    Constant(i128),
+    Variable(usize),
+}
+
+impl CountedValue {
+    fn fixed(self, st: &St) -> Option<i128> {
+        match self {
+            Self::Constant(value) => Some(value),
+            Self::Variable(var) => st.fixed(var),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum Node {
     True,
@@ -351,6 +366,12 @@ enum Node {
         wrap: Option<Wrap>,
     },
     AllDiff(Vec<usize>),
+    /// §7.12.3: exactly this many array elements equal the counted value.
+    Count {
+        elems: Vec<usize>,
+        value: CountedValue,
+        required: usize,
+    },
     /// §11.8.2: `u` is `v` wrapped into `w` bits of signedness `s` — `v`'s
     /// bits read unsigned (`v + 2^w` below zero) or signed. Domains map
     /// exactly both ways, so `x < 32'h8000_0010` on an `int x` keeps the
@@ -497,9 +518,8 @@ struct CspArr {
 pub(crate) struct RandCspMemo {
     /// The built + translated problem. `csp_run` only ever reads the `Csp`
     /// (solutions are written to the simulator via `csp_write`), so a cached
-    /// one is safe to share across solves. The `handle` is refreshed to the
-    /// current object before each reuse (it is a writeback target, not part
-    /// of the translated graph).
+    /// one is safe to share across solves. Reuse binds its scalar and array
+    /// writeback targets to the current object.
     pub(crate) csp: Csp,
     /// Snapshot of the non-rand scalar configuration properties read by the
     /// constraints (the value-dependent part `csp_translate` folds in). A
@@ -732,6 +752,7 @@ struct LinCx<'a> {
     nodes: &'a [Node],
     soft_node_indices: &'a [usize],
     base: usize,
+    allow_affine_products: bool,
     /// The next free variable number.
     next: usize,
     carries: Vec<Carry>,
@@ -751,6 +772,7 @@ impl<'a> LinCx<'a> {
             nodes: &csp.nodes,
             soft_node_indices: &csp.soft_node_indices,
             base: csp.vars.len(),
+            allow_affine_products: false,
             next: csp.vars.len(),
             carries: Vec::new(),
             prods: Vec::new(),
@@ -1204,6 +1226,12 @@ impl Node {
                 out.extend(srcs[*src].deps.iter().copied());
             }
             Node::AllDiff(vs) => out.extend(vs.iter().copied()),
+            Node::Count { elems, value, .. } => {
+                out.extend(elems.iter().copied());
+                if let CountedValue::Variable(var) = value {
+                    out.push(*var);
+                }
+            }
             Node::Pop { x, c, .. } => out.extend([*x, *c]),
             Node::Mul { p, x, y } => out.extend([*p, *x, *y]),
             Node::Wrap { v, u, .. } => out.extend([*v, *u]),

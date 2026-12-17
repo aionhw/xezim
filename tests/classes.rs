@@ -21,6 +21,10 @@ mod class_struct_percent_p;
 mod class_param_struct_percent_p_shapes;
 #[path = "classes/class_param_struct_property_percent_p.rs"]
 mod class_param_struct_property_percent_p;
+#[path = "classes/nested_assoc_row_release.rs"]
+mod nested_assoc_row_release;
+#[path = "classes/shallow_copy_nested_rows.rs"]
+mod shallow_copy_nested_rows;
 #[path = "classes/solve_before_modulo_distribution.rs"]
 mod solve_before_modulo_distribution;
 #[path = "classes/assoc_typedef_element_class.rs"]
@@ -83,6 +87,12 @@ mod class_queue_struct_prop_copy;
 mod class_property_x_default;
 #[path = "classes/issue320_harness_mwe.rs"]
 mod issue320_harness_mwe;
+#[path = "classes/struct_member_assoc_bits.rs"]
+mod struct_member_assoc_bits;
+#[path = "classes/struct_member_cell_admission.rs"]
+mod struct_member_cell_admission;
+#[path = "classes/struct_member_cell_store.rs"]
+mod struct_member_cell_store;
 #[path = "classes/vif_specialization_keys.rs"]
 mod vif_specialization_keys;
 #[path = "classes/package_scoped_type_args.rs"]
@@ -163,6 +173,8 @@ mod randomize_assoc_keys_joint_solve;
 mod randomize_failure_diag;
 #[path = "classes/randomize_signed_struct_members.rs"]
 mod randomize_signed_struct_members;
+#[path = "classes/randomize_scaled_wrapped_relation.rs"]
+mod randomize_scaled_wrapped_relation;
 #[path = "classes/randomize_unsigned_reads_and_products.rs"]
 mod randomize_unsigned_reads_and_products;
 #[path = "classes/static_fixed_array_storage.rs"]
@@ -362,6 +374,8 @@ mod constraint_foreach_conditional;
 mod constraint_funcs_aggregates;
 #[path = "classes/constraint_inline_caller_scope.rs"]
 mod constraint_inline_caller_scope;
+#[path = "classes/multi_dim_element_wide_compare.rs"]
+mod multi_dim_element_wide_compare;
 #[path = "classes/constraint_inline_enclosing_scope.rs"]
 mod constraint_inline_enclosing_scope;
 #[path = "classes/constraint_inside_rand_bound.rs"]
@@ -1528,6 +1542,8 @@ mod class_scope_const_bits;
 mod class_scope_port_pkg_var;
 #[path = "classes/class_struct_array_property_members.rs"]
 mod class_struct_array_property_members;
+#[path = "classes/class_static_package_ordering.rs"]
+mod class_static_package_ordering;
 #[path = "classes/class_static_struct_fill.rs"]
 mod class_static_struct_fill;
 #[path = "classes/class_struct_formal_width.rs"]
@@ -1630,3 +1646,31 @@ mod class_typedef_packed_array_local;
 mod batch21_class_struct_foreach_fixes;
 #[path = "classes/batch22_class_and_cg_fixes.rs"]
 mod batch22_class_and_cg_fixes;
+#[path = "classes/fixed_outer_coll.rs"]
+mod fixed_outer_coll;
+#[path = "classes/multi_dyn_queue_coll.rs"]
+mod multi_dyn_queue_coll;
+#[path = "classes/fixed_scalar_nd.rs"]
+mod fixed_scalar_nd;
+#[path = "classes/implicit_return_null.rs"]
+mod implicit_return_null;
+
+#[path = "classes/class_type_param_return_null.rs"]
+mod class_type_param_return_null;
+#[path = "classes/property_named_like_class_receiver.rs"]
+mod property_named_like_class_receiver;
+
+#[path = "classes/rand_sub_object_dist_weight_scope.rs"]
+mod rand_sub_object_dist_weight_scope;
+
+#[path = "classes/type_param_struct_formal_forward.rs"]
+mod type_param_struct_formal_forward;
+
+#[path = "classes/covergroup_item_options.rs"]
+mod covergroup_item_options;
+
+#[path = "classes/constraint_unique_slice_row.rs"]
+mod constraint_unique_slice_row;
+
+#[path = "classes/rand_object_array_variable_index.rs"]
+mod rand_object_array_variable_index;

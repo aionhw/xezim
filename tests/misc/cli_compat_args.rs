@@ -10,7 +10,7 @@ use std::process::Command;
 #[path = "../../src/cli_compat.rs"]
 mod cli_compat;
 
-use cli_compat::{DoPlan, DoRun, bare_top_name, c_takes_file, plan_do_scripts};
+use cli_compat::{DoPlan, DoRun, bare_top_name, c_takes_file, coverage_types, plan_do_scripts};
 
 fn xezim() -> String {
     // Cargo names the binary it built for the integration tests.
@@ -153,6 +153,85 @@ fn bare_names_and_dash_c() {
     assert!(!c_takes_file(Some("tb_top"), &libs));
     assert!(!c_takes_file(Some("work.tb_top"), &libs));
     assert!(!c_takes_file(None, &libs));
+}
+
+/// `-coverage <types>`: `all`/`A` or a `:` list of B, E, F, T, U in either
+/// case. Blocks are statements and branch arms; xezim has no expression or
+/// FSM coverage; functional coverage is always on. Anything else is not a
+/// list, and `-coverage` then takes no value.
+#[test]
+fn coverage_type_lists() {
+    use xezim::compiler::simulator::{KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE};
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE;
+    let none = String::new();
+    assert_eq!(coverage_types("all"), Some((all, none.clone())));
+    assert_eq!(coverage_types("ALL"), Some((all, none.clone())));
+    assert_eq!(coverage_types("A"), Some((all, none.clone())));
+    assert_eq!(coverage_types("B:T"), Some((all, none.clone())));
+    assert_eq!(
+        coverage_types("b"),
+        Some((KIND_STATEMENT | KIND_BRANCH, none.clone()))
+    );
+    assert_eq!(coverage_types("T"), Some((KIND_TOGGLE, none.clone())));
+    assert_eq!(
+        coverage_types("B:E:F:U:e"),
+        Some((KIND_STATEMENT | KIND_BRANCH, "ef".to_string()))
+    );
+    assert_eq!(coverage_types("U"), Some((0, none)));
+    for bad in ["", "tb", "B:", ":T", "B,T", "x", "t.sv", "+cover=s"] {
+        assert_eq!(coverage_types(bad), None, "{}", bad);
+    }
+}
+
+/// `-coverage <types>` in an args file selects those types, but a source
+/// file whose name reads as types stays a source file: in the working
+/// directory, and in an args file, where a relative name is also looked up
+/// beside the args file.
+#[test]
+fn coverage_types_never_take_a_source_file() {
+    let d = scratch("covsrc");
+    std::fs::create_dir_all(d.join("cfg")).unwrap();
+    let src = "module tb; logic a; initial begin a = 0; #1 a = 1; \
+               $display(\"RAN\"); end endmodule\n";
+    std::fs::write(d.join("cfg/all"), src).unwrap();
+    std::fs::write(d.join("cfg/tb.sv"), src).unwrap();
+    std::fs::write(d.join("cfg/all.f"), "-coverage all\n").unwrap();
+    std::fs::write(d.join("cfg/toggle.f"), "-coverage T\ntb.sv\n").unwrap();
+    for (dir, args, kinds) in [
+        (
+            d.clone(),
+            &["-f", "cfg/all.f"][..],
+            "\"statement\", \"branch\", \"toggle\"",
+        ),
+        (
+            d.join("cfg"),
+            &["-coverage", "all"],
+            "\"statement\", \"branch\", \"toggle\"",
+        ),
+        (d.clone(), &["-f", "cfg/toggle.f"], "\"toggle\""),
+    ] {
+        let _ = std::fs::remove_file(dir.join("xezim_cov.json"));
+        let out = Command::new(xezim())
+            .current_dir(&dir)
+            .env_remove("XEZIM_COV_DB")
+            .env_remove("XEZIM_CODE_COVERAGE")
+            .args(args)
+            .output()
+            .expect("run xezim");
+        let (stdout, stderr) = (
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+        assert!(out.status.success(), "{:?}: {}{}", args, stdout, stderr);
+        assert!(stdout.contains("RAN"), "{:?}: {}", args, stdout);
+        let cov = std::fs::read_to_string(dir.join("xezim_cov.json")).unwrap_or_default();
+        assert!(
+            cov.contains(&format!("\"kinds\": [{}]", kinds)),
+            "{:?}: {}",
+            args,
+            cov
+        );
+    }
 }
 
 const TIMED: &str = "\
@@ -335,6 +414,61 @@ fn defines_incdirs_and_args_files() {
     .unwrap();
     assert_eq!(ok_stdout(&d.join("run"), &["-F", "../files.f"]), native);
     assert_eq!(ok_stdout(&d, &["-file", "files.f"]), native);
+}
+
+/// Options that change nothing in xezim are accepted silently, with their
+/// values: coverage overwrite, license queueing, rerunning a snapshot, debug
+/// access, message suppression and an error cap. The run is the same as
+/// without them, no value is read as a source file or a top name, and
+/// `-licqueue` is not the glued `-l icqueue`, which sent the transcript to a
+/// file named `icqueue`.
+#[test]
+fn accepted_without_effect() {
+    let d = scratch("noeffect");
+    std::fs::write(d.join("tb.sv"), RANDOM).unwrap();
+    let native = ok_stdout(&d, &["tb.sv", "+seed=3"]);
+    let ignored = [
+        "-covoverwrite",
+        "-licqueue",
+        "-R",
+        "-access",
+        "+rwc",
+        "+access+r",
+        "-nowarn",
+        "W123",
+        "-errormax",
+        "15",
+    ];
+    let mut args = ignored.to_vec();
+    args.extend(["tb.sv", "+seed=3"]);
+    let (code, out, err) = run_in(&d, &args);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, native.as_str(), ""));
+    assert!(!d.join("icqueue").exists());
+    std::fs::write(d.join("files.f"), format!("{}\ntb.sv\n", ignored.join(" "))).unwrap();
+    assert_eq!(ok_stdout(&d, &["-f", "files.f", "+seed=3"]), native);
+}
+
+/// `-define` and `-incdir` are `-D` and `-I`, on the command line and in
+/// args files (where `-incdir`, like `-I`, is relative to the file). Their
+/// values used to be read as source files.
+#[test]
+fn long_define_and_incdir() {
+    let d = scratch("long");
+    std::fs::create_dir_all(d.join("inc1")).unwrap();
+    std::fs::write(d.join("inc1/one.svh"), "`define ONE 11\n").unwrap();
+    std::fs::write(
+        d.join("t.sv"),
+        "`include \"one.svh\"\n\
+         module tb; initial $display(\"VAL=%0d ONE=%0d\", `VAL, `ONE); endmodule\n",
+    )
+    .unwrap();
+    let native = ok_stdout(&d, &["-D", "VAL=7", "-I", "inc1", "t.sv"]);
+    assert!(native.contains("VAL=7 ONE=11"), "{}", native);
+    let (code, out, err) = run_in(&d, &["-define", "VAL=7", "-incdir", "inc1", "t.sv"]);
+    assert_eq!((code, out.as_str(), err.as_str()), (0, native.as_str(), ""));
+    std::fs::create_dir_all(d.join("run")).unwrap();
+    std::fs::write(d.join("files.f"), "-define VAL=7\n-incdir inc1\nt.sv\n").unwrap();
+    assert_eq!(ok_stdout(&d.join("run"), &["-f", "../files.f"]), native);
 }
 
 /// `+incdir+.` in a `-F` file elsewhere is the file's own directory. `.`
@@ -714,6 +848,78 @@ fn seed_is_printed_to_the_log() {
     let replay = ok_stdout(&d, &["tb.sv", &format!("+seed={}", seed)]);
     assert_eq!(values(&replay), values(&log), "{}", log);
     assert_eq!(values(&log).len(), 4, "{}", log);
+}
+
+const SEED_PLUSARG: &str = "\
+module tb;
+  string s;
+  initial begin
+    $display(\"test=%0d\", $test$plusargs(\"seed\"));
+    if ($value$plusargs(\"seed=%s\", s)) $display(\"value=%s\", s);
+    else $display(\"value=none\");
+    repeat (4) $display(\"r=%0d\", $urandom);
+  end
+endmodule
+";
+
+/// §21.6: a plusarg is an argument that starts with `+`. The seed options
+/// seed the RNG as `+seed=<n>` does, but `$test$plusargs` and
+/// `$value$plusargs` don't see them; a `+seed=` given is still a plusarg.
+#[test]
+fn seed_options_are_not_plusargs() {
+    let d = scratch("seed_not_plusarg");
+    std::fs::write(d.join("tb.sv"), SEED_PLUSARG).unwrap();
+    let values = |s: &str| -> Vec<String> {
+        s.lines()
+            .filter(|l| l.starts_with("r="))
+            .map(str::to_string)
+            .collect()
+    };
+    let native = ok_stdout(&d, &["tb.sv", "+seed=42"]);
+    assert!(native.contains("test=1\nvalue=42\n"), "{}", native);
+    for spelling in [
+        &["-sv_seed", "42"][..],
+        &["-svseed", "42"],
+        &["-seed", "42"],
+        &["-sv_seed=42"],
+        &["-svseed=42"],
+        &["-seed=42"],
+    ] {
+        let mut args = vec!["tb.sv"];
+        args.extend_from_slice(spelling);
+        std::fs::write(d.join("seed.f"), spelling.join(" ")).unwrap();
+        for args in [args, vec!["tb.sv", "-f", "seed.f"]] {
+            let out = ok_stdout(&d, &args);
+            assert!(out.contains("test=0\nvalue=none\n"), "{:?}: {}", args, out);
+            assert!(out.contains("[xezim] seed: 42\n"), "{:?}: {}", args, out);
+            assert_eq!(values(&out), values(&native), "{:?}", args);
+        }
+    }
+    let out = ok_stdout(&d, &["tb.sv", "-sv_seed", "random"]);
+    assert!(out.contains("test=0\nvalue=none\n"), "{}", out);
+    let seed = out
+        .split("[xezim] random seed: ")
+        .nth(1)
+        .and_then(|rest| rest.split(' ').next())
+        .unwrap_or_else(|| panic!("no random seed line:\n{}", out));
+    assert!(
+        out.contains(&format!("(replay with -sv_seed {})", seed)),
+        "{}",
+        out
+    );
+    let replay = ok_stdout(&d, &["tb.sv", "-sv_seed", seed]);
+    assert_eq!(values(&replay), values(&out), "{}", out);
+    // The last seed given, option or plusarg, is the run's; the plusarg
+    // stays visible either way.
+    let seven = ok_stdout(&d, &["tb.sv", "-sv_seed", "7"]);
+    for (args, run) in [
+        (&["tb.sv", "-sv_seed", "7", "+seed=42"][..], &native),
+        (&["tb.sv", "+seed=42", "-sv_seed", "7"], &seven),
+    ] {
+        let out = ok_stdout(&d, args);
+        assert!(out.contains("test=1\nvalue=42\n"), "{:?}: {}", args, out);
+        assert_eq!(values(&out), values(run), "{:?}", args);
+    }
 }
 
 /// `-top <name>` is `-s <name>`, on the command line and in an args file.

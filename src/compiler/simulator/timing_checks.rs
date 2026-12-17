@@ -507,12 +507,15 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope: None,
                     scope_hint: None,
-                    read_signal_ids: vec![watch.sig],
+                    read_signal_ids: vec![watch.sig as u32],
                     write_signal_ids: Vec::new(),
                     span: crate::ast::Span::dummy(),
                     cov: None,
                     time0_effects: false,
                     alias_t0_reads: None,
+                    read_packed_segs: Vec::new(),
+                    read_sig_ranges: Vec::new(),
+                    always_pid: None,
                 }),
                 has_unresolved_reads: false,
                 defer_at_time0: false,
@@ -1430,7 +1433,8 @@ impl Simulator {
             signal_id: id,
             value: v,
             block_index: 0,
-        });
+         mask: None,
+});
     }
 
     /// Ticks as `<n> <unit>` in the largest unit that keeps `n` integral

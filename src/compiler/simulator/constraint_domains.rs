@@ -860,7 +860,8 @@ impl Simulator {
                 };
                 let changed = self.class_statics.get(&key) != Some(&val);
                 if changed {
-                    self.class_statics.insert(key, val);
+                    self.class_statics.insert(key.clone(), val.clone());
+                    self.notify_static_proxy_write(&key, &val);
                 }
                 return changed;
             }
@@ -997,7 +998,8 @@ impl Simulator {
                 BinaryOp::ShiftLeft
                 | BinaryOp::ArithShiftLeft
                 | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftRight => self.exact_leaves(left, out),
+                | BinaryOp::ArithShiftRight
+                | BinaryOp::Power => self.exact_leaves(left, out),
                 _ => None,
             },
             // Everything else (identifiers, `$signed({1'b0, l_val})`, packed
@@ -1050,6 +1052,16 @@ impl Simulator {
             }
             ExprKind::Binary { op, left, right } => {
                 let l = self.exact_fold(left, leaves, k, w, s)?;
+                if *op == BinaryOp::Power {
+                    // §11.6.1: only the base takes the comparison width.
+                    let mut base = Value::from_u64(Self::bits_at(l, w) as u64, w);
+                    base.is_signed = s;
+                    let exponent = self.eval_expr(right);
+                    if exponent.is_real {
+                        return None;
+                    }
+                    return base.power(&exponent).to_u64().map(i128::from);
+                }
                 if matches!(
                     op,
                     BinaryOp::ShiftLeft
@@ -3307,7 +3319,7 @@ impl Simulator {
                     let mut suffix = String::new();
                     if single_var {
                         if let Some(top) = self.local_stack.last_mut() {
-                            if let Some(slot) = top.get_mut(var0) {
+                            if let Some(slot) = top.make_mut().get_mut(var0) {
                                 *slot = Self::signed_loop_val(idx[0]);
                             }
                         }
@@ -5722,6 +5734,8 @@ impl Simulator {
         // Only unpacked collections represent the array-uniqueness form.
         // A packed part-select is one integral value, not distinct bits.
         let mut arrays = HashSet::default();
+        // Fixed shapes, so a slice or a row can be listed element by element.
+        let mut shapes: HashMap<String, Vec<(i64, i64)>> = HashMap::default();
         let mut seen_members = HashSet::default();
         let mut cls = self
             .heap
@@ -5741,6 +5755,20 @@ impl Simulator {
             {
                 if !seen_members.contains(prop) {
                     arrays.insert(prop.clone());
+                }
+            }
+            for (prop, &(lo, hi, _)) in &def.array_properties {
+                if !seen_members.contains(prop) {
+                    let (lo, hi) = self.inst_fixed_bounds(def, handle, prop, (lo, hi));
+                    shapes.entry(prop.clone()).or_insert_with(|| vec![(lo, hi)]);
+                }
+            }
+            for (prop, (dims, _)) in &def.array_nd_properties {
+                if !seen_members.contains(prop) {
+                    let dims = self
+                        .inst_nd_shape(def, handle, prop)
+                        .unwrap_or_else(|| dims.clone());
+                    shapes.entry(prop.clone()).or_insert(dims);
                 }
             }
             seen_members.extend(def.properties.keys().cloned());
@@ -5777,20 +5805,159 @@ impl Simulator {
                 span,
             ))
         }
+        // `[a:b]`, `[a+:w]` or `[a-:w]` of a whole array as its ascending
+        // element-index span.
+        fn slice_span(
+            kind: &RangeKind,
+            left: &Expression,
+            right: &Expression,
+            params: &HashMap<String, Value>,
+        ) -> Option<(i64, i64)> {
+            let a = Simulator::const_expr_u64(left, params)? as i64;
+            let b = Simulator::const_expr_u64(right, params)? as i64;
+            let (lo, hi) = match kind {
+                RangeKind::Constant => (a.min(b), a.max(b)),
+                RangeKind::IndexedUp if b > 0 => (a, a.checked_add(b - 1)?),
+                RangeKind::IndexedDown if b > 0 => (a.checked_sub(b - 1)?, a),
+                _ => return None,
+            };
+            (hi - lo <= 1024).then_some((lo, hi))
+        }
+        // `arr[i]…[k]` as the array name and its index expressions, whether
+        // the indices were parsed as selects on the name or as `Index` nodes.
+        fn index_chain(e: &Expression) -> Option<(String, Vec<Expression>)> {
+            match &e.kind {
+                ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                    Some((h.path[0].name.name.clone(), h.path[0].selects.clone()))
+                }
+                ExprKind::Index { expr, index } => {
+                    let (name, mut idx) = index_chain(expr)?;
+                    idx.push((**index).clone());
+                    Some((name, idx))
+                }
+                _ => None,
+            }
+        }
+        // The elements a single-expression `unique {e}` names when `e` is a
+        // constant slice of a 1-D array, or a multi-dimensional array indexed
+        // in fewer dimensions than it has (a row, `unique {m[i]}`). `None`
+        // for a whole array, which the solver's `Unique` arm handles itself.
+        fn unique_elems(
+            e: &Expression,
+            params: &HashMap<String, Value>,
+            shapes: &HashMap<String, Vec<(i64, i64)>>,
+        ) -> Option<Vec<Expression>> {
+            if let ExprKind::RangeSelect {
+                expr,
+                kind,
+                left,
+                right,
+            } = &e.kind
+            {
+                let (name, idx) = index_chain(expr)?;
+                if !idx.is_empty() || shapes.get(&name)?.len() != 1 {
+                    return None;
+                }
+                let (lo, hi) = slice_span(kind, left, right, params)?;
+                return Some((lo..=hi).map(|i| elem(expr, i, e.span)).collect());
+            }
+            let (name, idx) = index_chain(e)?;
+            let dims = shapes.get(&name)?;
+            if idx.is_empty() || idx.len() >= dims.len() {
+                return None;
+            }
+            let mut rows: Vec<Vec<Expression>> = vec![idx];
+            for &(a, b) in &dims[rows[0].len()..] {
+                let n = (a - b).unsigned_abs() + 1;
+                if rows.len() as u64 * n > 1024 {
+                    return None;
+                }
+                rows = rows
+                    .into_iter()
+                    .flat_map(|r| {
+                        (a.min(b)..=a.max(b)).map(move |i| {
+                            let mut r = r.clone();
+                            r.push(idx_expr(i, e.span));
+                            r
+                        })
+                    })
+                    .collect();
+            }
+            // Nested `Index` nodes on the bare name, the way the parser builds
+            // `m[i][j]` in a constraint.
+            let mut root = index_chain_root(e).clone();
+            if let ExprKind::Ident(h) = &mut root.kind {
+                h.path[0].selects.clear();
+                h.cached_signal_id.set(None);
+                h.cached_resolved_name = crate::ast::cache::NameCache::new();
+            }
+            Some(
+                rows.into_iter()
+                    .map(|r| {
+                        r.into_iter().fold(root.clone(), |acc, i| {
+                            Expression::new(
+                                ExprKind::Index {
+                                    expr: Box::new(acc),
+                                    index: Box::new(i),
+                                },
+                                e.span,
+                            )
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        fn index_chain_root(e: &Expression) -> &Expression {
+            match &e.kind {
+                ExprKind::Index { expr, .. } => index_chain_root(expr),
+                _ => e,
+            }
+        }
         // (array name, lo, hi) whose intra-slice pairs have already been emitted.
         fn walk(
             item: &mut ConstraintItem,
             params: &HashMap<String, Value>,
             arrays: &HashSet<String>,
+            shapes: &HashMap<String, Vec<(i64, i64)>>,
             seen: &mut HashSet<(String, i64, i64)>,
         ) {
             match item {
                 ConstraintItem::Block(items) => {
                     for it in items.iter_mut() {
-                        walk(it, params, arrays, seen);
+                        walk(it, params, arrays, shapes, seen);
                     }
                 }
-                ConstraintItem::Soft(inner) => walk(inner, params, arrays, seen),
+                ConstraintItem::Soft(inner) => walk(inner, params, arrays, shapes, seen),
+                ConstraintItem::Foreach { item, .. } => walk(item, params, arrays, shapes, seen),
+                ConstraintItem::Implication { constraint, .. } => {
+                    walk(constraint, params, arrays, shapes, seen)
+                }
+                ConstraintItem::IfElse {
+                    then_item,
+                    else_item,
+                    ..
+                } => {
+                    walk(then_item, params, arrays, shapes, seen);
+                    if let Some(e) = else_item {
+                        walk(e, params, arrays, shapes, seen);
+                    }
+                }
+                ConstraintItem::Unique { exprs, span } => {
+                    let [e] = exprs.as_slice() else {
+                        return;
+                    };
+                    let Some(elems) = unique_elems(e, params, shapes) else {
+                        return;
+                    };
+                    let span = *span;
+                    let mut out: Vec<ConstraintItem> = Vec::new();
+                    for i in 0..elems.len() {
+                        for j in (i + 1)..elems.len() {
+                            out.push(neq(elems[i].clone(), elems[j].clone(), span));
+                        }
+                    }
+                    *item = ConstraintItem::Block(out);
+                }
                 ConstraintItem::Expr(e) => {
                     let ExprKind::Binary {
                         op: BinaryOp::Neq,
@@ -5803,7 +5970,10 @@ impl Simulator {
                     let span = e.span;
                     let slice_of = |x: &Expression| -> Option<(Expression, String, i64, i64)> {
                         let ExprKind::RangeSelect {
-                            expr, left, right, ..
+                            expr,
+                            kind,
+                            left,
+                            right,
                         } = &x.kind
                         else {
                             return None;
@@ -5814,14 +5984,8 @@ impl Simulator {
                         if h.path.len() != 1 || !arrays.contains(&h.path[0].name.name) {
                             return None;
                         }
-                        let lo = Simulator::const_expr_u64(left, params)? as i64;
-                        let hi = Simulator::const_expr_u64(right, params)? as i64;
-                        Some((
-                            (**expr).clone(),
-                            h.path[0].name.name.clone(),
-                            lo.min(hi),
-                            lo.max(hi),
-                        ))
+                        let (lo, hi) = slice_span(kind, left, right, params)?;
+                        Some(((**expr).clone(), h.path[0].name.name.clone(), lo, hi))
                     };
                     let (arr, name, lo, hi, other) = match (slice_of(left), slice_of(right)) {
                         (Some((a, n, lo, hi)), None) => (a, n, lo, hi, (**right).clone()),
@@ -5829,9 +5993,6 @@ impl Simulator {
                         // Two slices, or none — nothing to expand here.
                         _ => return,
                     };
-                    if hi < lo || hi - lo > 1024 {
-                        return;
-                    }
                     let mut out: Vec<ConstraintItem> = Vec::new();
                     for i in lo..=hi {
                         out.push(neq(other.clone(), elem(&arr, i, span), span));
@@ -5851,7 +6012,7 @@ impl Simulator {
         let mut seen: HashSet<(String, i64, i64)> = HashSet::default();
         for con in constraints.iter_mut() {
             for it in con.items.iter_mut() {
-                walk(it, params, &arrays, &mut seen);
+                walk(it, params, &arrays, &shapes, &mut seen);
             }
         }
     }
@@ -6291,7 +6452,11 @@ impl Simulator {
         let mut idx: Vec<i64> = dims.iter().map(|d| d.0).collect();
         // The enclosing loop's indices stay visible (`a[i][j*2+1]` in a loop
         // nested in `foreach (a[i])`): the frame extends the current one.
-        let outer = self.local_stack.last().cloned().unwrap_or_default();
+        let outer = self
+            .local_stack
+            .last()
+            .map(|f| (**f).clone())
+            .unwrap_or_default();
         loop {
             let mut frame = outer.clone();
             for (k, v) in vars.iter().enumerate() {

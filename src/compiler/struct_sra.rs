@@ -83,6 +83,7 @@ fn ident(name: &str, span: Span) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: Identifier {
                     name: name.to_string(),
@@ -188,6 +189,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
         return Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: new_path,
                 span: base.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),

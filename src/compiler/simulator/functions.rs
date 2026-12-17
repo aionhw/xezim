@@ -12,9 +12,18 @@ impl Simulator {
         expr: &Expression,
         val: Value,
     ) -> Value {
-        if dims_empty
+        let is_string = dims_empty && !val.is_real && self.method_return_is_string(dt);
+        self.fit_string_actual(is_string, expr, val)
+    }
+
+    pub(super) fn fit_string_actual(
+        &mut self,
+        is_string: bool,
+        expr: &Expression,
+        val: Value,
+    ) -> Value {
+        if is_string
             && !val.is_real
-            && self.method_return_is_string(dt)
             && !matches!(&expr.kind, ExprKind::SystemCall { name, .. } if name == INTRA_SAVED_MARKER)
             && !self.operand_has_string_type(expr)
         {
@@ -136,50 +145,11 @@ impl Simulator {
         Some(rc)
     }
 
-    fn fast_uvm_oneway_hash(&mut self, args: &[Expression]) -> Option<Value> {
-        let str_val = self.eval_expr(args.first()?);
-        let s = str_val.to_string();
-        let mut seed = if let Some(arg) = args.get(1) {
-            self.eval_expr(arg).to_u64().unwrap_or(0) as u32
-        } else {
-            0
-        };
-        if seed == 0 {
-            seed = self
-                .get_signal_value_by_name("uvm_pkg::uvm_global_random_seed")
-                .or_else(|| self.get_signal_value_by_name("uvm_global_random_seed"))
-                .and_then(|v| v.to_u64())
-                .unwrap_or(0) as u32;
-        }
-        let mut crc1 = 0xffff_ffffu32;
-        for &b in s.as_bytes() {
-            if b == 0 {
-                break;
-            }
-            for bit in 0..8 {
-                let msb = (crc1 >> 31) != 0;
-                crc1 <<= 1;
-                if msb ^ (((b >> bit) & 1) != 0) {
-                    crc1 ^= 0x04c1_1db6;
-                    crc1 |= 1;
-                }
-            }
-        }
-        let swapped = crc1.swap_bytes();
-        let hash = seed.wrapping_add(!swapped);
-        Some(Value::from_u64(hash as u64, 32))
-    }
-
     pub(super) fn exec_function_call(
         &mut self,
         fd: &FunctionDeclaration,
         args: &[Expression],
     ) -> Value {
-        if fd.name.name.name == "uvm_oneway_hash" {
-            if let Some(val) = self.fast_uvm_oneway_hash(args) {
-                return val;
-            }
-        }
         // §6.21 / §13.4.2: a function's locals take ITS lifetime, not the
         // calling task's. A static function called from an automatic task
         // shares its locals across calls, so the caller's per-invocation
@@ -542,7 +512,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 // A class name can also key the typedef WIDTH table, so the
                 // class check must run FIRST — otherwise a class-typed formal
                 // lands in the typedef maps and `class_of_var` misses it
@@ -666,10 +640,34 @@ impl Simulator {
             Self::encode_event_handle_value(&k)
         } else if self.dt_is_real(&fd.return_type) {
             Value::from_f64(0.0)
-        } else if match &ret_tp {
-            Some((_, c)) => self.concrete_type_two_state(c),
-            None => super::elaborate::is_type_two_state(&fd.return_type),
-        } {
+        } else if Self::dt_is_class_handle(&fd.return_type, &self.module) {
+            // §8.4: a class handle starts as `null`, so the return variable of
+            // a class-typed function does too. A path that falls off the end
+            // without assigning it (UVM's `find_wrapper_by_name` does this for
+            // an unknown name) must yield null, not x: `h == null` is then 1.
+            Value::zero(ret_w)
+        } else if let Some((_, c)) = &ret_tp {
+            // §6.18 / §8.25: a method whose return type is a CLASS TYPE
+            // PARAMETER (`function T get();` with `T` bound to a class in the
+            // specialization) returns a handle of the concrete class, which
+            // also starts null. `dt_is_class_handle` above saw only a
+            // class-scoped `T` (a `TypeReference`, so not itself a class);
+            // resolve the bound class here and seed null the same way (the
+            // UVM `find_wrapper_by_name` path — a `function T find()` that
+            // falls off the end — must yield a null handle, not x).
+            let base = c
+                .strip_suffix(" unsigned")
+                .or_else(|| c.strip_suffix(" signed"))
+                .unwrap_or(c)
+                .trim_end();
+            if Self::dt_name_is_class_handle(base, &self.module) {
+                Value::zero(ret_w)
+            } else if self.concrete_type_two_state(c) {
+                Value::zero(ret_w)
+            } else {
+                Value::new(ret_w)
+            }
+        } else if super::elaborate::is_type_two_state(&fd.return_type) {
             Value::zero(ret_w)
         } else {
             Value::new(ret_w)
@@ -707,7 +705,11 @@ impl Simulator {
         // an implicit `function C f(); ... f = new();` returns null because
         // the `new` falls through to a context-free eval that yields 0.
         if let DataType::TypeReference { name: tn, .. } = &fd.return_type {
-            let type_name = tn.name.name.clone();
+            let type_name = if Self::is_process_state_type_ref(tn) {
+                "process::state".to_string()
+            } else {
+                tn.name.name.clone()
+            };
             // Class check first — see the port loop above (a class name can
             // also key the typedef width table).
             if self.module.classes.contains_key(&type_name) {
@@ -838,7 +840,11 @@ impl Simulator {
                 ..
             } = &port.data_type
             {
-                let type_name = tn.name.name.clone();
+                let type_name = if Self::is_process_state_type_ref(tn) {
+                    "process::state".to_string()
+                } else {
+                    tn.name.name.clone()
+                };
                 if self.module.classes.contains_key(&type_name) {
                     self.record_local_class_type(&port.name.name, &type_name);
                     self.note_formal_type_args(&port.name.name, type_args);
@@ -899,7 +905,7 @@ impl Simulator {
             // The scalar return variable seeded above gives way to the
             // collection (an element write `f[i] = v` must not bit-select it).
             if let Some(frame) = self.local_stack.last_mut() {
-                frame.remove(&ret_name);
+                frame.make_mut().remove(&ret_name);
             }
             self.widths.remove(&ret_name);
             let decl = Statement::new(
@@ -952,6 +958,7 @@ impl Simulator {
         // result over as `return_value` and the epilogue below runs
         // unchanged, exactly as after an interpreted `return`.
         // Register-backed formals cannot expose writes during a recursive call.
+        self.in_function_depth += 1;
         let compiled = if !has_live_outputs && compiled_methods_enabled() {
             if !aliased_formals {
                 self.try_run_compiled_free_function(fd, pkg_scope.as_deref())
@@ -996,6 +1003,7 @@ impl Simulator {
                 && let Some(aliases) = self.ref_alias_stack.last()
                 && let Some(frame) = self.local_stack.last_mut()
             {
+                let frame = frame.make_mut();
                 for (formal, storage) in aliases {
                     if formal == storage {
                         frame.remove(formal);
@@ -1010,6 +1018,7 @@ impl Simulator {
                 }
             }
         }
+        self.in_function_depth -= 1;
         if ret_coll.is_some() && self.return_value.is_none() {
             // Hand the return variable's elements over as `return f;` does
             // (evaluating the bare name would call the function again).
@@ -1026,7 +1035,17 @@ impl Simulator {
                     self.snapshot_ret_structs(&n, &idx, &su);
                 } else {
                     const RET_SNAP: &str = "__xz_ret_coll__";
+                    // §7.10.5: a bounded-queue function return is truncated
+                    // at the value boundary (a whole-queue copy would keep
+                    // the bound). The reserved store is a plain queue, so
+                    // cap its size at the bound here; `copy_whole_queue` reads
+                    // that size, so the caller sees the bound, not the
+                    // overflow (#1875), and a shorter queue keeps its length.
                     self.copy_whole_queue(RET_SNAP, &n);
+                    if let Some(max) = self.queue_max_size_for(&n) {
+                        let len = self.get_queue_size(RET_SNAP).min(u64::from(max));
+                        self.set_queue_size(RET_SNAP, len);
+                    }
                     self.pending_ret_collection = Some(RET_SNAP.to_string());
                 }
                 self.return_value = Some(Value::zero(32));
@@ -1540,6 +1559,27 @@ impl Simulator {
     /// (`return '{a,b}` / `return '{}`) through the whole-collection snapshot
     /// so the caller's `q = f()` copies the full queue (an empty `'{}` must
     /// yield size 0, and `'{a,b}` must keep both elements).
+    /// §7.10.5: the bounded-queue capacity (element count) implied by a
+    /// function return type's leading `[$:N]` dimension, if any. `None` for
+    /// an unbounded queue, a fixed array, or a non-collection type.
+    pub(super) fn ret_queue_max_size(&self, dt: &DataType) -> Option<u32> {
+        use crate::ast::types::UnpackedDimension as UD;
+        let dims = self.fn_ret_coll_dims(dt)?;
+        let Some(UD::Queue {
+            max_size: Some(bound),
+            ..
+        }) = dims.first()
+        else {
+            return None;
+        };
+        // The bound is a constant expression (usually an integer literal).
+        let b = crate::elaborate::const_eval_i64_with_params(
+            bound,
+            Some(&self.module.parameters),
+        )?;
+        Self::bounded_queue_capacity(b)
+    }
+
     /// The unpacked dimensions of a function return type that names a
     /// queue, dynamic or associative array typedef, or a one-dimensional
     /// fixed unpacked array; `None` otherwise.
@@ -4139,6 +4179,7 @@ impl Simulator {
         // `ref_formal_redirect_hier`). Drop its frame copy instead, so plain
         // resolution reaches the actual's storage for reads and writes.
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (formal, storage) in &alias_map {
                 if formal == storage {
                     frame.remove(formal);

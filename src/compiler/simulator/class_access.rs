@@ -5,7 +5,8 @@ use super::*;
 impl Simulator {
     /// `%m` prefix of class `cname`: its declaring package, enclosing class
     /// chain or declaring module instance, then the class name. A class of
-    /// the compilation unit keeps the object's creation scope.
+    /// the compilation unit renders at unit scope — the class chain alone,
+    /// under no instance (xrun: `$unit_0x…::cls`).
     pub(super) fn class_m_root(&self, cname: &str) -> String {
         let mut path = self.class_source_name(cname).to_string();
         let mut outer = cname.to_string();
@@ -62,12 +63,15 @@ impl Simulator {
                 }
             }
             None => {
-                // Built outside every top (a package static): no instance
-                // under the multi-top wrapper to name.
-                if creation.is_empty() && self.root_is_multi_top() {
-                    return path;
-                }
-                creation
+                // §3.12.1: a class declared at compilation-unit scope — no
+                // declaring module, no package owner — renders at unit
+                // scope: the class chain alone (`cls`, `acls`, `S`), under
+                // no instance, wherever the object was created and however
+                // the method is reached (a static call has no `this` at
+                // all). xrun prints `$unit_0x…::cls`; the canonical golden
+                // is `cls.m`. This generalizes the former multi-top-only
+                // early return.
+                return path;
             }
         };
         // §23.6: instance-qualified class keys already contain this owner.
@@ -82,15 +86,15 @@ impl Simulator {
     /// The `m_scope_stack` a subroutine starts with: its leaf name, marked as
     /// a subroutine frame. A package subroutine or one declared in another
     /// instance or generate block (`u.mf`, `g.f`) also carries its absolute
-    /// declaring path; a bare module subroutine is named from the caller's
-    /// instance.
+    /// declaring path; a `$unit` one (§3.12.1) renders at unit scope; a bare
+    /// module subroutine is named from the caller's instance.
     pub(super) fn subroutine_m_entry(
         &self,
         full: &str,
         span: crate::ast::Span,
         pkg: Option<&str>,
     ) -> Vec<String> {
-        let (prefix, leaf) = match full.rsplit_once('.') {
+        let (prefix, leaf) = match full.split_once("::").or_else(|| full.rsplit_once('.')) {
             Some((p, l)) => (Some(p), l),
             None => (None, full),
         };
@@ -111,13 +115,94 @@ impl Simulator {
             })
         });
         match (prefix, owner.flatten()) {
-            (Some(p), _) => vec![
-                format!("{}{}", M_ROOT_MARK, self.hier_path(p)),
-                leaf.to_string(),
+            (Some(p), _) => {
+                // A dotted spelling whose prefix names a PACKAGE — the
+                // parser normalizes `cpkg::pkg_fn` to `cpkg.pkg_fn`, and a
+                // nested call inside an inlined package body qualifies the
+                // callee the same way. The tables hold the declaration
+                // under the `::` spelling and the package renders at root
+                // scope; `hier_path` would wrongly nest it under the top
+                // instance (`top.cpkg.pkg_fn`).
+                let root = if self
+                    .module
+                    .functions
+                    .contains_key(&format!("{}::{}", p, leaf))
+                    || self
+                        .module
+                        .tasks
+                        .contains_key(&format!("{}::{}", p, leaf))
+                {
+                    p.to_string()
+                } else {
+                    self.hier_path(p)
+                };
+                vec![
+                    format!("{}{}", M_ROOT_MARK, root),
+                    format!("{}{}", M_SUBR_MARK, leaf),
+                ]
+            }
+            (None, Some(pk)) => vec![
+                format!("{}{}", M_ROOT_MARK, pk),
+                format!("{}{}", M_SUBR_MARK, leaf),
             ],
-            (None, Some(pk)) => vec![format!("{}{}", M_ROOT_MARK, pk), leaf.to_string()],
+            // §3.12.1: a `$unit` subroutine — this body is the injected
+            // compilation-unit copy (span match) — renders at unit scope
+            // (`ufn`), under no instance.
+            (None, None)
+                if self
+                    .module
+                    .unit_subr_scope
+                    .get(leaf)
+                    .is_some_and(|s| *s == span) =>
+            {
+                vec![format!("{}{}", M_ROOT_MARK, leaf)]
+            }
             (None, None) => vec![format!("{}{}", M_SUBR_MARK, leaf)],
         }
+    }
+
+    /// The `m_scope_stack` chain for the callee-scope ATTRIBUTION an inline
+    /// was reached through (`AssertImmData.callee`): the same chain
+    /// `subroutine_m_entry` builds for the declaration the attribution
+    /// names, with the span taken from the tables' own entry instead of a
+    /// caller-supplied one. A `P::name` attribution is already the
+    /// package-qualified spelling; a dotted attribution carries its
+    /// declaring instance prefix, or names a package reached through a
+    /// dotted spelling (the tables hold only the bare leaf then, so the
+    /// span comes from it); a bare attribution goes through the owner
+    /// lookup, then the `$unit` marking.
+    pub(super) fn subroutine_key_m_entry(&self, key: &str) -> Vec<String> {
+        if let Some((pkg, leaf)) = key.rsplit_once("::") {
+            return vec![
+                format!("{}{}", M_ROOT_MARK, pkg),
+                format!("{}{}", M_SUBR_MARK, leaf),
+            ];
+        }
+        let leaf = key.rsplit('.').next().unwrap_or(key);
+        // The tables' entry for this spelling; a package reached through a
+        // dotted spelling registers only the bare leaf, so fall back to it
+        // for the span the owner lookup compares.
+        let span = self
+            .module
+            .functions
+            .get(key)
+            .map(|f| f.span)
+            .or_else(|| self.module.tasks.get(key).map(|t| t.span))
+            .or_else(|| self.module.functions.get(leaf).map(|f| f.span))
+            .or_else(|| self.module.tasks.get(leaf).map(|t| t.span));
+        // §3.12.1: a `$unit` subroutine — the entry this attribution
+        // resolves to is the injected compilation-unit copy — renders at
+        // unit scope (`ufn`), under no instance.
+        if let Some(span) = span
+            && self
+                .module
+                .unit_subr_scope
+                .get(leaf)
+                .is_some_and(|s| *s == span)
+        {
+            return vec![format!("{}{}", M_ROOT_MARK, leaf)];
+        }
+        self.subroutine_m_entry(key, span.unwrap_or_else(crate::ast::Span::dummy), None)
     }
 
     pub(super) fn check_monitor(&mut self) {
@@ -232,6 +317,7 @@ impl Simulator {
         }
         let base = HierarchicalIdentifier {
             root: hier.root.clone(),
+            module_scoped: hier.module_scoped,
             path: hier.path[..keep].to_vec(),
             span: hier.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -304,6 +390,7 @@ impl Simulator {
         let head = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: hier.root.clone(),
+                module_scoped: hier.module_scoped,
                 path: hier.path[..hier.path.len() - 2].to_vec(),
                 span: hier.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -314,6 +401,34 @@ impl Simulator {
         );
         let h = self.eval_expr(&head).to_u64()? as usize;
         self.cg_index(h)
+    }
+
+    /// Evaluate an option expression of covergroup instance `idx` in the
+    /// instance's own scope (`cg_bin_scope`), so one set from a constructor
+    /// argument reads back as the value the coverage uses.
+    pub(super) fn cg_eval_in_inst_scope(&mut self, idx: usize, e: &Expression) -> Option<Value> {
+        let inst = self.cg_heap.get(idx)?.as_ref()?;
+        let scope = Self::cg_bin_scope(inst);
+        if scope.is_empty() {
+            return Some(self.eval_expr(e));
+        }
+        let frame = scope.iter().cloned().collect();
+        let owner = inst.owner;
+        let scope_hint = inst
+            .cg_name
+            .rsplit_once('.')
+            .filter(|_| !inst.cg_name.contains("::"))
+            .map(|(scope, _)| scope.to_string());
+        let saved_hint = scope_hint.map(|scope| self.name_resolve_hint.replace(Some(scope)));
+        self.push_local_frame(frame);
+        self.this_stack.push(owner);
+        let value = self.eval_expr(e);
+        self.this_stack.pop();
+        self.pop_local_frame();
+        if let Some(saved_hint) = saved_hint {
+            self.name_resolve_hint.replace(saved_hint);
+        }
+        Some(value)
     }
 
     /// §19.7 `cg.option.<name>`: the value set at run time, else by the
@@ -332,27 +447,7 @@ impl Simulator {
             })
         });
         if let Some(e) = body {
-            let scope = Self::cg_bin_scope(inst);
-            if scope.is_empty() {
-                return Some(self.eval_expr(&e));
-            }
-            let frame = scope.iter().cloned().collect();
-            let owner = inst.owner;
-            let scope_hint = inst
-                .cg_name
-                .rsplit_once('.')
-                .filter(|_| !inst.cg_name.contains("::"))
-                .map(|(scope, _)| scope.to_string());
-            let saved_hint = scope_hint.map(|scope| self.name_resolve_hint.replace(Some(scope)));
-            self.push_local_frame(frame);
-            self.this_stack.push(owner);
-            let value = self.eval_expr(&e);
-            self.this_stack.pop();
-            self.pop_local_frame();
-            if let Some(saved_hint) = saved_hint {
-                self.name_resolve_hint.replace(saved_hint);
-            }
-            return Some(value);
+            return self.cg_eval_in_inst_scope(idx, &e);
         }
         let n = match field {
             "weight" | "at_least" => 1,
@@ -400,8 +495,7 @@ impl Simulator {
     pub(super) fn pkg_qual_collection_key(&self, pkg: &str, leaf: &str) -> Option<String> {
         let q = format!("{}::{}", pkg, leaf);
         (self.has_array_entry(&q)
-            || self.module.arrays_2d.contains_key(&q)
-            || self.module.arrays_nd.contains_key(&q)
+            || self.has_array_2d_or_nd(&q)
             || self.has_dynamic_array(&q)
             || self.has_assoc_entry(&q))
         .then_some(q)
@@ -413,6 +507,29 @@ impl Simulator {
     ) -> std::borrow::Cow<'h, str> {
         if self.name_stats_on {
             self.name_stats[1].set(self.name_stats[1].get() + 1);
+        }
+        // The two probes below are context-sensitive, so they used to run
+        // AHEAD of the memo and re-pay on every read and write of an ordinary
+        // name: a `local_dyn` frame scan for the first, and a hash of
+        // `pkg_ambiguous_names` (plus, for a contested leaf, `format!`-ing a
+        // qualified name and walking the scope chain) for the second. Both are
+        // provably inert here, and then the memo answers with exactly what the
+        // original order reaches one step later:
+        //   * a multi-segment path takes neither probe (both need one segment);
+        //   * the renamed-local probe has nothing to find with no frame live;
+        //   * the package probe is guarded by `pkg_ambiguous_names`, whose
+        //     members are fixed at construction, so the filter rejects a leaf
+        //     it cannot contain.
+        let probes_inert = hier.path.len() != 1
+            || (self.local_dyn.is_empty()
+                && !crate::compiler::simulator::write_tracking::name_bit_may_be_set(
+                    self.pkg_ambiguous_filter,
+                    hier.path[0].name.name.as_str(),
+                ));
+        if probes_inert {
+            if let Some(cached) = hier.cached_resolved_name.get() {
+                return std::borrow::Cow::Borrowed(cached.as_str());
+            }
         }
         if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
             if let Some(uq) = self.dyn_name_lookup(&hier.path[0].name.name) {
@@ -630,8 +747,7 @@ impl Simulator {
             if self.signal_name_to_id.contains_key(raw.as_str())
                 || self.sig_contains_key(raw.as_str())
                 || self.has_array_entry(raw.as_str())
-                || self.module.arrays_2d.contains_key(raw.as_str())
-                || self.module.arrays_nd.contains_key(raw.as_str())
+                || self.has_array_2d_or_nd(raw.as_str())
                 || self.has_dynamic_array(raw.as_str())
                 || self.has_assoc_entry(raw.as_str())
                 || self.module.struct_members.contains_key(raw.as_str())
@@ -775,8 +891,7 @@ impl Simulator {
         self.signal_name_to_id.contains_key(name)
             || self.sig_contains_key(name)
             || self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
             || self.module.struct_members.contains_key(name)
@@ -907,8 +1022,7 @@ impl Simulator {
                         || self.sig_contains_key(bound.as_ref())
                         || self.module.parameters.contains_key(bound.as_ref())
                         || self.has_array_entry(bound.as_ref())
-                        || self.module.arrays_2d.contains_key(bound.as_ref())
-                        || self.module.arrays_nd.contains_key(bound.as_ref())
+                        || self.has_array_2d_or_nd(bound.as_ref())
                         || self.has_dynamic_array(bound.as_ref())
                         || self.has_assoc_entry(bound.as_ref())
                         || self.module.struct_members.contains_key(bound.as_ref())
@@ -931,8 +1045,7 @@ impl Simulator {
                 && (self.signal_name_to_id.contains_key(raw.as_str())
                     || self.sig_contains_key(&raw)
                     || self.has_array_entry(&raw)
-                    || self.module.arrays_2d.contains_key(&raw)
-                    || self.module.arrays_nd.contains_key(&raw)
+                    || self.has_array_2d_or_nd(&raw)
                     || self.has_dynamic_array(&raw)
                     || self.has_queue_var(&raw)
                     || self.has_assoc_entry(&raw)
@@ -1279,8 +1392,7 @@ impl Simulator {
         //    the first segment and re-checking.
         let check_known_or_signal = |name: &str, this: &Self| -> bool {
             this.has_array_entry(name)
-                || this.module.arrays_2d.contains_key(name)
-                || this.module.arrays_nd.contains_key(name)
+                || this.has_array_2d_or_nd(name)
                 || this.has_dynamic_array(name)
                 // An UNPACKED STRUCT has no container signal — its leaves are
                 // the storage — so a hierarchical reference to the struct
@@ -1886,18 +1998,21 @@ impl Simulator {
             ((1u64 << width) - 1) << dst.lo
         };
         let changed = ((base_v ^ new_v) | (base_x ^ new_x)) & mask;
+        if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
+            // §28.16 inertial delay: a range back at its current value must
+            // still reach the pending update, to cancel it.
+            if self.forced_signals.is_empty() || !self.forced_signals.contains_key(&id) {
+                let mut range = Value::new(width as u32);
+                range.set_inline_bits((new_v & mask) >> dst.lo, (new_x & mask) >> dst.lo);
+                self.schedule_delayed_slice(id, dst.lo, width as u32, &range, self.sdf_delays[id]);
+            }
+            return false;
+        }
         if changed == 0 {
             return false;
         }
         // §10.6.2: a forced net keeps its forced value against its gate driver.
         if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
-            return false;
-        }
-        if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
-            let mut value = self.signal_table[id].clone();
-            value.set_inline_bits(new_v, new_x);
-            value.is_signed = self.signal_signed[id];
-            self.schedule_delayed(id, value);
             return false;
         }
         self.signal_table[id].set_inline_bits(new_v, new_x);

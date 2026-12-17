@@ -29,7 +29,6 @@ impl Simulator {
     /// update of just the selected bits or element. `target` is the net with
     /// the drive's indices frozen when it executed.
     pub(super) fn drive_clocking_select(&mut self, target: &Expression, val: Value, skew: u64) {
-        let span = target.span;
         // §14.16.2: drives of one output that mature together take effect
         // in the order they were issued. A whole drive of the output issued
         // before this one and maturing with it waits in `delayed_updates`,
@@ -52,27 +51,7 @@ impl Simulator {
             }
             self.clocking_select_due.push((when, id));
         }
-        let rvalue = self.make_intra_saved_expr(val, span);
-        let delay = (skew > 0).then(|| {
-            Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
-                    size: Some(64),
-                    signed: false,
-                    base: NumberBase::Decimal,
-                    value: skew.to_string(),
-                    cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
-                span,
-            )
-        });
-        self.exec_statement(&Statement::new(
-            StatementKind::NonblockingAssign {
-                lvalue: target.clone(),
-                delay: delay.map(Box::new),
-                rvalue,
-            },
-            span,
-        ));
+        self.exec_nba_leaf_direct(target, val, skew);
         if let Some(id) = again {
             self.supersede_clocking_drives(id, skew);
         }
@@ -99,10 +78,18 @@ impl Simulator {
         // `queued_drive_range` (a drive runs this on every clock edge).
         let mut picked: Vec<NbaSlot> = Vec::new();
         if delayed {
-            for i in 0..self.delayed_nba_queue.len() {
-                let (t, e) = &self.delayed_nba_queue[i];
-                if *t == when && self.nba_entry_writes(e, id) {
-                    picked.push(NbaSlot::Delayed(i));
+            // The unified delayed-NBA map is ordered by (due_time, seq); only
+            // the due-now window matters, and within it only partial entries
+            // select bits (a whole write is handled as a plain whole drive).
+            for (&(t, seq), payload) in &self.delayed_nba_map {
+                if t == when {
+                    if let DelayedNba::Partial(e) = payload
+                        && self.nba_entry_writes(e, id)
+                    {
+                        picked.push(NbaSlot::Delayed((t, seq)));
+                    }
+                } else if t > when {
+                    break;
                 }
             }
         } else {
@@ -218,7 +205,13 @@ impl Simulator {
         match slot {
             NbaSlot::Fast(i) => &mut self.nba_fast[i].value,
             NbaSlot::Queue(i) => &mut self.nba_queue[i].value,
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].1.value,
+            NbaSlot::Delayed(key) => match self.delayed_nba_map.get_mut(&key) {
+                Some(DelayedNba::Partial(e)) => &mut e.value,
+                Some(DelayedNba::Whole { val, .. }) => val,
+                // A `Delayed` slot is always (and only) built from a scanned
+                // `DelayedNba::Partial` entry, so a missing key cannot occur.
+                None => unreachable!("delayed NbaSlot key vanished"),
+            },
         }
     }
 
@@ -226,15 +219,19 @@ impl Simulator {
     /// vector: a select of it or the whole of it, outside any class object,
     /// call frame, static local or element list.
     fn nba_entry_writes(&self, e: &NbaEntry, id: usize) -> bool {
-        if e.elements.is_some()
-            || e.static_key.is_some()
-            || e.static_slice.is_some()
-            || e.this_handle.is_some()
-            || e.root_frame.is_some()
+        let s = match &e.slow {
+            None => return e.resolved_id == Some(id),
+            Some(s) => s,
+        };
+        if s.elements.is_some()
+            || s.static_key.is_some()
+            || s.static_slice.is_some()
+            || s.this_handle.is_some()
+            || s.root_frame.is_some()
         {
             return false;
         }
-        match &e.lhs {
+        match &s.lhs {
             None => e.resolved_id == Some(id),
             Some(l) => {
                 let base = Self::select_chain_base(l).unwrap_or(l);
@@ -255,9 +252,25 @@ impl Simulator {
                 return whole(self, id);
             }
             NbaSlot::Queue(i) => &mut self.nba_queue[i],
-            NbaSlot::Delayed(i) => &mut self.delayed_nba_queue[i].1,
+            NbaSlot::Delayed(key) => {
+                // A whole-signal delayed write drives the whole signal; read
+                // the id out and END the map borrow before `whole(self, …)`
+                // re-borrows immutably.
+                if let Some(DelayedNba::Whole { id, .. }) = self.delayed_nba_map.get(&key) {
+                    let id = *id;
+                    return whole(self, id);
+                }
+                match self.delayed_nba_map.get_mut(&key) {
+                    Some(DelayedNba::Partial(e)) => e,
+                    Some(DelayedNba::Whole { .. }) => unreachable!(),
+                    None => unreachable!("delayed NbaSlot key vanished"),
+                }
+            }
         };
-        let (lhs, resolved) = (entry.lhs.take(), entry.resolved_id);
+        let (lhs, resolved) = (
+            entry.slow.as_mut().and_then(|s| s.lhs.take()),
+            entry.resolved_id,
+        );
         let range = match &lhs {
             None => resolved.and_then(|id| whole(self, id)),
             Some(l) => match &l.kind {
@@ -269,8 +282,18 @@ impl Simulator {
             },
         };
         match slot {
-            NbaSlot::Queue(i) => self.nba_queue[i].lhs = lhs,
-            NbaSlot::Delayed(i) => self.delayed_nba_queue[i].1.lhs = lhs,
+            NbaSlot::Queue(i) => {
+                if let Some(s) = self.nba_queue[i].slow.as_mut() {
+                    s.lhs = lhs;
+                }
+            }
+            NbaSlot::Delayed(key) => {
+                if let Some(DelayedNba::Partial(e)) = self.delayed_nba_map.get_mut(&key) {
+                    if let Some(s) = e.slow.as_mut() {
+                        s.lhs = lhs;
+                    }
+                }
+            }
             NbaSlot::Fast(_) => {}
         }
         range
@@ -318,6 +341,7 @@ impl Simulator {
         let lval = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: net.to_string(),
@@ -354,8 +378,10 @@ impl Simulator {
     pub(super) fn schedule_clocking_update(&mut self, id: usize, val: &Value, delay: u64) {
         let when = self.time.saturating_add(delay);
         let value = self.fit_clocking_value(id, val);
-        self.delayed_updates
-            .retain(|(t, sid, _, _)| *sid != id || *t != when);
+        if self.delayed_updates.count_of(id) != 0 {
+            self.delayed_updates
+                .retain(|(t, sid, _, _)| *sid != id || *t != when);
+        }
         if self
             .clocking_select_due
             .iter()
@@ -372,7 +398,7 @@ impl Simulator {
     /// mature at `when`, removed from it in the order they were scheduled.
     fn take_clocking_whole_drives(&mut self, id: usize, when: u64) -> Vec<Value> {
         let mut taken = Vec::new();
-        if self.delayed_updates.is_empty() {
+        if self.delayed_updates.count_of(id) == 0 {
             return taken;
         }
         self.delayed_updates.retain(|(t, sid, v, mask)| {
@@ -395,20 +421,15 @@ impl Simulator {
                 block_index: 0,
                 signal_id: id,
                 value,
-            });
+             mask: None,
+});
             return;
         }
         self.enqueue_context_nba(
             NbaEntry {
-                elements: None,
-                lhs: None,
                 value,
                 resolved_id: Some(id),
-                static_key: None,
-                static_slice: None,
-                this_handle: None,
-                class_context: None,
-                root_frame: None,
+                slow: None,
             },
             delay,
         );
@@ -756,6 +777,7 @@ impl Simulator {
                     let lval = Expression::new(
                         ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                             root: None,
+                            module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
                                 name: crate::ast::Identifier {
                                     name: sig.clone(),
@@ -1132,7 +1154,7 @@ impl Simulator {
         let default_error_scope =
             (action.is_none() && !passed && kind_tag != 2).then(|| self.m_path());
         // A report with no action still matures, to be counted then.
-        let ctl = self.imm_assert_ident(a);
+        let ctl = self.imm_assert_ident(a, label);
         self.deferred_asserts.push(DeferredReport {
             pid,
             kind,
@@ -1697,13 +1719,82 @@ impl Simulator {
         }
         out
     }
+
+    /// §20.12: the STATIC scope of the running statement — `m_path` with the
+    /// subroutine frames dropped. Assert-control scope selection matches the
+    /// scope an assertion is DECLARED in (an instance, a generate or a named
+    /// block); a function or task is not a selectable scope, so the dynamic
+    /// subroutine frames must not leak into the control identity (CTL02: a
+    /// `$assertoff` naming the function must select nothing). Labelled
+    /// assertions do not use this — their label's enclosing block may be the
+    /// subroutine itself, so they match on the full `m_path` (CTL06).
+    pub(super) fn static_m_path(&self) -> String {
+        if self.monitor_m_active {
+            return self.monitor_m_suffix.clone();
+        }
+        let first = self.m_scope_stack.first().map(|s| s.as_str());
+        // A subroutine declared in a package or another instance: its entry
+        // carries the absolute declaring path — keep the declaring scope,
+        // drop the subroutine leaf.
+        if let Some(root) = first.and_then(|f| f.strip_prefix(M_ROOT_MARK)) {
+            let mut out = root.to_string();
+            for sc in &self.m_scope_stack[1..] {
+                if sc.starts_with(M_SUBR_MARK) {
+                    continue;
+                }
+                out.push('.');
+                out.push_str(sc);
+            }
+            return out;
+        }
+        let in_subroutine = first.is_some_and(|f| f.starts_with(M_SUBR_MARK));
+        // A class method body: the class's declaring scope, without the
+        // method segment (a method is not a selectable scope either).
+        if !in_subroutine {
+            if let Some(Some(cname)) = self.class_context_stack.last() {
+                let mut out = self.class_m_root(cname);
+                for sc in &self.m_scope_stack {
+                    if sc.starts_with(M_SUBR_MARK) {
+                        continue;
+                    }
+                    out.push('.');
+                    out.push_str(sc);
+                }
+                return out;
+            }
+        }
+        // A comb/Edge block names its own instance (empty = the root); a
+        // process names the scope `run_process` installed.
+        let inst = if self.m_block_active || self.current_scope.is_empty() {
+            self.m_block_scope.as_str()
+        } else {
+            self.current_scope.as_str()
+        };
+        let mut out = self.hier_path(inst);
+        if !self.m_block_active && !in_subroutine && self.func_call_stack.is_empty() {
+            if let Some(l) = self.process_m_label.get(&self.current_pid) {
+                out.push('.');
+                out.push_str(l);
+            }
+        }
+        for sc in &self.m_scope_stack {
+            if sc.starts_with(M_SUBR_MARK) {
+                continue;
+            }
+            out.push('.');
+            out.push_str(sc);
+        }
+        out
+    }
 }
 
 /// A queued update of a signal: an entry of `nba_fast`, `nba_queue` or
-/// `delayed_nba_queue` (`Simulator::supersede_clocking_drives`).
+/// `delayed_nba_map` (`Simulator::supersede_clocking_drives`). The delayed
+/// slot carries the map's `(due_time, seq)` key, not a positional index —
+/// the single unified map is ordered by that key (#1872 P2 item 2).
 #[derive(Clone, Copy)]
 enum NbaSlot {
     Fast(usize),
     Queue(usize),
-    Delayed(usize),
+    Delayed((u64, u64)),
 }

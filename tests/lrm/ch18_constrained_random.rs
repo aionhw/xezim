@@ -45,21 +45,19 @@ fn c18_13_random_stability() {
 // §18.17.7: Value-returning productions (int prod : {return v;})
 #[test]
 fn c18_17_7_value_production() {
-    // Known gap (§18.17.7): `b`: xezim misses `after n=11`
     check(
         "18.17.7_value_production",
         include_str!("sv/18.17.7_value_production.sv"),
         "t18_17",
         Order::Exact,
-        &["T|a|before"],
-        &["T|b|"],
+        &["T|a|before", "T|b|after n=11"],
+        &[],
     );
 }
 
 // §18.17, §18.17.1, §18.17.5, §18.17.6, §18.17.7: randsequence productions, weights, rand join, break/return
 #[test]
 fn c18_17_randsequence() {
-    // Known gap (§18.17.7): `18.17.7`: xezim misses `value prods n=11`
     check(
         "c18_rs",
         include_str!("sv/c18_rs.sv"),
@@ -71,8 +69,9 @@ fn c18_17_randsequence() {
             "T|18.17.7|args vals='{30, 40}",
             "T|18.17.1|weights a<b=1 total=400",
             "T|18.17.5|rand join len=4 order12=1 order34=1",
+            "T|18.17.7|value prods n=11",
         ],
-        &["T|18.17.7|value prods n=11"],
+        &[],
     );
 }
 

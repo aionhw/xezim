@@ -2,9 +2,8 @@
 //! whose elements are the UPF scope instance (`-elements {.}`) clamps that
 //! instance's outputs while the isolation control is active and the domain
 //! is off. xezim isolated no port there: the outputs went to x, and no
-//! "Isolation enabled" line was printed. The 1-bit output `v` is clamped
-//! too, but a separate force bug lets the domain's `force dut.v = 'x`
-//! override the clamp on the parent net, so only `q` is checked by value.
+//! "Isolation enabled" line was printed. Both the vector and scalar outputs
+//! remain clamped through the domain's power-down transition.
 use std::process::Command;
 
 const CORE: &str = "`timescale 1ns/1ps
@@ -25,7 +24,7 @@ fn tb(sup: &str) -> String {
     s = supply_on(\"{sup}/VDD\", 1.0); s = supply_on(\"{sup}/VSS\", 0.0);
     #12; if (q !== 4'h5) begin $display(\"TEST FAIL powered q=%b\", q); $finish; end
     iso = 1; #1; s = supply_off(\"{sup}/VDD\"); #1;
-    if (q !== 4'h0) begin $display(\"TEST FAIL clamp q=%b\", q); $finish; end
+    if (q !== 4'h0 || v !== 1'b0) begin $display(\"TEST FAIL clamp q=%b v=%b\", q, v); $finish; end
     s = supply_on(\"{sup}/VDD\", 1.0); #1; iso = 0; #1;
     $display(\"TEST PASS\"); $finish;
   end
@@ -51,7 +50,7 @@ set_isolation iso0 -domain PD -applies_to outputs -clamp_value 0 -isolation_sign
     )
 }
 
-fn run(tag: &str, src: &str, upf: &str, upf_top: Option<&str>) -> String {
+pub(super) fn run(tag: &str, src: &str, upf: &str, upf_top: Option<&str>) -> String {
     let dir = std::env::temp_dir().join(format!("xezim_upf_iso_{tag}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("iso.sv"), src).unwrap();
@@ -92,4 +91,41 @@ fn isolation_on_a_named_child_instance_still_clamps() {
         text.contains("Isolation enabled (strategy iso0) on port '/tb/dut/q', clamp 0"),
         "{text}"
     );
+}
+
+/// IEEE 1801 §11.2.3.3.4, #2007.
+#[test]
+fn connected_supply_port_names_drive_the_supply() {
+    let src = r#"
+module core;
+  logic q;
+endmodule
+module tb;
+  import UPF::*;
+  core dut();
+  initial begin
+    if (!supply_on("VDD_IN", 1.0) || !supply_on("/tb/VSS_IN", 0.0))
+      $fatal(1, "could not power the domain through its supply ports");
+    #1 dut.q = 1'b1;
+    #1;
+    if (dut.q !== 1'b1 || get_supply_on_state("tb.VDD_IN") != 1)
+      $fatal(1, "the connected net did not follow the supply port");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let upf = r#"
+set_design_top tb
+create_supply_port VDD_IN
+create_supply_port VSS_IN
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports {VDD_IN}
+connect_supply_net VSS -ports {VSS_IN}
+create_power_domain PD -elements {dut}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+"#;
+    let text = run("connected_supply_ports", src, upf, None);
+    assert!(text.contains("TEST PASS"), "{text}");
 }

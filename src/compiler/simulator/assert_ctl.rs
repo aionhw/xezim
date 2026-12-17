@@ -60,7 +60,14 @@ pub(super) struct CtlState(u8);
 
 impl Default for CtlState {
     fn default() -> Self {
-        Self(Self::PASS_VAC_ON)
+        // #1885: the LRM's literal §20.11 default is that an enabled vacuous
+        // pass action runs for assert/assume, but the reference simulators do
+        // NOT execute a vacuous pass action for a bare implication whose
+        // antecedent never matched -- that is vacuously satisfied and
+        // unreported. Only `$assertpasson` (or `$assertvacuouson`) enables the
+        // vacuous pass action again. So the default here leaves PASS_VAC_ON
+        // clear; `apply`'s CTL_PASS_ON sets it back.
+        Self(0)
     }
 }
 
@@ -181,10 +188,13 @@ fn ctl_dims(ctl: u8) -> u8 {
 }
 
 /// A control that writes the default value of every bit it touches.
+/// With the default `CtlState` now clearing PASS_VAC_ON (#1885: a bare
+/// vacuous implication is reported only under `$assertpasson`), `CTL_PASS_ON`
+/// sets PASS_VAC_ON and so is no longer a default write and must not be pruned.
 fn ctl_writes_default(ctl: u8) -> bool {
     matches!(
         ctl,
-        CTL_ON | CTL_FAIL_ON | CTL_NONVACUOUS_ON | CTL_PASS_ON | CTL_UNLOCK
+        CTL_ON | CTL_FAIL_ON | CTL_NONVACUOUS_ON | CTL_UNLOCK
     )
 }
 
@@ -537,7 +547,11 @@ impl Simulator {
         let upto = c.log.len();
         let mut killed: Vec<usize> = Vec::new();
         for (i, s) in self.sva_sites.iter().enumerate() {
-            if c.selects(e, &s.ctl.ident) && !c.state_of(&s.ctl.ident, upto).locked() {
+            // §16.13.6: a sequence's end-point site is no assertion.
+            if s.seq_endpoint.is_none()
+                && c.selects(e, &s.ctl.ident)
+                && !c.state_of(&s.ctl.ident, upto).locked()
+            {
                 killed.push(i);
             }
         }
@@ -577,11 +591,36 @@ impl Simulator {
     }
 
     /// The identity of the immediate or deferred assertion `a` executing now.
-    pub(super) fn imm_assert_ident(&self, a: &crate::ast::stmt::AssertionStatement) -> CtlIdent {
+    /// `label` is the site label the caller resolved — the statement's own
+    /// (a module assertion item) or the wrap label the parser's named-block
+    /// wrapper lent a labelled procedural assertion (§9.3.1); the AST copy a
+    /// compiled site carries has it cleared, so it cannot be read from `a`
+    /// alone.
+    pub(super) fn imm_assert_ident(
+        &self,
+        a: &crate::ast::stmt::AssertionStatement,
+        label: Option<&str>,
+    ) -> CtlIdent {
         use crate::ast::stmt::{AssertionKind, DeferredAssertion};
-        CtlIdent {
-            scope: self.instance_relative_scope(&self.m_path()),
-            label: a.label.as_ref().map(|l| l.name.clone()),
+        let id = CtlIdent {
+            // §20.12: scope selection matches the STATIC scope the
+            // assertion is declared in — an instance, generate or named
+            // block; a function or task is not a selectable scope, so the
+            // subroutine frames `m_path` renders are dropped (CTL02: a
+            // `$assertoff` naming the function must select nothing). A
+            // LABELLED procedural assertion keeps the full dynamic path —
+            // its label's enclosing block IS the function, so the label
+            // branch matches with the frames in place (CTL06).
+            scope: self.instance_relative_scope(&if a.label.is_some() || label.is_some() {
+                self.m_path()
+            } else {
+                self.static_m_path()
+            }),
+            label: a
+                .label
+                .as_ref()
+                .map(|l| l.name.clone())
+                .or_else(|| label.map(str::to_string)),
             atype: match a.deferred {
                 None => AT_SIMPLE_IMMEDIATE,
                 Some(DeferredAssertion::Observed) => AT_OBSERVED_DEFERRED,
@@ -592,7 +631,8 @@ impl Simulator {
                 AssertionKind::Cover => DT_COVER,
                 AssertionKind::Assume => DT_ASSUME,
             },
-        }
+        };
+        id
     }
 
     /// Whether a unique/unique0/priority violation check runs here.

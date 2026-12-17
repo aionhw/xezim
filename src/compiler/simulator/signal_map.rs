@@ -221,6 +221,12 @@ pub(super) struct ActiveForceExpr {
     /// are the net's drivers' and the forcing expressions'; `lvalue` is the
     /// whole net.
     pub(super) partial: bool,
+    /// §10.6.2 concatenation LHS: this entry drives ONE member of a
+    /// `force/assign {…} = rhs` through bit slice `[msb:lsb]` of the whole
+    /// concat RHS fitted to `total`. `lvalue` is the member signal, `rvalue`
+    /// the whole concat source, re-evaluated each refresh then sliced.
+    /// `None` for a whole-target override.
+    pub(super) slice: Option<(u32, u32, u32)>,
 }
 
 /// IEEE 1800-2023 §10.6.2: the forced bits of a net under bit/part-select

@@ -65,11 +65,10 @@ impl Simulator {
                 } else if !self.killed_pids.contains(&pid) && self.is_process_top_label(pid, &x) {
                     // The process's top-level block holds everything it forked.
                     let mut kids: Vec<usize> = self
-                        .process_parents
-                        .iter()
-                        .filter(|&(_, &p)| p == pid)
-                        .map(|(&c, _)| c)
-                        .collect();
+                        .parent_children
+                        .get(&pid)
+                        .cloned()
+                        .unwrap_or_default();
                     kids.sort_unstable();
                     for k in kids {
                         self.proc_kill(k);
@@ -145,11 +144,12 @@ impl Simulator {
 
     /// Direct fork children of `pid` that were spawned inside named block `x`.
     pub(super) fn children_forked_in(&self, pid: usize, x: &str) -> Vec<usize> {
-        let mut kids: Vec<usize> = self
-            .process_parents
+        let Some(direct) = self.parent_children.get(&pid) else {
+            return Vec::new();
+        };
+        let mut kids: Vec<usize> = direct
             .iter()
-            .filter(|&(_, &p)| p == pid)
-            .map(|(&c, _)| c)
+            .copied()
             .filter(|c| {
                 self.fork_spawn_cont
                     .get(c)
@@ -234,7 +234,7 @@ impl Simulator {
         let mut all = self.fork_block_children.remove(&key).unwrap_or_default();
         all.retain(|pid| {
             !self.killed_pids.contains(pid) && (!self.finished_pids.contains(pid)
-                || self.process_parents.values().any(|parent| parent == pid))
+                || self.has_direct_children(*pid))
         });
         all.extend(children.iter().copied());
         self.fork_block_children.insert(key, all);
@@ -315,14 +315,73 @@ impl Simulator {
             return Some(pid);
         }
         // `top.blk`: the top module's own block, registered by its label.
-        let rest = match target.path.split_first() {
-            Some((head, rest)) if !rest.is_empty() && head.name.name == self.module.name => rest,
-            _ => &target.path[target.path.len().saturating_sub(1)..],
-        };
+        let rest = target.path.split_first().map_or(&target.path[..], |(head, rest)| {
+            if head.name.name == self.module.name { rest } else { &target.path[..] }
+        });
         match rest {
             [only] => self.disable_labels.get(&only.name.name).copied(),
             _ => None,
         }
+    }
+
+    /// §9.6.2: resolve the OWNING process pid of a multi-segment nested-block
+    /// disable path like `p2.outer.inner`, `l[1].lab.sub` or `u.g2.deep.nest`
+    /// — i.e. the pid whose process contains the nested block. Probes prefixes
+    /// of the path (longest-first) against `disable_labels`, which maps each
+    /// process's TOP-LEVEL block label (optionally scope-qualified, e.g.
+    /// `l[1].lab`, `g1.blk`, `u.g2`) to its pid. The longest registered prefix
+    /// is the owner. This is separate from `disable_label_pid`, which must NOT
+    /// return an owner pid for a nested path (doing so would make
+    /// `disable p2.outer.inner` kill p2's whole process).
+    pub(super) fn disable_label_head_pid(
+        &self,
+        head: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<usize> {
+        let mut segs: Vec<String> = Vec::with_capacity(head.path.len());
+        for seg in &head.path {
+            let mut s = seg.name.name.clone();
+            for sel in &seg.selects {
+                use std::fmt::Write as _;
+                let idx = Self::try_const_u64(sel)?;
+                let _ = write!(s, "[{idx}]");
+            }
+            segs.push(s);
+        }
+
+        let mut root_anchored = head.root.is_some();
+        let mut slice: &[String] = &segs;
+        if slice.first().is_some_and(|s| s == "$root") {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.len() > 1 && slice[0] == self.module.name {
+            root_anchored = true;
+            slice = &slice[1..];
+        }
+        if slice.is_empty() {
+            return None;
+        }
+
+        for k in (1..=slice.len()).rev() {
+            let prefix = slice[..k].join(".");
+            if !root_anchored {
+                let mut scope = self
+                    .process_scope_hint
+                    .get(&self.current_pid)
+                    .map(String::as_str)
+                    .unwrap_or("");
+                while !scope.is_empty() {
+                    if let Some(&pid) = self.disable_labels.get(&format!("{scope}.{prefix}")) {
+                        return Some(pid);
+                    }
+                    scope = scope.rfind('.').map_or("", |i| &scope[..i]);
+                }
+            }
+            if let Some(&pid) = self.disable_labels.get(&prefix) {
+                return Some(pid);
+            }
+        }
+        None
     }
 
     /// §9.6.2: register a process's top-level block label for `disable`,
@@ -380,8 +439,11 @@ impl Simulator {
     /// path names its process (`disable lab.sub`).
     pub(super) fn disable_remote_block_of(&mut self, x: &str, only: Option<usize>) {
         let me = self.current_pid;
-        let mut owner: Option<usize> = None;
-        let mut task_owner = false;
+        // §9.6.2: `disable worker_blk.blk` must terminate the block in EVERY
+        // concurrent activation of `worker_blk`, not just the first one found
+        // (§#19). Collect all matching owners, teardown each.
+        let mut owners: Vec<(usize, bool)> = Vec::new(); // (pid, is_task_owner)
+        let mut seen_owner: HashSet<usize> = HashSet::default();
         let mut c = me;
         let mut steps = 0;
         while let Some(&a) = self.process_parents.get(&c) {
@@ -398,12 +460,13 @@ impl Simulator {
                 .get(&c)
                 .is_some_and(|sp| self.cont_has_named_block(sp, x))
             {
-                owner = Some(a);
+                owners.push((a, false));
+                seen_owner.insert(a);
                 break;
             }
             if self.active_task_pids.get(x).is_some_and(|s| s.contains(&a)) {
-                owner = Some(a);
-                task_owner = true;
+                owners.push((a, true));
+                seen_owner.insert(a);
                 break;
             }
             c = a;
@@ -412,7 +475,7 @@ impl Simulator {
                 break;
             }
         }
-        if owner.is_none() && !self.named_block_frames.is_empty() {
+        if owners.is_empty() && !self.named_block_frames.is_empty() {
             let mut cands: Vec<usize> = self.join_waiters.iter().map(|w| w.parent_pid).collect();
             cands.extend(self.event_waiters.iter().map(|w| w.pid));
             cands.extend(self.condition_waiters.iter().map(|(p, _)| *p));
@@ -427,53 +490,92 @@ impl Simulator {
             );
             cands.sort_unstable();
             cands.dedup();
-            owner = cands.into_iter().find(|&p| {
-                p != me
+            for p in cands {
+                if p != me
                     && only.is_none_or(|o| o == p)
                     && !self.killed_pids.contains(&p)
+                    && !seen_owner.contains(&p)
                     && self
                         .parked_cont_of(p)
                         .is_some_and(|pc| self.cont_has_named_block(pc, x))
-            });
+                {
+                    owners.push((p, false));
+                    seen_owner.insert(p);
+                }
+            }
         }
-        let Some(a) = owner else {
-            return;
-        };
-        let parked_inside = self
-            .parked_cont_of(a)
-            .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
-        if !parked_inside {
+        if owners.is_empty() {
             return;
         }
-        let kids: Vec<usize> = if task_owner {
-            let mut v: Vec<usize> = self
-                .process_parents
-                .iter()
-                .filter(|&(_, &p)| p == a)
-                .map(|(&c, _)| c)
-                .collect();
-            v.sort_unstable();
-            v
-        } else {
-            self.children_forked_in(a, x)
-        };
         let mut doomed: HashSet<usize> = HashSet::default();
-        for &k in &kids {
-            doomed.insert(k);
-            doomed.extend(self.collect_fork_descendants(k));
+        for &(a, task_owner) in &owners {
+            let parked_inside = self
+                .parked_cont_of(a)
+                .is_some_and(|pc| task_owner || self.cont_has_named_block(pc, x));
+            if !parked_inside {
+                continue;
+            }
+            let kids: Vec<usize> = if task_owner {
+                let mut v: Vec<usize> = self
+                    .parent_children
+                    .get(&a)
+                    .cloned()
+                    .unwrap_or_default();
+                v.sort_unstable();
+                v
+            } else {
+                self.children_forked_in(a, x)
+            };
+            for &k in &kids {
+                doomed.insert(k);
+                doomed.extend(self.collect_fork_descendants(k));
+            }
+            let Some(cont) = self.take_parked_cont(a) else {
+                continue;
+            };
+            for k in kids {
+                self.proc_kill(k);
+            }
+            self.pending_block_disable.insert(a, x.to_string());
+            self.event_queue.schedule(self.time, a, cont);
         }
-        let Some(cont) = self.take_parked_cont(a) else {
-            return;
-        };
-        for k in kids {
-            self.proc_kill(k);
-        }
-        self.pending_block_disable.insert(a, x.to_string());
-        self.event_queue.schedule(self.time, a, cont);
         if doomed.contains(&me) {
             self.disable_target = Some(x.to_string());
             self.break_flag = true;
         }
+    }
+
+    /// §9.6.2: `disable <task>` on an independent CALLER currently executing
+    /// the task must unwind the task invocation and resume the caller after
+    /// the task-enabling statement, and terminate the fork children the task
+    /// spawned -- not kill the whole caller process. Kill `pid`'s fork
+    /// descendants, then unpark `pid` and post a block-disable (`name`) so its
+    /// task frame unwinds when it next runs and control resumes after the
+    /// call.
+    pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str, qualified: bool) {
+        // A path-qualified task target (`disable g_a.t`) cannot be matched to
+        // one specific activation when a same-named task (g_b.t) runs nested
+        // inside it — the frames only record the leaf task name. The precise
+        // caller-resume unwind could pop the WRONG (inner) activation and
+        // leave the outer one running. Fall back to terminating the whole
+        // executing process, which still terminates all activity of the task.
+        if qualified {
+            self.proc_kill(pid);
+            return;
+        }
+        let mut kids: Vec<usize> = self.collect_fork_descendants(pid).into_iter().collect();
+        kids.sort_unstable();
+        for &k in &kids {
+            self.proc_kill(k);
+        }
+        let Some(cont) = self.take_parked_cont(pid) else {
+            // Not parkable (already scheduled as the curent runner): fall back
+            // to killing it so the disable still takes effect.
+            self.proc_kill(pid);
+            return;
+        };
+        self.pending_block_disable.insert(pid, name.to_string());
+        self.event_queue.schedule(self.time, pid, cont);
     }
 
     /// Check if a statement contains @(event) waits.
@@ -497,25 +599,51 @@ impl Simulator {
         }
     }
 
+    /// §9.7: structurally check if `expr` is a zero-arg `<recv>.<method>()`
+    /// (or parenless `<recv>.<method>`) call on a handle.
+    fn expr_is_proc_method_call(expr: &Expression, method: &str) -> bool {
+        let mut cur = expr;
+        while let ExprKind::Paren(inner) = &cur.kind {
+            cur = inner;
+        }
+        let callee = match &cur.kind {
+            ExprKind::Call { func, args } => {
+                if !args.is_empty() {
+                    return false;
+                }
+                func.as_ref()
+            }
+            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            _ => return false,
+        };
+        // MemberAccess form: `<recv>.<method>()`
+        if let ExprKind::MemberAccess { member, .. } = &callee.kind {
+            return member.name.as_str() == method;
+        }
+        // Flattened Ident form: `<a.b...>.<method>()` parses as Ident([..., method])
+        if let ExprKind::Ident(hier) = &callee.kind {
+            return hier.path.len() >= 2
+                && hier
+                    .path
+                    .last()
+                    .is_some_and(|seg| seg.name.name == method && seg.selects.is_empty());
+        }
+        false
+    }
+
     /// §9.7: structurally check if `expr` is a `handle.await()` call on a
     /// process handle (no `&mut self` needed — a static shape check). Used by
     /// `stmt_is_blocking` so that a `forever { h.await(); ... }` body is
     /// detected as blocking and routed through `run_process_stmts`, where the
     /// await is intercepted and the process parks in `await_waiters`.
     pub(super) fn expr_is_proc_await(expr: &Expression) -> bool {
-        if let ExprKind::Call { func, args } = &expr.kind {
-            if args.is_empty() {
-                // MemberAccess form: `job.await()`
-                if let ExprKind::MemberAccess { member, .. } = &func.kind {
-                    return member.name.as_str() == "await";
-                }
-                // Flattened Ident form: `job.await` parses as Ident([job, await])
-                if let ExprKind::Ident(hier) = &func.kind {
-                    return hier.path.len() == 2 && hier.path[1].name.name == "await";
-                }
-            }
-        }
-        false
+        Self::expr_is_proc_method_call(expr, "await")
+    }
+
+    /// §9.7: structurally check if `expr` is a `.suspend()` call, so blocks/tasks
+    /// containing self-suspend decompose through `run_process_stmts`.
+    pub(super) fn expr_is_proc_suspend(expr: &Expression) -> bool {
+        Self::expr_is_proc_method_call(expr, "suspend")
     }
 
     /// Every name a block of `stmt` declares (any depth), once per
@@ -1348,6 +1476,7 @@ impl Simulator {
                             let lhs = Expression::new(
                                 ExprKind::Ident(HierarchicalIdentifier {
                                     root: None,
+                                    module_scoped: false,
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: d.name.clone(),
                                         selects: vec![],
@@ -1644,7 +1773,11 @@ impl Simulator {
             };
             module.static_init_blocks.insert(0, block(allocate));
             if !initialize.is_empty() {
-                module.static_init_blocks.push(block(initialize));
+                // §10.5: subroutine-static initializers may read module/package
+                // non-constant decl inits (`static int fs = m + 100;`), so run
+                // them AFTER the module decl inits — not in the leading static
+                // block, which executes before them (#1872 §10.5).
+                module.late_static_init_blocks.push(block(initialize));
             }
         }
         (names, routines)
@@ -1794,40 +1927,8 @@ impl Simulator {
         }
     }
 
-    /// Does `stmt` declare a typedef in one of its blocks?
-    pub(super) fn stmt_has_local_typedef(stmt: &Statement) -> bool {
-        match &stmt.kind {
-            StatementKind::Typedef(_) => true,
-            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                stmts.iter().any(Self::stmt_has_local_typedef)
-            }
-            StatementKind::If {
-                then_stmt,
-                else_stmt,
-                ..
-            } => {
-                Self::stmt_has_local_typedef(then_stmt)
-                    || else_stmt
-                        .as_deref()
-                        .is_some_and(Self::stmt_has_local_typedef)
-            }
-            StatementKind::Case { items, .. } => items
-                .iter()
-                .any(|it| Self::stmt_has_local_typedef(&it.stmt)),
-            StatementKind::For { body, .. }
-            | StatementKind::While { body, .. }
-            | StatementKind::DoWhile { body, .. }
-            | StatementKind::Repeat { body, .. }
-            | StatementKind::Forever { body }
-            | StatementKind::Foreach { body, .. }
-            | StatementKind::TimingControl { stmt: body, .. }
-            | StatementKind::Wait { stmt: body, .. } => Self::stmt_has_local_typedef(body),
-            _ => false,
-        }
-    }
-
-    /// The declarations of `stmt`'s static block variables (§6.21: any
-    /// block variable of a process not declared `automatic`), in order.
+    /// Collect the declarations of `stmt`'s static block variables (§6.21:
+    /// any block variable of a process not declared `automatic`), in order.
     pub(super) fn collect_static_decls(stmt: &Statement, out: &mut Vec<Statement>) {
         let mut walk = |c: &Statement| Self::collect_static_decls(c, out);
         match &stmt.kind {
@@ -1896,17 +1997,117 @@ impl Simulator {
     /// on its first event. Run a process body's static declarations in a
     /// static-initializer process of its scope; the block's own declaration
     /// then finds them done (`static_block_decls`).
+    /// A statement-level `typedef` also declares a type used by later
+    /// declarations in the same block; the type does not exist until the
+    /// block has run that typedef, so per-`stmt_has_local_typedef` a hoist
+    /// of the whole block would be unsafe. But a static typed by a STANDARD
+    /// type in a block that merely contains some typedef is fine to hoist.
+    /// Collect the typedef names declared within `stmt`.
+    pub(super) fn collect_local_typedef_names(stmt: &Statement, out: &mut std::collections::HashSet<String>) {
+        let mut walk = |c: &Statement| Self::collect_local_typedef_names(c, out);
+        match &stmt.kind {
+            StatementKind::Typedef(td) => {
+                out.insert(td.name.name.clone());
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().for_each(walk)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk(then_stmt);
+                if let Some(e) = else_stmt {
+                    walk(e);
+                }
+            }
+            StatementKind::Case { items, .. } => items.iter().for_each(|it| walk(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => walk(body),
+            _ => {}
+        }
+    }
+
+    /// Drop static declaration statements whose type is one of the given
+    /// local typedef names — those types do not exist until the block has
+    /// run its typedef, so they cannot be hoisted. Standard-typed statics in
+    /// the same block survive.
+    pub(super) fn drop_typedef_static_decls(
+        decls: Vec<Statement>,
+        local: &std::collections::HashSet<String>,
+    ) -> Vec<Statement> {
+        if local.is_empty() {
+            return decls;
+        }
+        decls
+            .into_iter()
+            .filter(|s| match &s.kind {
+                StatementKind::VarDecl { data_type, .. } => match data_type {
+                    crate::ast::types::DataType::TypeReference {
+                        name: tn, ..
+                    } if tn.scopes.is_empty() && local.contains(&tn.name.name) => false,
+                    _ => true,
+                },
+                _ => true,
+            })
+            .collect()
+    }
+
     pub(super) fn hoist_static_decls(&mut self, stmt: &Statement, scope: &str) {
         let mut decls = Vec::new();
         Self::collect_static_decls(stmt, &mut decls);
-        // A declaration typed by a typedef local to the process exists only
-        // once the block has run that typedef: leave the process alone.
-        if decls.is_empty() || Self::stmt_has_local_typedef(stmt) {
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
             return;
         }
         let span = stmt.span;
         self.module
             .static_init_blocks
+            .push(super::elaborate::InitialBlock {
+                stmt: Statement::new(
+                    StatementKind::SeqBlock {
+                        name: None,
+                        stmts: decls.into(),
+                    },
+                    span,
+                ),
+                scope: scope.to_string(),
+            });
+    }
+
+    /// Like [`hoist_static_decls`], but for always-block-local `static`
+    /// declaration initializers. These must run AFTER module/package
+    /// non-constant declaration initializers (so a block-local
+    /// `static int s = b + 1;` sees module-level `int b = a + 5;`), while
+    /// class/instance statics stay ahead of the decl inits (#1872 §10.5).
+    /// Collected here, then flushed into `static_init_blocks` by the compile
+    /// phase once it has extracted the synthesized module decl inits.
+    pub(super) fn hoist_static_decls_deferred(&mut self, stmt: &Statement, scope: &str) {
+        let mut decls = Vec::new();
+        Self::collect_static_decls(stmt, &mut decls);
+        if decls.is_empty() {
+            return;
+        }
+        let mut local = std::collections::HashSet::default();
+        Self::collect_local_typedef_names(stmt, &mut local);
+        decls = Self::drop_typedef_static_decls(decls, &local);
+        if decls.is_empty() {
+            return;
+        }
+        let span = stmt.span;
+        self.deferred_always_static_hoists
             .push(super::elaborate::InitialBlock {
                 stmt: Statement::new(
                     StatementKind::SeqBlock {
@@ -2104,6 +2305,19 @@ impl Simulator {
         })
     }
 
+    /// Does a block directly declare any `automatic` variables?
+    pub(super) fn stmts_declare_automatic_vars(stmts: &[Statement]) -> bool {
+        stmts.iter().any(|s| {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl {
+                    lifetime: Some(crate::ast::types::Lifetime::Automatic),
+                    ..
+                }
+            )
+        })
+    }
+
     /// The statements a blocking loop or branch body splices into the process
     /// stream: an unnamed `begin…end` body's own statements, unless it
     /// declares variables. Named bodies retain their scope and disable
@@ -2230,6 +2444,23 @@ impl Simulator {
             for d in declarators {
                 let nm = d.name.name.as_str();
                 sv.declared_names.push(nm.to_string());
+                // §6.21: the local owns its name, including when an enclosing
+                // subroutine has a ref formal bound directly to caller storage.
+                let binding = self.ref_binding_stack.last_mut().and_then(|m| m.remove(nm));
+                let alias = self.ref_alias_stack.last_mut().and_then(|m| m.remove(nm));
+                let identity = self.ref_identity_stack.last_mut().is_some_and(|names| {
+                    let before = names.len();
+                    names.retain(|name| name != nm);
+                    names.len() != before
+                });
+                if binding.is_some() || alias.is_some() || identity {
+                    sv.ref_shadowed.push(super::call_frames::RefBindingShadow {
+                        name: nm.to_string(),
+                        binding,
+                        alias,
+                        identity,
+                    });
+                }
                 // §13.5 / §25.9: a variable of any type hides a key left under
                 // its name by an enclosing or a caller's binding too.
                 let alias_hit = self
@@ -2288,6 +2519,9 @@ impl Simulator {
                 }
             }
         }
+        if !sv.ref_shadowed.is_empty() {
+            self.refresh_ref_redirect_hot();
+        }
         Some(sv)
     }
 
@@ -2301,6 +2535,7 @@ impl Simulator {
         {
             return;
         }
+        self.sync_parent_frames_to_fork_children();
         if let Some((depth, len)) = sv.static_mark {
             if self.static_local_syncs.len() == depth {
                 let added = self
@@ -2341,6 +2576,7 @@ impl Simulator {
             for d in declarators {
                 let nm = d.name.name.as_str();
                 if let Some(frame) = self.local_stack.last_mut() {
+                    let frame = frame.make_mut();
                     frame.remove(nm);
                     if !(plain && d.dimensions.is_empty()) {
                         let marker = format!("{}.", nm);
@@ -2363,6 +2599,7 @@ impl Simulator {
             }
         }
         if let Some(frame) = self.local_stack.last_mut() {
+            let frame = frame.make_mut();
             for (k, v) in sv.shadowed.drain(..) {
                 frame.insert(k, v);
             }
@@ -2389,6 +2626,26 @@ impl Simulator {
                     }
                 }
             }
+        }
+        if !sv.ref_shadowed.is_empty() {
+            for shadow in sv.ref_shadowed {
+                if let Some(binding) = shadow.binding
+                    && let Some(frame) = self.ref_binding_stack.last_mut()
+                {
+                    frame.insert(shadow.name.clone(), binding);
+                }
+                if let Some(alias) = shadow.alias
+                    && let Some(frame) = self.ref_alias_stack.last_mut()
+                {
+                    frame.insert(shadow.name.clone(), alias);
+                }
+                if shadow.identity
+                    && let Some(frame) = self.ref_identity_stack.last_mut()
+                {
+                    frame.push(shadow.name);
+                }
+            }
+            self.refresh_ref_redirect_hot();
         }
         self.restore_decl_shadows(sv.declarations);
         for (name, kind) in sv.string_kinds {
@@ -2464,7 +2721,10 @@ impl Simulator {
         let StatementKind::SeqBlock { stmts, .. } = &body.kind else {
             return None;
         };
-        if self.local_stack.is_empty() || !Self::stmts_declare_vars(stmts) {
+        if self.local_stack.is_empty()
+            || !Self::stmts_declare_vars(stmts)
+            || self.statement_needs_task_frame(body)
+        {
             return None;
         }
         for s in stmts {
@@ -2707,7 +2967,7 @@ impl Simulator {
             // thin wrappers whose body is a single call; such a wrapper is
             // blocking-via-call even though it has no structural wait, so it
             // must inline for the eventual suspend point to reach the
-            // suspend-aware path. Recognise the canonical blocking task names.
+            // suspend-aware path. Follow the declared body of a user task.
             StatementKind::Expr(e) => {
                 // §9.7: `process_handle.await()` blocks the calling process
                 // until the target terminates. A `forever { h.await(); ... }`
@@ -2715,7 +2975,7 @@ impl Simulator {
                 // as blocking so exec_forever_sched routes it through
                 // run_process_stmts, where the await is intercepted and the
                 // process parks in await_waiters instead of busy-spinning.
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
                 if self.expr_calls_dpi_task(e) {
@@ -2723,10 +2983,8 @@ impl Simulator {
                 }
                 // Follow user task calls into their bodies so blocking tasks
                 // reached through loop/conditional bodies still use the
-                // suspend-aware runner. The name whitelist remains useful for
-                // built-in or canonical blocking task calls whose source
-                // declaration is unavailable.
-                Self::call_is_blocking_task(e) || self.callee_transitively_blocks(e)
+                // suspend-aware runner. Built-in mailbox operations have no body.
+                Self::call_is_blocking_mailbox_task(e) || self.callee_transitively_blocks(e)
             }
             StatementKind::Repeat { body, .. } => self.stmt_is_blocking(body),
             _ => false,
@@ -2802,12 +3060,10 @@ impl Simulator {
                 .iter()
                 .any(|it| self.stmt_needs_process_context(&it.stmt, depth)),
             StatementKind::Expr(e) => {
-                if Self::expr_is_proc_await(e) {
+                if Self::expr_is_proc_await(e) || Self::expr_is_proc_suspend(e) {
                     return true;
                 }
-                // A call whose name matches the built-in blocking task
-                // whitelist has no visible body — assume it suspends.
-                if Self::call_is_blocking_task(e) {
+                if Self::call_is_blocking_mailbox_task(e) {
                     return true;
                 }
                 // Follow user task/function calls into their bodies.
@@ -2822,20 +3078,20 @@ impl Simulator {
                     _ => None,
                 };
                 let Some(n) = name else { return false };
-                // Resolve against both the leaf name and the instance-scoped
-                // key the elaborator bakes in (`u_inst.the_task`).
-                let items = self.module.tasks.get(n).map(|t| &t.items).or_else(|| {
-                    self.module
-                        .tasks
-                        .iter()
-                        .find(|(k, _)| k.rsplit('.').next() == Some(n))
-                        .map(|(_, t)| &t.items)
+                // Include package-qualified and instance-scoped declarations
+                // and check the materialized body when it was deferred.
+                let task = self.module.tasks.get_key_value(n).or_else(|| {
+                    self.module.tasks.iter().find(|(key, _)| {
+                        key.rsplit(['.', ':']).next() == Some(n)
+                    })
                 });
-                match items {
-                    Some(its) => its
+                if let Some((key, task)) = task {
+                    self.module
+                        .resolved_task_items(key, task)
                         .iter()
-                        .any(|s| self.stmt_needs_process_context(s, depth + 1)),
-                    None => false,
+                        .any(|s| self.stmt_needs_process_context(s, depth + 1))
+                } else {
+                    self.subroutine_name_blocks(n)
                 }
             }
             _ => false,
@@ -2883,7 +3139,7 @@ impl Simulator {
     pub(super) fn subroutine_name_blocks_uncached(&self, name: &str) -> bool {
         let mut blocks = false;
         if let Some(t) = self.module.tasks.get(name) {
-            blocks = self.stmts_have_blocking(&t.items);
+            blocks = self.stmts_have_blocking(&self.module.resolved_task_items(name, t));
         }
         if !blocks {
             if let Some(f) = self.module.functions.get(name) {
@@ -2900,9 +3156,10 @@ impl Simulator {
             // task keyed `*.name` blocks, treat the call as blocking (the
             // suspend-aware path is correct for non-blocking bodies too,
             // merely slower).
-            let dotted = format!(".{}", name);
-            for (key, t) in self.module.tasks.iter() {
-                if key.ends_with(dotted.as_str()) && self.stmts_have_blocking(&t.items) {
+            for (key, task) in self.module.tasks.iter() {
+                if key.rsplit(['.', ':']).next() == Some(name)
+                    && self.stmts_have_blocking(&self.module.resolved_task_items(key, task))
+                {
                     blocks = true;
                     break;
                 }
@@ -2930,54 +3187,20 @@ impl Simulator {
         blocks
     }
 
-    /// True if `expr` is a call to a built-in or canonical blocking task/method
-    /// (e.g. mailbox `put`/`get`/`peek`, TLM pull, sequencer arbitration, or
-    /// sequence control). Used to inline thin forwarding wrappers so their
-    /// nested waits suspend.
-    pub(super) fn call_is_blocking_task(expr: &Expression) -> bool {
+    /// Mailboxes implement these blocking methods intrinsically (§15.4.1).
+    fn call_is_blocking_mailbox_task(expr: &Expression) -> bool {
         let func = match &expr.kind {
             ExprKind::Call { func, .. } => func,
             _ => return false,
         };
         let name = match &func.kind {
-            ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() > 1 => {
+                h.path.last().map(|s| s.name.name.as_str())
+            }
             ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
             _ => None,
         };
-        matches!(
-            name,
-            Some(
-                "get_next_item"
-                    | "try_next_item"
-                    | "peek"
-                    | "get"
-                    // §15.4.1: `put` blocks on a FULL bounded mailbox, so a
-                    // block containing one must flatten into the suspend-aware
-                    // runner. A non-mailbox / unbounded `put` simply falls
-                    // through the park handler (its handle has no bound).
-                    | "put"
-                    | "wait_for_sequences"
-                    | "get_response"
-                    | "finish_item"
-                    | "start_item"
-                    | "wait_for_grant"
-                    | "wait_for_item_done"
-                    | "body"
-                    | "start"
-                    | "m_select_sequence"
-                    | "m_wait_for_available_sequence"
-                    | "m_wait_for_arbitration_completed"
-                    | "m_wait_arb_not_equal"
-                    | "m_safe_select_item"
-                    | "uvm_wait_for_nba_region"
-                    | "execute_item"
-                    | "send_request"
-                    | "do_get"
-                    | "do_peek"
-                    | "transport"
-                    | "wait_for_state"
-            )
-        )
+        matches!(name, Some("put" | "get" | "peek"))
     }
 
     /// For a statement-position method call (`obj.task(...)`, or `obj.a.task(...)`)
@@ -3253,7 +3476,19 @@ impl Simulator {
             }
         };
         if !needs_frame {
-            return None;
+            // Flat blocking task: share one immutable `Arc<[Statement]>` per
+            // declaration (`task_frame_eligibility` retains `td`, so the
+            // declaration address stays valid; `ScopePop`'s span is unused).
+            if let Some(frame) = self.flat_task_frame_cache.get(&declaration) {
+                return Some(Arc::clone(frame));
+            }
+            let mut cont: Vec<Statement> = Vec::with_capacity(td.items.len() + 1);
+            crate::ast::cache::with_fresh_scope_caches(|| cont.extend_from_slice(&td.items));
+            cont.push(Statement::new(StatementKind::ScopePop, call_span));
+            let frame: Arc<[Statement]> = Arc::from(cont);
+            self.flat_task_frame_cache
+                .insert(declaration, Arc::clone(&frame));
+            return Some(frame);
         }
         let key = (declaration, call_span.start as usize, call_span.end as usize);
         if let Some((_, frame)) = self.task_frame_cache.get(&key) {
@@ -3340,15 +3575,16 @@ impl Simulator {
         idx: usize,
     ) {
         let resume_at = pc.start + idx + 1;
-        // §9.6.2, §21.2.1.7: a NAMED body (`always begin : ab`, `forever
-        // begin : it`) is a block entered again on every iteration. Run it as
-        // the block statement, so the process loop gives it a named frame:
-        // `%m` names it, and `disable ab` ends the iteration. Flattening it
-        // into the loop dropped the name.
-        if let StatementKind::SeqBlock {
-            name: Some(_),
-            stmts,
-        } = &body.kind
+        // §9.6.2, §21.2.1.7, §6.21: a NAMED body (`always begin : ab`, `forever
+        // begin : it`) or an unnamed body that declares variables (`forever
+        // begin uvm_phase phase; ... end`) opens a fresh block scope on every
+        // iteration. Run blocking bodies as the `SeqBlock` statement so
+        // `block_scope_enter`/`block_scope_exit` give each iteration a distinct
+        // `scope_gen` (without which `sync_parent_frames_to_fork_children` cannot
+        // distinguish the parent's next-iteration declaration from a parked fork
+        // child's captured iteration variable).
+        if let StatementKind::SeqBlock { name, stmts } = &body.kind
+            && (name.is_some() || Self::stmts_declare_vars(stmts))
             && self.stmts_have_blocking(stmts)
         {
             let cont = self.forever_cont(pid, body, std::slice::from_ref(body), 0, 4, body);
@@ -3363,7 +3599,9 @@ impl Simulator {
             return;
         }
         let body_stmts: &[Statement] = match &body.kind {
-            StatementKind::SeqBlock { stmts, .. } => stmts.as_slice(),
+            StatementKind::SeqBlock { stmts, name: None } if !Self::stmts_declare_vars(stmts) => {
+                stmts.as_slice()
+            }
             _ => std::slice::from_ref(body),
         };
         for (i, s) in body_stmts.iter().enumerate() {
@@ -3916,6 +4154,38 @@ impl Simulator {
         ))
     }
 
+    /// §7.8.6 / §10.4: the rename the lvalue's ROOT bare name carried in the
+    /// SCHEDULING frame, when it is a collection local or formal (`bagel` →
+    /// `@bagel#7`). Indices are already frozen to literals by
+    /// `freeze_lvalue_indices`, so the root is the only name the commit has to
+    /// re-resolve.
+    pub(super) fn nba_local_rename_for_lvalue(
+        &self,
+        lvalue: &Expression,
+    ) -> Option<(String, String)> {
+        let mut e = lvalue;
+        loop {
+            match &e.kind {
+                ExprKind::Index { expr, .. }
+                | ExprKind::RangeSelect { expr, .. }
+                | ExprKind::MemberAccess { expr, .. } => e = expr,
+                _ => break,
+            }
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.len() != 1 {
+            return None;
+        }
+        let bare = h.path[0].name.name.as_str();
+        let mapped = self.dyn_name_lookup_innermost(bare)?;
+        if mapped == bare {
+            return None;
+        }
+        Some((bare.to_string(), mapped.to_string()))
+    }
+
     pub(super) fn freeze_lvalue_indices(&mut self, e: &Expression) -> Expression {
         let lit = |v: i64, span| {
             Expression::new(
@@ -4038,7 +4308,42 @@ impl Simulator {
                     e.span,
                 )
             }
-            // §10.4.2: a MEMBER of an indexed element (`arr[t].hi <= v`) needs
+            // §10.4.2 [#1872 P1 item 8]: a CONCATENATION lvalue (`{a[i], b[j]}`)
+            // must freeze every element's indices now, not at NBA-apply time —
+            // the catch-all previously cloned the whole concat unfrozen, so a
+            // loop variable incremented after scheduling retargeted the split
+            // writes during the NBA region (`i=0;j=1; {a[i],b[j]} <= 8'hAB;`
+            // then `i=2;j=3;` wrote a[2]/b[3] and left a[0]/b[1] = x).
+            ExprKind::Concatenation(items) => Expression::new(
+                ExprKind::Concatenation(
+                    items.iter().map(|it| self.freeze_lvalue_indices(it)).collect(),
+                ),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a parenthesized lvalue recurses into
+            // the inner expression so its indices freeze too.
+            ExprKind::Paren(inner) => Expression::new(
+                ExprKind::Paren(Box::new(self.freeze_lvalue_indices(inner))),
+                e.span,
+            ),
+            // §10.4.2 [#1872 P1 item 8]: a path segment's `selects` are a rare
+            // in-lvalue form (`.name[i]`), but the catch-all previously cloned
+            // them unfrozen. Freeze each embedded index here too.
+            ExprKind::Ident(h) => {
+                if h.path.iter().all(|seg| seg.selects.is_empty()) {
+                    e.clone()
+                } else {
+                    let mut nh = h.clone();
+                    for seg in &mut nh.path {
+                        seg.selects = seg
+                            .selects
+                            .iter()
+                            .map(|s| freezable(self, s).unwrap_or_else(|| s.clone()))
+                            .collect();
+                    }
+                    Expression::new(ExprKind::Ident(nh), e.span)
+                }
+            }
             // its element index captured NOW too — the catch-all cloned the
             // lvalue unfrozen, so a loop-variable index was stale (or gone) by
             // the NBA region and every such write was silently dropped.
@@ -4415,8 +4720,12 @@ impl Simulator {
         if delay == 0 {
             self.nba_queue.push(entry);
         } else {
-            self.delayed_nba_queue
-                .push((self.time.saturating_add(delay), entry));
+            let seq = self.nba_seq_counter;
+            self.nba_seq_counter += 1;
+            self.delayed_nba_map.insert(
+                (self.time.saturating_add(delay), seq),
+                DelayedNba::Partial(entry),
+            );
         }
     }
 
@@ -4461,15 +4770,18 @@ impl Simulator {
         }
         self.enqueue_context_nba(
             NbaEntry {
-                elements: None,
-                root_frame: None,
-                lhs: key.is_none().then(|| root.into_owned()),
                 value,
                 resolved_id: None,
-                static_key: key,
-                static_slice: Some((dst as u32, src as u32, len as u32)),
-                this_handle: None,
-                class_context: None,
+                slow: Some(Box::new(NbaSlow {
+                    elements: None,
+                    root_frame: None,
+                    lhs: key.is_none().then(|| root.into_owned()),
+                    static_key: key,
+                    static_slice: Some((dst as u32, src as u32, len as u32)),
+                    this_handle: None,
+                    class_context: None,
+                    local_rename: None,
+                })),
             },
             delay,
         );
@@ -4537,19 +4849,30 @@ impl Simulator {
             self.nba_fast[entry_index]
                 .value
                 .copy_bits_from(low, &piece, 0, elem_width as usize);
+            super::bytecode_runtime::nba_mask_union_range(
+                &mut self.nba_fast[entry_index],
+                self.signal_widths[id],
+                low as i64,
+                (low + elem_width as usize - 1) as i64,
+            );
             return true;
         }
         let mut pending = self.signal_table[id].clone();
-        if pending.copy_bits_from(low, &piece, 0, elem_width as usize) {
-            self.nba_fast_index.insert(id, self.nba_fast.len());
-            self.nba_fast.push(NbaFast {
-                block_index: 0,
-                signal_id: id,
-                value: pending,
-            });
-        } else {
-            self.prof_nba_elided += 1;
-        }
+        pending.copy_bits_from(low, &piece, 0, elem_width as usize);
+        // §10.4.2: NBA is the last assignment in the time step — always queue
+        // (commit-time elision drops a no-op), carrying the bit-mask.
+        let nba_mask = super::bytecode_runtime::nba_range_mask(
+            self.signal_widths[id],
+            low as i64,
+            (low + elem_width as usize - 1) as i64,
+        );
+        self.nba_fast_index.insert(id, self.nba_fast.len());
+        self.nba_fast.push(NbaFast {
+            block_index: 0,
+            signal_id: id,
+            value: pending,
+            mask: Some(nba_mask),
+        });
         true
     }
 
@@ -4574,24 +4897,32 @@ impl Simulator {
             let mut ids = Vec::new();
             for entry in &queue[self.nba_queue_noted..] {
                 // The signal walk evaluates the lvalue's indices, which the
-                // queued entry froze to constants.
-                let Some(lhs) = &entry.lhs else { continue };
-                if entry.static_key.is_some() || !Self::cond_expr_is_effect_free(lhs, false) {
+                // queued entry froze to constants. Fast whole-signal entries
+                // carry no lvalue.
+                let (Some(slow), Some(lhs)) = (
+                    entry.slow.as_ref(),
+                    entry.slow.as_ref().and_then(|s| s.lhs.as_ref()),
+                ) else {
+                    continue;
+                };
+                if slow.static_key.is_some()
+                    || !Self::cond_expr_is_effect_free(lhs, false)
+                {
                     continue;
                 }
                 // The scheduling `this`, for a property naming a virtual
                 // interface (see NbaEntry::this_handle).
-                if let Some(h) = entry.this_handle {
+                if let Some(h) = slow.this_handle {
                     self.this_stack.push(Some(h));
                 }
-                if let Some(ref cls) = entry.class_context {
+                if let Some(ref cls) = slow.class_context {
                     self.class_context_stack.push(Some(cls.clone()));
                 }
                 self.partial_nba_signal_ids(lhs, &mut ids);
-                if entry.class_context.is_some() {
+                if slow.class_context.is_some() {
                     self.class_context_stack.pop();
                 }
-                if entry.this_handle.is_some() {
+                if slow.this_handle.is_some() {
                     self.this_stack.pop();
                 }
             }
@@ -4836,7 +5167,8 @@ impl Simulator {
                 block_index: 0,
                 signal_id: id,
                 value: val,
-            });
+             mask: None,
+});
         }
         self.jit_nba_side_len = 0;
     }
@@ -4861,6 +5193,7 @@ impl Simulator {
         // no dirty/edge bookkeeping applies.
         if !self.packed_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_nba);
+            self.packed_nba_index.clear();
             for (eid, v, x) in &entries {
                 self.packed_store(*eid, *v, *x);
             }
@@ -4870,6 +5203,7 @@ impl Simulator {
         }
         if !self.packed_wide_nba.is_empty() {
             let entries = std::mem::take(&mut self.packed_wide_nba);
+            self.packed_wide_nba_index.clear();
             for (eid, val) in &entries {
                 self.packed_store_value(*eid, val);
             }
@@ -4880,20 +5214,51 @@ impl Simulator {
 
         // §4.9.4: commit matured future-time NBAs first — they were scheduled
         // in an earlier slot, so they precede this slot's freshly queued NBAs.
-        if !self.delayed_nba.is_empty() {
-            // §4.6: nonblocking writes from one process take effect in execution
-            // order. Keep that order for both the due writes and the future ones.
-            let mut pending = std::mem::take(&mut self.delayed_nba);
+        // §4.6/§10.4.2: nonblocking updates to one variable commit in the
+        // order they were scheduled (#1872 P1 item 6). The single unified map
+        // `delayed_nba_map`, keyed by `(due_time, seq)`, holds whole writes
+        // and partial/context writes TOGETHER — so entries due at/before the
+        // current time form a SORTED PREFIX, and draining them in map order
+        // is exactly the merged schedule order. Splitting the still-future
+        // suffix off in one O(log M) step replaces the old per-queue linear
+        // scan + by-stamp merge of two disjoint `Vec`s (#1872 P2 item 2).
+        // (Without this, a partial scheduled FIRST and a whole scheduled
+        // AFTER it matured from disjoint vectors and had to be re-merged —
+        // `a[0] <= #8 1; a <= #4 0;` would commit `a=1` instead of `a=0`.)
+        if !self.delayed_nba_map.is_empty() {
             let now = self.time;
-            for (_, id, mut val) in pending.extract_if(.., |(due, _, _)| *due <= now) {
-                val.is_signed = self.signal_signed[id];
-                if self.signal_table[id] != val {
-                    write_sig!(self, id, val);
-                    self.mark_dirty_id(id);
-                    self.table_modified = true;
+            // Retain entries with `(due, seq) <= (now, u64::MAX)` — all
+            // due-at/before-`now` entries — and split the strictly-later
+            // suffix (every due > now, plus any normalized-overflow key)
+            // into `pending`. Overflow-safe: never computes `now + 1`.
+            let pending = self.delayed_nba_map.split_off(&(now, u64::MAX));
+            let matured = std::mem::take(&mut self.delayed_nba_map);
+            self.delayed_nba_map = pending;
+            for (_, payload) in matured {
+                match payload {
+                    DelayedNba::Whole { id, mut val } => {
+                        val.is_signed = self.signal_signed[id];
+                        if self.signal_table[id] != val {
+                            write_sig!(self, id, val);
+                            self.mark_dirty_id(id);
+                            self.table_modified = true;
+                            // Clocks-only fast-path bookkeeping
+                            // (#1872 P1 item 7): a matured delayed NBA
+                            // writing a non-clock edge signal must set the
+                            // same flag the per-slot commit sets.
+                            if self
+                                .is_edge_signal_non_clock
+                                .get(id)
+                                .copied()
+                                .unwrap_or(false)
+                            {
+                                self.nba_touched_edge_non_clock = true;
+                            }
+                        }
+                    }
+                    DelayedNba::Partial(entry) => self.drain_nba_entry(entry),
                 }
             }
-            self.delayed_nba = pending;
         }
         // JIT Stage 4 Path C1: drain any JIT-emitted inline NBA writes
         // into nba_fast BEFORE clearing the per-window index, so
@@ -4917,98 +5282,9 @@ impl Simulator {
         // pattern existed because we needed to release the borrow on
         // `self.nba_queue` before calling `self.assign_value(&self, &mut self)`;
         // mem::take achieves the same release without the clones.
-        if !self.delayed_nba_queue.is_empty() {
-            let immediate = std::mem::take(&mut self.nba_queue);
-            let pending = std::mem::take(&mut self.delayed_nba_queue);
-            for (time, entry) in pending {
-                if time <= self.time {
-                    self.nba_queue.push(entry);
-                } else {
-                    self.delayed_nba_queue.push((time, entry));
-                }
-            }
-            self.nba_queue.extend(immediate);
-        }
         let queue = std::mem::take(&mut self.nba_queue);
         for entry in queue {
-            // A `static` subroutine local commits to the key captured when the
-            // NBA was SCHEDULED; re-resolving here would consult whichever call
-            // frame is current in the NBA region (see NbaEntry::static_key).
-            if let Some(key) = entry.static_key {
-                if let Some((dst, src, len)) = entry.static_slice {
-                    if let Some(stored) = self.static_local_vars.get_mut(&key) {
-                        stored.copy_bits_from(
-                            dst as usize,
-                            &entry.value,
-                            src as usize,
-                            len as usize,
-                        );
-                    }
-                } else {
-                    self.static_local_vars.insert(key, entry.value);
-                }
-                continue;
-            }
-            if let Some(lhs) = entry.lhs {
-                // Re-establish the scheduling context so a class-property
-                // target resolves (see NbaEntry::this_handle), and the
-                // object the target's root NAMED when it was scheduled
-                // (see NbaEntry::root_frame).
-                if let Some(h) = entry.this_handle {
-                    self.this_stack.push(Some(h));
-                }
-                if let Some(ref cls) = entry.class_context {
-                    self.class_context_stack.push(Some(cls.clone()));
-                }
-                // The frame declares the root's class (its declared one, else
-                // the object's own), so a member write resolves without
-                // whichever call frame the event loop still holds (#613).
-                let pushed_root = if let Some((name, val, declared)) = entry.root_frame {
-                    let class = declared.or_else(|| {
-                        val.to_u64()
-                            .and_then(|h| self.heap.get(h as usize))
-                            .and_then(|o| o.as_ref())
-                            .map(|o| o.class_name.to_string())
-                    });
-                    let mut frame: HashMap<String, Value> = HashMap::default();
-                    let mut types = self.take_pooled_types();
-                    if let Some(c) = class {
-                        types.0.insert(name.clone(), c);
-                    }
-                    frame.insert(name, val);
-                    self.push_local_frame_typed(frame, types);
-                    true
-                } else {
-                    false
-                };
-                let value = if let Some((dst, src, len)) = entry.static_slice {
-                    let mut stored = self.eval_expr(&lhs);
-                    stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
-                    stored
-                } else {
-                    entry.value
-                };
-                if let Some(elements) = entry.elements {
-                    let rhs = self.saved_array_pattern(elements, lhs.span);
-                    let stmt = Statement::new(StatementKind::BlockingAssign {
-                        lvalue: lhs.clone(), rvalue: rhs.clone(),
-                    }, lhs.span);
-                    self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
-                } else {
-                    self.assign_value(&lhs, &value);
-                }
-                if pushed_root {
-                    self.pop_local_frame();
-                }
-                if entry.class_context.is_some() {
-                    self.class_context_stack.pop();
-                }
-                if entry.this_handle.is_some() {
-                    self.this_stack.pop();
-                }
-            } else if let Some(id) = entry.resolved_id {
-                self.apply_queued_whole_nba(id, entry.value);
-            }
+            self.drain_nba_entry(entry);
         }
         // §15.5.2 deferred `->>` triggers fire with the NBA flush.
         if !self.pending_nba_triggers.is_empty() {
@@ -5026,6 +5302,112 @@ impl Simulator {
             for key in ievs {
                 self.fire_instance_event(key);
             }
+        }
+    }
+
+    /// Apply a single queued NBA commit. Extracted from the `nba_queue` drain
+    /// so the matured-future-time path (§4.9.4) can interleave closed whole
+    /// writes and context-captured partials in schedule order (#1872 P1
+    /// item 6) instead of committing whole-drains first.
+    fn drain_nba_entry(&mut self, entry: NbaEntry) {
+        // Whole-signal fast NBA: commit directly, no AST/context work.
+        if entry.slow.is_none() {
+            if let Some(id) = entry.resolved_id {
+                self.apply_queued_whole_nba(id, entry.value);
+            }
+            return;
+        }
+        let slow = entry.slow.unwrap();
+        // A `static` subroutine local commits to the key captured when the
+        // NBA was SCHEDULED; re-resolving here would consult whichever call
+        // frame is current in the NBA region (see NbaEntry::static_key).
+        if let Some(key) = slow.static_key {
+            if let Some((dst, src, len)) = slow.static_slice {
+                if let Some(stored) = self.static_local_vars.get_mut(&key) {
+                    stored.copy_bits_from(
+                        dst as usize,
+                        &entry.value,
+                        src as usize,
+                        len as usize,
+                    );
+                }
+            } else {
+                self.static_local_vars.insert(key, entry.value);
+            }
+            return;
+        }
+        if let Some(lhs) = slow.lhs {
+            // Re-establish the scheduling context so a class-property
+            // target resolves (see NbaEntry::this_handle), and the
+            // object the target's root NAMED when it was scheduled
+            // (see NbaEntry::root_frame).
+            if let Some(h) = slow.this_handle {
+                self.this_stack.push(Some(h));
+            }
+            if let Some(ref cls) = slow.class_context {
+                self.class_context_stack.push(Some(cls.clone()));
+            }
+            // The frame declares the root's class (its declared one, else
+            // the object's own), so a member write resolves without
+            // whichever call frame the event loop still holds (#613).
+            let pushed_root = if let Some((name, val, declared)) = slow.root_frame {
+                let class = declared.or_else(|| {
+                    val.to_u64()
+                        .and_then(|h| self.heap.get(h as usize))
+                        .and_then(|o| o.as_ref())
+                        .map(|o| o.class_name.to_string())
+                });
+                let mut frame: HashMap<String, Value> = HashMap::default();
+                let mut types = self.take_pooled_types();
+                if let Some(c) = class {
+                    types.0.insert(name.clone(), c);
+                }
+                frame.insert(name, val);
+                self.push_local_frame_typed(frame, types);
+                true
+            } else {
+                false
+            };
+            // §7.8.6 / §10.4: a collection local's storage rename, so
+            // `bagel[32][15:8] <= v` in a task commits to the task's own
+            // associative table rather than resolving to nothing (write
+            // dropped) or to a same-named module variable.
+            let pushed_dyn = if let Some((bare, mapped)) = slow.local_rename.clone() {
+                self.local_dyn.push(vec![(bare, mapped)]);
+                true
+            } else {
+                false
+            };
+            let value = if let Some((dst, src, len)) = slow.static_slice {
+                let mut stored = self.eval_expr(&lhs);
+                stored.copy_bits_from(dst as usize, &entry.value, src as usize, len as usize);
+                stored
+            } else {
+                entry.value
+            };
+            if let Some(elements) = slow.elements {
+                let rhs = self.saved_array_pattern(elements, lhs.span);
+                let stmt = Statement::new(StatementKind::BlockingAssign {
+                    lvalue: lhs.clone(), rvalue: rhs.clone(),
+                }, lhs.span);
+                self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
+            } else {
+                self.assign_value(&lhs, &value);
+            }
+            if pushed_dyn {
+                self.local_dyn.pop();
+            }
+            if pushed_root {
+                self.pop_local_frame();
+            }
+            if slow.class_context.is_some() {
+                self.class_context_stack.pop();
+            }
+            if slow.this_handle.is_some() {
+                self.this_stack.pop();
+            }
+        } else if let Some(id) = entry.resolved_id {
+            self.apply_queued_whole_nba(id, entry.value);
         }
     }
 
@@ -5087,13 +5469,17 @@ impl Simulator {
     #[inline]
     /// Queue an NBA into a packed-arena cell: §10.4.2 last-write-wins against
     /// the pending entry first, then eval-time elision against the cell.
+    /// O(1) via `packed_nba_index` instead of a linear scan (#1872 P2 item 3).
     pub(super) fn queue_packed_nba(&mut self, eid: usize, v: u64, x: u64) {
-        if let Some(e) = self.packed_nba.iter_mut().find(|(i, _, _)| *i == eid) {
+        if let Some(&pos) = self.packed_nba_index.get(&eid) {
+            let e = &mut self.packed_nba[pos as usize];
+            debug_assert_eq!(e.0, eid, "packed_nba_index points at the wrong cell");
             e.1 = v;
             e.2 = x;
         } else {
             let (cv, cx, _) = self.packed.raw(eid);
             if cv != v || cx != x {
+                self.packed_nba_index.insert(eid, self.packed_nba.len() as u32);
                 self.packed_nba.push((eid, v, x));
             } else {
                 self.prof_nba_elided += 1;
@@ -5101,11 +5487,14 @@ impl Simulator {
         }
     }
 
-    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell.
+    /// Queue a wide (`> 64`-bit) NBA into a packed-arena cell. O(1) via
+    /// `packed_wide_nba_index` (#1872 P2 item 3).
     pub(super) fn queue_packed_wide_nba(&mut self, eid: usize, val: Value) {
-        if let Some(e) = self.packed_wide_nba.iter_mut().find(|(i, _)| *i == eid) {
-            e.1 = val;
+        if let Some(&pos) = self.packed_wide_nba_index.get(&eid) {
+            self.packed_wide_nba[pos as usize].1 = val;
         } else if self.packed.read(eid) != val {
+            self.packed_wide_nba_index
+                .insert(eid, self.packed_wide_nba.len() as u32);
             self.packed_wide_nba.push((eid, val));
         } else {
             self.prof_nba_elided += 1;
@@ -5122,7 +5511,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value,
-        });
+         mask: None,
+});
     }
 
     #[inline(always)]
@@ -5162,6 +5552,46 @@ impl Simulator {
         if val.is_signed != signed {
             val.is_signed = signed;
         }
+        // §10.4.2: a PARTIAL NBA (bit / range select) commits only its
+        // masked bits, merged against the LIVE vector at commit time. The
+        // snapshot carried the pre-edge value, so committing it wholesale
+        // wiped a same-region blocking write to the vector's other bits
+        // (`v[0] <= 1; v[7:4] = 4'hF;` left `v=01` instead of `v=f1`) and
+        // let concurrent partial NBAs from separate partitions overwrite
+        // each other (#1872 P1 item 5).
+        if let Some(mask) = entry.mask {
+            let live = &self.signal_table[id];
+            // #1872 P2 item 5: merge the masked runs from `val` into a copy
+            // of the live vector in SLICE ops, not one wide indirect
+            // get_bit_code/set_bit_code dispatch per bit. The full-width
+            // clone of `live` stays (the commit writes a dense vector), but
+            // the merge is now O(set mask bits), and for a contiguous
+            // partial of a wide vector it is one slice per run instead of
+            // width-many per-bit wide dispatches.
+            let mut merged = live.clone();
+            let bits = val.width.min(merged.width) as usize;
+            // Ensure the mask has enough bits to describe every `bits` slot
+            // (a narrower mask means trailing bits stay live).
+            let mbits = mask.width as usize;
+            let mut i = 0usize;
+            while i < bits {
+                if i < mbits && mask.get_bit_code(i) == 1 {
+                    let start = i;
+                    i += 1;
+                    while i < bits && i < mbits && mask.get_bit_code(i) == 1 {
+                        i += 1;
+                    }
+                    merged.copy_bits_from(start, &val, start, i - start);
+                } else {
+                    i += 1;
+                }
+            }
+            if merged.width != live.width {
+                merged = merged.resize(live.width);
+            }
+            merged.is_signed = signed;
+            val = merged;
+        }
         if self.signal_table[id] != val {
             if !self.dirty_signals[id] {
                 self.dirty_signals[id] = true;
@@ -5188,35 +5618,32 @@ impl Simulator {
     /// Apply delayed signal updates that are due at or before the current time.
     /// Returns true if any updates were applied.
     pub(super) fn apply_delayed_updates(&mut self) -> bool {
-        if self.delayed_updates.is_empty() {
+        if !self.delayed_updates.may_be_due(self.time) {
             return false;
         }
         let mut applied = false;
-        let mut i = 0;
-        while i < self.delayed_updates.len() {
-            if self.delayed_updates[i].0 <= self.time {
-                let (_, id, mut val, mask) = self.delayed_updates.swap_remove(i);
-                if let Some(mask) = mask {
-                    // Merge at maturity, not when the driver first schedules.
-                    // Other bits may have changed in the intervening time.
-                    for bit in 0..val.width as usize {
-                        if mask.get_bit_code(bit) != 1 {
-                            val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
-                        }
+        let mut from = 0;
+        while let Some((_, id, mut val, mask)) =
+            self.delayed_updates.take_due(&mut from, self.time)
+        {
+            if let Some(mask) = mask {
+                // Merge at maturity, not when the driver first schedules.
+                // Other bits may have changed in the intervening time.
+                for bit in 0..val.width as usize {
+                    if mask.get_bit_code(bit) != 1 {
+                        val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
                     }
                 }
-                // The committed value carries the TARGET's signedness — a
-                // delayed NBA of a signed 32-bit literal into a plain
-                // `reg [3:0]` must not read back signed (-7 for 4'b1001).
-                val.is_signed = self.signal_signed[id];
-                if self.signal_table[id] != val {
-                    write_sig!(self, id, val);
-                    self.mark_dirty_id(id);
-                    self.table_modified = true;
-                    applied = true;
-                }
-            } else {
-                i += 1;
+            }
+            // The committed value carries the TARGET's signedness — a
+            // delayed NBA of a signed 32-bit literal into a plain
+            // `reg [3:0]` must not read back signed (-7 for 4'b1001).
+            val.is_signed = self.signal_signed[id];
+            if self.signal_table[id] != val {
+                write_sig!(self, id, val);
+                self.mark_dirty_id(id);
+                self.table_modified = true;
+                applied = true;
             }
         }
         if self.delayed_updates.is_empty() {
@@ -5271,13 +5698,10 @@ impl Simulator {
 
     /// Get the next time a delayed update is due (for time advancement).
     pub(super) fn next_delayed_time(&self) -> Option<u64> {
-        let a = self.delayed_updates.iter().map(|(t, _, _, _)| *t).min();
-        let b = self
-            .delayed_nba
-            .iter()
-            .map(|(t, _, _)| *t)
-            .chain(self.delayed_nba_queue.iter().map(|(t, _)| *t))
-            .min();
+        let a = self.delayed_updates.next_time();
+        // The unified delayed-NBA map is ordered by due time, so the earliest
+        // due is its first key — no linear scan (#1872 P2 item 2).
+        let b = self.delayed_nba_map.keys().next().map(|(t, _)| *t);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -5312,8 +5736,10 @@ impl Simulator {
 
     /// Any future-time NBA matured at (or before) the current time?
     pub(super) fn delayed_nba_due(&self) -> bool {
-        self.delayed_nba.iter().any(|(t, _, _)| *t <= self.time)
-            || self.delayed_nba_queue.iter().any(|(t, _)| *t <= self.time)
+        self.delayed_nba_map
+            .keys()
+            .next()
+            .is_some_and(|(t, _)| *t <= self.time)
     }
 
     /// Schedule a delayed signal update (inertial delay model).
@@ -5327,7 +5753,7 @@ impl Simulator {
     /// the pulse was narrower than the delay — the pending update must be
     /// dropped (no visible glitch), not left to fire.
     pub(super) fn cancel_delayed(&mut self, id: usize) {
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
     }
 
     /// §10.3.3 inertial delay: is an update of `id` to exactly `val` already
@@ -5336,9 +5762,7 @@ impl Simulator {
     /// update keeps its time. Rescheduling it pushed the change a whole delay
     /// later for every such re-evaluation.
     pub(super) fn delayed_update_pending_is(&self, id: usize, val: &Value) -> bool {
-        self.delayed_updates
-            .iter()
-            .any(|(_, sid, v, _)| *sid == id && v == val)
+        self.delayed_updates.pending_is(id, val)
     }
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).
@@ -5441,7 +5865,7 @@ impl Simulator {
         };
         let target_time = self.time + delay;
         // Inertial delay: remove any pending update for this signal
-        self.delayed_updates.retain(|(_, sid, _, _)| *sid != id);
+        self.delayed_updates.cancel(id);
         self.delayed_updates.push((target_time, id, val, None));
     }
 
@@ -5471,24 +5895,8 @@ impl Simulator {
         delay: u64,
     ) {
         let target = self.time + delay;
-        let mut first = None;
-        let mut more = false;
-        if self.delayed_slice_chains {
-            for (k, (_, sid, _, _)) in self.delayed_updates.iter().enumerate() {
-                if *sid == id {
-                    if first.is_some() {
-                        more = true;
-                        break;
-                    }
-                    first = Some(k);
-                }
-            }
-        } else {
-            first = self
-                .delayed_updates
-                .iter()
-                .position(|(_, sid, _, _)| *sid == id);
-        }
+        let first = self.delayed_updates.first_of(id);
+        let more = self.delayed_slice_chains && self.delayed_updates.count_of(id) > 1;
         // One pending update that only this slice changes (its own earlier
         // change, the usual inertial reschedule) or that is due at `target`
         // merges as before; anything else is a chain of updates.
@@ -5546,10 +5954,9 @@ impl Simulator {
         } else {
             self.schedule_delayed_with_delay(id, merged, delay);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
-                for entry in &mut self.delayed_updates {
-                    if entry.1 == id {
-                        entry.3 = mask.clone();
-                    }
+                // Scheduling left `id` exactly one pending update.
+                if let Some(k) = self.delayed_updates.first_of(id) {
+                    *self.delayed_updates.mask_mut(k) = mask;
                 }
             }
         }
@@ -5591,14 +5998,14 @@ impl Simulator {
         let current = self.signal_table[id].clone();
         let mut base = current.clone();
         for &(t, k) in &chain {
-            if let Some(mask) = &mut self.delayed_updates[k].3 {
+            if let Some(mask) = self.delayed_updates.mask_mut(k) {
                 // Cancel this slice's old event; only its new due time owns
                 // these bits. Later snapshots retain values for composition.
                 for bit in lo..lo + sel_w {
                     mask.set_bit_code(bit, u8::from(t == target));
                 }
             }
-            let v = &mut self.delayed_updates[k].2;
+            let v = self.delayed_updates.value_mut(k);
             for i in 0..sel_w {
                 let bit = if t < target {
                     current.get_bit_code(lo + i)

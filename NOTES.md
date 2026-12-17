@@ -8,9 +8,214 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+**Command line**
+
+- Accept version aliases, uncapped runs, compatibility defaults, and additional coverage and preprocessor options (#2055, #2056, #2058).
+- Add an experimental VUnit adapter for Verilog and SystemVerilog (#2073).
+
+**Performance**
+
+- Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
+- Answer common VPI queries about directly declared integral signals from
+  elaborated metadata without building the whole-design object model (#1723).
+- Retain combinational ordering for independent readers of nets with more than
+  1,024 writers without adding an edge for every writer-reader pair (#1837).
+
 **Correctness**
 
 - An FST dump's scope now names the module it instantiates (the FST "component"), so a viewer can show `u1  leaf` beside the instance name; every scope's component was empty, and two instances of a module could not be told from the dump apart from their names. A top names itself; a generate or `begin` scope and `$unit` have none (§23.3.2, §23.3.3)
+- Preserve clock filters in defaulted properties and sample past global-clock
+  functions on the declared event (core #453, #2082, #2086).
+- Delay procedural module outputs across port connections, preserve wide random
+  checker initializers, and expand delay-directive macro arguments (core #440,
+  #442, #2070, #2074).
+- Keep VPI object handles valid for in-flight calls and reject simulator access
+  outside its owning thread (#2079).
+
+- Evaluate Accellera UVM 2020.3.2 through its SystemVerilog functions,
+  factories, sequence methods and enumerations. Resolve package-qualified
+  typedefs and forward class references in virtual method signatures.
+- Keep property and sequence declarations in clocking blocks and use their declared clock (core #435, #2067).
+- Annotate SDF PORT, NETDELAY and DEVICE delays and report skipped constructs (core #438, #2072).
+- Resolve relative and absolute UPF names and support power-domain updates (core #436).
+
+- Preserve packed ranges on non-ANSI typedef ports, sign-extend dynamic select indices, and size conditional branches to their common width (#2046, #2048, #2061).
+- Resolve class method types and named string returns in their declaration scopes. Preserve inherited cast sizes, package constants in child generates, and shadowed constant-function locals (#2038, #2050, core #413, #418, #420, #424).
+- Track sampled clockvar fields and nested generate signals in event and assignment dependencies (#2042, #2044).
+- Preserve arithmetic width in random constraints and tolerance ranges. Pass typed values between randsequence productions (#2040, core #412, #429).
+- Resolve each net driven by a concatenated module output and accept open ordered UDP inputs (core #422, #426).
+- Apply typed UPF corruption defaults, input isolation, retention exclusions, and additive isolation updates (#2051, #2059, #2062, #2063).
+
+- Preserve independent assignment, net and SDF interconnect delay stages, and carry structural delay modes into compiled artifacts (§6.7.1, §10.3.3, §32.4.4, #2000, #2033, core #391).
+- Deliver startup transitions to suspendable event-controlled processes and run held assertions when propagation converges at the settle limit (§9.2.2.1, §9.4.2, #2018, #2036).
+- Resolve constant expressions and wildcard ports in their lexical scopes. Bind cross-file extern headers and preserve alias slices, widths and wired resolution (§10.11, §13.4.3, §23.4, §23.5, core #390, #407–#409).
+- Check child procedural drivers and short-circuit writes in static net resolvers (§6.6.7, §9.2.2.2, #2017, core #411).
+- Keep first-slot UPF initializations when supplies turn on, guard random object-array index bounds, and attribute package task assertions to their declaration files (#2008, #2032, #2034).
+- Set the RNG from seed switches without adding an HDL-visible plusarg (#2035).
+
+- Keep the whole concatenation width when refreshing procedural force and assign
+  expressions. Evaluate a side-effecting index once for an expression increment
+  (§10.6.2, §11.4.2, #2001, #2005).
+- Accept connected UPF supply ports in the HDL supply functions and honor
+  repeated switch controls, explicit off states, and isolation controls
+  (#2007, #2021, #2022, #2023, #2024).
+- Apply UPF variable substitution as commands execute and corrupt fixed-size
+  unpacked array elements at power-down (#2020, #2031).
+- Ignore `$exit` outside a program initial procedure and handle scaled
+  random constraints with wrapping arithmetic (§24.7, §18.5, #2010, #1984).
+
+- Honor `highz1`/`highz0` (and other explicit) drive strengths on a lone
+  bit/part-select or concatenation continuous-assign LHS, lowering them to
+  `$__sres` strength resolution like the whole-net case; a strength-marked
+  concatenation LHS is split into per-part size-cast strength-marked
+  assignments. `assign (highz1, strong0) w[0] = 1'b1;` now resolves to z
+  where the highz drive loses (§10.3.4).
+
+- Expand unpacked-array elements inside an unpacked-array concatenation (UAC)
+  used to bind a module-instance port: `.p({v3, 40, 50})` with
+  `v3 = '{10,20,30}` connects the port as `10,20,30,40,50`.
+  `.p({v2, v4})` flattens both arrays. Nested concatenations and patterns
+  are self-determined single elements (§10.10.3).
+
+- Initialize unpacked-array parameters from positional initializers,
+  including class parameters backed by an unpacked typedef: `class CP
+  #(parameter ust_t P = '{10, 20})` now binds `P[0]=10, P[1]=20` and a
+  plain `{10, 20}` concatenation form works too. They previously evaluated
+  to a zero-filled array (§6.20.2).
+- Reject an array assignment-pattern index key that folds to an unknown
+  (X/Z) value instead of silently treating it as index 0 — the reference
+  simulator reports an out-of-range index label. Non-constant and
+  out-of-range integer keys were already rejected (§10.9.1).
+
+- Support `type(expr)'{...}` and `type(data_type)'{...}` typed assignment
+  patterns (IEEE 1800-2023 §10.9). The `type(...)` operator prefix was
+  previously dropped, so `type(x)'{4'hA, 4'h5, ...}` failed to parse with an
+  `expected Semicolon, found ApostropheLBrace` error; it now resolves the
+  operand's type and evaluates the packed pattern (`type(x)'{16'hA51C}` →
+  `a51c`, `type(x)'{4'hA,4'h5,4'hC,4'hD}` for a 16-bit x → `a5cd`).
+  `integer'{...}` / `int'{...}` built-in type patterns were already parsed
+  and stay working.
+- Track a duplicate struct-member key in an assignment pattern as a
+  last-wins override, matching the reference simulator, rather than
+  rejecting the pattern. Duplicate *array index* keys remain rejected, and
+  unknown/uncovered struct members still error (§10.9.2).
+- Bind `virtual interface` and `event` array/queue elements when the array
+  is assigned from an unpacked-array concatenation or an ordered assignment
+  pattern (`vq = '{i1, null, i2}`, `eq = {e1, e2}`). Element handles now
+  update the interface/event binding tables so `vq[0] != null` and
+  `@(eq[i])` fire, instead of only the null / unused elements working (§10.10).
+- Enforce §6.5 driver conflicts on ANSI module ports: an `output logic x = 0`
+  port initializer is a procedural write, so a continuous `assign x = a;` to
+  that port variable is now rejected, in top modules and when the module is
+  inlined into a parent. Generate-block initializer+continuous-assign and
+  other already-checked conflict shapes are unchanged (§10.3.2).
+
+- Support untyped positional LHS assignment patterns `'{l1, l2, ...} = rhs`
+  for destructuring arrays, structs and packed values into a list of
+  lvalues (IEEE 1800-2023 §10.9). They were previously blanket-rejected;
+  now the array/struct element values are captured before any target is
+  written and each target gets a normal width/sign-fitting assign. Keyed,
+  typed, replicated, continuous-assign LHS patterns and pattern-to-pattern
+  assignments remain rejected, matching the reference simulator.
+
+- Enforce IEEE 1800-2023 §9.3.2 fork rules in every subroutine kind, not just
+  plain module tasks: a `return` inside any `fork..join*` is now rejected in
+  module functions, package subroutines and class methods; a `ref` formal used
+  inside a `fork..join_any`/`fork..join_none` block is rejected for class and
+  package subroutines too; and `fork..join`/`fork..join_any` inside a package
+  or class-method function is rejected just as it already was in a module
+  function.
+
+- Apply independent SDF interconnect delays to selected receiver-port bits
+  (§32.4.4, #1944).
+- Marshal DPI byte and shortint scalars at their declared C widths and
+  validate opaque scope handles against the active simulation (§35.5.6, #1933).
+- Keep registered VPI routines and their callsite user data within the
+  simulation that loaded them (§38.33, #1932).
+- Apply a module path delay to an `output reg` port through the net its
+  port connection drives (§30.4, #2069).
+- Handle empty-matching repetitions beside sequence delays (§16.9.2.1, #2064).
+
+- Keep relational operand signedness when folding select indices and widths
+  (§11.6.1, §11.8.1, #1921).
+- Apply synchronous drives to members of packed-struct clockvars, including
+  renamed clockvars and writes through virtual interfaces (§7.2, §14.16, #1968).
+- Use private temporary build directories for AOT and DPI output, and enable
+  profiling without mutating the process environment (#1938, #1939).
+- Copy class handles through type-parameter formals using the receiver's
+  specialization (§8.25, §13.5.1, #1899).
+- Reject blocking controls in final procedures and preserve array parameter
+  bounds and assignment-pattern type keys (§9.2.3, §10.9.1, §10.10, #1715,
+  aionhw/xezim-core#392, aionhw/xezim-core#394).
+- Fold packed assignment patterns in constant functions and retain the
+  declared clockvar name when an interface input connects to another signal
+  (§10.9.2, §13.4.3, §14.3, #1900, xezim-core#347).
+- Diagnose undeclared interface members in port connections and undeclared
+  clocking inputs (§14.3, §23.8, #1896).
+- Propagate disjoint bit constraints over packed random vectors, including
+  vectors wider than 64 bits (§11.4.8, §18.6.1, #1898).
+- Resolve class types in package subroutine formals and format string
+  results of package functions as text (§6.22.1, §21.2.1, §26.3, #1909, #1910).
+- Evaluate the first index of a multidimensional associative-array read
+  once (§7.8.1, §11.4.2, #1870).
+- Select characters from string-returning calls and preserve fixed class-array
+  row reads in compiled comparisons (§6.16.3, §7.4.5, #1824, #1891).
+- Solve equality counts over random arrays, including a randomly chosen value
+  to count (§7.12.3, §18.6.1, #1889).
+- Report an explicit finish from a `final` procedure even when the event
+  queue drained on its own (§9.2.3, #1715).
+- Bind cached randomization solutions to the current object's fixed arrays,
+  solve sums over index windows, and recognize one-hot integer constraints
+  (§7.12.3, §11.4.8, §18.6.1, #1887, #1888, #1890).
+- Read coverpoint and cross options through a covergroup instance (§19.7).
+- Read a coverpoint's or a cross's `comment` as empty unless it is set;
+  the covergroup's `comment` is not its default (§19.7, Table 19-2).
+- Honor array slices in uniqueness constraints and include object-array
+  members selected by a random index in the joint solve (§18.5.5, §18.5.9).
+- Apply VPI deposits across port-connected nets and honor a force through
+  either name (§23.3.3.7, §38.34).
+- Inherit parameter defaults and port declarations from extern prototypes
+  for wildcard module and interface headers (§23.5).
+- Preserve declared widths and signed wide constants when folding package
+  and compilation-unit typedefs (§6.20.2, §11.4.12).
+- Take the else branch for unknown conditions and end a do-while when
+  its condition is unknown (§12.4, §12.7.5).
+- Use the inlined callee's own packed layout and preserve sampled
+  clocking input struct members (§7.2, §13.4, §14.13).
+- Recognize parameter-sized unpacked dimensions in assignment checks and
+  subroutine formals (§7.4.2, §13.5).
+- Resolve constant-function calls and implicit generate port connections
+  in their declaring scopes, size struct member queries, and preserve
+  element widths in packed parameter part-selects (§7.4.6, §13.4.3, §20.6.2, §23.9).
+- `force` of a member of a packed-struct net (`force w.a = 1`, `force w.hdr.v = 3'b101`, a member of an interface net included) holds those bits against the net's drivers and leaves the other members to them, like a part-select of the net; `release` hands the member back to its drivers at once. The force was a plain write that the next driver change overwrote, and a release kept the forced value (§7.2.1, §10.6.2)
+- Read memory data directly from strings with `$sreadmemb` and `$sreadmemh` (Annex D).
+- A member of an unpacked-struct argument or local of the calling subroutine in an inline constraint (`it.randomize() with { it.a == rw.addr; }`) reads the caller's value; it read 0, so the constraint pinned the rand variable to 0. A class method's argument, one typed by a class type parameter, a `ref` argument, a module function's argument and a function local were all affected; a packed struct and an initial-block local were right (§18.7)
+- A `dist` weight in a constraint of a `rand` sub-object is read in the sub-object (`b dist {0 :/ 100 - pct, 1 :/ pct}` reads the child's `pct`), also when the enclosing object's solve takes the child's constraints in; the weight was read in the enclosing object, from a same-named variable there or from nothing, so the distribution was wrong. A `dist` of the enclosing object on a child's variable whose weight names an enclosing variable stays with the enclosing solve (§18.5.4, §18.5.9)
+- An event control on a concatenation or replication of class properties (`@({a, cfg.p})`, `@({2{cfg.p}})`, `@(posedge {a, cfg.p})`), in a class task or at module scope through handles, waits for a change of its value (an edge on its LSB); it armed on no signal and returned at once (§9.4.2, §11.4.12)
+- Honor non-ANSI output initializers and size array query results as `int`
+  (§23.2.2.4, §20.6.2, §20.7).
+- Size locals using procedural-block parameters, preserve checker event edges
+  and `first_match` items, and route wildcard-imported unpacked struct writes
+  to member storage (§6.20.1, §7.2, §16.10, §17.2, §26.3).
+- Report unmatched SDF annotation targets and accept IOPATH RETAIN groups.
+
+- A pulse narrower than an SDF `INTERCONNECT` (wire) delay is filtered at the receiving port, as a path delay filters one, through `$sdf_annotate` and `--sdf`, for scalar and vector ports. The receiver took the pulse's leading value and kept it: the return to the old value was dropped as no change while the leading edge was still pending. A delay put on a zero-delay gate or continuous assignment with `vpi_put_delays` filters the same way, and a gate driving one bit of a vector net joins the net's pending update instead of replacing the other bits' (§28.16, §30.7, §32.4.4, §38.32, #1941)
+- A method call through a class property whose name is also the name of a visible class (`scoreboard.add_item(...)` on a property `scoreboard`, while a class `scoreboard` is imported from another package) calls the method on the object the property holds, for an own or an inherited property, from a function or a task and in an expression; the call was taken for a class-scope call and rejected with "Illegal to access non-static method ... outside its class scope", and an inherited such property naming a parameterized class was reported as needing a parameter value list (§8.11, §8.13, §8.23)
+- Level-sensitive blocks that watch different bits of one vector (`always @(clk or w[0])` beside `always @(clk or w[1])`, a bit beside the whole vector, or a latch module instantiated once per bit of a bus) no longer merge into one edge block; the merged block woke only on the first member's bits, so a change on another member's bits alone was missed (§9.4.2)
+- A base-class method that writes through a property typed by the class's type parameter, where a subclass binds that parameter to a typedef (`class agent_td extends base_agent #(.DRIVER_T(drv_t))`, then `driver.cfg = cfg;` in a method of `base_agent`), stores the write in the object the property holds; the write was dropped, so the member read back null or 0. Every OpenTitan-style UVM agent saw its driver's `cfg` null in `run_phase` (§6.18, §8.13, §8.25)
+- A clocking block reached through a modport of a virtual interface (`@(vif.mp.cb)`, `@(cfg.vif.mp.cb iff ...)`, `@(vif.mp.cb.d)`) is the bound instance's block: the wait returned at once and a `forever` around it spun at time 0, and a clocking drive through the modport (`vif.mp.cb.o <= 1`) was lost (§14.13, §25.5, §25.9)
+- An assertion compiled inside an inlined callee is reported and controlled at the callee's declaring scope: the inliner records the call-site spelling each inline was reached through (`i0.f_bare`, `cpkg.pkg_fn` — the winning table key is often the bare second attempt, which loses the declaring instance/package), so the failure report names `top.i0.f_bare` / `cpkg.pkg_fn` instead of the caller-relative `top.f_bare`, and a named block inside the body still appends to the chain; a class or subroutine declared at compilation-unit scope renders at unit scope, under no instance, wherever it is reached; `$assertcontrol` selects the static scope an unlabelled procedural assertion is declared in (a `$assertoff` naming the enclosing function selects nothing) while a labelled one matches on its label through the named-block wrapper; a parent resuming from a blocked `fork..join` keeps the deferred reports it queued before blocking, maturing them in the same slot's Rejection region; and a predicate that writes — an increment, an assignment, a call — runs exactly once per evaluation and not at all inside an `$assertoff`/`$assertkill` window, where the compiler pre-computed it (running the write even while off) and a partial lowering made the interpreter re-run it a second time (§3.12.1, §9.3.1, §16.4.2, §16.5, §20.12, #1949, #1954, #1955, #1991)
+- A clocking event inside a sequence takes effect: in `@(posedge c1) a ##1 @(posedge c2) b`, `b` is sampled at the first tick of `c2` after `a` matched at `c1`, and with `##0` the inner clock's first tick at or after that match. The inner clock was dropped and the whole sequence ran on `c1`. A clock change inside an implication or after a leading delay still runs on the leading clock (§16.13.1, §16.13.2, #2002)
+- An array of instances binds the slice of a 2-D port actual that belongs to each element again: the splitter's shape lookups did not resolve a typedef, so a packed dimension list inherited through one (`goop_t [0:3][0:3]`, a `slab_t`, the dims inside the typedef, enum and struct bases, unpacked dims from `un_arr_t`, a typedef'd row formal) looked shapeless and the whole actual went to every cup — only one row of the output was ever driven — and a non-ANSI port list yielded no formal widths at all, so an unpacked actual behind it read back x (§7.4, §23.2.2.1, §23.3.2, §23.3.3.5, #1940)
+- `s.triggered` on a named sequence with its own clock (`sequence s; @(posedge clk) a ##1 b; endsequence`) is true in the time step in which a match of `s` ends, from the Observed region on, so `wait (s.triggered)` resumes then and a property that reads it at that tick sees the match; it read x and the wait never resumed. `s.matched` read by a property on another clock (`cover property (@(posedge c2) s.matched)`) is true at the first tick of that clock after the match ends, once per match; it read x. A sequence with formal arguments or without a clock of its own is unchanged (§16.13.6)
+- A part-select written past an associative array's key (`m[1][3:2] = 16'h1122`) creates the absent element and fills its unwritten bits with the element type's own default — `x` for a 4-state element, `0` for a 2-state one — where the write was dropped or silently 0-filled: a collection local hid a same-named class property, a typedef of a packed aggregate read as a class-handle collection, a lone or non-zero-based packed dimension of the element type (`typedef bit [7:4] noodle_t; typedef noodle_t map_t [int];`) resolved to no dimension at all, and a nonblocking part-select write to a subroutine-local collection committed through the wrong storage (§7.4.1, §7.8.6, §8.4, §10.4, #1907)
+- `$exit` in a program ends only that program: its processes and their descendants terminate, the other programs run on, and the run ends by the implicit `$finish` once every program has exited. It ended the whole run at once, so a second program stopped short (§24.7, §24.3, #1923)
+- A block whose body branches on its clock's level (`always @(cen or clk) if (clk === 1'b1 && last_clk === 1'b0) ...`) runs on every clock event again; the edge engine skipped a fire as redundant after another input of the sensitivity list changed, and the memory write in the body was lost (§9.4.2, #1878, contributed by davekeeshan)
+- A row of a multi-dimensional unpacked array driven by a whole unpacked array of the same shape (`assign dst[1] = src;`, with a one- or multi-dimensional `src`) drives each element of the row, pairing elements by position in every dimension; the row read x (§7.6, §10.3, §10.7, #1865, contributed by kkkkkkul)
+- An immediate or deferred `assert`/`cover` in an edge-triggered `always` or an `always_comb` of a module in another file is reported in `xezim_cov.json` at its own file and line, where it took the file of the process that ran last (§16.3, §16.4, #1855, contributed by shabbarvejlani)
+- A parameter set from a constant function folds at elaboration under a part-select (`f()[3:0]`), a member select of the call (`f().sub_node_id`, `g(0).mid.s`, signed members keep their sign) and a function body that writes a nested struct member (`f.mid.u = 2'd2`), and a part-select of a parameter may bound a dimension (`logic [C[9:7]:0] v`). Each of these left the value 0 for every elaboration-time use, so a shifted mask came out `1` instead of `1 << 11` (§7.2.1, §11.5.1, §13.4.3, core#341, contributed by kkkkkkul)
+- A function or class method that returns a class handle and ends without a `return` or an assignment to its name returns `null`, the default of its return type; it returned an `x` handle, so `if (h == null)` skipped its branch. UVM's `uvm_factory::find_wrapper_by_name` ends this way for a type name that was never registered (§8.4, §13.4.1, #1913)
+- A forced 1-bit destination of a continuous connection (an output port's parent signal, `assign y = a;`, a `buf`) keeps its force when the connection's source is forced or changes; it took the source's value before, while 2-bit connections kept the force (§10.6.2, #1894)
 - Preprocessor, elaboration, aggregate, array, class, `ref`, DPI-C, SVA, and coverage fixes: search explicit `-I`/`+incdir+` directories before the including file's directory (#1849); skip include fragments silently during speculative `-y` library scans without emitting parse diagnostics (#1863); admit packed `struct` typedefs and nested typedef casts in constant functions so packed-struct `localparam`s retain their bit values under part/member selects (core#341); distribute conditional (`?:`) unpacked-struct expressions across leaves in continuous assignments, resolved nettypes, and port actuals (#1861); reject uncovered struct members in assignment patterns by default in strict mode while preserving zero-fill with `--no-strict` (#1864); return `0` on out-of-bounds or `x`/`z` indices for 2-state arrays across interpreter, 4-state/2-state bytecode VMs, JIT, and AOT (#1879); coerce `x`/`z` bits to `0` on top-level 2-state output ports (#1880); return full element width `'x` on `x`-indexed reads of 4-state arrays in parameterized instances (#1882); preserve outer `return_value` across static-method class-property initializers (#1856); support `foreach` over queue properties of local class-handle array elements (#1859) and assignment patterns written to queue properties through array elements (#1860); alias `ref` formals of functions and class methods directly to caller storage with exactness/overlap guards for compiled methods and inlining (#1867); scope `$unit` DPI-C unpacked-array typedefs and shadowed `$unit` DPI exports against module/generate shadowing (#1858); support DPI-C open-array unpacked slices (`a[1:3]`, `a[i+:3]`, `desc[3:1]`) and sub-array rows (`m[1]`) (#1862); propagate `x` for `inside` with unknown left-operand bits while respecting unsigned range bounds (#1866); evaluate SVA `not <bool>` via `$sva_not` so `not x` holds (#1868); track `$past` inside `inside` and range expressions in concurrent assertions (#1881); keep single-item level-sensitive `always @ clk` firing only on `clk` (#1877); and apply procedural writes to covergroup instance `option.at_least`, `option.weight`, and `option.auto_bin_max` (#1883) (§6.6.7, §6.8, §6.11.2, §7.4.5–§7.4.6, §8.9, §9.4.2, §10.3, §10.9–§10.10, §11.4.11, §11.4.13, §12.7.3, §13.5.2, §16.9.3, §16.12.3, §19.7, §22.4, §23.2.2.3, §35.5.6.1).
 - `$bits` of an array query or size function (`$size`, `$left`, `$right`, `$high`, `$low`, `$increment`, `$dimensions`, `$clog2`) is 32, so `logic [$bits($size(data))-1:0] index;` is a 32-bit vector; it was one bit (§20.6.2, §20.7)
 - An output variable port declared in a non-ANSI module body with an initializer (`output logic tx = 1'b1;`, or `output tx; logic tx = 1'b1;`) starts at that value, and the parent signal connected to it sees it at time zero; it was `x` until the module wrote the port (§23.2.2.1, §23.2.2.4)
@@ -128,8 +333,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `%t` of a scoped `$time` inside parentheses, arithmetic or `?:` in a package, class or compilation-unit subroutine is displayed from the declaring scope's unit, like a bare `$time` (§3.14.2.3, §20.4.3, #1689, reported by ds54e).
 - A delay inside an immediate assertion's action block or a `randcase` arm is scaled from its scope's time unit, so `#5` there in a `1ns` module of a design with a `1ps` precision waits 5 ns, not 5 ps (§3.14.2.3, §16.3, §18.16).
 - A row of a multidimensional associative array (`m[k]` of `int m[int][int]`) assigned whole now copies every entry, from it or into it: `a = m[k]`, a declaration initialiser, an actual, `return m[k];`, `q.push_back(m[k])`, `m[k] = a`, `m[j] = m[k]`, and the rows of a nested pattern `'{1: '{2: 3}}`, at module, class and subroutine scope and for every index type (§7.8.6, §7.9.9, §10.9.2, #1709, reported by philipaxer).
-- A `string` member of an unpacked struct keeps its whole text wherever the struct lives: the member of an array, queue or dynamic-array element, of a class property, of a local or formal, a non-blocking write, a copy, and a struct passed or returned by value; a text longer than 128 characters used to keep only its last 128 (§6.16, §7.2, #1653, reported by git-hevangel).
-- A child module's continuous assignment that copies another unpacked array onto an output port of a resolved nettype array (`assign o = r;`) now drives each element of the parent's net, which resolves it with its other drivers; the copy was kept whole and every element resolved with no driver (§6.6.7, §7.6, #1655, reported by ds54e).
+- A `string` member of an unpacked struct keeps its whole text wherever the struct lives: the member of an array, queue or dynamic-array element, of a class property, of a local or formal, a non-blocking write, a copy, a struct passed or returned by value, and a struct declared inside a procedural block (its member leaves live in the name-keyed signal copy, which the other stores do not reach); a text longer than 128 characters used to keep only its last 128 (§6.16, §7.2, #1653, reported by git-hevangel).
+- A child module's continuous assignment that copies another unpacked array onto an output port of a resolved nettype array (`assign o = r;`) now drives each element of the parent's net, which resolves it with its other drivers; the copy was kept whole and every element resolved with no driver. A whole-array driver in the top module (`assign d = r;`, a slice `assign d = rr[1:2];`, or a pattern `assign d = '{…};`) now does the same: each element resolves its own driver, cloning the per-element fold the lazy path already performed (§6.6.7, §7.6, #1655, reported by ds54e).
 - A `final` procedure of a generate block or module instance has the block's scope: its locals are the block's own (one per iteration and one per instance) and `%m` names the block; its block label is kept, so `%m` names it and `disable` of it leaves the block (§9.2.3, §9.6.2, §27.6, #1651, reported by Ganesh-TNL).
 - A procedure's local read or written through its block label (`blk.k`) inside a generate block, from the procedure itself or from the block's other procedures, also in module instances, reaches the local; it read `x`. A rooted name into a generate block that holds only procedures (`tb.g[0].blk.k`) is no longer rejected (§9.3.4, §23.6, §27.6, #1651, reported by Ganesh-TNL).
 - A static local of a process block stays static when the statement declaring it runs on the interpreter beside compiled locals: a loop body block's `int acc;` in an `always` block was created afresh at every iteration (§6.21, #1649, reported by Ganesh-TNL).
@@ -470,9 +675,36 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arrays, queues, method formals (`output`/`inout`/`ref`), and specialized scope
   declarations, including when the base parameters come from an expression in
   the extends clause (§6.18, §8.13, §8.25, §13.5.1).
+- A class object's queue, dynamic, associative and fixed array properties, and the collections inside its struct properties, are stored with the object and released with it. A shallow copy (`b = new a`) owns its own nested rows, so a `delete` or write through the copy no longer reached the source's rows (`int v[][int][string]`, `st.d[0]`); `$bits` and streaming of an associative member of a struct property (`$bits(o.st.aa)`) use its entries; and a compiled method whose return type is a type parameter bound to `string` returns the whole string, not its last four bytes (§7.2, §7.8, §7.10, §8.12, §8.25, §11.4.14, §20.6.2, #1714, contributed by Thomasb81)
+- An assignment-pattern index key over an unpacked array is rejected when it is duplicated (`'{0: 1, 0: 2, ...}` — "Same index is specified more than once") or is not a constant expression (`'{k: v, ...}` for a runtime variable `k` — "Array pattern key should be constant expression"). Both were silently accepted before; a parameter, localparam or typedef `row_t:` type key stays legal (§10.9.1, §10.9.2, #1874)
+- A `begin`/`fork` block that declares the same variable twice (`int x = 1; int x = 2;`) is now rejected under the default strict checks ("x already declared in this block", §3.13); the second declaration was silently accepted in a block while it was already an error in a subroutine body (§3.13, §9.3.1, #1716)
+- A named block label that collides with a sibling block of the same label, or with any name already visible in its enclosing scope (a module variable, an outer block, a subroutine…), is rejected with "'X' already exists; must not be redefined as a named block". A block-local variable shadowing an enclosing *variable* stays legal; only labelled-block collisions are errors (§3.13, §9.3.1, #1716)
+- A task may not reference one of its `ref` formal arguments inside a `fork..join_any` or `fork..join_none` block, since the spawned process can outlive the call frame and leave the reference dangling; it is rejected ("ref formal … cannot be used within a fork-join_any or fork_join_none block", §9.3.2). A plain `fork..join` and any use outside a fork stay legal. A subroutine that declares a `ref` formal must be explicitly `automatic`; a static one is rejected, as the reference does (#1716)
 
 **Performance**
 
+- Skip allocation in the multidimensional associative lookup for ordinary
+  single-index reads (§7.8.1, #1778).
+
+- Pending delayed updates (path, wire, gate and continuous-assignment delays) keep a count per net and a bound on the earliest due time, so scheduling, cancelling and the check for a due update no longer scan every pending update of the design while none of the net's is pending or none is due. A 20,000-cell gate-level netlist with SDF IOPATH and INTERCONNECT delays and new inputs every cycle runs in 3.5x fewer instructions; `[PROF] delayed_queue_visits` counts the pending updates examined (§10.3.3, §28.16, §30.4, #1871)
+- The AST continuous-assignment evaluator (`eval_ast_comb_entry`) no longer calls `Instant::now()` on every evaluation when profiling is off: the two per-eval timers are gated behind `profile_timing`, so a non-`XEZIM_PROFILE_TIMING` run stops paying the clock reads on the AST fallback path. The CA and always-block counters (`[PROF] settle_ca/…settle_ab`) still accumulate under profiling; only the timing capture is skipped otherwise (§10.3.3, #1871 Part 2.3)
+- A strength-resolved net's folded `$__sres*` continuous-assignment RHS no longer allocates a fresh resolved-driver vector on every evaluation of its drivers: `eval_strength_drivers` now fills a reusable buffer that lives on the simulator, and the `%v` display path reads through the same buffer instead of deep-cloning the stored driver expressions every print, so a strength/`$__wres`-heavy netlist stops paying two heap allocations per strength-net settle (§10.3.3, §28.12, #1871 Part 2.3)
+- Applying a wire/gate net delay no longer materializes a fresh `Expression` AST for every `PlainLink` continuous assignment: the driver-discovery loop reads a `PlainLink`'s net name directly instead of going through `lhs_expr()`'s Ident allocation plus an `lvalue_nets` traversal, so a delay-heavy netlist (where most CAs are plain `assign bus = driver;` links) skips an allocation and a tree walk per link (§10.3.3, #1871 Part 2.4)
+- The §28.16 vector net-delay lowering no longer dispatches all W per-bit `net$netbit{i}` continuous-assign AST stages on every driver toggle: `build_comb_entries` recognizes the exact synthesized `net$netdrv >> i` stage pattern (strict guards cover the full width lsb-first with one consistent rise/fall/turn-off triplet) and fuses it into a single `CombItem::NetDelay` node that is dispatched once and schedules the changed netbit signals through the same whole-signal inertive `schedule_delayed_transition` path the stages used — per-bit transition delays and the sub-delay pulse filter are preserved by construction, and a design with W netbits now touches 1 comb entry instead of W+1 per toggle. A non-matching shape falls back to the unchanged per-bit path (§10.3.3, §28.16, #1871 Part 2.2)
+- An initial block that enables a task holding the timed stimulus loop — the `run()` shape of a clocked testbench — now compiles to a process FSM by default instead of running on the AST interpreter, which paid per-write name resolution for every stimulus assignment: the admission counts a delay-only stimulus task the block calls (the task form of the free-running delay loop), a `for (int i = ...)` whose body suspends takes the register-backed loop path in FSM mode, and `void'($value$plusargs(...))` — a parenthesized system call — is recognized as a system-task fallback. The compiled-path baseline of the #1920 benchmark (a task-driven clocked probe) drops from 19.8 to 5.3 µs per iteration, with identical tallies (§9.2.2.1, §9.4.2, §12.7.1, #1920)
+- A process-FSM wake no longer clones its whole register frame in and out of the register stack when a base window is parked there: `push_vec_frame` exchanges buffers with the FSM's register vec — the displaced window rides in that vec and returns at the pop — and the edge-block and fast-delay interpreter paths restore the window length they resized in place. On the same #1920 benchmark the clone traffic (two 941-register copies per wake plus chunk juggling) was most of the run (§9.4.2)
+- A bare immediate `assert`/`assume`/`cover` — no action blocks — now lowers
+  to bytecode instead of demoting its whole statement to the AST interpreter:
+  the predicate compiles to a register and a dedicated opcode keeps the
+  per-site pass/fail tally and, on failure, prints the default `$error`
+  report inside the statement's named-block scope, exactly as the interpreter
+  did; a package function whose body holds one now compiles and inlines into
+  its callers. On the #1920 benchmark the asserting regions drop to the
+  baseline's cost — assert/assume/cover 114.9 → 5.5 µs per iteration,
+  comb+assert 201.3 → 10.5, fn+assert 25.0 → 14.0 — with identical tallies
+  (§16.3, §16.5, §20.12, #1920)
+
+- The procedural assignment path no longer runs the virtual-interface binding probes, or the pre-memo name probes of every bare name, in a design that cannot use them: `try_bind_virtual_iface` and `bind_vif_member` answer before their declared-type lookup and the frame / heap alias scans when the design declares no interface, and `resolve_hier_name` answers from its per-node memo ahead of the renamed-local and package-ambiguity probes when no dynamic-array frame is live and the leaf cannot be an ambiguous package name — a two-bits-per-name filter over that set, built once at construction, rejects the leaf without hashing it. Removes 2.2–2.5% of the instructions of a plain single-clock driver / DUT loop, measured over 200k iterations (§25.9, §26.3)
 - A read of one member of an unpacked struct that is an element of an array or queue (`garr[1].m0`, `gq[2].m0`), a method-local variable (`l.m0`) or a class property (`p.m0`) no longer copies or lists the whole struct type on each execution: its cost no longer grows with the number of members (exponents 0.63, 0.63, 0.80 and 0.84 down to 0.10, 0.10, 0.00 and 0.00 between 16 and 1,024 members) (§7.2, §7.4, §11.4.11, #1845)
 - The string-operand checks added to every assignment and `?:` operand read a struct member's declared type in place, and scan a method's locals only when a class property of the name exists: a member read of a 1,024-member struct no longer copies the struct type (exponents about 0.7 down to 0.1 or less) (§6.16, §7.2, #1845)
 - Conditional assignments whose operands are members of an unpacked struct (`x = c ? g.m0 : g.m1;`, `x = c ? garr[1].m0 : garr[2].m0;`) borrow declared types through `flat_path_walk`, `flat_path_type_ref`, `flat_path_has_unpacked_dims`, `p_elem_type_ref`, `struct_copy_target_ref` and `get_expr_type_name` instead of cloning the whole enclosing struct type per execution (§11.4.11, §7.2, §7.4.5, #1765, reported by git-hevangel).
@@ -563,11 +795,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   behavior. Identifier lookup uses a first-byte filter for special names.
 - Interpreted comparisons reuse task-frame type lookups and skip width
   queries for plain reads compared with known integer literals.
+- A compiled class method writes a member of an unpacked struct property (`p.a = e`) without leaving compiled code, about 40% fewer instructions on a loop of such writes (#1714, contributed by Thomasb81)
 
 **Command line**
 
 - `--control <socket>` lets a client pause the simulation at the end of time slots and run it a given time or to the end, read time and signal values, over a Unix socket (`run`, `time`, `examine`); `xezim-wave -i design.sv` uses it for its console. Unix only; the first stop is at the end of the time-0 slot
 - `--gui` runs the design and shows its waveforms live in the separate `xezim-wave` egui viewer (`xezim-wave/`, its own crate); `xezim-wave dump.fst` opens an existing or still-growing FST dump
+- `--tee` keeps the transcript of a run that terminates its own process
+  group (`kill(0, SIGTERM)` from a VPI routine): the drain helper is forked
+  with the terminal signals blocked and never unblocks them, where a group
+  termination could kill it in the window between `fork()` and its signal
+  ignores taking effect, leaving the log empty (§21.2, #1950).
+
 - `--compile -o` without a DPI or VPI library or C file no longer keeps
   each net driver's own value in the image; `--vpi-net-drivers` asks for it.
   That staging is a signal and an assignment more per net driver (24% of the

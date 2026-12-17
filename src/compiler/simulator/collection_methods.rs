@@ -297,6 +297,20 @@ impl Simulator {
             } else {
                 None
             };
+            let grow_extra = !full
+                && self.parse_class_extra_seq(name).is_some_and(|(h, rel, ew, ..)| {
+                    if self.extra_seq_rows_external(h, rel) {
+                        if let Some(inst) = self.heap[h].as_deref_mut() {
+                            let seq = inst.extra_seq_coll_or_default(rel);
+                            if seq.len() <= size as usize {
+                                seq.resize(size as usize + 1, Value::zero(ew.max(1)));
+                            }
+                        }
+                        true
+                    } else {
+                        false
+                    }
+                });
             if index < end && (full || !self.queue_shift_fast(name, index, end, true)) {
                 for i in (index..end).rev() {
                     self.queue_move_elem(name, i, i + 1);
@@ -311,6 +325,9 @@ impl Simulator {
             if self.queue_elem_ids.contains_key(name) {
                 let final_len = if full { size } else { size + 1 };
                 self.qref_track_insert(name, index as usize, final_len as usize);
+            }
+            if grow_extra {
+                return;
             }
         }
         self.set_queue_size(name, size + 1);
@@ -691,8 +708,8 @@ impl Simulator {
         if lsize != rsize {
             return Some(PatCmp::Unequal);
         }
-        let l_desc = self.module.descending_arrays.contains(&ln);
-        let r_desc = self.module.descending_arrays.contains(&rn);
+        let l_desc = self.is_descending_array(&ln);
+        let r_desc = self.is_descending_array(&rn);
         let ew = self
             .coll_elem_width(&ln)
             .or_else(|| self.coll_elem_width(&rn));
@@ -732,7 +749,7 @@ impl Simulator {
         right: &Expression,
         mode: PatternCmpMode,
     ) -> Option<PatCmp> {
-        if self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty() {
+        if !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         let (Some((lb, ls, l_nd)), Some((rb, rs, r_nd))) =
@@ -824,7 +841,7 @@ impl Simulator {
                 .collect()
         } else {
             let (name, lo, hi) = self.fixed_array_operand(arr)?;
-            let order: Vec<i64> = if self.module.descending_arrays.contains(&name) {
+            let order: Vec<i64> = if self.is_descending_array(&name) {
                 (lo..=hi).rev().collect()
             } else {
                 (lo..=hi).collect()
@@ -916,7 +933,7 @@ impl Simulator {
                 return None;
             }
             if let Some((n, lo, hi)) = me.fixed_array_operand(e) {
-                let idx = if me.module.descending_arrays.contains(&n) {
+                let idx = if me.is_descending_array(&n) {
                     (lo..=hi).rev().collect()
                 } else {
                     (lo..=hi).collect()
@@ -1179,7 +1196,7 @@ impl Simulator {
         let fixed = fixed.or_else(|| match &x.kind {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 let n = self.resolve_hier_name(h).to_string();
-                (self.module.arrays_2d.contains_key(&n) || self.module.arrays_nd.contains_key(&n))
+                self.has_array_2d_or_nd(&n)
                     .then(|| self.foreach_dims(&n).map(|d| (n, d)))
                     .flatten()
             }
@@ -1191,14 +1208,12 @@ impl Simulator {
                 _ => dims,
             };
             let descending: Vec<bool> = match self
-                .module
-                .unpacked_decl_dims
-                .get(&name)
+                .unpacked_decl_dims_opt(&name)
                 .filter(|d| d.len() == dims.len())
             {
                 Some(decl) => decl.iter().map(|&(l, r)| l > r).collect(),
                 None => (0..dims.len())
-                    .map(|k| k == 0 && self.module.descending_arrays.contains(&name))
+                    .map(|k| k == 0 && self.is_descending_array(&name))
                     .collect(),
             };
             return Some(self.pattern_cmp_dims(x, &dims, &descending, items, mode));
@@ -1897,6 +1912,7 @@ impl Simulator {
                         let prefix = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: h.root,
+                                module_scoped: h.module_scoped,
                                 path: h.path[..cut].to_vec(),
                                 span: h.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2008,6 +2024,7 @@ impl Simulator {
                         let prefix = Expression::new(
                             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                                 root: h.root,
+                                module_scoped: h.module_scoped,
                                 path: h.path[..cut].to_vec(),
                                 span: h.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2176,8 +2193,7 @@ impl Simulator {
     pub(super) fn resolve_locator_storage(&self, name: &str) -> String {
         let registered = |s: &Self, n: &str| {
             s.has_array_entry(n)
-                || s.module.arrays_2d.contains_key(n)
-                || s.module.arrays_nd.contains_key(n)
+                || s.has_array_2d_or_nd(n)
                 || s.has_dynamic_array(n)
                 || s.is_associative_array(n)
         };
@@ -2241,29 +2257,25 @@ impl Simulator {
             && let Some(&(l, r)) = dims.first()
         {
             let desc = l > r
-                || (l == r && self.module.descending_arrays.contains(name));
+                || (l == r && self.is_descending_array(name));
             return Some((l.min(r), l.max(r), desc));
         }
         if let Some(&(lo, hi, _)) = self.module.arrays.get(name) {
-            let desc = self.module.descending_arrays.contains(name);
+            let desc = self.is_descending_array(name);
             return Some((lo.min(hi), lo.max(hi), desc));
         }
-        if let Some(&((l, r), _, _)) = self.module.arrays_2d.get(name) {
+        if let Some(((l, r), _, _)) = self.array_2d_opt(name) {
             let desc = self
-                .module
-                .unpacked_decl_dims
-                .get(name)
+                .unpacked_decl_dims_opt(name)
                 .and_then(|d| d.first())
                 .is_some_and(|&(dl, dr)| dl > dr);
             return Some((l.min(r), l.max(r), desc));
         }
-        if let Some((dims, _)) = self.module.arrays_nd.get(name)
+        if let Some((dims, _)) = self.array_nd_opt(name)
             && let Some(&(l, r)) = dims.first()
         {
             let desc = self
-                .module
-                .unpacked_decl_dims
-                .get(name)
+                .unpacked_decl_dims_opt(name)
                 .and_then(|d| d.first())
                 .is_some_and(|&(dl, dr)| dl > dr);
             return Some((l.min(r), l.max(r), desc));
@@ -2274,10 +2286,10 @@ impl Simulator {
     /// Suffixes for dimensions `1..` of a multi-dimensional fixed array `name`
     /// (`[0]`, `[1]`, ... for 2-D), or `None` when `name` is 1-D.
     pub(super) fn fixed_array_row_suffixes(&self, name: &str) -> Option<Vec<String>> {
-        if let Some(&(a, b, _)) = self.module.arrays_2d.get(name) {
+        if let Some((a, b, _)) = self.array_2d_opt(name) {
             return Some(self.nd_ordered_suffixes(name, &[a, b], 1));
         }
-        if let Some((shape, _)) = self.module.arrays_nd.get(name)
+        if let Some((shape, _)) = self.array_nd_opt(name)
             && shape.len() >= 2
         {
             return Some(self.nd_ordered_suffixes(name, shape, 1));
@@ -2286,7 +2298,10 @@ impl Simulator {
     }
 
     /// The next fixed dimension of an array or selected row (§7.12.3).
-    fn fixed_reduction_dimension<'n>(&self, name: &'n str) -> Option<(&'n str, (i64, i64), bool)> {
+    pub(super) fn fixed_reduction_dimension<'n>(
+        &self,
+        name: &'n str,
+    ) -> Option<(&'n str, (i64, i64), bool)> {
         self.fixed_reduction_dimension_dir(name)
             .map(|(root, bounds, rows, _desc)| (root, bounds, rows))
     }
@@ -2298,9 +2313,9 @@ impl Simulator {
         let mut root = name;
         let mut depth = 0;
         loop {
-            let shape = if let Some(&(outer, inner, _)) = self.module.arrays_2d.get(root) {
+            let shape = if let Some((outer, inner, _)) = self.array_2d_opt(root) {
                 Some(([outer, inner].get(depth).copied()?, depth == 0))
-            } else if let Some((dims, _)) = self.module.arrays_nd.get(root) {
+            } else if let Some((dims, _)) = self.array_nd_opt(root) {
                 Some((*dims.get(depth)?, depth + 1 < dims.len()))
             } else if depth == 0 {
                 self.array_bounds_opt(root)
@@ -2314,14 +2329,12 @@ impl Simulator {
                 }
                 let (left, right) = bounds;
                 let desc = self
-                    .module
-                    .unpacked_decl_dims
-                    .get(root)
+                    .unpacked_decl_dims_opt(root)
                     .and_then(|d| d.get(depth))
                     .map(|&(dl, dr)| dl > dr)
                     .unwrap_or_else(|| {
                         left > right
-                            || (depth == 0 && self.module.descending_arrays.contains(root))
+                            || (depth == 0 && self.is_descending_array(root))
                     });
                 return Some((root, (left.min(right), left.max(right)), rows, desc));
             }
@@ -2357,8 +2370,7 @@ impl Simulator {
     /// walk? A `<handle>#<member>` class collection counts.
     pub(super) fn is_with_receiver_storage(&self, name: &str) -> bool {
         self.has_array_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
             || self.has_dynamic_array(name)
             || name.contains('#')
             || self.is_associative_array(name)
@@ -2653,8 +2665,7 @@ impl Simulator {
         // collection by its resolver; anything else must be registered.
         if arr.contains('#')
             || self.has_array_entry(&arr)
-            || self.module.arrays_2d.contains_key(&arr)
-            || self.module.arrays_nd.contains_key(&arr)
+            || self.has_array_2d_or_nd(&arr)
             || self.has_dynamic_array(&arr)
             || self.is_associative_array(&arr)
         {
@@ -2801,6 +2812,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = sim.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -2886,6 +2898,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -3179,8 +3192,7 @@ impl Simulator {
         let arr = self.resolve_locator_storage(&arr_raw);
         if !(arr.contains('#')
             || self.module.arrays.contains_key(&arr)
-            || self.module.arrays_2d.contains_key(&arr)
-            || self.module.arrays_nd.contains_key(&arr)
+            || self.has_array_2d_or_nd(&arr)
             || self.module.dynamic_arrays.contains(&arr)
             || self.is_associative_array(&arr))
         {
@@ -3317,6 +3329,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -3360,6 +3373,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -3820,6 +3834,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = v.clone();
                 } else {
@@ -3864,6 +3879,7 @@ impl Simulator {
 
         self.with_iter_indices.pop();
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -4222,6 +4238,7 @@ impl Simulator {
                 top.2 = ix.clone();
             }
             if let Some(f) = self.local_stack.last_mut() {
+                let f = f.make_mut();
                 if let Some(slot) = f.get_mut(it) {
                     *slot = elem.clone();
                 } else {
@@ -4280,6 +4297,7 @@ impl Simulator {
             };
             if Self::cond_expr_is_effect_free(filter, false) {
                 if let Some(f) = self.local_stack.last_mut() {
+                    let f = f.make_mut();
                     f.insert(it.to_string(), dummy.clone());
                     if idx_arg.is_some() || !has_idx_field {
                         f.insert(it_index_key.clone(), Value::zero(32));
@@ -4321,6 +4339,7 @@ impl Simulator {
         self.item_alias = saved_alias;
         self.locator_iter = saved_iter;
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for pk in &pfield_keys {
                 f.remove(pk);
             }
@@ -4632,7 +4651,7 @@ impl Simulator {
             && !self.has_assoc_entry(&*cname))
         .then(|| self.array_bounds_opt(&*cname))
         .flatten()
-        .map(|(lo, hi, w)| (lo, hi, w, self.module.descending_arrays.contains(&*cname)));
+        .map(|(lo, hi, w)| (lo, hi, w, self.is_descending_array(&*cname)));
         let size = if matches!(dir, PortDirection::Output) {
             0
         } else if let Some((clo, chi, _, _)) = caller_fixed {
@@ -5059,7 +5078,7 @@ impl Simulator {
             _ => return Some((name, Vec::new(), w)),
         };
         let lo_b = if is_dyn { 0 } else { lo_a };
-        let descending = !is_dyn && self.module.descending_arrays.contains(&name);
+        let descending = !is_dyn && self.is_descending_array(&name);
         let (lo, hi) = if descending && *kind == RangeKind::Constant {
             (to, from)
         } else {
@@ -5189,7 +5208,7 @@ impl Simulator {
                 );
                 return;
             }
-            let c_desc = self.module.descending_arrays.contains(caller);
+            let c_desc = self.is_descending_array(caller);
             let elem_su = self
                 .p_elem_type(param)
                 .or_else(|| self.p_elem_type(caller))
@@ -5316,8 +5335,8 @@ impl Simulator {
         }
         let w = self.array_bounds_opt(obj)
             .map(|(_, _, w)| w)
-            .or_else(|| self.module.arrays_2d.get(obj).map(|&(_, _, w)| w))
-            .or_else(|| self.module.arrays_nd.get(obj).map(|(_, w)| *w))
+            .or_else(|| self.array_2d_opt(obj).map(|(_, _, w)| w))
+            .or_else(|| self.array_nd_opt(obj).map(|(_, w)| w))
             .or_else(|| {
                 self.get_signal_value_by_name(&format!("{}[0]", obj))
                     .map(|v| v.width)
@@ -5345,6 +5364,17 @@ impl Simulator {
             || self
                 .parse_class_seq_slot(coll)
                 .is_some_and(|(_, _, _, _, is_signed, _)| is_signed)
+            || self
+                .parse_class_extra_seq(coll)
+                .is_some_and(|(_, _, _, _, is_signed, _)| is_signed)
+            || (self.has_extra_class_colls
+                && self.parse_owned_class_rel(coll).is_some_and(|(h, rel)| {
+                    self.heap
+                        .get(h)
+                        .and_then(|o| o.as_deref())
+                        .and_then(|i| i.extra_fixed_scalar(rel))
+                        .is_some_and(|ec| ec.is_signed)
+                }))
     }
 
     /// §6.11.1: an element stored into a signed-element class collection
@@ -5440,12 +5470,7 @@ impl Simulator {
                     return Some(Self::int_count(v.to_u64().unwrap_or(0)));
                 }
                 if self.has_dynamic_array(obj_name) {
-                    if let Some(v) =
-                        self.get_signal_value_by_name(&Self::name_with_suffix(obj_name, ".size"))
-                    {
-                        return Some(Self::int_count(v.to_u64().unwrap_or(0)));
-                    }
-                    return Some(Self::int_count(0));
+                    return Some(Self::int_count(self.get_queue_size(obj_name)));
                 }
                 if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
                     return Some(Self::int_count((hi - lo + 1) as u64));
@@ -5630,7 +5655,7 @@ impl Simulator {
             }
             (BuiltinM::PushBack | BuiltinM::PushFront, 1) | (BuiltinM::Insert, 2) => {
                 // Only fast-path scalar queue elements (not unpacked structs or nested collections).
-                if self.module.arrays_2d.contains_key(obj_name)
+                if self.has_array_2d(obj_name)
                     || self.queue_elem_struct(obj_name).is_some()
                     || (self.has_coll_rows
                         && self
@@ -6109,6 +6134,10 @@ impl Simulator {
         if bm == BuiltinM::Size || bm == BuiltinM::Len {
             if let Some((h, slot, ..)) = self.parse_class_seq_slot(obj_name) {
                 let len = self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
+                return Some(Self::int_count(len));
+            }
+            if let Some((h, rel, ..)) = self.parse_class_extra_seq(obj_name) {
+                let len = self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64);
                 return Some(Self::int_count(len));
             }
             // An associative array's size() == num(): count populated keys.

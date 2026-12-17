@@ -119,10 +119,106 @@ impl Simulator {
         })
     }
 
+    /// §7.4.1, §7.8.6: every packed dimension of an associative array's ELEMENT
+    /// type, outermost first, folding in the dimensions written on the typedef
+    /// references that lead to it — `typedef bit [3:0][7:0] m_t [int];` gives
+    /// `[(3,0),(7,0)]`, and an element reached through an intermediate typedef
+    /// (`typedef bit [7:4] noodle_t; typedef noodle_t m_t [int];`) gives
+    /// `[(7,4)]`.
+    ///
+    /// `elaborate::packed_full_dims_chained` cannot serve here: it reports
+    /// `None` for a LONE dimension, because it models packed ARRAYs rather than
+    /// vectors — and a lone dimension is exactly what a part-select past the
+    /// associative key indexes. The elaborator's `packed_full_dims` map covers
+    /// the shapes it happened to record; this resolves the rest from the
+    /// declared type.
+    pub(super) fn assoc_elem_packed_dims(&self, name: &str) -> Option<Vec<(i64, i64)>> {
+        use crate::ast::types::PackedDimension;
+        let dim_range = |d: &PackedDimension| -> Option<(i64, i64)> {
+            let PackedDimension::Range { left, right, .. } = d else {
+                return None;
+            };
+            let l =
+                super::elaborate::const_eval_i64_with_params(left, Some(&self.module.parameters))?;
+            let r =
+                super::elaborate::const_eval_i64_with_params(right, Some(&self.module.parameters))?;
+            Some((l, r))
+        };
+        let mut out: Vec<(i64, i64)> = Vec::new();
+        let mut cur: &DataType = self.assoc_elem_decl_type(name)?;
+        for _ in 0..32 {
+            match cur {
+                DataType::TypeReference {
+                    name: tn,
+                    dimensions,
+                    ..
+                } => {
+                    for d in dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    cur = if tn.has_scope() {
+                        super::elaborate::lookup_scoped_type(tn, &self.module.typedef_types)?
+                    } else {
+                        self.module.typedef_types.get(&tn.name.name)?
+                    };
+                }
+                DataType::IntegerVector { dimensions, .. }
+                | DataType::Implicit { dimensions, .. } => {
+                    for d in dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    break;
+                }
+                // §6.19: an enum is a vector of its base type, the enum's own
+                // packed dims outside it; an omitted base is `int`.
+                DataType::Enum(e) => {
+                    for d in &e.dimensions {
+                        out.push(dim_range(d)?);
+                    }
+                    match e.base_type.as_deref() {
+                        Some(b) => cur = b,
+                        None => {
+                            out.push((31, 0));
+                            break;
+                        }
+                    }
+                }
+                _ => return None,
+            }
+        }
+        (!out.is_empty()).then_some(out)
+    }
+
     /// Declared signedness of an associative array's integral elements.
     pub(super) fn assoc_elem_signed(&self, name: &str) -> Option<bool> {
         self.assoc_elem_decl_type(name)
             .map(|dt| super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types))
+    }
+
+    /// Whether a collection's recorded element type names a class handle:
+    /// the class itself, or a typedef whose chain ends at one (§8.4). A
+    /// typedef of an aggregate (`typedef es_t em_t [int];`) is NOT a handle
+    /// type, but the local-declaration walk used to record any `TypeReference`
+    /// element in `array_elem_class`, so the element name alone could not be
+    /// trusted — resolve it.
+    pub(super) fn type_or_typedef_names_class(&self, name: &str) -> bool {
+        let mut cur = name.to_string();
+        for _ in 0..16 {
+            if self.module.classes.contains_key(cur.as_str()) {
+                return true;
+            }
+            match self.module.typedef_types.get(cur.as_str()) {
+                Some(DataType::TypeReference { name: tn, .. }) => {
+                    let next = tn.name.name.clone();
+                    if next == cur {
+                        return false;
+                    }
+                    cur = next;
+                }
+                _ => return false,
+            }
+        }
+        false
     }
 
     /// Whether the elements of collection `name` are class handles
@@ -131,10 +227,19 @@ impl Simulator {
     pub(super) fn coll_elem_is_class_handle(&self, name: &str) -> bool {
         let leaf = name.rsplit('.').next().unwrap_or(name);
         let root = name.split('[').next().unwrap_or(name);
-        if [name, leaf, root]
-            .iter()
-            .any(|n| self.module.array_elem_class.contains_key(*n))
-        {
+        // The recorded element name must actually BE a class: a local
+        // declared through a typedef of a packed aggregate (`typedef es_t
+        // em_t [int];` → `em_t m;`) recorded the typedef name under its
+        // storage key, and the bare `contains_key` read the array as a
+        // handle collection — absent elements then took the null-handle 0
+        // from `coll_missing_elem_value` instead of the element type's
+        // 4-state default (x), silently 0-filling part-select creates.
+        if [name, leaf, root].iter().any(|n| {
+            self.module
+                .array_elem_class
+                .get(*n)
+                .is_some_and(|c| self.type_or_typedef_names_class(c))
+        }) {
             return true;
         }
         let dt = self
@@ -214,6 +319,77 @@ impl Simulator {
             return Some(Value::from_f64(0.0));
         }
         let Some(dt) = self.assoc_elem_decl_type(name) else {
+            // §7.8.2: a collection MEMBER OF A STRUCT class property
+            // (`<h>#st.v[k]`, `st.v` of `S { int v[][string]; }`) is not a
+            // direct class property, so `assoc_elem_decl_type` cannot resolve
+            // it. Walk the dotted struct sub-path (`st` property of type `S`
+            // → its collection member `v`) to the element type and compute
+            // the default exactly like the direct-property case so an absent
+            // key reads the element type's default (x for a 4-state int, 0
+            // for a 2-state one).
+            if let Some((handle, rel)) = self.parse_owned_class_rel(name)
+                && rel.contains('.')
+                && let Some((root, tail)) = rel.split_once('.')
+            {
+                // `tail` is the dotted path `v[0]`; the struct-typed root
+                // property `root` resolves via the class hierarchy (the leaf
+                // row index on the final member, if any, is an index, not a
+                // further struct member).
+                let mut su = self
+                    .class_member_coll_type(&format!("{handle}#{root}"))
+                    .and_then(|d| self.unpacked_struct_of(d));
+                for seg in tail.split('.') {
+                    let seg_base = seg.split('[').next().unwrap_or(seg);
+                    let Some(cur_su) = su else {
+                        return None;
+                    };
+                    let Some((leaf_dt, dims)) = Self::struct_member_decl(&cur_su, seg_base)
+                    else {
+                        return None;
+                    };
+                    if seg == tail.split('.').last().unwrap()
+                        || Self::coll_kind_of(&dims).is_some()
+                    {
+                        // The final member (or a nested collection member):
+                        // `leaf_dt` is the element type.
+                        let r = self.resolve_dt_ref(&leaf_dt);
+                        let four_state = match r {
+                            DataType::IntegerVector { kind, .. } => !matches!(kind, IVT::Bit),
+                            DataType::IntegerAtom { kind, .. } => {
+                                matches!(kind, IAT::Integer | IAT::Time)
+                            }
+                            _ => !super::elaborate::is_type_two_state_resolved(
+                                r,
+                                &self.module.typedef_types,
+                            ),
+                        };
+                        let w = self
+                            .assoc_elem_width(name)
+                            .or_else(|| self.width_get(name))
+                            .unwrap_or_else(|| {
+                                super::elaborate::resolve_type_width(
+                                    &leaf_dt,
+                                    Some(&self.module.parameters),
+                                    Some(&self.module.typedefs),
+                                )
+                            })
+                            .max(1);
+                        let mut v = if four_state {
+                            Value::new(w)
+                        } else {
+                            Value::zero(w)
+                        };
+                        v.is_signed = super::elaborate::is_type_signed_resolved(
+                            &leaf_dt,
+                            &self.module.typedef_types,
+                        );
+                        return Some(v);
+                    }
+                    // A plain (non-collection) member: descend into its
+                    // struct to keep resolving the dotted tail.
+                    su = self.unpacked_struct_of(&leaf_dt);
+                }
+            }
             if let Some((w, signed, two_state)) = self.integral_queue_elem(name) {
                 let mut v = if two_state {
                     Value::zero(w.max(1))
@@ -310,8 +486,8 @@ impl Simulator {
                     .flatten()
             })
             .or_else(|| self.array_bounds_opt(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_2d.get(name).map(|shape| shape.2))
-            .or_else(|| self.module.arrays_nd.get(name).map(|shape| shape.1));
+            .or_else(|| self.array_2d_opt(name).map(|shape| shape.2))
+            .or_else(|| self.array_nd_opt(name).map(|shape| shape.1));
         let Some(w) = width else {
             return val;
         };
@@ -685,6 +861,24 @@ impl Simulator {
             };
             if let Some(w) = self.class_prop_width_of(handle, member) {
                 return Some(w);
+            }
+            if self.has_extra_class_colls
+                && let Some((h, rel)) = self.parse_class_extra_coll(name)
+            {
+                if !rel.contains('.') {
+                    let prop = rel.split('[').next().unwrap_or(rel);
+                    if let Some(w) = self.class_prop_width_of(h, prop) {
+                        return Some(w);
+                    }
+                } else if let Some((w, _, _, _)) = self
+                    .heap
+                    .get(h)
+                    .and_then(Option::as_deref)
+                    .and_then(|i| i.extra_assoc_meta(rel))
+                    && w > 0
+                {
+                    return Some(w);
+                }
             }
             return None;
         }
@@ -1125,6 +1319,12 @@ impl Simulator {
                     match idx.parse::<u64>() {
                         Ok(i) if i < size => {}
                         Ok(i) if i == size && dims[level - 1] == Dim::Queue => {
+                            if self
+                                .queue_max_size_for(parent)
+                                .is_some_and(|m| size >= u64::from(m))
+                            {
+                                return false;
+                            }
                             self.set_queue_size(parent, size + 1);
                             fresh = true;
                         }
@@ -1164,15 +1364,26 @@ impl Simulator {
             // A new row starts empty, whatever an earlier row at this index
             // left behind (`q.delete(); q[0][7] = 2` holds only key 7).
             if fresh {
-                self.assoc_clear(row, true);
-                class_metadata!(self.assoc_tables, remove(row));
-                for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
-                    self.sig_remove(&key);
-                    self.widths.remove(&key);
+                if self.has_extra_class_colls
+                    && let Some((h, rel)) = self.parse_class_extra_coll(row)
+                    && let Some(inst) = self.heap[h].as_deref_mut()
+                {
+                    let rel_prefix = format!("{rel}[");
+                    inst.extra_retain(|k| k == rel || k.starts_with(&rel_prefix));
+                } else {
+                    self.assoc_clear(row, true);
+                    class_metadata!(self.assoc_tables, remove(row));
+                    for key in self.sig_keys_with_elem_prefix(&format!("{row}[")) {
+                        self.sig_remove(&key);
+                        self.widths.remove(&key);
+                    }
                 }
             }
             match dims.get(level) {
                 Some(Dim::Queue | Dim::Dyn) => {
+                    if self.has_extra_class_colls && self.parse_class_extra_coll(row).is_some() {
+                        continue;
+                    }
                     class_metadata!(self.module.dynamic_arrays, insert(row.to_string()));
                     if matches!(dims.get(level), Some(Dim::Queue)) {
                         class_metadata!(self.module.queue_vars, insert(row.to_string()));
@@ -1191,11 +1402,13 @@ impl Simulator {
                     }
                 }
                 Some(Dim::Assoc(k)) => {
-                    let is_str = *k == KeyKind::String;
-                    class_metadata!(
-                        self.module.associative_arrays,
-                        insert(row.to_string(), is_str)
-                    );
+                    if !(self.has_extra_class_colls && self.parse_class_extra_assoc_row(row)) {
+                        let is_str = *k == KeyKind::String;
+                        class_metadata!(
+                            self.module.associative_arrays,
+                            insert(row.to_string(), is_str)
+                        );
+                    }
                 }
                 _ => {}
             }
@@ -1247,7 +1460,7 @@ impl Simulator {
 
     /// The shape of property `member` as declared by `class` or the nearest
     /// class it extends.
-    fn class_prop_shape(&self, class: &str, member: &str) -> Option<&CollShape> {
+    pub(super) fn class_prop_shape(&self, class: &str, member: &str) -> Option<&CollShape> {
         let mut cd = self.module.classes.get(class)?;
         for _ in 0..64 {
             if let Some(shape) = cd.prop_coll_shapes.get(member) {
@@ -2265,13 +2478,23 @@ impl Simulator {
     /// the middle segment names a typedef alias, not a class, so the static-call
     /// dispatcher must follow the alias to the real specialization.
     pub(super) fn resolve_class_member_typedef_spec(
-        &self,
+        &mut self,
         class_name: &str,
         member: &str,
     ) -> Option<(String, String)> {
-        let cd = self.module.classes.get(class_name)?;
-        let dt = cd.typedef_targets.get(member)?;
-        self.spec_from_typedef_dt(dt)
+        let target = self
+            .module
+            .classes
+            .get(class_name)?
+            .typedef_targets
+            .get(member)?
+            .clone();
+        // §6.18, §8.25: names in the target belong to the declaring
+        // class, including aliases used as specialization arguments.
+        self.class_context_stack.push(Some(class_name.to_string()));
+        let spec = self.spec_from_typedef_dt(&target);
+        self.class_context_stack.pop();
+        spec
     }
 
     /// Build a specialization `(base_class, signature)` from a typedef's
@@ -2313,30 +2536,10 @@ impl Simulator {
             if !self.module.classes.contains_key(&base) {
                 return None;
             }
-            // Defer to the pre-supported framework machinery for framework
-            // infrastructure classes (registry, callbacks, config_db,
-            // typed_callbacks, ...). Their static methods (`get`,
-            // `get_type`, `create`) are serviced by dedicated singleton /
-            // factory / callback handling that builds correctly-wired
-            // objects; dispatching them through the generic static-method
-            // path constructs unwired instances and the later lookups
-            // resolve to null ("get_type not implemented", "Null callback",
-            // factory type-mismatch). User classes (the §8.25.1 / factory-
-            // delegation pattern under test) are still dispatched here.
-            // The `uvm_` prefix is the well-defined boundary between user
-            // code and the pre-supported library classes.
             let frag_of = |e: &Expression| -> Option<String> {
-                // Check for `this_type` BEFORE expr_to_spec_fragment
-                // resolves it to just the base class name (without the
-                // specialization suffix).
                 if let ExprKind::Ident(h) = &e.kind {
                     if h.path.len() == 1 {
                         let nm = &h.path[0].name.name;
-                        if nm == "this_type" || nm == "this" {
-                            if let Some((b, s)) = &self.current_spec {
-                                return Some(format!("{}#({})", b, s));
-                            }
-                        }
                         // A type arg that is a TYPEDEF of a parameterized
                         // class (`cb_type cb_q[$]` where `typedef
                         // uvm_event_callback#(T) cb_type;`): expand it via
@@ -2363,14 +2566,6 @@ impl Simulator {
                     Some(f) => f,
                     None => self.fold_enclosing_param_expr(e)?,
                 };
-                // Resolve bare type-param names (e.g. `T`, `this_type`)
-                // through the active specialization so the typedef's
-                // specialization carries concrete values.
-                if frag == "this_type" || frag == "this" {
-                    if let Some((b, s)) = &self.current_spec {
-                        return Some(format!("{}#({})", b, s));
-                    }
-                }
                 let frag = self.substitute_spec_params(&frag);
                 // Check if frag is a type/value param of the spec base
                 if let Some((b, s)) = &self.current_spec {
@@ -2542,26 +2737,40 @@ impl Simulator {
     /// receiver gate in `bare_name_is_class_channel` and the write was
     /// silently dropped (a name collision — child and parent sharing the
     /// parameter name `T` — accidentally resolved through the leaf map).
+    /// `lexical` is the class whose method names `param` (§8.25): the
+    /// parameter is that class's or an ancestor's, never a same-named one of
+    /// a subclass between it and the leaf. A `lexical` off the chain falls
+    /// back to the nearest declarer above the leaf.
     pub(super) fn carried_ancestor_param(
         &self,
         class_name: &str,
+        lexical: &str,
         bindings: &HashMap<String, String>,
         param: &str,
     ) -> Option<String> {
         let mut chain: Vec<&super::elaborate::ElaboratedClass> = Vec::new();
         let mut cur: Option<&str> = Some(class_name);
         let mut owner: Option<usize> = None;
+        let mut lexical_owner: Option<usize> = None;
+        let mut at_lexical = false;
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(cn) else {
                 break;
             };
-            if owner.is_none() && cd.type_param_names.iter().any(|p| p == param) {
-                owner = Some(chain.len());
+            if chain.len() == 64 {
+                return None;
+            }
+            at_lexical |= cn == lexical;
+            if cd.type_param_names.iter().any(|p| p == param) {
+                owner.get_or_insert(chain.len());
+                if at_lexical {
+                    lexical_owner.get_or_insert(chain.len());
+                }
             }
             chain.push(cd);
             cur = cd.extends.as_deref();
         }
-        Self::carried_type_binding(bindings, &chain, owner?, param)
+        Self::carried_type_binding(bindings, &chain, lexical_owner.or(owner)?, param)
     }
 
     /// The concrete class bound to a TYPE-PARAMETER-typed property of an
@@ -2759,6 +2968,21 @@ impl Simulator {
     /// arrays (the caller falls back to the raw index value).
     pub(super) fn assoc_index_width_for(&self, name: &str) -> Option<(u32, bool)> {
         if let Some(&iw) = self.module.assoc_index_widths.get(name) {
+            return Some(iw);
+        }
+        // A per-instance collection routed onto the object's `extra` map
+        // (a struct-member associative member, or an element ROW of a
+        // dynamic-of-assoc member `{h}#st.d[i]`): its key width rides
+        // `ExtraCollection::assoc_index_width` instead of the global
+        // `assoc_index_widths` table.
+        if name.contains('#')
+            && let Some((handle, rel)) = self.parse_class_extra_coll(name)
+            && let Some((_, _, _, Some(iw))) = self
+                .heap
+                .get(handle)
+                .and_then(Option::as_deref)
+                .and_then(|i| i.extra_assoc_meta(rel))
+        {
             return Some(iw);
         }
         // A BARE STATIC collection name (`imap`, no `#`) of the CURRENT class
@@ -3011,6 +3235,9 @@ impl Simulator {
             ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
                 Self::lvalue_has_incdec_index(expr)
             }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
+            }
             _ => false,
         }
     }
@@ -3087,6 +3314,24 @@ impl Simulator {
                 ))
             }
             ExprKind::Paren(expr) => self.rewrite_lvalue_index_side_effects(expr),
+            ExprKind::Concatenation(parts) => {
+                let mut new_parts: Vec<Expression> = Vec::with_capacity(parts.len());
+                let mut changed = false;
+                for p in parts {
+                    match self.rewrite_lvalue_index_side_effects(p) {
+                        Some(np) => {
+                            changed = true;
+                            new_parts.push(np);
+                        }
+                        None => new_parts.push(p.clone()),
+                    }
+                }
+                if changed {
+                    Some(Expression::new(ExprKind::Concatenation(new_parts), lhs.span))
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
@@ -3220,9 +3465,9 @@ impl Simulator {
         // to a 1-bit select (bit 0) instead of the 32-bit packed slice.
         // Pure packed vectors (num_unpacked == 0) keep the original behavior:
         // the whole object is one flat signal named `base_name`.
-        let num_unpacked = if let Some((d, _)) = self.module.arrays_nd.get(&base_name) {
+        let num_unpacked = if let Some((d, _)) = self.array_nd_opt(&base_name) {
             d.len()
-        } else if self.module.arrays_2d.contains_key(&base_name) {
+        } else if self.has_array_2d(&base_name) {
             2
         } else if self.has_array_entry(&base_name) {
             1
@@ -3549,7 +3794,17 @@ impl Simulator {
                     None
                 };
                 if let Some(frame) = self.local_stack.last_mut() {
-                    frame.insert(name.to_string(), fitted);
+                    // #1872 P2 item 6: `get_mut` on an already-present local
+                    // avoids the (repeated) key String allocation + rehash
+                    // that `insert(name.to_string(), …)` pays on every
+                    // overwrite. The fallback `insert` keeps a first-time
+                    // definition allocating the String exactly as before.
+                    let frame = frame.make_mut();
+                    if let Some(slot) = frame.get_mut(name) {
+                        *slot = fitted;
+                    } else {
+                        frame.insert(name.to_string(), fitted);
+                    }
                 }
                 // §13.5.2: an aliased leaf of a `ref` struct formal.
                 if let Some((storage, v)) = through {
@@ -3890,6 +4145,9 @@ impl Simulator {
         if let Some((h, slot, ..)) = self.parse_class_seq_slot(obj_name) {
             return self.heap[h].as_deref().map_or(0, |i| i.seq_len(slot) as u64);
         }
+        if let Some((h, rel, ..)) = self.parse_class_extra_seq(obj_name) {
+            return self.heap[h].as_deref().map_or(0, |i| i.extra_seq_len(rel) as u64);
+        }
         let raw = if let Some(v) = self.sig_get(&Self::name_with_suffix(obj_name, ".size")) {
             v.to_u64().unwrap_or(0)
         } else if self.has_dynamic_array(obj_name) {
@@ -3901,9 +4159,13 @@ impl Simulator {
                 .unwrap_or(0)
         } else if let Some((lo, hi, _)) = self.array_bounds_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some(&((lo, hi), _, _)) = self.module.arrays_2d.get(obj_name) {
+        } else if let Some(((lo, hi), _, _)) = self.array_2d_opt(obj_name) {
             (hi - lo + 1) as u64
-        } else if let Some((dims, _)) = self.module.arrays_nd.get(obj_name)
+        } else if let Some((dims, _)) = self.array_nd_opt(obj_name)
+            && let Some(&(lo, hi)) = dims.first()
+        {
+            (hi - lo + 1) as u64
+        } else if let Some((dims, _)) = self.extra_fixed_dims_for(obj_name)
             && let Some(&(lo, hi)) = dims.first()
         {
             (hi - lo + 1) as u64
@@ -3931,6 +4193,9 @@ impl Simulator {
             return Some(max);
         }
         if let Some((_, _, _, max, _, _)) = self.parse_class_seq_slot(name) {
+            return max;
+        }
+        if let Some((_, _, _, max, _, _)) = self.parse_class_extra_seq(name) {
             return max;
         }
         if !name.ends_with(']') {
@@ -4024,6 +4289,33 @@ impl Simulator {
                         seq.resize(target, Value::zero(elem_width.max(1)));
                     }
                 }
+            }
+            return;
+        }
+        if let Some((h, rel, elem_width, ..)) = self.parse_class_extra_seq(obj_name) {
+            let mut old_len = 0u64;
+            let mut rows_ext = false;
+            if let Some(inst) = self.heap[h].as_deref_mut() {
+                if let Some(ec) = inst.extra_coll(rel) {
+                    old_len = ec.seq_len_raw();
+                    rows_ext = ec.rows_external;
+                }
+                if size == 0 {
+                    if let Some(seq) = inst.extra_seq_coll_mut(rel) {
+                        seq.clear();
+                    }
+                } else {
+                    let target = size as usize;
+                    let seq = inst.extra_seq_coll_or_default(rel);
+                    if seq.len() > target {
+                        seq.truncate(target);
+                    } else if seq.len() < target {
+                        seq.resize(target, Value::zero(elem_width.max(1)));
+                    }
+                }
+            }
+            if rows_ext && size < old_len {
+                self.clear_extra_coll_subtree(obj_name, size);
             }
             return;
         }
@@ -4349,9 +4641,14 @@ impl Simulator {
     /// local frame, so slicing a member into it through `set_signal_value_by_name`
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
-        if let Some(frame) = self.local_stack.last_mut() {
-            if frame.contains_key(name) {
-                frame.insert(name.to_string(), v);
+        if let Some(frame) = self.local_stack.last_mut()
+            && frame.contains_key(name)
+        {
+            // #1872 P2 item 6: `get_mut` folds the `contains_key` + `insert`
+            // into a single probe and avoids the key String allocation on
+            // the (common) overwrite of an already-present local.
+            if let Some(slot) = frame.make_mut().get_mut(name) {
+                *slot = v;
                 return;
             }
         }
@@ -4497,10 +4794,14 @@ impl Simulator {
                 d,
                 Dim::Queue
                     | Dim::Dyn
+                    | Dim::Fixed(Some(_))
                     | Dim::Assoc(KeyKind::String | KeyKind::Integral { .. } | KeyKind::Wildcard)
             )
         };
-        if vars.len() > shape.dims.len() || !shape.dims.iter().all(walkable) {
+        if vars.len() > shape.dims.len()
+            || shape.dims.iter().all(|d| matches!(d, Dim::Fixed(_)))
+            || !shape.dims.iter().all(walkable)
+        {
             return false;
         }
         let dims = shape.dims.clone();
@@ -4530,6 +4831,14 @@ impl Simulator {
                 let mut keys = self.assoc_top_level_keys(prefix);
                 keys.sort_by_key(|k| k.parse::<i128>().unwrap_or(0));
                 (keys, Some(ty))
+            }
+            Dim::Fixed(Some((l, r))) => {
+                let order: Vec<String> = if *l > *r {
+                    (*r..=*l).rev().map(|i| i.to_string()).collect()
+                } else {
+                    (*l..=*r).map(|i| i.to_string()).collect()
+                };
+                (order, Some((32, true)))
             }
             // §7.8.6: a row past its parent's size does not exist.
             _ => {
@@ -4725,7 +5034,15 @@ impl Simulator {
 
     pub(super) fn set_loop_var(&mut self, name: &str, v: Value) {
         if let Some(frame) = self.local_stack.last_mut() {
-            frame.insert(name.to_string(), v);
+            // #1872 P2 item 6: loop counters are over/written every
+            // iteration; `get_mut` avoids the per-iteration key String
+            // allocation + rehash that `insert(name.to_string(), …)` paid.
+            let frame = frame.make_mut();
+            if let Some(slot) = frame.get_mut(name) {
+                *slot = v;
+            } else {
+                frame.insert(name.to_string(), v);
+            }
             if let Some(aliases) = self
                 .local_iface_aliases
                 .last_mut()
@@ -4790,6 +5107,7 @@ impl Simulator {
     }
 
     pub(super) fn restore_loop_vars(&mut self, saved: &[LoopVarSnapshot]) {
+        self.sync_parent_frames_to_fork_children();
         for (n, _cur, _had_frame, prior_td, was_trusted, prior_ps, _, _) in saved {
             self.meta_note(n);
             match prior_td {
@@ -4839,6 +5157,7 @@ impl Simulator {
         for (n, cur, had_frame, _, _, _, _, prior_vif) in saved {
             if *had_frame {
                 if let Some(m) = self.local_stack.last_mut() {
+                    let m = m.make_mut();
                     match cur {
                         Some(v) => {
                             m.insert(n.clone(), v.clone());
@@ -5004,7 +5323,7 @@ impl Simulator {
                 && !self.module.dynamic_arrays.contains(&an)
                 && !self.is_associative_array(&an)
             {
-                let descending = self.module.descending_arrays.contains(&an);
+                let descending = self.is_descending_array(&an);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {
@@ -5038,15 +5357,13 @@ impl Simulator {
             // A bare array name inside a SUBMODULE process resolves under the
             // process's instance scope, like the synchronous foreach path.
             if !self.has_array_entry(&*name)
-                && !self.module.arrays_2d.contains_key(&*name)
-                && !self.module.arrays_nd.contains_key(&*name)
+                && !self.has_array_2d_or_nd(&*name)
                 && !self.has_dynamic_array(&*name)
                 && !self.is_associative_array(&name)
             {
                 if let Some(scoped) = self.hint_scoped(&name) {
                     if self.has_array_entry(&scoped)
-                        || self.module.arrays_2d.contains_key(&scoped)
-                        || self.module.arrays_nd.contains_key(&scoped)
+                        || self.has_array_2d_or_nd(&scoped)
                         || self.has_dynamic_array(&scoped)
                         || self.is_associative_array(&scoped)
                     {
@@ -5073,7 +5390,7 @@ impl Simulator {
                 return Some((keys, false, var_scope, Some(name.to_string()), (32, true)));
             }
             if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
-                let descending = self.module.descending_arrays.contains(&*name);
+                let descending = self.is_descending_array(&*name);
                 let mut keys: Vec<String> = Vec::new();
                 let mut idx = lo;
                 while idx <= hi {
@@ -5680,6 +5997,7 @@ impl Simulator {
         let lvalue = crate::ast::expr::Expression::new(
             crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: target.to_owned(),

@@ -200,7 +200,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     pub(crate) fn jit_schedule_nba(&mut self, id: usize, val_bits: u64, width: u32) {
@@ -226,7 +227,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     /// JIT Stage 4 Tier A: leaner NBA scheduling.  Caller (JIT codegen)
@@ -250,7 +252,8 @@ impl Simulator {
             block_index: 0,
             signal_id: id,
             value: val,
-        });
+         mask: None,
+});
     }
 
     /// JIT bridge: mirror `Insn::NbaAssignRange` / `Insn::NbaAssignRangeDyn`
@@ -307,17 +310,28 @@ impl Simulator {
             for bit_pos in low..=high_eff {
                 target.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
             }
+            if let Some(existing_mask) = &mut self.nba_fast[i].mask {
+                if existing_mask.width != sig_w {
+                    *existing_mask = existing_mask.resize(sig_w);
+                }
+                for bit_pos in low..=high_eff {
+                    existing_mask.set_bit_code(bit_pos as usize, 1);
+                }
+            }
             return;
         }
         let mut new_val = self.signal_table[id].clone();
+        let mut nba_mask = Value::zero(sig_w);
         for bit_pos in low..=high_eff {
             new_val.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
+            nba_mask.set_bit_code(bit_pos as usize, 1);
         }
         self.nba_fast_index.insert(id, self.nba_fast.len());
         self.nba_fast.push(NbaFast {
             block_index: 0,
             signal_id: id,
             value: new_val,
+            mask: Some(nba_mask),
         });
     }
 
@@ -341,15 +355,24 @@ impl Simulator {
         };
         if let Some(i) = self.nba_fast_index.get(id) {
             self.nba_fast[i].value.set_bit(idx, bit);
+            if let Some(existing_mask) = &mut self.nba_fast[i].mask {
+                if existing_mask.width != self.signal_widths[id] {
+                    *existing_mask = existing_mask.resize(self.signal_widths[id]);
+                }
+                existing_mask.set_bit_code(idx, 1);
+            }
             return;
         }
         let mut new_val = self.signal_table[id].clone();
         new_val.set_bit(idx, bit);
+        let mut nba_mask = Value::zero(self.signal_widths[id]);
+        nba_mask.set_bit_code(idx, 1);
         self.nba_fast_index.insert(id, self.nba_fast.len());
         self.nba_fast.push(NbaFast {
             block_index: 0,
             signal_id: id,
             value: new_val,
+            mask: Some(nba_mask),
         });
     }
 
@@ -597,9 +620,7 @@ impl Simulator {
             // Fallback
             self.sync_table_to_hashmap();
             let width = self
-                .widths
-                .get(name)
-                .copied()
+                .width_get(name)
                 .filter(|w| *w > 0)
                 .unwrap_or(val.width);
             let mut resized = if self.name_is_shortreal(name) {
@@ -1076,6 +1097,67 @@ impl Simulator {
                     }) {
                         if *w > 0 {
                             return Some(*w);
+                        }
+                    }
+                }
+            }
+        }
+        // §11.6.1: every unpacked dimension must be consumed before
+        // the expression has the width of one packed element.
+        if matches!(expr.kind, ExprKind::Index { .. }) {
+            let mut base = expr;
+            let mut depth = 0;
+            while let ExprKind::Index { expr, .. } = &base.kind {
+                base = Self::peel_parens(expr);
+                depth += 1;
+            }
+            if depth >= 2 {
+                let local = match &base.kind {
+                    ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => self
+                        .local_stack
+                        .last()
+                        .is_some_and(|m| m.contains_key(&h.path[0].name.name)),
+                    _ => false,
+                };
+                if !local {
+                    let name = if let Some((handle, prop)) = self.class_prop_receiver(base) {
+                        format!("{handle}#{prop}")
+                    } else if let ExprKind::Ident(hier) = &base.kind {
+                        self.resolve_hier_name(hier).into_owned()
+                    } else {
+                        String::new()
+                    };
+                    if !name.is_empty() {
+                        if depth == 2 && let Some((_, _, width)) = self.array_2d_opt(&name) {
+                            return Some(width);
+                        }
+                        if let Some((dims, width)) = self.array_nd_opt(&name)
+                            .or_else(|| self.extra_fixed_dims_for(&name))
+                            && dims.len() == depth
+                        {
+                            return Some(width);
+                        }
+                    }
+                    if let Some((class, prop, _, _)) = self.declared_prop_chain_type(base)
+                        && let Some(decl) = self.module.classes.get(&class)
+                    {
+                        if let Some((dims, width)) = decl.static_nd_arrays.get(&prop)
+                            && dims.len() == depth
+                        {
+                            return Some(*width);
+                        }
+                        if let Some((dims, width)) = decl.array_nd_properties.get(&prop)
+                            && dims.len() == depth
+                            && *width > 0
+                        {
+                            return Some(*width);
+                        }
+                        if let Some(tail) = decl.dynamic_tail_properties.get(&prop)
+                            && 1 + tail.len() == depth
+                            && let Some(&(width, _)) = decl.queue_properties.get(&prop)
+                            && width > 0
+                        {
+                            return Some(width);
                         }
                     }
                 }
@@ -1701,7 +1783,7 @@ impl Simulator {
             | ExprKind::Unary { .. }
             | ExprKind::Conditional { .. } => false,
             ExprKind::SystemCall { name, args } => {
-                !(vpi_systf_is_func(name)
+                !(self.vpi_systf_is_func(name)
                     || (super::bytecode::system_function_carries_arg(name) && !args.is_empty())
                     || super::bytecode::system_function_result(name).is_some())
             }
@@ -1888,8 +1970,8 @@ impl Simulator {
             // A VPI system function has a declared return width. The fallback
             // below infers a width by EVALUATING, which for a `$systf` means
             // running its calltf — twice, once here and once for the value.
-            ExprKind::SystemCall { name, .. } if vpi_systf_is_func(name) => {
-                (vpi_sysfunc_ret_width(name), true)
+            ExprKind::SystemCall { name, .. } if self.vpi_systf_is_func(name) => {
+                (self.vpi_sysfunc_ret_width(name), true)
             }
             // A built-in system function's width comes from its LRM result
             // type. Sizing it by EVALUATING (the fallback below) ran the

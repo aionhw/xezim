@@ -199,3 +199,38 @@ endmodule
     assert_eq!(m(&sim, "fd"), 0x8000_0003, "FD index 3 reused after close");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn fwrite_formats_a_package_function_result_as_its_declared_string() {
+    let d = subdir("package_result");
+    let path = format!("{d}/package.txt");
+    let src = format!(
+        r#"
+package markup;
+    typedef string text_t;
+    function automatic text_t make();
+        return "<root>ok</root>";
+    endfunction
+endpackage
+class report;
+    function int make();
+        return 9;
+    endfunction
+    function void write();
+        int fd = $fopen("{path}", "w");
+        $fwrite(fd, markup::make());
+        $fclose(fd);
+    endfunction
+endclass
+module tb;
+    initial begin
+        automatic report r = new;
+        r.write();
+    end
+endmodule
+"#
+    );
+    simulate(&src, 1000).expect("simulate failed");
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "<root>ok</root>");
+    let _ = std::fs::remove_dir_all(d);
+}

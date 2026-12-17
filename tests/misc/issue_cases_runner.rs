@@ -822,3 +822,330 @@ fn issue_1178_package_import_width_typedef_cousins() {
     assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
     assert!(msgs.iter().any(|m| m == "TEST PASSED"), "{:#?}", msgs);
 }
+
+/// The reporter's associative-array part-select sweep, run verbatim: writing a
+/// slice of an ABSENT associative element must create that element (§7.8.6),
+/// and the five defects that made it fail are pinned here together.
+///
+/// 1. A same-name collection local/formal in a class silently DROPPED the
+///    write: the same-name/hiding guard consulted only the scalar local stack,
+///    never the dynamic rename frames, so a local `em_t other;` in a class with
+///    a same-named property looked like a hidden packed-property write and
+///    matched no write arm (§8.4).
+/// 2. An absent element of a 4-state element type was 0-filled instead of
+///    X-filled: a typedef of a packed aggregate was recorded as a class-handle
+///    element, so the array read as a handle collection and the missing element
+///    took the null-handle `0` rather than the element type's `'x` default
+///    (§6.19, §7.8.6). 2-state elements must still 0-fill.
+/// 3. A select PAST the key into a multi-dimensional packed element
+///    (`pretzel[1][1][3:2] = v`) was dropped entirely: only one level after the
+///    key was peeled, so every index was not folded against its own declared
+///    packed dimension (§7.4.1).
+/// 4. The same shape on a NON-ZERO-BASED element (`typedef bit [7:4]`) wrote
+///    the wrong bits: labels were not normalized against the declared range
+///    (§7.4.1).
+/// 5. A nonblocking part-select creating a new element of a SUBROUTINE-LOCAL
+///    associative array was lost: the deferred update restored the frame's
+///    `this`/class context but not its dynamic collection rename, so it
+///    committed after the declaring frame was gone (§10.4).
+///
+/// `tests/collections/assoc_part_select_create.rs` restates each shape as its
+/// own focused test.
+#[test]
+fn assoc_part_select_create_mwe_1907() {
+    let msgs = outputs(
+        include_str!("../issue_cases/assoc_part_select_1907.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{:#?}", msgs);
+}
+
+/// Issue #1940: an array of instances hands a 2-D port actual to every
+/// element instead of the one slice that belongs to it (§23.3.2, §23.3.3.5),
+/// through two independent defects. The shape scans behind the splitter did
+/// not resolve a TypeReference, so every typedef-declared shape looked
+/// shapeless: a packed dimension list inherited through a typedef
+/// (`goop_t [0:3][0:3]`, `slab_t`, `flat_t` with the dims inside the typedef,
+/// enum and struct bases, unpacked dims from `un_arr_t`, a typedef'd row
+/// formal `un_row_t`); and a non-ANSI port list (§23.2.2.1) yielded no formal
+/// widths at all, so the split was gated off whatever the actual looked like.
+/// The reporter's 21-check MWE, run verbatim: the bug banks (packed and
+/// unpacked actuals, every instance-range form, parent locals, a 3-D actual),
+/// the root-cause isolation banks, the enum/struct/typedef cousin families,
+/// and the controls that must keep working — the ANSI + unpacked shape, the
+/// explicit `logic [7:0][0:3][0:3]` spelling, a generate loop, single
+/// instances, and the $bits/$dimensions geometry (§7.4, #1940).
+#[test]
+fn issue_1940_instance_array_typedef_shapes() {
+    let msgs = outputs(
+        include_str!("../issue_cases/instance_array_typedef_shapes_1940.sv"),
+        100_000,
+    );
+    assert!(!msgs.iter().any(|m| m.starts_with("FAIL")), "{:#?}", msgs);
+    assert!(msgs.iter().any(|m| m == "TEST_PASS"), "{:#?}", msgs);
+}
+
+/// Issues #1991 (follow-ups to #1920 retrogressions): the consolidated
+/// assertion-scope / `$assertcontrol`-identity / predicate-side-effects MWE,
+/// run verbatim. The SV side is stimulus-only — it never reads back its own
+/// stdout — and emits the assertion reports themselves plus one `STIM` line
+/// and one `STATE name=value` line per observable counter at #100; the
+/// checks below are the Rust twin of the issue's run.bash log parser. Every
+/// report line (`   Time: N  Scope: S`) is canonicalised exactly like the
+/// awk in run.bash (trim; drop a leading `worklib.` / `$unit_0x<hex>::`;
+/// `::` to `.`; drop a trailing `.__assert_N` / `.__assume_N` /
+/// `.__cover_N`), then counted per scope, per time window and per prefix:
+/// the compiled-call-site banks (A*), the always_* callees (F*), the
+/// $assertcontrol windows (CTL01-09), the fork-after-deferred cousins
+/// (FD_*), the #1954 predicate-runs-once counters (DE*), the #1955
+/// writing-predicate-while-off counters (WO*), the exotic callee shapes
+/// (X*), the bind scopes (B*) and the inliner boundary (I*), with every
+/// wrong-scope signature the unfixed build produced forbidden.
+#[test]
+fn issue_1991_assert_scope_followups() {
+    let msgs = outputs(
+        include_str!("../issue_cases/assert_scope_followups_1991.sv"),
+        100_000,
+    );
+
+    fn canon(mut s: &str) -> String {
+        s = s.trim();
+        s = s.strip_prefix("worklib.").unwrap_or(s);
+        if let Some(rest) = s.strip_prefix("$unit_0x") {
+            if let Some((hex, tail)) = rest.split_once("::") {
+                if !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                    s = tail;
+                }
+            }
+        }
+        let mut s = s.replace("::", ".");
+        for suf in [".__assert_", ".__assume_", ".__cover_"] {
+            if let Some(p) = s.rfind(suf) {
+                if s.len() > p + suf.len()
+                    && s[p + suf.len()..].bytes().all(|b| b.is_ascii_digit())
+                {
+                    s.truncate(p);
+                    break;
+                }
+            }
+        }
+        s
+    }
+
+    // (time, canonical scope) per assertion report — run.bash's awk twin.
+    let reports: Vec<(i64, String)> = msgs
+        .iter()
+        .filter_map(|m| {
+            let p = m.find("Scope: ")?;
+            let t = m
+                .find("Time: ")
+                .and_then(|t| m[t + 6..].split(|c: char| !c.is_ascii_digit()).next())
+                .and_then(|d| d.parse::<i64>().ok())
+                .unwrap_or(-1);
+            Some((t, canon(&m[p + 7..])))
+        })
+        .collect();
+
+    fn state_val<'a>(msgs: &'a [String], name: &str) -> Option<&'a str> {
+        let pref = format!("STATE {name}=");
+        msgs.iter()
+            .rev()
+            .find(|m| m.starts_with(&pref))
+            .map(|m| &m[pref.len()..])
+    }
+
+    let mut bad: Vec<String> = Vec::new();
+    macro_rules! eq {
+        ($what:expr, $want:expr, $got:expr) => {{
+            let (w, g) = ($want, $got);
+            if w != g {
+                bad.push(format!("{}: expected {}, got {}", $what, w, g));
+            }
+        }};
+    }
+
+    // ---- stimulus actually ran --------------------------------------------
+    if !msgs.iter().any(|m| m.starts_with("DONE")) {
+        bad.push("simulation did not reach DONE".to_string());
+    }
+    let stim = msgs
+        .iter()
+        .rev()
+        .find(|m| m.starts_with("STIM "))
+        .map(String::as_str)
+        .unwrap_or("");
+    eq!(
+        "stimulus did not complete as expected",
+        "STIM s=20 edge_count=6 as=50 aen=1",
+        stim
+    );
+
+    let count_of = |s: &str| reports.iter().filter(|(_, sc)| sc == s).count();
+    let count_prefix = |p: &str| reports.iter().filter(|(_, sc)| sc.starts_with(p)).count();
+    let count_contains = |n: &str| reports.iter().filter(|(_, sc)| sc.contains(n)).count();
+    let count_at = |t: i64| reports.iter().filter(|(tt, _)| *tt == t).count();
+
+    // ---- A/K/F/X/7 total: 76 reports (K13 `assert #0` fires on both tools);
+    // the raw total also counts the CTL and FD sections, so subtract them. --
+    eq!(
+        "expected 76 A/K/F/X/7 assertion reports",
+        76,
+        reports.len() - count_contains(".ctl_c") - count_prefix("top.fd_")
+    );
+
+    // ---- per-scope counts (A/K/F groups, exotic X*, bind B*, inliner I*) --
+    for (scope, n) in [
+        ("top.i0.f_bare", 14),
+        ("top.i0.f_assume", 2),
+        ("top.i0.f_lbl.mylbl", 2),
+        ("top.i0.f_blk.inner", 2),
+        ("top.i0.f_blklbl.inner.mylbl", 2),
+        ("top.i0.f_two", 4),
+        ("top.i0.f_if", 2),
+        ("top.i0.f_inner", 2),
+        ("top.i0.f_shared", 2),
+        ("top.i1.f_shared", 2),
+        ("top.m0.deep.f_bare", 2),
+        ("cpkg.pkg_fn", 2),
+        ("cls.m", 1),
+        ("top.if0.c", 1),
+        ("cpkg.pkg_inner", 1),
+        ("top.i0.k_task", 1),
+        ("top.i0.k_error", 1),
+        ("top.gh.gb[0].gh_c", 1),
+        ("top.gi.gif.gi_c", 1),
+        ("top.gc.gcs.gc_c", 1),
+        ("top.i0.k_deferred", 1),
+        ("top.i0.k_final", 1),
+        ("top.ai0.af_bare", 3),
+        ("apkg.apkg_fn", 1),
+        ("top.aif0.aif_c", 1),
+        ("acls.acls_m", 1),
+        ("ufn", 2),
+        ("top.x02i.ofn", 1),
+        ("top.x03i.xt", 1),
+        ("top.x04i.xf", 1),
+        ("top.x05i.xr", 1),
+        ("top.xgb.gxf", 1),
+        ("utn", 1),
+        ("S.sf", 1),
+        ("top.xbi.bf", 1),
+        ("top.xbi.bfo", 1),
+        ("top.m7.bi2.bf2", 1),
+        ("top.xbh.bh_f", 1),
+        ("top.xs_i.rp", 2),
+        ("top.xs_i.sf2", 1),
+        ("top.xs_i.rd", 1),
+        ("top.xs_i.rp2", 1),
+        ("top", 4),
+    ] {
+        eq!(format!("scope '{scope}' report count"), n, count_of(scope));
+    }
+
+    // ---- wrong-scope signatures must be absent (buggy build only) --------
+    for scope in [
+        "top.f_bare",
+        "top.f_assume",
+        "top.f_lbl.mylbl",
+        "top.f_blk.inner",
+        "top.f_blklbl.inner.mylbl",
+        "top.f_two",
+        "top.f_if",
+        "top.f_inner",
+        "top.f_shared",
+        "top.pkg_fn",
+        "top.cls.m",
+        "top.c",
+        "top.pkg_inner",
+        "top.af_bare",
+        "top.apkg_fn",
+        "top.aif_c",
+        "top.acls.acls_m",
+        "top.ufn",
+        "top.ofn",
+        "top.utn",
+        "top.S.sf",
+        "top.bf",
+        "top.bfo",
+        "top.bf2",
+        "top.rp",
+        "top.sf2",
+        "top.xs_i.rr",
+        "top.rr",
+    ] {
+        eq!(
+            format!("wrong scope '{scope}' must not appear"),
+            0,
+            count_of(scope)
+        );
+    }
+
+    // ---- $assertcontrol identity: reports per scenario time window -------
+    for (t, n) in [
+        (30, 1),
+        (31, 2),
+        (32, 1),
+        (33, 1),
+        (34, 0),
+        (35, 1),
+        (36, 2),
+        (37, 4),
+        (38, 1),
+    ] {
+        eq!(format!("reports at time {t}"), n, count_at(t));
+    }
+
+    // ---- fork-after-deferred: reports per variant -------------------------
+    for (p, n) in [
+        ("top.fd_nothing", 1),
+        ("top.fd_display", 1),
+        ("top.fd_call", 2),
+        ("top.fd_begin", 2),
+        ("top.fd_fork", 2),
+        ("top.fd_empty", 1),
+        ("top.fd_jany", 3),
+        ("top.fd_jnone", 2),
+    ] {
+        eq!(format!("FD prefix '{p}' report count"), n, count_prefix(p));
+    }
+
+    // ---- STATE counters: #1954 predicate runs exactly once per evaluation,
+    // #1955 writing predicates must not run while off/killed, plus the
+    // output-formal write-backs and the CTL09 levels guard. ----------------
+    for (name, want) in [
+        ("lv_n", "0"),
+        ("de_edges", "2"),
+        ("de_n", "2"),
+        ("de_o_count", "2"),
+        ("de_n3", "2"),
+        ("an", "2"),
+        ("de_n5", "2"),
+        ("fe_n", "2"),
+        ("dd_n", "2"),
+        ("wo_o_count", "0"),
+        ("wo_o2_count", "10"),
+        ("wo3_n", "0"),
+        ("wo4_n", "0"),
+        ("wo5_n", "0"),
+        ("wo_k_count", "0"),
+        ("x02_q", "42"),
+        ("x04_q", "44"),
+        ("xbi_q", "61"),
+        ("xbh_bh_n", "2"),
+    ] {
+        match state_val(&msgs, name) {
+            Some(v) => eq!(format!("STATE {name}"), want, v),
+            None => bad.push(format!(
+                "STATE {name}: no 'STATE {name}=' line (simulation incomplete?)"
+            )),
+        }
+    }
+
+    assert!(
+        bad.is_empty(),
+        "#1991 follow-ups MWE regressions ({}):\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}

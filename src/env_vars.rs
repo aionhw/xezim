@@ -240,6 +240,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Signal commits: enable experimental per-destination sidecar specialization (1 enables)",
     ),
     (
+        "XEZIM_COMPAT",
+        "CLI: same as --compat (no time cap, relaxed implicit-static and driver checks, --error-exit)",
+    ),
+    (
         "XEZIM_COMPILE_FAIL_STATS",
         "Bytecode: print why statements failed to compile (bail census)",
     ),
@@ -299,6 +303,18 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     (
         "XEZIM_DEBUG_NAMED_ARRAYS",
         "Debug: trace named-array signal-table binding",
+    ),
+    (
+        "XEZIM_DELAYED_CA_BYTECODE",
+        "Continuous assign: set to 0 to force pure explicit-#N whole-net delayed assigns onto the AST interpreter instead of the BlockingAssignDelayed bytecode tier (differential A/B validation)",
+    ),
+    (
+        "XEZIM_DEPOSIT_STICKY",
+        "VPI: a deposit on an inout port outlives later driver updates, as a pull-strength contribution on the bits the design leaves tri-stated (1 enables; default is §38.34 deposit semantics)",
+    ),
+    (
+        "XEZIM_DEPOSIT_STICKY_DEBUG",
+        "Debug: report each sticky deposit and each merge",
     ),
     (
         "XEZIM_DEP_STATS",

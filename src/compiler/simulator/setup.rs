@@ -254,11 +254,8 @@ impl Simulator {
         if dump_timescales_enabled() {
             self.dump_module_timescales();
         }
-        let prev_active = ACTIVE_SIMULATOR.with(|cell| cell.get());
         let self_ptr = self as *mut Simulator;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
-        let prev_global =
-            GLOBAL_ACTIVE_SIMULATOR.swap(self_ptr, std::sync::atomic::Ordering::AcqRel);
+        let active_sim = ActiveSimGuard::enter(self_ptr);
         self.vpi_self_ptr = self_ptr;
         // §38.36.3 cbEndOfCompile, then cbStartOfSimulation, once each. The
         // model was built before the VPI startup routines ran, so both come
@@ -347,7 +344,7 @@ impl Simulator {
                     break;
                 }
             }
-            self.finished = was_finished;
+            self.finished |= was_finished;
         }
         // §9.2.3: end-of-simulation callbacks observe all final procedures.
         // cbEnterInteractive has already been delivered if $stop ended the run.
@@ -378,8 +375,7 @@ impl Simulator {
         if std::env::var("XEZIM_RS_STATS").is_ok() {
             xezim_core::value::Value::dump_range_select_stats();
         }
-        ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
-        GLOBAL_ACTIVE_SIMULATOR.store(prev_global, std::sync::atomic::Ordering::Release);
+        drop(active_sim);
     }
 
     /// Detect `initial begin VAR = CONST; forever #d VAR = ~VAR; end`
@@ -395,32 +391,18 @@ impl Simulator {
             return None;
         }
         // Stmt 0: BlockingAssign(VAR, CONST)
-        let (seed_lhs_name, seed_val) = match &stmts[0].kind {
+        let (seed_lhs_name, seed_expr) = match &stmts[0].kind {
             StatementKind::BlockingAssign { lvalue, rvalue } => {
                 let n = match &lvalue.kind {
                     ExprKind::Ident(h) => Self::clock_gen_ident(h)?,
                     _ => return None,
                 };
-                // RHS must be a compile-time constant (plain integer,
-                // Paren-wrapped, or parameter reference). CRUCIAL: a clock seed
-                // is never a function call — bail before evaluating if the RHS
-                // contains one, so this *detection* pass can't run a
-                // side-effecting function (the real execution evaluates it
-                // again, which double-ran every `x = side_effecting_F();`).
-                if Self::expr_contains_call(rvalue) {
-                    return None;
-                }
-                let v = self.eval_expr(rvalue);
-                // Reject X/Z seeds; we need a determinate start value.
-                if v.has_xz() {
-                    return None;
-                }
-                (n, v)
+                (n, rvalue)
             }
             _ => return None,
         };
         // Stmt 1: Forever containing #d VAR = ~VAR
-        let (half_period, tog_hier) = match &stmts[1].kind {
+        let (delay_expr, tog_hier) = match &stmts[1].kind {
             StatementKind::Forever { body } => {
                 let inner = match &body.kind {
                     StatementKind::SeqBlock { stmts: s, .. } if s.len() == 1 => &s[0],
@@ -435,25 +417,6 @@ impl Simulator {
                     } => (d, stmt.as_ref()),
                     _ => return None,
                 };
-                // Evaluate the delay at extraction time. Route through
-                // `eval_delay_ticks`, which handles a REAL-valued half-period
-                // (`#(real_period/2)`) — a plain `eval_expr(..).to_u64()` reads
-                // a real's raw IEEE-754 bits as the tick count (a huge number,
-                // so the clock never fired) — and applies §3.14.3 module-
-                // precision rounding, matching the normal `#delay` path. A
-                // zero (or unevaluable) delay is NOT a valid clock-gen
-                // half-period; fall back to the general forever path.
-                let delay = self.eval_delay_ticks(d_expr);
-                if delay == 0 {
-                    return None;
-                }
-                // A runtime-variable delay (`forever #(half) clk = ~clk` with
-                // `half` reprogrammed at runtime) must re-evaluate each toggle,
-                // so it cannot be a fixed-period ClockGen — fall back to the
-                // general forever path (which re-reads the delay every loop).
-                if self.delay_expr_is_dynamic(d_expr) {
-                    return None;
-                }
                 // assign_body (or inner SeqBlock): BA VAR = ~VAR
                 let ba_target = match &assign_body.kind {
                     StatementKind::BlockingAssign { lvalue, rvalue } => (lvalue, rvalue),
@@ -487,7 +450,7 @@ impl Simulator {
                 if ln != rn {
                     return None;
                 }
-                (delay, lh)
+                (d_expr, lh)
             }
             _ => return None,
         };
@@ -500,6 +463,22 @@ impl Simulator {
         // signal ending in `.clk` — another interface's `clk` — so the real
         // clock never toggled.
         let sid = self.clock_gen_signal_id(tog_hier)?;
+        // §11.4.2: probing an initial block must never execute an increment
+        // or another side effect. Check the whole clock shape before reading
+        // its seed. A dynamic delay must be evaluated on each toggle.
+        if Self::expr_contains_call(seed_expr)
+            || !Self::cond_expr_is_effect_free(seed_expr, false)
+            || !Self::cond_expr_is_effect_free(delay_expr, false)
+            || self.delay_expr_is_dynamic(delay_expr)
+        {
+            return None;
+        }
+        let seed_val = self.eval_expr(seed_expr);
+        // Use the same real-delay conversion and rounding as a normal #delay.
+        let half_period = self.eval_delay_ticks(delay_expr);
+        if seed_val.has_xz() || half_period == 0 {
+            return None;
+        }
         // Apply seed: sets signal_table[sid] + marks dirty so settle sees it.
         let width = self.signal_widths[sid];
         let seed = seed_val.resize(width);
@@ -1403,10 +1382,12 @@ impl Simulator {
                     || Self::stmt_contains_event_control(inner)
             }
             // §9.4.5 `lhs = @(e) rhs` waits like an `@(e)` statement.
+            // A multi-term `or`/`iff` control is the same (`#1717`).
             StatementKind::BlockingAssign { rvalue, .. } => matches!(
                 &rvalue.kind,
                 ExprKind::SystemCall { name, .. }
                     if name == crate::intra_delay::INTRA_EVENT_MARKER
+                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
             ),
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 stmts.iter().any(Self::stmt_contains_event_control)
@@ -1544,6 +1525,174 @@ impl Simulator {
             && setup
                 .iter()
                 .all(|st| Self::count_timing_controls(st) == 0 && self.stmt_is_plain_stimulus(st))
+    }
+
+    /// Bare names of task enables in `stmt`, at any statement nesting: a
+    /// `StatementKind::Expr` over a plain single-segment identifier call —
+    /// the `run(...);` shape. Method and scoped spellings are skipped: their
+    /// targets are not in the module task table under a bare name, and a
+    /// call inside an expression is a function, never a task.
+    fn collect_task_enable_names(stmt: &Statement, out: &mut Vec<String>) {
+        match &stmt.kind {
+            StatementKind::Expr(e) => {
+                if let ExprKind::Call { func, .. } = &e.kind
+                    && let ExprKind::Ident(h) = &func.kind
+                    && h.path.len() == 1
+                {
+                    out.push(h.path[0].name.name.clone());
+                }
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts
+                    .iter()
+                    .for_each(|s| Self::collect_task_enable_names(s, out));
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::collect_task_enable_names(then_stmt, out);
+                if let Some(e) = else_stmt {
+                    Self::collect_task_enable_names(e, out);
+                }
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .for_each(|it| Self::collect_task_enable_names(&it.stmt, out)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => {
+                Self::collect_task_enable_names(body, out);
+            }
+            _ => {}
+        }
+    }
+
+    /// §9.2.2.1: the task-called form of the delay loop that
+    /// `stmts_end_in_delay_loop` admits — the block enables a task whose
+    /// body HOLDS a delay loop (a loop of the `stmt_is_delay_loop` shape:
+    /// at least one `#` wait in the loop body, no `@`, plain-stimulus
+    /// statements only). A testbench's timed stimulus lives in a `run()`
+    /// task far more often than in a trailing `forever`, and on the AST
+    /// path that shape pays the interpreter's per-write name resolution
+    /// for every stimulus assignment — the compiled-path baseline of
+    /// #1920 ran the same loop several times slower than its FSM form.
+    /// The loop requirement is what keeps this the task form of the delay
+    /// LOOP: a one-shot timed task (`#5; x = 1;`, `#2; count++;`) is not
+    /// stimulus and stays on the AST path, where `disable` can stop it
+    /// (§9.6.2) and its call sites share continuation frames (§13.3).
+    /// The callee is looked up by its bare name in the module task table;
+    /// an unknown spelling answers false, keeping those blocks on the AST
+    /// path. The gate only decides whether to TRY compiling:
+    /// `try_register_proc_fsm` still compiles the whole body (the inlined
+    /// task included) and rolls back to the AST process on any construct
+    /// it cannot lower.
+    pub(super) fn stmts_call_delay_task(&self, stmts: &[Statement]) -> bool {
+        let mut callees: Vec<String> = Vec::new();
+        for st in stmts {
+            Self::collect_task_enable_names(st, &mut callees);
+        }
+        for name in &callees {
+            let Some(td) = self.module.tasks.get(name.as_str()) else {
+                continue;
+            };
+            // §13.3.1: the callee must be `automatic` and declare no
+            // `static` local (§6.21): its formals and locals are then
+            // per-call, so the fresh registers an inline gives each call
+            // site are exact. A callee of static lifetime — or with a
+            // `static` local — shares its variables between calls, and two
+            // enabled calls can overlap in time only because the task
+            // delays (the loop this gate requires); the carry analysis
+            // that guards plain inlining is delay-blind, so such a callee
+            // keeps the AST path.
+            if matches!(td.lifetime, Some(crate::ast::types::Lifetime::Automatic))
+                && !td.items.iter().any(Self::stmt_declares_static_local)
+                && td.items.iter().any(|st| self.stmt_holds_delay_loop(st))
+                && td
+                    .items
+                    .iter()
+                    .all(|st| !Self::stmt_contains_event_control(st))
+                && td.items.iter().all(|st| self.stmt_is_plain_stimulus(st))
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// §9.2.2.1: `stmt` is, or (through the plain-stimulus nesting
+    /// `stmt_is_plain_stimulus` allows) contains, a loop of the
+    /// `stmt_is_delay_loop` shape — the delay loop a `run()` stimulus
+    /// task holds in its body.
+    fn stmt_holds_delay_loop(&self, stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::For { .. }
+            | StatementKind::While { .. }
+            | StatementKind::DoWhile { .. }
+            | StatementKind::Repeat { .. }
+            | StatementKind::Forever { .. }
+            | StatementKind::Foreach { .. } => self.stmt_is_delay_loop(stmt),
+            StatementKind::SeqBlock { name: None, stmts } => {
+                stmts.iter().any(|s| self.stmt_holds_delay_loop(s))
+            }
+            StatementKind::TimingControl { stmt: body, .. } => self.stmt_holds_delay_loop(body),
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_holds_delay_loop(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_holds_delay_loop(e))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| self.stmt_holds_delay_loop(&it.stmt))
+            }
+            _ => false,
+        }
+    }
+
+    /// §6.21: does `stmt` (at any statement nesting) declare a variable
+    /// with explicit `static` lifetime — storage shared by every call?
+    fn stmt_declares_static_local(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::VarDecl {
+                lifetime: Some(crate::ast::types::Lifetime::Static),
+                ..
+            } => true,
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_declares_static_local)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_declares_static_local(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_declares_static_local(e))
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .any(|it| Self::stmt_declares_static_local(&it.stmt)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => Self::stmt_declares_static_local(body),
+            _ => false,
+        }
     }
 
     /// The structural half of `stmts_end_in_delay_loop`, for a pending
@@ -1791,22 +1940,50 @@ impl Simulator {
     }
 
     fn leading_event(stmt: &Statement) -> Option<&EventControl> {
+        // §9.2.2.4: block-item declarations (`int x;` / `localparam` / typedef)
+        // before the leading event control do not disqualify it — the event
+        // control is found past the declarations.
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         match &stmt.kind {
             StatementKind::TimingControl {
                 control: TimingControl::Event(event),
                 ..
             } => Some(event),
-            StatementKind::SeqBlock { stmts, .. } => stmts.first().and_then(Self::leading_event),
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().find(|s| !is_block_decl(s)).and_then(Self::leading_event)
+            }
             _ => None,
         }
     }
 
     fn early_event_head<'a>(&self, mut stmt: &'a Statement) -> Option<&'a EventControl> {
+        fn is_block_decl(s: &Statement) -> bool {
+            matches!(
+                s.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+            )
+        }
         loop {
             match &stmt.kind {
                 StatementKind::SeqBlock { stmts, .. } => {
-                    let (first, rest) = stmts.split_first()?;
-                    if rest.iter().any(|s| self.stmt_needs_process_context(s, 0)) {
+                    let first = match stmts.iter().find(|s| !is_block_decl(s)) {
+                        Some(f) => f,
+                        None => return None,
+                    };
+                    let rest_non_decl = stmts
+                        .iter()
+                        .skip_while(|s| is_block_decl(s))
+                        .nth(1);
+                    if rest_non_decl.is_some_and(|s| self.stmt_needs_process_context(s, 0)) {
                         return None;
                     }
                     stmt = first;
@@ -1821,6 +1998,26 @@ impl Simulator {
                 }
                 _ => return None,
             }
+        }
+    }
+
+    pub(super) fn plain_structural_event_head(stmt: &Statement) -> Option<&EventControl> {
+        let event = match &stmt.kind {
+            StatementKind::SeqBlock { stmts, .. } => {
+                return Self::plain_structural_event_head(stmts.first()?);
+            }
+            StatementKind::TimingControl { control: TimingControl::Event(event), .. } => event,
+            _ => return None,
+        };
+        let plain_name = |expr: &Expression| matches!(&expr.kind, ExprKind::Ident(name)
+            if name.path.iter().all(|segment| segment.selects.is_empty()));
+        match event {
+            EventControl::Identifier(_) => Some(event),
+            EventControl::HierIdentifier(expr) if plain_name(expr) => Some(event),
+            EventControl::EventExpr(terms) if terms.iter().all(|term| {
+                term.iff.is_none() && plain_name(&term.expr)
+            }) => Some(event),
+            _ => None,
         }
     }
 
@@ -1859,8 +2056,21 @@ impl Simulator {
                 *self.name_resolve_hint.borrow_mut() = saved;
                 !clocking
             });
+        let plain_event_head = ab.kind == AlwaysKind::Always
+            && Self::plain_structural_event_head(&ab.stmt).is_some_and(|event| {
+                let saved = self.name_resolve_hint.borrow().clone();
+                if !ab.scope.is_empty() {
+                    *self.name_resolve_hint.borrow_mut() = Some(ab.scope.clone());
+                }
+                let clocking = self.is_clocking_event(event);
+                *self.name_resolve_hint.borrow_mut() = saved;
+                !clocking
+            });
         let first_pid = self.next_pid;
         let remaining = self.classify_always_block(ab, lazy);
+        if plain_event_head {
+            self.t0_structural_wait_heads.extend(first_pid..self.next_pid);
+        }
         if event_head {
             self.t0_event_heads.extend(first_pid..self.next_pid);
         }
@@ -2385,12 +2595,16 @@ impl Simulator {
                     ),
                     None => (body, None),
                 };
+                let pid = self.next_pid;
+                self.next_pid += 1;
+                self.mark_always_block_pid(pid);
                 Arc::make_mut(&mut self.edge_blocks).push(EdgeSensitiveBlock {
                     resolved_sensitivities: resolved,
                     stmt,
                     lazy,
                     kind: ab.kind,
                     scope: ab.scope,
+                    pid,
                 });
                 return None;
             }
@@ -2602,6 +2816,41 @@ impl Simulator {
         Some(ab)
     }
 
+    fn stmt_contains_proc_suspend(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::Expr(e) => Self::expr_is_proc_suspend(e),
+            StatementKind::TimingControl { stmt: inner, .. } => {
+                Self::stmt_contains_proc_suspend(inner)
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_contains_proc_suspend)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_contains_proc_suspend(then_stmt)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_contains_proc_suspend(e))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| Self::stmt_contains_proc_suspend(&it.stmt))
+            }
+            StatementKind::RandCase { items } => items
+                .iter()
+                .any(|(_, s)| Self::stmt_contains_proc_suspend(s)),
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. } => Self::stmt_contains_proc_suspend(body),
+            _ => false,
+        }
+    }
+
     /// Roadmap 11-12: compile an `always` body (waits included) into a
     /// process FSM. Returns true when the whole tree compiled with no
     /// fallback and at least one wait point; the pid is scheduled with the
@@ -2614,6 +2863,9 @@ impl Simulator {
         is_always: bool,
         origin: &'static str,
     ) -> bool {
+        if Self::stmt_contains_proc_suspend(stmt) {
+            return false;
+        }
         use super::bytecode::{BytecodeCompiler, Insn};
         let scope_hint = if scope.is_empty() {
             None
@@ -2776,7 +3028,20 @@ impl Simulator {
                 delayed_nba = true;
                 return false;
             }
-            Self::fallback_system_task(&payload.0).is_none()
+            if Self::fallback_system_task(&payload.0).is_none() {
+                if dbg {
+                    eprintln!(
+                        "[PROC-FSM] scope '{}': UNSUPPORTED fallback reason={} shape={:?} span={}..{}",
+                        scope,
+                        payload.1,
+                        payload.0.kind,
+                        payload.0.span.start,
+                        payload.0.span.end
+                    );
+                }
+                return true;
+            }
+            false
         });
         if unsupported_fallback
             || cb
@@ -2997,7 +3262,7 @@ impl Simulator {
         let pending = std::mem::take(&mut self.module.pending_always);
         let mut remaining = Vec::new();
         for ab in blocks.into_iter() {
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, None) {
                 remaining.push(rest);
             }
@@ -3007,14 +3272,14 @@ impl Simulator {
                 DeferredAlways::Eager(ab) => (ab, None),
                 DeferredAlways::Lazy { lazy, .. } => (lazy.materialize(), Some(lazy)),
             };
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, lazy) {
                 remaining.push(rest);
             }
         }
         for p in pending {
             let ab = Self::materialize_pending_always(p);
-            self.hoist_static_decls(&ab.stmt, &ab.scope);
+            self.hoist_static_decls_deferred(&ab.stmt, &ab.scope);
             if let Some(rest) = self.classify_one_always_block(ab, None) {
                 remaining.push(rest);
             }
@@ -3393,7 +3658,7 @@ impl Simulator {
             e.cold
                 .write_signal_ids
                 .first()
-                .and_then(|&id| self.name_opt(id))
+                .and_then(|&id| self.name_opt(id as usize))
                 .and_then(|n| n.rsplit_once('.').map(|(p, _)| p.to_string()))
                 .unwrap_or_default()
         };
@@ -3759,6 +4024,7 @@ impl Simulator {
         let mut writers_all: HashMap<usize, Vec<usize>> = HashMap::default();
         for (e, ent) in self.comb_entries.iter().enumerate() {
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if writer.insert(w, e).is_some() {
                     multi.insert(w);
                 }
@@ -3841,7 +4107,7 @@ impl Simulator {
                 | CombItem::UdpBatch { .. }
                 | CombItem::TimingCheck { .. }
                 | CombItem::Noop => return None,
-                _ => ent.cold.read_signal_ids.clone(),
+                _ => ent.cold.read_signal_ids.iter().map(|&x| x as usize).collect(),
             };
             // A non-clock output (an ICG enable latch reads the clock too)
             // must not become a tree net: only an edge signal, or a
@@ -4023,6 +4289,7 @@ impl Simulator {
                         .read_signal_ids
                         .iter()
                         .map(|&r| {
+                            let r = r as usize;
                             let t = if r < n_sig && is_gen[r] {
                                 "GEN"
                             } else if memo.get(&r).copied().flatten().is_some() {
@@ -4055,7 +4322,7 @@ impl Simulator {
                         .cold
                         .read_signal_ids
                         .iter()
-                        .copied()
+                        .map(|&r| r as usize)
                         .find(|&r| {
                             r < n_sig
                                 && (is_gen[r]
@@ -4064,7 +4331,7 @@ impl Simulator {
                         })
                         .or_else(|| {
                             if ent.cold.read_signal_ids.len() == 1 {
-                                Some(ent.cold.read_signal_ids[0])
+                                Some(ent.cold.read_signal_ids[0] as usize)
                             } else {
                                 None
                             }
@@ -4204,7 +4471,7 @@ impl Simulator {
             ) {
                 // generic path: the full single-entry evaluator on a taken entry vector
                 let entries = std::mem::take(&mut self.comb_entries);
-                let dsts: Vec<usize> = entries[e].cold.write_signal_ids.clone();
+                let dsts: Vec<usize> = entries[e].cold.write_signal_ids.iter().map(|&x| x as usize).collect();
                 let before: Vec<(u64, u64)> = dsts
                     .iter()
                     .map(|&d| self.signal_table[d].raw_bits())
@@ -4278,6 +4545,7 @@ impl Simulator {
                     let Some(&src) = self.comb_entries[e].cold.read_signal_ids.first() else {
                         continue;
                     };
+                    let src = src as usize;
                     let (sv, sx) = self.signal_table[src].raw_bits();
                     let (dv, dx) = self.signal_table[dst].raw_bits();
                     if self.signal_widths[dst] <= 64
@@ -4404,6 +4672,7 @@ impl Simulator {
                             w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
                         }
                         Insn::BlockingAssign(sg, _, _)
+                        | Insn::BlockingAssignDelayed(sg, _, _)
                         | Insn::NbaAssign(sg, _, _)
                         | Insn::NbaAssignConst(sg, _, _)
                         | Insn::BlockingAssignString(sg, _)
@@ -4423,9 +4692,10 @@ impl Simulator {
                 }
                 // signals the scan did not see stay whole
                 for &sid in &entry.cold.read_signal_ids {
-                    r.entry(sid).or_insert(whole);
+                    r.entry(sid as usize).or_insert(whole);
                 }
                 for &sid in &entry.cold.write_signal_ids {
+                    let sid = sid as usize;
                     if !w.iter().any(|x| x.0 == sid) {
                         w.push((sid, 0, u32::MAX));
                     }
@@ -4437,10 +4707,10 @@ impl Simulator {
             r.clear();
             w.clear();
             for &sid in &entry.cold.read_signal_ids {
-                r.insert(sid, whole);
+                r.insert(sid as usize, whole);
             }
             for &sid in &entry.cold.write_signal_ids {
-                w.push((sid, 0, u32::MAX));
+                w.push((sid as usize, 0, u32::MAX));
             }
         }
         (r, w)

@@ -22,6 +22,18 @@ macro_rules! chatter {
 }
 
 static VERBOSE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static PROFILE_REPORT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Enable the ranked profiling report for subsequently constructed simulators.
+pub fn set_profile_report(on: bool) {
+    PROFILE_REPORT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether the CLI flag or the environment requests the profiling report.
+pub fn profile_report_enabled() -> bool {
+    PROFILE_REPORT.load(std::sync::atomic::Ordering::Relaxed)
+        || std::env::var("XEZIM_PROFILE_REPORT").as_deref() == Ok("1")
+}
 
 /// Turn internal engine chatter on or off (see `chatter!`). The CLI enables
 /// it for `--verbose`, `--profile`, `--sim-debug`, `XEZIM_VERBOSE=1` and the
@@ -248,6 +260,8 @@ fn design_cache_key_for(
     // connection list and parser warnings are recorded for replay;
     // §11.4.13: constant `inside` now folds.
     hash.text("omitted-port-warning-constant-inside-v1");
+    // Discard entries that may have been built with unkeyed power intent.
+    hash.text("upf-cache-exclusion-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());
@@ -728,6 +742,7 @@ fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: ast::Identifier {
                     name: name.to_string(),
@@ -1536,7 +1551,9 @@ fn simulate_multi_inner(
     } else {
         None
     };
-    let cache = design_cache_config();
+    // Power intent can change elaboration through `load_upf` dependencies and
+    // `--upf-top`. The design cache key only tracks HDL inputs and options.
+    let cache = design_cache_config().filter(|_| !xezim_core::upf::upf_configured());
     if pre.is_none() {
         // One pass serves the cache key, the intra-assignment delay rewrite
         // below and (on a miss) elaboration.

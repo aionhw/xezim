@@ -345,6 +345,8 @@ mod dyn_row_sized_new_copy;
 
 #[path = "collections/assoc_elem_select_read.rs"]
 mod assoc_elem_select_read;
+#[path = "collections/assoc_part_select_create.rs"]
+mod assoc_part_select_create;
 #[path = "collections/assoc_packed_elem.rs"]
 mod assoc_packed_elem;
 #[path = "collections/packed_struct_member_idx_select.rs"]
@@ -361,12 +363,18 @@ mod unpacked_concat_fixed_row;
 mod unpacked_row_pattern_store;
 #[path = "collections/unpacked_row_pattern_followups.rs"]
 mod unpacked_row_pattern_followups;
+#[path = "collections/unpacked_row_whole_array_store.rs"]
+mod unpacked_row_whole_array_store;
+#[path = "collections/unpacked_row_nd_array_store.rs"]
+mod unpacked_row_nd_array_store;
 
 #[path = "collections/concat_actual_queue_formal.rs"]
 mod concat_actual_queue_formal;
 
 #[path = "collections/concat_actual_fixed_array_formal.rs"]
 mod concat_actual_fixed_array_formal;
+#[path = "collections/parameter_sized_array_formal.rs"]
+mod parameter_sized_array_formal;
 
 #[path = "collections/unpacked_packed_elem_pattern.rs"]
 mod unpacked_packed_elem_pattern;

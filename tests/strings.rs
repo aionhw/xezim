@@ -149,6 +149,8 @@ mod vpi_assertion_controls;
 mod vpi_callbacks;
 #[path = "strings/vpi_deposit_unchanged_driver.rs"]
 mod vpi_deposit_unchanged_driver;
+#[path = "strings/vpi_deposit_sticky_net.rs"]
+mod vpi_deposit_sticky_net;
 #[path = "strings/vpi_mcd_and_time_queries.rs"]
 mod vpi_mcd_and_time_queries;
 #[path = "strings/vpi_net_kinds.rs"]
@@ -221,3 +223,6 @@ mod batch21_dpi_typedef_arrays;
 
 #[path = "strings/batch22_dpi_fixes.rs"]
 mod batch22_dpi_fixes;
+
+#[path = "strings/vpi_handle_safety.rs"]
+mod vpi_handle_safety;

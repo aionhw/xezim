@@ -110,6 +110,9 @@ impl DualFp {
                 for s in &h.path {
                     self.str(&s.name.name);
                     self.u64(s.selects.len() as u64);
+                    for sel in &s.selects {
+                        self.expr(sel);
+                    }
                 }
             }
             ExprKind::Number(n) => {
@@ -186,6 +189,7 @@ impl DualFp {
             }
             ExprKind::NamedArg { name, expr } => {
                 self.str(&name.name);
+                self.u64(expr.is_some() as u64);
                 if let Some(x) = expr {
                     self.expr(x);
                 }
@@ -193,6 +197,16 @@ impl DualFp {
             ExprKind::MemberAccess { expr, member } => {
                 self.expr(expr);
                 self.str(&member.name);
+            }
+            // Hash the AST shape of any remaining expression kinds that carry
+            // sub-expressions, so two different expressions cannot share a
+            // plan-cache fingerprint where the span alone is ambiguous.
+            ExprKind::Inside { expr, ranges } => {
+                self.expr(expr);
+                self.u64(ranges.len() as u64);
+                for r in ranges {
+                    self.expr(r);
+                }
             }
             _ => {}
         }
@@ -207,6 +221,7 @@ impl DualFp {
                 ..
             } => {
                 self.disc(kind);
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -217,6 +232,7 @@ impl DualFp {
                 dimensions,
                 ..
             } => {
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -224,6 +240,7 @@ impl DualFp {
             }
             DataType::IntegerAtom { kind, signing, .. } => {
                 self.disc(kind);
+                self.u64(signing.is_some() as u64);
                 if let Some(s) = signing {
                     self.disc(s);
                 }
@@ -231,6 +248,7 @@ impl DualFp {
             DataType::Struct(su) => {
                 self.disc(&su.kind);
                 self.u64(u64::from(su.packed) | (u64::from(su.tagged) << 1) | (u64::from(su.soft) << 2));
+                self.u64(su.signing.is_some() as u64);
                 if let Some(s) = &su.signing {
                     self.disc(s);
                 }
@@ -241,14 +259,21 @@ impl DualFp {
                     for d in &m.declarators {
                         self.str(&d.name.name);
                         self.u64(d.dimensions.len() as u64);
+                        for dim in &d.dimensions {
+                            self.disc(dim);
+                        }
                     }
                 }
             }
             DataType::Enum(e) => {
                 self.dims(&e.dimensions);
                 self.u64(e.members.len() as u64);
+                self.u64(e.base_type.is_some() as u64);
                 if let Some(bt) = &e.base_type {
                     self.dt(bt);
+                }
+                for m in &e.members {
+                    self.str(&m.name.name);
                 }
             }
             DataType::TypeReference {
@@ -263,6 +288,9 @@ impl DualFp {
                 self.str(&name.name.name);
                 self.dims(dimensions);
                 self.u64(type_args.len() as u64);
+                for ta in type_args {
+                    self.expr(ta);
+                }
             }
             DataType::Simple { kind, .. } => {
                 self.disc(kind);
@@ -531,17 +559,81 @@ impl Simulator {
         Some(self.exec_packed_assignment_pattern_plan(&plan))
     }
 
+    /// Resolve `DataType::TypeReference` produced by `type(expr_or_type)'{...}`.
+    pub(super) fn resolve_type_op_datatype(&mut self, ty: &DataType) -> Option<DataType> {
+        let DataType::TypeReference {
+            name, type_args, ..
+        } = ty
+        else {
+            return None;
+        };
+        if name.name.name != "$__xz_type_op" || type_args.len() != 1 {
+            return None;
+        }
+        let arg = &type_args[0];
+        if let ExprKind::TypeLiteral(dt) = &arg.kind {
+            return Some((**dt).clone());
+        }
+        if let Some(dt) = self.expr_type(arg) {
+            return Some(dt);
+        }
+        if let Some(key) = packed_assignment_pattern_plan::scoped_name_key(arg) {
+            let mut parts: Vec<&str> = key.split("::").collect();
+            if let Some(leaf) = parts.pop() {
+                return Some(DataType::TypeReference {
+                    name: Box::new(TypeName {
+                        scopes: parts
+                            .into_iter()
+                            .map(|s| crate::ast::types::TypeScope {
+                                name: crate::ast::Identifier {
+                                    name: s.to_string(),
+                                    span: arg.span,
+                                },
+                                type_args: Vec::new(),
+                            })
+                            .collect(),
+                        name: crate::ast::Identifier {
+                            name: leaf.to_string(),
+                            span: arg.span,
+                        },
+                        span: arg.span,
+                        bound: Default::default(),
+                    }),
+                    dimensions: Vec::new(),
+                    type_args: Vec::new(),
+                    span: arg.span,
+                });
+            }
+        }
+        None
+    }
+
     /// `T'{...}`: the value a variable of type `T` holds when initialized
     /// with the pattern (§10.9).
     pub(super) fn eval_typed_pattern(&mut self, e: &Expression) -> Value {
         let ExprKind::TypedPattern { ty, pattern } = &e.kind else {
             return self.eval_expr(e);
         };
-        if let Some(v) = self.eval_in_packed_type(pattern, ty) {
+        let resolved_ty = self.resolve_type_op_datatype(ty);
+        let ty_ref = resolved_ty.as_ref().unwrap_or(ty.as_ref());
+        if let Some(v) = self.eval_in_packed_type(pattern, ty_ref) {
             return v;
         }
         // An unpacked struct value travels packed, as a struct return does.
-        match self.typed_struct_pattern_value(e) {
+        let synth;
+        let e_for_struct = if let Some(dt) = resolved_ty {
+            synth = Expression::new(
+                ExprKind::TypedPattern {
+                    ty: Box::new(dt),
+                    pattern: pattern.clone(),
+                },
+                e.span,
+            );
+            &synth
+        } else {
+            e
+        };
+        match self.typed_struct_pattern_value(e_for_struct) {
             Some(v) => v,
             None => self.eval_expr(pattern),
         }
@@ -557,6 +649,19 @@ impl Simulator {
         }
     }
 
+    /// A `default:` item: evaluate self-determined (a default correspondence
+    /// is not an assignment-like context, §10.8) then fit to the slice's
+    /// width/type.
+    fn exec_slice_expr_self_dterm(&mut self, e: &Expression, width: u32, two_state: bool) -> Value {
+        let raw = self.eval_expr(e);
+        let v = self.fit_pattern_item_value(raw, width);
+        if two_state && v.has_xz() {
+            v.to_two_state()
+        } else {
+            v
+        }
+    }
+
     /// Run a plan: each slice takes its item as an assignment to the
     /// slice's type (§10.7, §6.12.2), over zeros.
     pub(super) fn exec_packed_assignment_pattern_plan(&mut self, plan: &PackedPlan<'_>) -> Value {
@@ -564,6 +669,7 @@ impl Simulator {
         for s in &plan.slices {
             let v = match &s.src {
                 SliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                SliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 SliceSrc::Const(v) => v.clone(),
                 SliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)
@@ -592,6 +698,7 @@ impl Simulator {
         for s in plan.slices.iter() {
             let v = match &s.src {
                 CachedSliceSrc::Expr(e) => self.exec_slice_expr(e, s.width, s.two_state),
+                CachedSliceSrc::SelfDterm(e) => self.exec_slice_expr_self_dterm(e, s.width, s.two_state),
                 CachedSliceSrc::Const(v) => v.clone(),
                 CachedSliceSrc::Repeat { expr, elem, count } => {
                     self.exec_slice_expr(expr, *elem, s.two_state).replicate(*count as usize)
@@ -658,6 +765,10 @@ impl Simulator {
             DataType::IntegerVector { dimensions, .. } | DataType::Implicit { dimensions, .. } => {
                 !dimensions.is_empty()
             }
+            // A bare fixed-width integer atom (`integer`, `int`, …) can still
+            // be returned from a keyed pattern `return '{31:1, 0:1, default:0}`
+            // (§10.8/§10.9.1): pack it as one [width-1:0] vector.
+            DataType::IntegerAtom { .. } => true,
             DataType::Struct(su) => su.packed || su.tagged,
             DataType::Enum(e) => !e.dimensions.is_empty(),
             DataType::TypeReference { .. } => true,
@@ -678,6 +789,7 @@ impl Simulator {
             DataType::IntegerVector { span, .. }
             | DataType::Implicit { span, .. }
             | DataType::TypeReference { span, .. } => *span,
+            DataType::IntegerAtom { span, .. } => *span,
             DataType::Struct(su) => su.span,
             DataType::Enum(e) => e.span,
             _ => return ReturnPatternType::NotPacked,
@@ -1002,9 +1114,9 @@ impl Simulator {
             Some(&self.module.port_aliases),
         )?
         .clone();
-        let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&name) {
+        let unpacked = if let Some((dims, _)) = self.array_nd_opt(&name) {
             dims.len()
-        } else if self.module.arrays_2d.contains_key(&name) {
+        } else if self.has_array_2d(&name) {
             2
         } else if self.has_array_entry(&name)
             || self.has_dynamic_array(&name)
@@ -1038,9 +1150,9 @@ impl Simulator {
         if flat.contains('[') {
             return None;
         }
-        let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(&flat) {
+        let unpacked = if let Some((dims, _)) = self.array_nd_opt(&flat) {
             dims.len()
-        } else if self.module.arrays_2d.contains_key(&flat) {
+        } else if self.has_array_2d(&flat) {
             2
         } else if self.has_array_entry(&flat)
             || self.has_dynamic_array(&flat)

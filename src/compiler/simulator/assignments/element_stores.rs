@@ -13,7 +13,6 @@ impl Simulator {
     pub(in crate::compiler::simulator) fn store_unpacked_elem_select(
         &mut self,
         arr: &str,
-        elem: &str,
         id: usize,
         index: &Expression,
         val: &Value,
@@ -67,7 +66,18 @@ impl Simulator {
             write_sig!(self, id, cur);
             self.table_modified = true;
             self.after_signal_write(id);
-            self.mark_dirty(elem);
+            // #1872 P2 item 6: `self.mark_dirty(elem)` re-marked this same
+            // `id` through a name→id hash lookup, when the slot is already
+            // in `dirty_list`/`dirty_signals` (set above) and `dirty_any` is
+            // already true. The ONLY thing the old string-keyed call could
+            // add that the manual marks do not is the ts-direct-settle branch
+            // (`ts_direct_dirty`), preserved here with the id already in
+            // hand — no redundant lookup.
+            if self.ts_direct_writes && id + 1 < self.comb_dep_offsets.len()
+                && self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
+            {
+                self.ts_direct_dirty(id, u64::MAX);
+            }
         }
         Some(changed)
     }

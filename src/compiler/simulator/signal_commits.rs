@@ -90,10 +90,15 @@ impl Simulator {
 
     #[inline(always)]
     pub(super) fn fused_batch_commit_state(&self) -> Option<(bool, bool)> {
+        // Active force/proc-assign overrides no longer deopt this batch: the
+        // fast scalar commit both (a) restores a forced destination's forced
+        // value via the per-id `forced_signals` guard and (b) bumps the
+        // `active_force_signal_epochs` / `force_epoch_gen` counters so
+        // expression-backed override refreshes still fire. The common
+        // no-override case pays nothing further.
         if self.signal_commit_plan.is_empty()
             || self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.active_force_exprs.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
         {
@@ -103,7 +108,8 @@ impl Simulator {
                 self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont,
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers(),
                 self.armed_edge,
             ))
         }
@@ -120,17 +126,44 @@ impl Simulator {
     ) -> bool {
         let id = signal_id as usize;
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
+            // §28.16 inertial delay, as for a delayed continuous assignment.
             if self.signal_table[id].get_bit_code(0) != new_bit {
                 let mut value = self.signal_table[id].clone();
                 value.set_scalar_code(new_bit);
-                self.schedule_delayed(id, value);
+                if !self.delayed_update_pending_is(id, &value) {
+                    self.schedule_delayed(id, value);
+                }
+            } else {
+                self.cancel_delayed(id);
             }
             return false;
         }
         if !self.signal_table[id].set_scalar_code(new_bit) {
             return false;
         }
+        // §10.6.2: a forced net keeps its forced value against its gate
+        // driver. Per-destination, checked only on a change off the common
+        // path; the is_empty() short-circuit avoids hashing when no force is
+        // active. Restoring and returning false mirrors `fused_bit_commit`.
+        if !self.forced_signals.is_empty()
+            && let Some(fv) = self.forced_signals.get(&id)
+        {
+            let code = fv.get_bit_code(0);
+            self.signal_table[id].set_scalar_code(code);
+            return false;
+        }
         self.table_modified = true;
+        // Generation bump for expression-backed force/assign refreshes, mirroring
+        // `after_signal_write_observed` (§10.6.1/§10.6.2 re-evaluation on driver
+        // change). Only a committed write reaches here; the forced guard above
+        // returned before this. is_empty() short-circuits in the common case.
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
+            self.active_force_signal_epochs[id] =
+                self.active_force_signal_epochs[id].wrapping_add(1);
+            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        }
         let plan = self.signal_commit_plan.get(id).copied().unwrap_or(3);
         if armed_active && plan & 2 != 0 {
             self.note_armed_write_masked(id, 1);
@@ -164,7 +197,6 @@ impl Simulator {
     pub(super) fn gate_lane_slow(&self) -> bool {
         self.value_trace_ids.is_some()
             || self.dump_dirty_active
-            || !self.active_force_exprs.is_empty()
             || !self.signal_inline_bits.is_empty()
             || (self.event_measure && !self.armed_edge)
             || !self.sdf_delays.is_empty()
@@ -185,13 +217,24 @@ impl Simulator {
             let sdf_any = !self.sdf_delays.is_empty();
             return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
-        let entry: &mut Value = unsafe { self.signal_table.get_unchecked_mut(id) };
+        let entry = &mut self.signal_table[id];
         let (v, x) = entry.raw_bits();
         let bit = dst.bit as usize;
         let m = 1u64 << bit;
         let cur = ((((x >> bit) & 1) << 1) | ((v >> bit) & 1)) as u8;
         if cur == new_bit {
             return false;
+        }
+        // §10.6.2: a forced net keeps its forced value against its gate
+        // driver. Route the forced destination through `fused_bit_commit`, which
+        // restores the forced bit and drops the write. Checked only on a change;
+        // the is_empty() short-circuit avoids hashing when no force is active.
+        // Forcing the source of a 1-bit `assign`, `buf` or output port connection
+        // wakes this lane, so the write could land on a forced net; the full commit
+        // restores the forced bit and respects any SDF delay.
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            let sdf_any = !self.sdf_delays.is_empty();
+            return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
         let nv = if new_bit & 1 != 0 { v | m } else { v & !m };
         let nx = if new_bit & 2 != 0 { x | m } else { x & !m };
@@ -200,6 +243,16 @@ impl Simulator {
             return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
         self.table_modified = true;
+        // Generation bump for expression-backed override refreshes (§10.6.x),
+        // mirroring `after_signal_write_observed`. Only this inline lane reaches
+        // here; forced destinations were routed to `fused_bit_commit` above.
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
+            self.active_force_signal_epochs[id] =
+                self.active_force_signal_epochs[id].wrapping_add(1);
+            self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
+        }
         if obs & 1 != 0 {
             self.note_armed_write_masked(id, m);
         }
@@ -211,18 +264,16 @@ impl Simulator {
 
     pub(super) fn fused_bit_commit(&mut self, dst: BitRef, new_bit: u8, sdf_any: bool) -> bool {
         let id = dst.sig_id as usize;
-        // Late (runtime $sdf_annotate) SDF delay on a fused destination:
-        // route the whole-signal updated value through schedule_delayed
-        // instead of writing the bit immediately. Build-time (CLI --sdf)
-        // annotation never fuses a delayed destination, so on that path
-        // sdf_delays is either empty (no SDF at all — the hoisted bool) or
-        // zero for every fused dst (one Vec index).
+        // Late (runtime $sdf_annotate or vpi_put_delays) delay on a fused
+        // destination: the bit joins the net's pending update instead of
+        // being written now. Build-time (CLI --sdf) annotation never fuses a
+        // delayed destination, so on that path sdf_delays is either empty
+        // (no SDF at all — the hoisted bool) or zero for every fused dst (one
+        // Vec index).
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
-            if self.signal_table[id].get_bit_code(dst.bit as usize) != new_bit {
-                let mut v = self.signal_table[id].clone();
-                v.set_bit_code(dst.bit as usize, new_bit);
-                self.schedule_delayed(id, v);
-            }
+            let mut bit = Value::new(1);
+            bit.set_bit_code(0, new_bit);
+            self.schedule_delayed_slice(id, dst.bit, 1, &bit, self.sdf_delays[id]);
             return false;
         }
         if self.signal_table[id].set_bit_code(dst.bit as usize, new_bit) {
@@ -518,7 +569,8 @@ impl Simulator {
     pub(super) fn mark_dirty(&mut self, name: &str) {
         if let Some(&id) = self.signal_name_to_id.get(name) {
             let has_comb_deps = id + 1 >= self.comb_dep_offsets.len()
-                || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+                || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
+                || self.has_sig_range_dep(id);
             if has_comb_deps {
                 if self.ts_direct_writes {
                     self.ts_direct_dirty(id, u64::MAX);
@@ -620,17 +672,10 @@ impl Simulator {
         masks: &[u64],
         changed: u64,
     ) {
-        if blocks.len() == 1 {
-            if unsafe { *masks.get_unchecked(0) } & changed != 0 {
-                let bi = unsafe { *blocks.get_unchecked(0) } as usize;
-                unsafe { *armed.get_unchecked_mut(bi) |= EDGE_ARMED };
-            }
-            return;
-        }
-        for i in 0..blocks.len() {
-            if unsafe { *masks.get_unchecked(i) } & changed != 0 {
-                let bi = unsafe { *blocks.get_unchecked(i) } as usize;
-                unsafe { *armed.get_unchecked_mut(bi) |= EDGE_ARMED };
+        debug_assert_eq!(blocks.len(), masks.len());
+        for (&block, &mask) in blocks.iter().zip(masks) {
+            if mask & changed != 0 {
+                armed[block as usize] |= EDGE_ARMED;
             }
         }
     }
@@ -888,9 +933,9 @@ impl Simulator {
             let mut map: HashMap<usize, Vec<String>> = HashMap::default();
             for e in self.comb_entries.iter() {
                 let kind = match &e.item {
-                    CombItem::ContAssign { .. } | CombItem::CompiledContAssign { .. } => {
-                        "continuous assign"
-                    }
+                    CombItem::ContAssign { .. }
+                    | CombItem::CompiledContAssign { .. }
+                    | CombItem::NetDelay { .. } => "continuous assign",
                     CombItem::AlwaysBlock { is_always_comb, .. }
                     | CombItem::CompiledAlwaysBlock { is_always_comb, .. } => {
                         if *is_always_comb {
@@ -930,7 +975,7 @@ impl Simulator {
                 };
                 let line = format!("{}{}{}", kind, at, scope);
                 for &wid in e.cold.write_signal_ids.iter() {
-                    map.entry(wid).or_default().push(line.clone());
+                    map.entry(wid as usize).or_default().push(line.clone());
                 }
             }
             // Edge blocks keep no resolved write set, so derive one.
@@ -1174,14 +1219,52 @@ impl Simulator {
         self.after_signal_write_inner(id, true, changed)
     }
 
+    /// `XEZIM_DEPOSIT_STICKY` (§38.34): re-fill the `z` bits a driver put on a
+    /// pad with the deposited level, so the pad holds what the testbench drove
+    /// on the bits the design leaves tri-stated. Strong 0/1 driver bits always
+    /// win. Runs on the stored value because every commit path — whole-vector
+    /// `write_sig!`, gate lanes, fused bit writes, inline-bits — ends here,
+    /// and one `is_empty` branch is all the default build pays.
+    #[inline(always)]
+    fn apply_sticky_deposit_to_signal(&mut self, id: usize) -> bool {
+        if self.sticky_net_deposits.is_empty() {
+            return false;
+        }
+        let Some(dep) = self.sticky_net_deposits.get(&id) else {
+            return false;
+        };
+        let current = &self.signal_table[id];
+        if dep.is_real || current.is_real || self.forced_signals.contains_key(&id) {
+            return false;
+        }
+        let merged = current.wire_resolve_pull(dep);
+        if merged == *current {
+            return false;
+        }
+        if self.sticky_dbg {
+            eprintln!(
+                "[sticky-merge] id={} driver={} deposit={} -> {} t={}",
+                id, current, dep, merged, self.time
+            );
+        }
+        self.signal_table[id] = merged;
+        self.sync_mirror(id);
+        true
+    }
+
     #[inline(always)]
     fn after_signal_write_inner(&mut self, id: usize, premirrored: bool, changed: u64) {
         if id >= self.signal_table.len() {
             return;
         }
-        if self.fast_quiet_obs && self.active_force_exprs.is_empty() && !self.dump_dirty_active {
+        let changed = if self.apply_sticky_deposit_to_signal(id) { u64::MAX } else { changed };
+        if self.fast_quiet_obs
+            && self.active_force_exprs.is_empty()
+            && self.proc_assign_exprs.is_empty()
+            && !self.dump_dirty_active
+        {
             // During clean settle, check quiet bits and the compact waiter list.
-            if (unsafe { *self.quiet_bits.get_unchecked(id >> 6) } >> (id & 63)) & 1 != 0 {
+            if (self.quiet_bits[id >> 6] >> (id & 63)) & 1 != 0 {
                 return;
             }
             arm_edge_readers!(self, id, changed);
@@ -1196,6 +1279,7 @@ impl Simulator {
                 && self.value_trace_ids.is_none()
                 && !self.dump_dirty_active
                 && self.active_force_exprs.is_empty()
+                && self.proc_assign_exprs.is_empty()
                 && (premirrored || self.signal_inline_bits.is_empty())
                 && !(self.event_measure && !self.armed_edge)
             {
@@ -1214,11 +1298,13 @@ impl Simulator {
                 && (self.dirty_edge
                     || self.dirty_edge_shadow
                     || self.in_edge_block
-                    || self.in_edge_cont);
+                    || self.in_edge_cont
+                    || self.event_waiters.has_cond_watchers());
             let armed = plan & 2 != 0 && self.armed_edge;
             let global = self.value_trace_ids.is_some()
                 || self.dump_dirty_active
                 || !self.active_force_exprs.is_empty()
+                || !self.proc_assign_exprs.is_empty()
                 || (!premirrored && !self.signal_inline_bits.is_empty())
                 || (self.event_measure && !self.armed_edge);
             if !edge && !armed && !global {
@@ -1269,7 +1355,9 @@ impl Simulator {
         // gone. Treat the write as a generation change while an expression-
         // backed override is active. A redundant wakeup is conservative; the
         // dependency filter still avoids all unrelated RHS evaluations.
-        if !self.active_force_exprs.is_empty() && id < self.active_force_signal_epochs.len() {
+        if (!self.active_force_exprs.is_empty() || !self.proc_assign_exprs.is_empty())
+            && id < self.active_force_signal_epochs.len()
+        {
             self.active_force_signal_epochs[id] =
                 self.active_force_signal_epochs[id].wrapping_add(1);
             self.force_epoch_gen = self.force_epoch_gen.wrapping_add(1);
@@ -1469,7 +1557,7 @@ impl Simulator {
         }
         for entry in &self.comb_entries {
             for &id in &entry.cold.write_signal_ids {
-                bump(&mut writer_counts, id);
+                bump(&mut writer_counts, id as usize);
             }
         }
         // Who else claims the bits of a multiply driven signal. Only those
@@ -1487,6 +1575,7 @@ impl Simulator {
         // the edge blocks, so it conflicts with every span of it.
         for entry in &self.comb_entries {
             for &id in &entry.cold.write_signal_ids {
+                let id = id as usize;
                 if let Some(v) = spans_by_sig.get_mut(&id) {
                     v.push((usize::MAX, 0, whole_hi(&self.signal_widths, id)));
                 }
@@ -1514,7 +1603,7 @@ impl Simulator {
         // 4 array write, 5 opaque (StmtFallback), 6 wide-without-armed,
         // 7 another block claims the same bits, 8 another block claims the
         // same array.
-        let mut gate_census = [0usize; 9];
+        let mut gate_census = [0usize; 10];
         let mut arm_extra: Vec<Vec<u32>> = vec![Vec::new(); nb];
         let mut arm_only: Vec<bool> = vec![false; nb];
         let mut wide_read: Vec<bool> = vec![false; nb];
@@ -1612,7 +1701,8 @@ impl Simulator {
                     | Insn::StoreDynElem(..)
                     | Insn::LoadStaticLocal(..)
                     | Insn::StoreStaticLocal(..)
-                    | Insn::CovHit(..) => opaque = true,
+                    | Insn::CovHit(..)
+                    | Insn::AssertImm(..) => opaque = true,
                     // Constant bit/part selects record only the SLICE they
                     // read (see `edge_block_reads_meta`); everything else is
                     // a full-signal read.
@@ -1733,16 +1823,33 @@ impl Simulator {
                 gate_census[5] += 1;
             }
             // Drop only true clock signals; keep reset/enable/data.
+            //
+            // A clock still has to be *seen* here before it is dropped. A
+            // free-running clock toggles every cycle, so leaving it in the
+            // change-check would never let a flop skip — that is why it is
+            // removed. But a block that reads the clock as DATA (typically
+            // `always @(a or clk)` with `if (clk === 1'b1 && ...)` in the
+            // body) is not a pure flop: its outcome depends on the clock's
+            // LEVEL, and the level differs between a fire caused by `a` and
+            // the following clock edge even when every data input is
+            // unchanged. Gating such a block on "no tracked data-input
+            // change" drops the clocked fire and with it any write the body
+            // performs (a memory write, for example). Keep it non-gateable.
+            let mut reads_clock_as_data = false;
             {
                 let mut i = 0;
                 while i < reads.len() {
                     if clock_sids.contains(&reads[i]) {
+                        reads_clock_as_data = true;
                         reads.swap_remove(i);
                         metas.swap_remove(i);
                     } else {
                         i += 1;
                     }
                 }
+            }
+            if reads_clock_as_data {
+                gate_census[9] += 1;
             }
             // Wide values cannot use the compact snapshot. Write-armed mode
             // can still gate them safely: no input write permits a skip, and
@@ -1774,7 +1881,11 @@ impl Simulator {
                 gate_census[8] += 1;
             }
             let shared_output = span_shared || array_shared;
-            gateable[bi] = !dynamic && !opaque && !shared_output && (!has_wide || self.armed_edge);
+            gateable[bi] = !dynamic
+                && !opaque
+                && !shared_output
+                && !reads_clock_as_data
+                && (!has_wide || self.armed_edge);
             wide_read[bi] = has_wide;
             data_reads[bi] = reads;
             data_metas[bi] = metas;
@@ -1789,12 +1900,32 @@ impl Simulator {
         self.edge_block_gateable = gateable;
         self.edge_block_arm_only = arm_only;
         self.edge_block_wide_read = wide_read;
+        // Sorted (written_sig, block_idx) pairs for gateable blocks, so a
+        // §10.6.2 `release` of a flop output can re-arm the block that writes
+        // it without flooding every block.
+        self.edge_block_write_pairs = if self.event_skip {
+            let mut pairs: Vec<(u32, u32)> = Vec::new();
+            for (bi, gw) in self.edge_block_gateable.iter().enumerate() {
+                if *gw {
+                    for &w in &block_writes[bi] {
+                        if let Ok(w32) = u32::try_from(w) {
+                            pairs.push((w32, bi as u32));
+                        }
+                    }
+                }
+            }
+            pairs.sort_unstable();
+            pairs.dedup();
+            pairs
+        } else {
+            Vec::new()
+        };
         if std::env::var_os("XEZIM_EVENT_EDGE_CENSUS").is_some() {
             let arm_only_n = self.edge_block_arm_only.iter().filter(|&&a| a).count();
             let arm_elems: usize = arm_extra.iter().map(|v| v.len()).sum();
             let wide_n = self.edge_block_wide_read.iter().filter(|&&a| a).count();
             eprintln!(
-                "[EVENT-EDGE-CENSUS] non-gateable: uncompiled={} range_oob={} load_array_elem={} nba_array_read={} array_write={} opaque={} wide_unarmed={} shared_bits={} shared_array={}; arm-only blocks={} (element inputs={}); gateable wide-read blocks={}",
+                "[EVENT-EDGE-CENSUS] non-gateable: uncompiled={} range_oob={} load_array_elem={} nba_array_read={} array_write={} opaque={} wide_unarmed={} shared_bits={} shared_array={} clock_read_as_data={}; arm-only blocks={} (element inputs={}); gateable wide-read blocks={}",
                 gate_census[0],
                 gate_census[1],
                 gate_census[2],
@@ -1804,6 +1935,7 @@ impl Simulator {
                 gate_census[6],
                 gate_census[7],
                 gate_census[8],
+                gate_census[9],
                 arm_only_n,
                 arm_elems,
                 wide_n
@@ -2282,7 +2414,7 @@ impl Simulator {
             let port_hit = sc.as_ref().is_some_and(|scope| {
                 port_ids
                     .get(scope)
-                    .is_some_and(|ids| entry.cold.read_signal_ids.iter().any(|r| ids.contains(r)))
+                    .is_some_and(|ids| entry.cold.read_signal_ids.iter().any(|&r| ids.contains(&(r as usize))))
             });
             let alias_hit = !port_hit
                 && has_alias_cands
@@ -2349,7 +2481,21 @@ impl Simulator {
     /// one (from 0). A formal's state comes from the elaborator (its own net
     /// is gone); an identity net shares its source's, the collapse requires
     /// that. `name` is spelled as the key that resolved it.
+    fn has_implicit_time0_driver(&self, name: &str) -> bool {
+        use super::elaborate::ResolvedNetKind;
+        matches!(
+            self.module.resolved_net_kinds.get(name),
+            Some(ResolvedNetKind::Supply0 | ResolvedNetKind::Supply1
+                | ResolvedNetKind::Tri0 | ResolvedNetKind::Tri1)
+        )
+    }
+
     pub(super) fn alias_t0_kind(&self, name: &str, id: usize) -> u8 {
+        if self.time == 0
+            && self.name_opt(id).is_some_and(|name| self.has_implicit_time0_driver(name))
+        {
+            return 3;
+        }
         if self.collapsed_port_children.is_empty() || !self.collapsed_port_children.contains(name) {
             return 0;
         }
@@ -2363,18 +2509,19 @@ impl Simulator {
     /// The value an alias of kind `kind` (see `alias_t0_kind`) holds before
     /// its time-0 update, for a `w`-bit signal (raw v, x).
     fn alias_t0_prev(kind: u8, w: u32) -> (u64, u64) {
-        if kind == 2 {
-            (0, 0)
-        } else {
-            (0, if w >= 64 { u64::MAX } else { (1u64 << w) - 1 })
+        let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+        match kind {
+            2 => (0, 0),
+            3 => Value::all_z(w).raw_bits(),
+            _ => (0, mask),
         }
     }
 
     fn alias_t0_prev_wide(kind: u8, w: u32) -> Value {
-        if kind == 2 {
-            Value::zero(w)
-        } else {
-            Value::all_x(w)
+        match kind {
+            2 => Value::zero(w),
+            3 => Value::all_z(w),
+            _ => Value::all_x(w),
         }
     }
 
@@ -2389,7 +2536,10 @@ impl Simulator {
     /// (§6.8). A source the settle changed already delivers its own edge
     /// to every reader.
     pub(super) fn record_time0_port_edges(&mut self) {
-        if self.module.input_port_actuals.is_empty() && self.collapsed_port_children.is_empty() {
+        if self.module.input_port_actuals.is_empty()
+            && self.collapsed_port_children.is_empty()
+            && self.module.resolved_net_kinds.is_empty()
+        {
             return;
         }
         let top = format!("{}.", self.module.name);
@@ -2454,7 +2604,14 @@ impl Simulator {
         let mut aliases: Vec<(usize, (u64, u64))> = Vec::new();
         let mut wide_aliases: Vec<(usize, Value)> = Vec::new();
         let mut seen_alias_ids: HashSet<usize> = HashSet::default();
-        for name in &self.collapsed_port_children {
+        // §6.6.3, §6.6.5: pull and supply nets already hold the implicit
+        // driver's value in the initial signal table. Deliver their first
+        // drive to listeners in the same slot as other structural updates.
+        let implicit = self.module.resolved_net_kinds.keys()
+            .filter(|name| self.has_implicit_time0_driver(name))
+            .map(|name| (name, true));
+        let collapsed = self.collapsed_port_children.iter().map(|name| (name, false));
+        for (name, implicit_drive) in implicit.chain(collapsed) {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 continue;
             };
@@ -2465,12 +2622,27 @@ impl Simulator {
             if w == 0 {
                 continue;
             }
+            // A signal watched only by a suspendable process may have no
+            // edge-block snapshot. Its implicit driver still has a defined
+            // first transition from high impedance.
             if w <= 64 {
-                if let Some(cur) = narrow_settled(self, id, w) {
+                let value = if implicit_drive {
+                    Some(self.term_raw_bits(id))
+                } else {
+                    narrow_settled(self, id, w)
+                };
+                if let Some(cur) = value {
                     aliases.push((id, cur));
                 }
-            } else if let Some(cur_w) = wide_settled(self, id, w) {
-                wide_aliases.push((id, cur_w));
+            } else {
+                let value = if implicit_drive {
+                    self.term_wide_value(id)
+                } else {
+                    wide_settled(self, id, w)
+                };
+                if let Some(cur) = value {
+                    wide_aliases.push((id, cur));
+                }
             }
         }
         if ports.is_empty()
@@ -2677,17 +2849,6 @@ impl Simulator {
         }
     }
 
-    /// Whether a bytecode array operand names a packed-arena array.
-    pub(super) fn array_operand_is_packed(&self, a: &super::bytecode::ArrayOperand) -> bool {
-        match a {
-            super::bytecode::ArrayOperand::Dense { first_id, .. } => is_packed_id(*first_id),
-            super::bytecode::ArrayOperand::Named(name) => self
-                .array_first_id
-                .get(name.as_str())
-                .is_some_and(|&(first, _, _)| is_packed_id(first)),
-        }
-    }
-
     /// Write a cell by id; returns true when it changed. A packed cell has no
     /// comb dependents of its own (admission requires an unnamed bulk array),
     /// so only the table-modified flag needs updating.
@@ -2719,11 +2880,32 @@ impl Simulator {
         }
     }
 
+    /// Lookup any whole-array range dependents covering signal `id` (#1716).
+    #[inline(always)]
+    pub(super) fn sig_range_deps_in<'a>(
+        ranges: &'a [(usize, usize, Vec<u32>)],
+        id: usize,
+    ) -> Option<&'a [u32]> {
+        if ranges.is_empty() {
+            return None;
+        }
+        let pos = ranges.partition_point(|&(lo, _, _)| lo <= id);
+        let idx = pos.checked_sub(1)?;
+        let (_, hi, deps) = &ranges[idx];
+        (id < *hi).then_some(deps.as_slice())
+    }
+
+    #[inline(always)]
+    pub(super) fn has_sig_range_dep(&self, id: usize) -> bool {
+        Self::sig_range_deps_in(&self.sig_range_deps, id).is_some()
+    }
+
     /// Mark a signal as dirty by ID.
     #[inline]
     pub(super) fn mark_dirty_id(&mut self, id: usize) {
         let has_comb_deps = id + 1 >= self.comb_dep_offsets.len()
-            || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+            || self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1]
+            || self.has_sig_range_dep(id);
         if has_comb_deps {
             if self.ts_direct_writes {
                 self.ts_direct_dirty(id, u64::MAX);

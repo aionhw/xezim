@@ -3088,6 +3088,7 @@ impl<'a> Builder<'a> {
         let e = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![HierPathSegment {
                     name: Identifier {
                         name: ob.name.clone(),
@@ -4488,6 +4489,7 @@ pub(super) fn ident_expr(name: &str) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: Identifier {
                     name: name.to_string(),
@@ -5052,7 +5054,9 @@ fn select_by_name(
     if bh.is_null() {
         return None;
     }
-    let b = unsafe { Box::from_raw(bh as *mut VpiHandle) };
+    let Some(b) = VpiHandle::take_raw(bh) else {
+        return None;
+    };
     let r = select(sim, &b, idx);
     r.map(|h| h.into_raw())
 }
@@ -6256,7 +6260,40 @@ pub(super) fn get_static(prop: c_int, h: &VpiHandle) -> Option<c_int> {
     None
 }
 
+/// Use elaborated metadata for a handle to a directly declared integral
+/// signal. Array, enum, struct, and typedef handles still use the model.
+pub(super) fn flat_integral<'a>(sim: &Simulator, h: &'a VpiHandle) -> Option<&'a str> {
+    if h.kind != VpiKind::Signal {
+        return None;
+    }
+    let name = vpi_strip_top(sim, &h.full_name);
+    let module = &sim.module;
+    if sim.signal_name_to_id.get(name).copied() != Some(h.signal_id)
+        || module.parameters.contains_key(name)
+        || module.unpacked_decl_dims.contains_key(name)
+        || module.arrays.contains_key(name)
+        || module.arrays_nd.contains_key(name)
+        || module.dynamic_arrays.contains(name)
+        || module.associative_arrays.contains_key(name)
+    {
+        return None;
+    }
+    match module.var_decl_types.get(name)? {
+        DataType::Implicit { .. } | DataType::IntegerVector { .. } => Some(name),
+        DataType::IntegerAtom { .. } if !module.nets.contains(name) => Some(name),
+        _ => None,
+    }
+}
+
 pub(super) fn get(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option<c_int> {
+    if matches!(prop, c::TYPE | c::SIZE | c::SIGNED) && flat_integral(sim, h).is_some() {
+        match prop {
+            c::TYPE => return Some(h.type_code),
+            c::SIZE => return sim.signal_widths.get(h.signal_id).map(|&width| width as c_int),
+            c::SIGNED => return sim.signal_signed.get(h.signal_id).copied().map(i32::from),
+            _ => unreachable!(),
+        }
+    }
     // A constant made on the fly.
     if h.kind == VpiKind::Obj && h.signal_id == usize::MAX && h.type_code == c::RANGE {
         let (l, r) = (h.lsb as i32 as i64, h.width as i32 as i64);
@@ -6713,6 +6750,21 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
     if h.kind == VpiKind::Obj && h.signal_id == usize::MAX {
         return Some(None);
     }
+    if h.kind == VpiKind::Module
+        && h.inst_idx == -1
+        && !sim.root_is_multi_top()
+        && prop == c::DEF_NAME
+    {
+        return Some(Some(h.def_name.clone()));
+    }
+    if matches!(prop, c::NAME | c::FULL_NAME | c::TYPE) && flat_integral(sim, h).is_some() {
+        return Some(match prop {
+            c::NAME => Some(h.name.clone()),
+            c::FULL_NAME => Some(h.full_name.clone()),
+            c::TYPE => type_name(h.type_code).map(str::to_string),
+            _ => unreachable!(),
+        });
+    }
     if prop == c::TYPE {
         // The declared type the model knows, else the handle's own.
         let code = with_model(sim, |m, _| match ident(m, h) {
@@ -6901,4 +6953,40 @@ pub(super) fn str_result(s: &str) -> *mut libc::c_char {
         buf.push(0);
         buf.as_mut_ptr() as *mut libc::c_char
     })
+}
+
+#[cfg(test)]
+mod flat_metadata_tests {
+    use super::*;
+
+    #[test]
+    fn integral_signal_properties_do_not_build_the_model() {
+        let mut sim = crate::simulate(
+            "module t; logic signed [8:0] data; wire [3:0] bus = data[3:0]; endmodule",
+            0,
+        )
+        .expect("elaborate");
+        assert!(!sim.module.source_texts.is_empty());
+        let id = *sim.signal_name_to_id.get("data").expect("data signal");
+        let data = VpiHandle::signal(id, c::REG, "data", "t.data");
+
+        assert_eq!(get(&mut sim, c::SIZE, &data), Some(9));
+        assert_eq!(get(&mut sim, c::SIGNED, &data), Some(1));
+        assert_eq!(get(&mut sim, c::TYPE, &data), Some(c::REG));
+        assert_eq!(
+            get_str(&mut sim, c::FULL_NAME, &data),
+            Some(Some("t.data".to_string()))
+        );
+        let id = *sim.signal_name_to_id.get("bus").expect("bus signal");
+        let bus = VpiHandle::signal(id, c::NET, "bus", "t.bus");
+        assert_eq!(get(&mut sim, c::TYPE, &bus), Some(c::NET));
+        assert_eq!(get(&mut sim, c::SIZE, &bus), Some(4));
+        assert_eq!(get(&mut sim, c::SIGNED, &bus), Some(0));
+        MODEL.with(|cell| assert!(cell.borrow().is_none()));
+
+        // Source locations still need the full model, and must be available
+        // when the direct-property path has already answered a query.
+        assert!(get(&mut sim, c::LINE_NO, &data).is_some_and(|line| line > 0));
+        MODEL.with(|cell| assert!(cell.borrow().is_some()));
+    }
 }

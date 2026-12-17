@@ -27,7 +27,8 @@ how to use them together, see the [user guide](user-guide.md).
 | `--vpi-net-drivers` | With `--compile -o`: keep each net driver's own value in the image, as a run with a DPI or VPI library does, so that a `vpi_put_value` deposit on a driven net made when the image runs holds until a driver's value changes (§38.34). An image compiled with a `--dpi-lib`, `--vpi-lib` or C file named has them already. Without them a deposit on a driven net is replaced when any input of a driver changes. Costs a signal and an assignment per net driver |
 | `--module-timescale [mods=]<unit>/<prec>` | Assign a timescale to modules with no explicit source-level one. Repeatable. See the [user guide](user-guide.md#module-timescale-extension) |
 | `--dump-timescales` | Print every module's resolved timescale before the run (no source `$printtimescale` needed); modules with no `` `timescale `` are flagged |
-| `--max-time <N>[fs\|ps\|ns\|us\|ms\|s]` | Stop simulation after `N` of simulated time (default `100ms`) — **nanoseconds** when no unit is given. The cap is resolved to whole nanoseconds (a sub-ns value rounds to the nearest one; below half a nanosecond is rejected) and then converted to the design's tick, so the same `--max-time` covers the same simulated time whatever the precision |
+| `--max-time <N>[fs\|ps\|ns\|us\|ms\|s]` | Stop simulation after `N` of simulated time (default `100ms`) — **nanoseconds** when no unit is given. The cap is resolved to whole nanoseconds (a sub-ns value rounds to the nearest one; below half a nanosecond is rejected) and then converted to the design's tick, so the same `--max-time` covers the same simulated time whatever the precision. `--max-time none` (or a bare `0`) lifts the cap: the run goes until `$finish` or no events remain, like `-do "run -all"` (both stop at 9,000 s of simulated time, which leaves headroom in the tick count at a 1 fs precision); zero with a unit (`0ns`) is still an error |
+| `-V`, `--version`, `-version` | Print the version, the git revision and the tag, then exit 0 |
 | `--save-at <time>[,<file>]` | Save a checkpoint at the end of the last time slot at or before `<time>` (`<n>[fs\|ps\|ns\|us\|ms\|s]`, **nanoseconds** when no unit is given) into `<file>` (default `xezim.ckpt`); repeatable, and the run continues. See the [user guide](user-guide.md#checkpoints) |
 | `--restore <file>` | Start from a checkpoint (`--save-at`, `$save`) of the same design written by the same xezim build |
 | `+trace`, `+<plusarg>` | Passed through to `$value$plusargs` / `$test$plusargs` |
@@ -82,6 +83,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--keywords <ver>` | Keyword set outside `` `begin_keywords `` regions (§22.14): `1364-1995`, `1364-2001`, `1364-2005`, `1800-2005` … `1800-2023`, each also with `-noconfig`; an explicit region still wins |
 | `--no-config-keywords` | Read the ten configuration keywords (`instance`, `cell`, `use`, `library`, …) as names outside `` `begin_keywords `` regions |
 | `--error-exit` | Exit nonzero if any `$error` was reported (`$fatal` always does) |
+| `--compat` | Other simulators' defaults in one flag, for flows written for them: no time cap (an explicit `--max-time` or a `-do` run time still sets the length), `--relax-implicit-static`, `--relax-driver-conflicts` and `--error-exit`. Works in `-f`/`-F` files too. Same as `XEZIM_COMPAT=1`. See [below](#other-simulators-defaults---compat) |
 | `--code-coverage[=<kinds>]` | Collect code coverage: `stmt`, `branch`, `toggle` (comma-separated) or `all` (the default). Results go to `xezim_cov.json` next to the functional coverage; `--verbose` adds a per-instance summary. See the [coverage guide](coverage-guide.md#code-coverage) |
 | `--code-coverage-scope=<path>[,<path>...]` | Only cover these instance subtrees (`tb.dut`) and packages (repeatable) |
 | `--profile` | Print the `[PROF]` end-of-run profile report (edge-block, settle and timing counters) together with the `--verbose` engine lines. Same as `XEZIM_PROFILE_REPORT=1`. Adds overhead |
@@ -104,6 +106,7 @@ unless noted.
 | `XEZIM_METHOD_PROFILE=1` | In-process sampling profiler for class methods. When `1`, prints AST-vs-bytecode execution-time histograms on simulation completion (default off) |
 | `XEZIM_FALLBACK_SITES=1` | Log each construct handed to the AST interpreter: the reason, source byte span and scope of the compile-fail / plan-decline site (default off) |
 | `XEZIM_GROWTH_TRACE=<ticks>` | Every `<ticks>` of simulated time, print to stderr the heap size, live objects, collections, process contexts and waiter-table sizes, to find what grows over a long run (default off) |
+| `XEZIM_DEPOSIT_STICKY=1` | A VPI deposit on an `inout` port outlives later driver updates: the bits the design leaves tri-stated keep the deposited level, and a bit it drives to `0`/`1` wins. Off (default) keeps §38.34, where any driver change ends the deposit. A testbench that models a board pin by depositing on a top-level pad (`dut.pad = 0`) needs this to survive the design driving the other bits of the same vector; `vpiReleaseFlag` still ends it |
 | `XEZIM_JIT=1` | Compile bytecode blocks to machine code in-process (needs a `--features jit` build) |
 | `XEZIM_AOT=1` | Compile eligible blocks to native code via generated Rust + `rustc` instead of cranelift. **Requires `XEZIM_JIT=1` as well** — on its own it is a no-op. Needs `--features jit`. See the [user guide](user-guide.md#native-compilation) |
 | `XEZIM_AOT_OPT=0..3` | `rustc` optimization level for the generated crate (default 2) |
@@ -120,6 +123,7 @@ unless noted.
 | `XEZIM_COMPILE_PHASES=1` | Report detailed simulator compilation phase timings |
 | `XEZIM_ALLOW_IMPLICIT_STATIC=1` | Same as `--relax-implicit-static` |
 | `XEZIM_RELAX_DRIVER_CONFLICTS=1` | Same as `--relax-driver-conflicts` |
+| `XEZIM_COMPAT=1` | Same as `--compat` |
 | `XEZIM_RELAX_DUPLICATE_DECLS=1` | Same as `--relax-duplicate-decls` |
 | `XEZIM_RELAX_ENUM_NO_BASE=1` | Same as `--relax-enum-no-base` |
 | `XEZIM_RELAX_STATIC_CONST=1` | Same as `--relax-static-const` |
@@ -162,12 +166,13 @@ xezim -sv +define+UVM_NO_DPI+DEPTH=4 +incdir+tb+rtl -F files.f -work work \
 |---|---|
 | `<top> …`, `work.<top>` | A bare design-unit name that is not an existing file names a top module, same as `-s <top>`. Several give several tops. `<lib>.<top>` works for `work` and libraries named by an earlier `-work`/`-L`/`-lib` |
 | `+define+A+B=1`, `+incdir+d1+d2` | Several macros / directories in one flag |
+| `-define <A>[=<val>]`, `-incdir <dir>` | Same as `-D`, `-I` |
 | `-f <file>`, `-file <file>` | Args file; relative file names resolve as given, else against the args file's directory |
 | `-F <file>` | Same as `-f`, except that `+incdir+` directories inside it resolve against the args file's directory first, so `+incdir+.` names the file's own directory |
 | `-do "<cmds>"`, `-do <file>` | A subset of the command language: `run -all` (until `$finish` or no events remain), `run <n><unit>` (`fs`…`sec`; several `run`s add up; the run ends at that time, which `final` blocks and the closing line report), `quit`/`exit` (`-f`, `-force`), `do <file>`, separated by `;` or newlines, `#` comments. `log`, `add wave`, `coverage save` and `coverage report` are accepted with one warning each and do nothing. Any other command is an error. A script that quits before any `run` only elaborates. `--max-time` stays a hard cap |
 | `-gNAME=VAL` | Sets the default of parameter `NAME` in every module, interface or program that declares it overridable (a `string` parameter takes an unquoted value as text); a value given at an instantiation or by `defparam` still wins. Parameters in generate blocks, and body `parameter`s of a module that has a parameter port list, are local and not reached. `-g/<top>/NAME=VAL` limits it to module `<top>`; deeper paths are ignored with a warning. A name no module declares is warned about and ignored |
 | `-GNAME=VAL` | Like `-g`, and it also replaces values given at instantiations and by `defparam` |
-| `-sv_seed <n>`, `-sv_seed random` (also `-svseed`, `-seed`, and the `=` forms such as `-sv_seed=<n>`) | Same as `+seed=<n>` / `+seed=random`, on the command line and in args files |
+| `-sv_seed <n>`, `-sv_seed random` (also `-svseed`, `-seed`, and the `=` forms such as `-sv_seed=<n>`) | Set the same RNG seed as `+seed=<n>` / `+seed=random` without adding an HDL plusarg. Accepted on the command line and in args files |
 | `-sv_lib <name>`, `-sv_root <dir>` | Load `<dir>/<name>.so` as a DPI library (`--dpi-lib`) |
 | `-CFLAGS "<args>"`, `-LDFLAGS "<args>"` (also `-ccflags`, `-ldflags`) | Extra arguments, split on white space, for compiling and for linking the DPI C/C++ sources named among the files. Repeatable; they come after xezim's own (`-fPIC -O2 -I<headers>`), so `-CFLAGS "-O0 -g"` wins |
 | `-timescale <u>/<p>` | Default timescale for design elements without one (`--module-timescale`) |
@@ -179,7 +184,9 @@ xezim -sv +define+UVM_NO_DPI+DEPTH=4 +incdir+tb+rtl -F files.f -work work \
 | `-sv12compat`, `-sv17compat` | Same as `--sv2017`. `-sv05compat`/`-sv09compat` do the same with a warning |
 | `-work`, `-L`, `-Lf`, `-lib <lib>` | Ignored, with one warning |
 | `+cover`, `+cover=<letters>`, `-coverage` | Code coverage (`--code-coverage`): `s`, `b` and `t` select statement, branch and toggle coverage; the bare forms select all three. Other letters (`c`, `e`, `f`, `x`) are ignored with one warning |
-| `-sv`, `-mfcu`, `-quiet`, `-64`, `-32`, `-batch`, `-nologo`, `+acc[=…]`, `-<step>args=…` (arguments for a separate optimization step), `-suppress <ids>`, `+fcover`, `-sva`, `-assertdebug` | Accepted, no effect: SystemVerilog is always on, all files share one compilation unit, every object stays visible, assertions and covergroups are always evaluated |
+| `-coverage <types>` | Code coverage of the types listed: `all` (or `A`), or `B` (block: statement and branch), `T` (toggle), `U` (functional: covergroups and assertions, always collected), `E` (expression) and `F` (FSM) joined by `:`, in either case. xezim has no expression or FSM coverage, so `E` and `F` are ignored with one warning. The value is taken only when it is such a list and not a file; a `+cover=<letters>` wins |
+| `-covworkdir <dir>`, `-covscope <name>`, `-covtest <name>` | The results file goes in `<dir>/<scope>/<test>/xezim_cov.json` (defaults `cov_work`, `scope`, `test`), created if missing, instead of `./xezim_cov.json`. `XEZIM_COV_DB` still wins |
+| `-sv`, `-mfcu`, `-quiet`, `-64`, `-32`, `-batch`, `-nologo`, `+acc[=…]`, `-<step>args=…` (arguments for a separate optimization step), `-suppress <ids>`, `-nowarn <ids>`, `-access <spec>`, `+access+…`, `-licqueue`, `-R`, `-errormax <n>`, `-covoverwrite`, `+fcover`, `-sva`, `-assertdebug` | Accepted, no effect: SystemVerilog is always on, all files share one compilation unit, every object stays visible, assertions and covergroups are always evaluated, every run compiles its sources and replaces its results file, and no run stops on an error count |
 | `-sfcu`, `-t <res>`, `-wlf <file>` | Accepted with a warning: xezim always uses one compilation unit and the finest precision declared in the design, and does not write that waveform file (`--fst` / `--wave` dump waveforms) |
 
 Where a spelling means something else in xezim, xezim's meaning is kept:
@@ -188,3 +195,19 @@ file. The glued forms `-s<top>`, `-l<file>` and `-f<file>` lose to the
 spellings above (`-sv`, `-sv_seed`, `-svseed`, `-seed`, `-suppress`,
 `-lib`, `-logfile`, `-file`); use `-s <top>` / `-l <file>` / `-f <file>` with a space for such
 names.
+
+### Other simulators' defaults: `--compat`
+
+The spellings above change how a command line is read, not how the design
+runs. A few of xezim's defaults are stricter than flows written for other
+simulators expect: those simulators run until `$finish`, accept the two
+checks below or let the flow suppress them, and such a flow fails a run that
+reported an error. `--compat` (or `XEZIM_COMPAT=1`) switches all four, so a
+wrapper that stands in for another simulator's command needs one flag:
+
+| xezim default | With `--compat` | Alone |
+|---|---|---|
+| The run stops at 100 ms of simulated time | No cap: the run goes until `$finish` or no events remain. An explicit `--max-time`, or a `-do` script's `run <time>`, still sets the length | `-do "run -all"` |
+| An initializer on an implicitly static variable of a static task or function is an error (§6.21) | A warning | `--relax-implicit-static` |
+| A variable with conflicting drivers is an error (§6.5, §9.2.2) | A warning | `--relax-driver-conflicts` |
+| The exit status is 0 after `$error` | 1, so a flow that judges a run by its exit status sees the error (the run still carries on, §20.10) | `--error-exit` |

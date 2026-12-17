@@ -54,13 +54,15 @@ endmodule
     );
 }
 
-/// A vacuous pass (false antecedent) runs the pass action.
+/// A vacuous pass (false antecedent) runs the pass action once `$assertpasson`
+/// re-enables vacuous pass actions (they are suppressed by default: #1885, per
+/// the reference simulators).
 #[test]
-fn vacuous_pass_runs_action_by_default() {
+fn vacuous_pass_action_runs_when_enabled() {
     let o = out(r#"
 module t; logic clk=0, a=0, b=0; always #5 clk=~clk;
   ap: assert property (@(posedge clk) a |-> b) $display("PASSACT at %0t", $time);
-  initial begin repeat(3) @(negedge clk); $display("DONE"); $finish; end
+  initial begin $assertpasson; repeat(3) @(negedge clk); $display("DONE"); $finish; end
 endmodule
 "#);
     assert!(

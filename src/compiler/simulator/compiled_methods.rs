@@ -435,6 +435,97 @@ impl Simulator {
         out
     }
 
+    /// Widths of each integral member cell (`<prop>.<member>`) of the
+    /// UNPACKED-STRUCT instance properties declared by `cname`'s chain, for
+    /// the struct-member fast path (`p.a` → `ClassMemberRef::struct_cell`).
+    /// Only members with a fully static, integral width are admitted: the
+    /// width drives the aggregate-cell `resize_for_assign`, so a string,
+    /// real, class-handle, unpacked (array or struct) or parameter-sized
+    /// member (whose width depends on an instance's type binding) is
+    /// excluded — those stay on the AST path.
+    pub(super) fn struct_cell_widths(
+        &self,
+        cname: &str,
+    ) -> HashMap<String, (u32, bool)> {
+        use crate::ast::types::DataType;
+        let mut out = HashMap::default();
+        // §8.25: these facts serve every specialization, and a member typed
+        // or sized by a class parameter has each specialization's width
+        // (`struct { T a; }`, `logic [W-1:0] a`); the AST path lays the
+        // struct out per object.
+        let mut chain = Some(cname);
+        for _ in 0..64 {
+            let Some(cd) = chain.and_then(|c| self.module.classes.get(c)) else {
+                break;
+            };
+            if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+                return out;
+            }
+            chain = cd.extends.as_deref();
+        }
+        let mut cur = Some(cname.to_string());
+        let mut guard = 0;
+        while let Some(cn) = cur
+            && guard < 64
+        {
+            guard += 1;
+            let Some(cd) = self.module.classes.get(&cn) else {
+                break;
+            };
+            for (p, dt) in &cd.property_types {
+                // Statics live in the class-static store, not an instance's
+                // unslotted side map — a struct-cell read/write through `this`
+                // would miss them. Exclude (`cd.static_properties`).
+                if cd.static_properties.contains(p) {
+                    continue;
+                }
+                // Only the DECLARING class admits a cell; a derived shadow
+                // with the same `<prop>.<member>` key is skipped by the
+                // `contains_key` guard below.
+                let resolved = self.resolve_dt_ref(dt);
+                let DataType::Struct(su) = resolved else {
+                    continue;
+                };
+                if !Self::spreads_member_wise(su) {
+                    continue; // packed structs / unions are not member cells
+                }
+                for m in &su.members {
+                    for d in &m.declarators {
+                        let mname = d.name.name.as_str();
+                        let key = format!("{}.{}", p, mname);
+                        if out.contains_key(&key) {
+                            continue;
+                        }
+                        // An integral scalar only (§7.2): a member with
+                        // unpacked dimensions, its own or a typedef's, or of
+                        // an unpacked struct, class, string or real type is
+                        // not one cell.
+                        if !d.dimensions.is_empty()
+                            || self.type_is_unpacked_collection(&m.data_type)
+                            || !Self::integral_dt(self.resolve_dt_ref(&m.data_type))
+                        {
+                            continue;
+                        }
+                        let w = super::elaborate::resolve_type_width(
+                            &m.data_type,
+                            Some(&self.module.parameters),
+                            Some(&self.module.typedefs),
+                        );
+                        if w > 0 {
+                            let signed = super::elaborate::is_type_signed_resolved(
+                                &m.data_type,
+                                &self.module.typedef_types,
+                            );
+                            out.insert(key, (w, signed));
+                        }
+                    }
+                }
+            }
+            cur = cd.extends.clone();
+        }
+        out
+    }
+
     /// §8.25: when `dt` names a TYPE parameter of `cname` (`KEY`, `T`), what
     /// the active specialization binds it to — a `string` or a class — or
     /// None (unbound, integral, or not a type parameter). A compiled-method
@@ -468,6 +559,35 @@ impl Simulator {
             .classes
             .contains_key(class)
             .then_some(TypeParamKind::Class)
+    }
+
+    /// §8.25 / §7.2: does `dt` name a TYPE parameter of `cname` that the
+    /// active specialization binds to an UNPACKED struct (or tagged union),
+    /// i.e. one stored member-wise? A compiled-method plan is keyed by
+    /// specialization, so the answer is fixed for it.
+    pub(super) fn type_param_binds_unpacked_struct(&self, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+        else {
+            return false;
+        };
+        if !dimensions.is_empty() || !name.scopes.is_empty() {
+            return false;
+        }
+        let base = cname.split('#').next().unwrap_or(cname);
+        let Some(cd) = self.module.classes.get(base) else {
+            return false;
+        };
+        if !cd.type_param_names.iter().any(|t| *t == name.name.name) {
+            return false;
+        }
+        let Some(bound) = self.resolve_type_param_binding(&name.name.name) else {
+            return false;
+        };
+        self.resolve_type_binding_dt(&bound).is_some_and(|ty| {
+            matches!(self.resolve_dt_ref(&ty), DataType::Struct(su) if Self::spreads_member_wise(su))
+        })
     }
 
     /// class-perf: does the declared return type name a CLASS type parameter
@@ -534,6 +654,40 @@ impl Simulator {
             cur = cd.extends.clone();
         }
         false
+    }
+
+    /// §8.25: whether a function's return type is a class TYPE parameter of
+    /// `cname` whose binding on the active specialization is `string`. A
+    /// type parameter bound to a string is a width-0 passthrough (like a
+    /// real or a class handle): its value is a byte vector whose carried
+    /// width is the string length, and clamping it to the bare `T` default
+    /// width (32) would truncate a compiled `return` to the trailing bytes
+    /// (the `resource#(string)::read() -> ell//o` loss).
+    pub(super) fn param_result_is_string(&self, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference {
+            name,
+            dimensions,
+            type_args,
+            ..
+        } = dt
+        else {
+            return false;
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() || !name.scopes.is_empty() {
+            return false;
+        }
+        let tn = name.name.name.as_str();
+        let base = cname.split('#').next().unwrap_or(cname);
+        let Some(cd) = self.module.classes.get(base) else {
+            return false;
+        };
+        if !cd.type_param_names.iter().any(|t| t == tn) {
+            return false;
+        }
+        let Some(binding) = self.resolve_type_param_binding(tn) else {
+            return false;
+        };
+        self.bound_type_name_is_string(binding.trim(), cd)
     }
 
     /// class-perf: does `dt` (a TypeReference, possibly through a typedef
@@ -1566,8 +1720,7 @@ impl Simulator {
         }
         out.retain(|n| {
             !self.has_array_entry(n)
-                && !self.module.arrays_2d.contains_key(n)
-                && !self.module.arrays_nd.contains_key(n)
+                && !self.has_array_2d_or_nd(n)
                 && !self.has_dynamic_array(n)
                 && !self.has_assoc_entry(n)
                 && !self.has_queue_var(n)
@@ -2418,6 +2571,23 @@ impl Simulator {
                             _ => false,
                         }
                     });
+                    // §7.2 / §13.5.2: a TYPE-PARAMETER formal bound, in this
+                    // specialization, to an UNPACKED struct is stored member-
+                    // wise (`t.a`, `t.v` leaves), which only the interpreter's
+                    // binder fills. The width-0 register below held the
+                    // argument but none of its leaves, so the body read every
+                    // member as 0 -- and forwarded zeros: a struct written
+                    // through `uvm_analysis_port#(T)::write`, which loops
+                    // over its imps, reached every subscriber zeroed. A
+                    // formal DECLARED as the struct already declines through
+                    // the scalar gate; decline the type-parameter route too.
+                    if is_type_param_formal
+                        && self.type_param_binds_unpacked_struct(cname, &port.data_type)
+                    {
+                        trace_decline("formal_type_param_struct");
+                        self.compiled_method_skip.insert((cid, mid, spec_id));
+                        return None;
+                    }
                     let Some(pw) = (if is_type_param_formal {
                         Some(0)
                     } else {
@@ -2512,10 +2682,14 @@ impl Simulator {
         };
         // Effective result width: instance-resolved for param-bounded packed
         // returns, else the static width from the plan. A type parameter bound
-        // to a real is a width-0 passthrough (see `param_result_is_real`) —
-        // resolving the bare `T` through module typedefs would otherwise yield
-        // an int width and the compiled return would truncate the real.
-        let result_width = if self.param_result_is_real(cname, &pre.return_type) {
+        // to a real or a string is a width-0 passthrough (see
+        // `param_result_is_real` / `param_result_is_string`) — resolving the
+        // bare `T` through module typedefs would otherwise yield an int width
+        // and the compiled return would truncate the real, or chop a
+        // multi-byte string to its trailing 4 bytes.
+        let result_width = if self.param_result_is_real(cname, &pre.return_type)
+            || self.param_result_is_string(cname, &pre.return_type)
+        {
             0
         } else if pre.param_able_result
             && let Some(w) = self.method_formal_param_width(handle, cname, &pre.return_type)
@@ -3254,13 +3428,22 @@ impl Simulator {
                                     facts.instance_field_slots.insert(class.clone(), slots);
                                 }
                             }
+                            let struct_cells = self.struct_cell_widths(class);
+                            if !struct_cells.is_empty() {
+                                facts
+                                    .instance_struct_cell_widths
+                                    .insert(class.clone(), struct_cells);
+                            }
                         }
                         facts.instance_fields.insert(class.clone(), fields);
                         let strings = self.class_string_coll_member_names(class);
                         let packed = self.class_coll_elem_packed_dims(class);
                         let mut colls = super::bytecode::ClassColls::default();
                         colls.row_members = owners.iter()
-                            .filter(|(name, (_, cd))| cd.prop_coll_shapes.contains_key(name.as_str()))
+                            .filter(|(name, (_, cd))| {
+                                cd.prop_coll_shapes.contains_key(name.as_str())
+                                    || cd.array_nd_properties.contains_key(name.as_str())
+                            })
                             .map(|(name, _)| name.clone())
                             .collect();
                         let structs = self.class_unpacked_struct_member_names(0, class);
@@ -3983,7 +4166,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -4109,6 +4292,7 @@ impl Simulator {
             if !outs.is_empty()
                 && let Some(fr) = self.local_stack.last_mut()
             {
+                let fr = fr.make_mut();
                 for (n, v) in outs {
                     fr.insert(n, v);
                 }
@@ -4147,7 +4331,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -4429,13 +4613,21 @@ impl Simulator {
         };
         let setter_field = if coerce.len() == 1 {
             match meaningful.as_slice() {
+                // A struct member cell (`p.a = x`) is fitted to the member
+                // width by the instruction itself, which the setter shortcut
+                // skips.
                 [Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v == rc_entry.this_reg + 1 =>
+                    if *h == rc_entry.this_reg
+                        && *v == rc_entry.this_reg + 1
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }
                 [Insn::Move(v2, v1), Insn::StoreClassMember(h, v, mref)]
-                    if *h == rc_entry.this_reg && *v1 == rc_entry.this_reg + 1 && *v == *v2 =>
+                    if *h == rc_entry.this_reg
+                        && *v1 == rc_entry.this_reg + 1
+                        && *v == *v2
+                        && mref.agg_width.is_none() =>
                 {
                     Some(mref.field.as_ref())
                 }
@@ -4790,7 +4982,9 @@ impl Simulator {
         {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5051,7 +5245,7 @@ impl Simulator {
                     self.vm_regs[reg] = v.clone();
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm, v);
+                    fr.make_mut().insert(nm, v);
                 }
             }
         }
@@ -5062,7 +5256,9 @@ impl Simulator {
         };
         let saved_return = self.return_flag;
         self.return_flag = false;
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5099,7 +5295,7 @@ impl Simulator {
                     self.static_local_vars.insert(k.clone(), v.clone());
                 }
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(nm.clone(), v);
+                    fr.make_mut().insert(nm.clone(), v);
                 }
             }
         }
@@ -5125,31 +5321,6 @@ impl Simulator {
             result.is_signed = entry.result_signed;
         }
         Some(result)
-    }
-
-    /// class-perf P3: direct VM->VM dispatch for `CallMethod` — run a
-    /// compiled callee's block in place, seeding its registers from the
-    /// CALLER's argument registers instead of materializing sized-hex
-    /// constant Expressions and re-entering the interpreter's binding
-    /// loop. `None` = not eligible (guards below); the caller then runs
-    /// the historic interpreter path, byte-identical.
-    ///
-    /// Guards, each mirroring an `exec_method_call` behavior the fast path
-    /// cannot reproduce: constructor-time binding (ctor stack), process /
-    /// mailbox / semaphore / randomize built-in interception, static
-    /// methods (exec_static_method dispatch), parameterized defining
-    /// classes (spec-static seeding), arity mismatch (default-formal
-    /// binding via normalize_call_args), real actuals (real->int
-    /// coercion in the binding loop), and the tier threshold (the same
-    /// counter `try_run_compiled_method` bumps).
-    pub(super) fn vm_try_direct_call(
-        &mut self,
-        handle: usize,
-        method: &str,
-        arg_base: usize,
-        n: usize,
-    ) -> Option<Value> {
-        self.vm_try_direct_call_from(handle, None, method, None, arg_base, n)
     }
 
     fn is_pure_literal_default_expr(e: &Expression) -> bool {
@@ -5642,7 +5813,9 @@ impl Simulator {
         if (entry.is_void_result || entry.is_class_result) && (entry.result_reg as usize) < num_regs {
             self.vm_regs[entry.result_reg as usize] = entry.seed.clone();
         }
+        self.in_function_depth += 1;
         self.exec_insns(&entry.block.instructions);
+        self.in_function_depth -= 1;
         let result = self
             .vm_regs
             .get(entry.result_reg as usize)
@@ -5990,6 +6163,7 @@ impl Simulator {
                 let expr = Expression::new(
                     ExprKind::Ident(HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path: vec![HierPathSegment {
                             name: crate::ast::Identifier {
                                 name: name.clone(),
@@ -6005,7 +6179,7 @@ impl Simulator {
                     span,
                 );
                 if let Some(fr) = self.local_stack.last_mut() {
-                    fr.insert(name, v);
+                    fr.make_mut().insert(name, v);
                     if i < 64 {
                         temps.temps |= 1 << i;
                         temps.strings |= u64::from(is_string) << i;
@@ -6045,6 +6219,7 @@ impl Simulator {
                 format!("\u{0}vmarg{i}")
             };
             let picked = self.local_stack.last_mut().and_then(|fr| {
+                let fr = fr.make_mut();
                 fr.remove(&name)
                     .or_else(|| (i >= 64).then(|| fr.remove(&format!("\u{0}vmstr{i}")))?)
             });
@@ -6215,6 +6390,7 @@ impl Simulator {
                 seg.selects.clear();
                 let bare = HierarchicalIdentifier {
                     root: h.root.clone(),
+                    module_scoped: h.module_scoped,
                     path: vec![seg],
                     span: h.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -6491,6 +6667,11 @@ impl Simulator {
         let owners = self.prop_owners(class_name);
         {
             if let Some((_, cd)) = owners.get(prop) {
+                if let Some(DataType::TypeReference { name, .. }) = cd.property_types.get(prop)
+                    && Self::is_process_state_type_ref(name)
+                {
+                    return Some("process::state".to_string());
+                }
                 if let Some(sig) = cd.properties.get(prop) {
                     if let Some(t) = &sig.type_name {
                         if self.module.classes.contains_key(t.as_str())
@@ -6598,7 +6779,10 @@ impl Simulator {
             }
         }
         let mut best: Option<(usize, String)> = None;
-        for members in self.module.enum_members.values() {
+        for (k, members) in &self.module.enum_members {
+            if k == "process::state" || k == "std::process::state" {
+                continue;
+            }
             for (n, v) in members {
                 if *v == value {
                     let sz = members.len();

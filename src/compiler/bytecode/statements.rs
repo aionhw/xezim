@@ -499,6 +499,7 @@ impl<'a> BytecodeCompiler<'a> {
             Expression::new(
                 ExprKind::Ident(HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![HierPathSegment {
                         name: crate::ast::Identifier {
                             name: name.to_string(),
@@ -622,7 +623,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// An increment/decrement operand that can be read and written as two
     /// separate evaluations: names, constant or name-valued selects and
     /// member selects, with no call, assignment or nested increment.
-    fn incdec_operand_pure(e: &Expression) -> bool {
+    pub(super) fn incdec_operand_pure(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Ident(h) => h
                 .path
@@ -749,9 +750,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // use signed semantics): neg = (signed ctr < 0).
                 self.emit(Insn::Lt(neg_test, ctr, signed_zero));
                 let neg_jump = self.insns.len();
-                // Skip the counted loop when the count is definitely negative
-                // (`BranchUnlessZero` jumps on a definite 1; an X count falls
-                // through to the BranchIfFalse below, which exits on X/Z).
+                // Skip the counted loop when the count is negative or X/Z
+                // (`BranchUnlessZero` jumps unless the test is a definite 0;
+                // the BranchIfFalse below would exit on X/Z as well).
                 self.emit(Insn::BranchUnlessZero(neg_test, 0));
                 let top = self.insns.len() as u32;
                 let branch_idx = self.insns.len();
@@ -1444,6 +1445,19 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     None
                 };
+                // §9.3.1: a labelled block whose sole real statement is an
+                // assertion lends it its name — the compiler-side mirror of
+                // the interpreter's `assert_wrap_label`, so a lowered
+                // assertion reports the same site label (§16.5). A coverage
+                // marker is not a real statement of the block.
+                if let Some(n) = name {
+                    let mut real = stmts.iter().filter(|s| !Self::is_cov_marker_stmt(s));
+                    let lends = matches!(real.next(), Some(s) if matches!(s.kind, StatementKind::Assertion(_)))
+                        && real.next().is_none();
+                    if lends {
+                        self.assert_wrap_label = Some(n.name.clone());
+                    }
+                }
                 let mut ok = true;
                 for s in stmts {
                     if !self.compile_stmt(s) {
@@ -1774,13 +1788,15 @@ impl<'a> BytecodeCompiler<'a> {
                                 && h.path.len() == 1
                                 && h.path[0].selects.is_empty()
                                 && self.class_method_names.contains(raw.as_str());
-                            if !this_bounded && self.try_inline_task_args(&raw, args) {
+                            if !this_bounded
+                                && self.try_inline_task_args(&raw, args, Some(&raw))
+                            {
                                 return true;
                             }
                             if let Some(leaf) = raw.rsplit('.').next() {
                                 if !this_bounded
                                     && leaf != raw
-                                    && self.try_inline_task_args(leaf, args)
+                                    && self.try_inline_task_args(leaf, args, Some(&raw))
                                 {
                                     return true;
                                 }
@@ -1992,13 +2008,34 @@ impl<'a> BytecodeCompiler<'a> {
                         // to handle; the unroller is the CATCH-ALL for bodies
                         // they cannot compile at all — task/function calls,
                         // register-bank locals, const-index folding.
+                        //
+                        // Process-FSM mode (`allow_waits`) adds a third shape:
+                        // a body that suspends on `#` delays ONLY (§9.4.2).
+                        // The generic body compile below lowers each `#d` to
+                        // a WaitDelayReg and the loop variable's register
+                        // lives in the process frame across the suspension,
+                        // so `for (int i = 0; i < n; i++) begin stimulus;
+                        // #2; end` — the canonical testbench stimulus loop,
+                        // and the body of the `run()` task a clocked initial
+                        // block calls — compiles instead of keeping the whole
+                        // process on the AST interpreter (issue #1920: that
+                        // path paid per-write name resolution for every
+                        // stimulus assignment). A body that suspends on
+                        // anything else (`@`, `wait`) keeps the two gates
+                        // above and the AST path: the interpreter's
+                        // vectorized collapses fire there, and an `@` on an
+                        // array element in a compiled loop diverges
+                        // (§9.4.2).
                         ForInit::VarDecl {
                             data_type,
                             name,
                             init,
                         } if (self.for_body_is_simple(body)
                             || (self.fold_const_i64(init).is_none()
-                                && self.for_body_is_simple_with(body, true)))
+                                && self.for_body_is_simple_with(body, true))
+                            || (self.allow_waits
+                                && Self::stmt_is_blocking(body)
+                                && !Self::stmt_suspends_beyond_delay(body)))
                             && !self.stmt_touches_reg_bank(body) =>
                         {
                             // §12.7.1: `for (int i = ...)` — the loop var
@@ -2417,8 +2454,15 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("DoWhile_cond");
                     return false;
                 };
-                self.emit(Insn::BranchUnlessZero(c, top));
+                // §12.7.5: loop back only while the condition is true. An
+                // x condition is false (§12.4) and ends the loop, as in
+                // `while`; `BranchUnlessZero` jumps on x, so the loop never
+                // ended on one.
+                let exit_br = self.insns.len();
+                self.emit(Insn::BranchIfFalse(c, 0));
+                self.emit(Insn::Jump(top));
                 let end = self.insns.len() as u32;
+                self.insns[exit_br] = Insn::BranchIfFalse(c, end);
                 if let Some(patches) = self.loop_continue_patches.pop() {
                     for idx in patches {
                         self.insns[idx] = Insn::Jump(cond_at);
@@ -2467,8 +2511,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // Signed compare: `Lt` is signed only when BOTH operands are.
                 self.emit(Insn::Lt(neg_rs, iter_reg, signed_zero_reg));
                 let neg_jmp = self.insns.len();
-                // `BranchUnlessZero` jumps on a definite 1; an X count falls
-                // through to the Gt condition below, which already exits on X.
+                // `BranchUnlessZero` jumps unless the test is a definite 0, so
+                // an X count skips the loop, as the Gt condition below would.
                 self.emit(Insn::BranchUnlessZero(neg_rs, 0));
 
                 self.loop_break_patches.push(Vec::new());
@@ -2615,6 +2659,81 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("Stmt_Foreach");
                 false
             }
+            StatementKind::Assertion(a) => {
+                // #1920: an immediate `assert`/`assume`/`cover` with no
+                // action blocks lowers to `AssertImm` — the predicate
+                // compiles to a register and only the site tally (plus, on
+                // failure, the default report) runs outside the compiled
+                // insns. Property (§16.5), deferred (§16.4) and action-block
+                // forms keep the fallback below, as does a predicate whose
+                // compilation reaches the interpreter: §20.12 keeps an
+                // assertion that `$assertcontrol` turned off from being
+                // evaluated at all, so a predicate with observable side
+                // effects cannot be pre-computed. #1955: that includes a
+                // predicate that WRITES — an increment, an assignment or a
+                // call whose body may write — the interpreter must run it
+                // for the side effect to happen exactly once.
+                let wrap_label = self.assert_wrap_label.take();
+                let lowerable = !a.is_property
+                    && !a.is_sequence
+                    && a.deferred.is_none()
+                    && a.action.is_none()
+                    && a.else_action.is_none()
+                    && !Self::expr_has_write(&a.expr);
+                if lowerable {
+                    // The register-backed locals the statement names, when
+                    // the fb machinery is live: only the two-state bridge
+                    // cares (it must not re-run the statement); the
+                    // four-state handler needs none of them.
+                    let carried = if self.fb_live() {
+                        self.fb_stmt_locals(stmt).ok()
+                    } else {
+                        Some(FbLocals::default())
+                    };
+                    if let Some(carried) = carried {
+                        let mark = self.insns.len();
+                        let mark_reg = self.next_reg;
+                        if let Some(pred) = self.compile_expr(&a.expr, 0)
+                            && !self.insns[mark..]
+                                .iter()
+                                .any(|i| Self::insn_bridges_interpreter(i))
+                        {
+                            let data = Box::new(AssertImmData {
+                                stmt: Arc::new(stmt.clone()),
+                                scope: self
+                                    .m_labels
+                                    .iter()
+                                    .map(|n| Box::from(n.name.clone()))
+                                    .collect(),
+                                label: a
+                                    .label
+                                    .as_ref()
+                                    .map(|l| Box::from(l.name.clone()))
+                                    .or_else(|| wrap_label.map(Box::from)),
+                                callee: self
+                                    .inline_attr_stack
+                                    .last()
+                                    .map(|k| Box::from(k.as_str())),
+                                reads_local_regs: !carried.is_empty(),
+                            });
+                            self.emit(Insn::AssertImm(pred, data));
+                            return true;
+                        }
+                        // #1954: the predicate lowered but must run under
+                        // the interpreter — a bridge insn appeared, or the
+                        // lowering emitted code before declining. Rewind the
+                        // partial lowering so the fallback below re-runs the
+                        // predicate exactly once; without it a writing
+                        // predicate (the `count++` inside the called
+                        // function) fires twice — once from the emitted
+                        // insns, once from the interpreter's re-run.
+                        self.truncate_insns(mark);
+                        self.next_reg = mark_reg;
+                    }
+                }
+                self.bail_reason = Some("Assertion");
+                self.emit_fallback(stmt)
+            }
             other => {
                 let name: &'static str = match other {
                     StatementKind::Expr(_) => "Expr",
@@ -2644,6 +2763,121 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
         }
+    }
+
+    /// #1920: does `insn` reach the AST interpreter — a fallback, a
+    /// delegated call, a dynamic-collection write, a static-local store or
+    /// a coverage count? An assertion predicate containing one cannot be
+    /// pre-computed into a register: §20.12 keeps an assertion that
+    /// `$assertcontrol` turned off from being evaluated at all, and the
+    /// side effect would fire anyway.
+    fn insn_bridges_interpreter(insn: &Insn) -> bool {
+        matches!(
+            insn,
+            Insn::StmtFallback(..)
+                | Insn::EvalExprFallback(..)
+                | Insn::InitLocalColl(..)
+                | Insn::CallFreeFunction(..)
+                | Insn::CallMethod(..)
+                | Insn::CallScopedMethod(..)
+                | Insn::CallStaticScoped(..)
+                | Insn::QueuePop(..)
+                | Insn::StoreDynElem(..)
+                | Insn::StoreStaticLocal(..)
+                | Insn::CovHit(..)
+        )
+    }
+
+    /// #1955: does evaluating `e` write anything? An increment/decrement, an
+    /// assignment (including the expression form), or a call — a callee is
+    /// conservatively assumed to write, because the interpreter must run
+    /// such a predicate for its side effects to happen exactly once
+    /// (§20.12: an assertion turned off is not evaluated at all, so a
+    /// compiled pre-computation would run the write even inside an off
+    /// window).
+    fn expr_has_write(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Unary {
+                op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
+                ..
+            }
+            | ExprKind::AssignExpr { .. }
+            | ExprKind::Call { .. }
+            | ExprKind::RandomizeWith { .. } => true,
+            ExprKind::Unary { operand, .. } => Self::expr_has_write(operand),
+            ExprKind::Binary { left, right, .. } => {
+                Self::expr_has_write(left) || Self::expr_has_write(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::expr_has_write(condition)
+                    || Self::expr_has_write(then_expr)
+                    || Self::expr_has_write(else_expr)
+            }
+            ExprKind::Concatenation(exprs) => exprs.iter().any(Self::expr_has_write),
+            ExprKind::Replication { count, exprs } => {
+                Self::expr_has_write(count) || exprs.iter().any(Self::expr_has_write)
+            }
+            ExprKind::AssignmentPattern(items) => items.iter().any(|i| match i {
+                AssignmentPatternItem::Ordered(e)
+                | AssignmentPatternItem::Named(_, e)
+                | AssignmentPatternItem::Typed(_, e)
+                | AssignmentPatternItem::Default(e)
+                | AssignmentPatternItem::Keyed(_, e) => Self::expr_has_write(e),
+            }),
+            ExprKind::SystemCall { args, .. } => args.iter().any(Self::expr_has_write),
+            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_some_and(Self::expr_has_write),
+            ExprKind::Inside { expr, ranges } => {
+                Self::expr_has_write(expr) || ranges.iter().any(Self::expr_has_write)
+            }
+            ExprKind::Matches { expr, .. } | ExprKind::SvaClocked { body: expr, .. } => {
+                Self::expr_has_write(expr)
+            }
+            ExprKind::MemberAccess { expr, .. } | ExprKind::Specialization { base: expr, .. } => {
+                Self::expr_has_write(expr)
+            }
+            ExprKind::Index { expr, index } => {
+                Self::expr_has_write(expr) || Self::expr_has_write(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                Self::expr_has_write(expr)
+                    || Self::expr_has_write(left)
+                    || Self::expr_has_write(right)
+            }
+            ExprKind::Range(l, r) => Self::expr_has_write(l) || Self::expr_has_write(r),
+            ExprKind::Paren(e) => Self::expr_has_write(e),
+            ExprKind::WithClause { expr, filter } => {
+                Self::expr_has_write(expr) || Self::expr_has_write(filter)
+            }
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                slice_size.as_ref().is_some_and(|b| Self::expr_has_write(b))
+                    || exprs.iter().any(Self::expr_has_write)
+            }
+            ExprKind::Tagged { inner, .. } => {
+                inner.as_ref().is_some_and(|b| Self::expr_has_write(b))
+            }
+            ExprKind::TypedPattern { pattern, .. } | ExprKind::ShallowCopy { source: pattern } => {
+                Self::expr_has_write(pattern)
+            }
+            _ => false,
+        }
+    }
+
+    /// A `--code-coverage` marker statement (the compiler-side twin of the
+    /// interpreter's `is_cov_marker`): not a real statement of its block,
+    /// so it does not stop a named block from lending an assertion its
+    /// label (§9.3.1).
+    fn is_cov_marker_stmt(s: &Statement) -> bool {
+        matches!(&s.kind, StatementKind::Expr(e)
+            if matches!(&e.kind, ExprKind::SystemCall { name, .. }
+                if name == crate::compiler::simulator::COV_HIT_TASK))
     }
 
     /// Compile an expression, returning the register holding the result.

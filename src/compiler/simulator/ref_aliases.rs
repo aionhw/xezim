@@ -66,6 +66,7 @@ impl Simulator {
         };
         Some(crate::ast::expr::HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![seg(pin), seg(prop)],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -202,7 +203,10 @@ impl Simulator {
         if self.ref_park_flags & REF_PARK_LEAVES != 0 {
             for (key, storage) in self.ref_frame_leaves() {
                 if let Some(v) = self.ref_alias_peek(&storage)
-                    && let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(&key))
+                    && let Some(slot) = self
+                        .local_stack
+                        .last_mut()
+                        .and_then(|f| f.make_mut().get_mut(&key))
                 {
                     *slot = v;
                 }
@@ -273,17 +277,17 @@ impl Simulator {
         self.assoc_set_scalar(bname, key, fitted);
     }
 
-    fn qref_parts(storage: &str) -> Option<(&str, u64)> {
+    pub(super) fn qref_parts(storage: &str) -> Option<(&str, u64)> {
         let rest = storage.strip_prefix(REF_QELEM_PREFIX)?;
         let (qname, id_str) = rest.split_once('\x1f')?;
         Some((qname, id_str.parse::<u64>().ok()?))
     }
 
-    fn aref_parts(storage: &str) -> Option<(&str, &str)> {
+    pub(super) fn aref_parts(storage: &str) -> Option<(&str, &str)> {
         storage.strip_prefix(REF_AELEM_PREFIX)?.split_once('\x1f')
     }
 
-    fn qref_live_cell(&self, qname: &str, id: u64) -> Option<String> {
+    pub(super) fn qref_live_cell(&self, qname: &str, id: u64) -> Option<String> {
         let pos = self
             .queue_elem_ids
             .get(qname)?
@@ -466,7 +470,11 @@ impl Simulator {
         else {
             return;
         };
-        if let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(base)) {
+        if let Some(slot) = self
+            .local_stack
+            .last_mut()
+            .and_then(|f| f.make_mut().get_mut(base))
+        {
             *slot = val.clone();
         }
         self.ref_alias_write(&storage, val);
@@ -492,7 +500,10 @@ impl Simulator {
             return;
         }
         if let Some(v) = self.ref_alias_read(&storage)
-            && let Some(slot) = self.local_stack.last_mut().and_then(|f| f.get_mut(name))
+            && let Some(slot) = self
+                .local_stack
+                .last_mut()
+                .and_then(|f| f.make_mut().get_mut(name))
         {
             *slot = v;
         }

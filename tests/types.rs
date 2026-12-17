@@ -45,6 +45,8 @@ mod assoc_of_queue_enumeration;
 mod bits_builtin_type_in_instance;
 #[path = "types/bits_of_signal_in_const_expr.rs"]
 mod bits_of_signal_in_const_expr;
+#[path = "types/bits_of_struct_port_member_selects.rs"]
+mod bits_of_struct_port_member_selects;
 #[path = "types/bits_of_type_operands.rs"]
 mod bits_of_type_operands;
 #[path = "types/bits_of_type_param_expr.rs"]
@@ -127,6 +129,8 @@ mod dollar_lvalue_and_assoc_width;
 mod duplicate_typedef;
 #[path = "types/enum_base_and_packed_members.rs"]
 mod enum_base_and_packed_members;
+#[path = "types/package_enum_concat_param_width.rs"]
+mod package_enum_concat_param_width;
 #[path = "types/enum_cross_cast_assignment.rs"]
 mod enum_cross_cast_assignment;
 #[path = "types/dynamic_aggregate_bits.rs"]
@@ -866,6 +870,8 @@ mod unsized_decimal_width_1120;
 mod two_state_struct_member_array_init;
 #[path = "types/negative_bound_packed_slice_write_1193.rs"]
 mod negative_bound_packed_slice_write_1193;
+#[path = "types/negative_bound_2d_wide_index_1912.rs"]
+mod negative_bound_2d_wide_index_1912;
 #[path = "types/review_pattern_type_keys_params.rs"]
 mod review_pattern_type_keys_params;
 #[path = "types/local_select_declared_range.rs"]
@@ -908,6 +914,10 @@ mod struct_parameter_percent_p;
 mod typename_typedef_packed_dims;
 #[path = "types/imported_constant_dimension_type_collision.rs"]
 mod imported_constant_dimension_type_collision;
+#[path = "types/param_named_dimension_assign.rs"]
+mod param_named_dimension_assign;
+#[path = "types/packed_param_part_select_elements.rs"]
+mod packed_param_part_select_elements;
 
 #[path = "types/class_scope_type_param_member_typedef.rs"]
 mod class_scope_type_param_member_typedef;
@@ -1012,3 +1022,25 @@ mod ch07_array_manip_legality;
 
 #[path = "types/ch07_bytecode_jit_coverage.rs"]
 mod ch07_bytecode_jit_coverage;
+
+#[path = "types/parameter_part_select_dimension.rs"]
+mod parameter_part_select_dimension;
+
+#[path = "types/uac_legality_1875.rs"]
+mod uac_legality_1875;
+
+#[path = "types/packed_assoc_trailing_part_select_clip.rs"]
+mod packed_assoc_trailing_part_select_clip;
+
+#[path = "types/packed_assoc_cousin_dispatch.rs"]
+mod packed_assoc_cousin_dispatch;
+
+#[path = "types/package_wildcard_struct_member_write.rs"]
+mod package_wildcard_struct_member_write;
+
+#[path = "types/block_local_param_dims.rs"]
+mod block_local_param_dims;
+#[path = "types/self_determined_ternary_mixed_signed_width.rs"]
+mod self_determined_ternary_mixed_signed_width;
+#[path = "types/narrow_signed_index_negative_lsb.rs"]
+mod narrow_signed_index_negative_lsb;

@@ -21,6 +21,7 @@ impl Simulator {
                 | ExprKind::RangeSelect { .. }
                 | ExprKind::MemberAccess { .. }
                 | ExprKind::Call { .. }
+                | ExprKind::Concatenation(_)
         )
     }
 
@@ -257,10 +258,10 @@ impl Simulator {
             let name = self.resolve_hier_name(h);
             let rank = if self.has_array_entry(&*name) {
                 1
-            } else if self.module.arrays_2d.contains_key(&*name) {
+            } else if self.has_array_2d(&*name) {
                 2
             } else {
-                self.module.arrays_nd.get(&*name).map_or(0, |(s, _)| s.len())
+                self.array_nd_opt(&*name).map_or(0, |(s, _)| s.len())
             };
             if rank == 0 || fixed == rank || fixed + usize::from(sliced) > rank {
                 return None;
@@ -337,6 +338,16 @@ impl Simulator {
                 .map(|j| self.get_signal_value_by_name(&format!("{src}[{j}]")))
                 .collect();
             return Some(values.unwrap_or_default());
+        }
+        // §10.9.1/§10.10: an unpacked-array concatenation item
+        // (`'{ {1, 2, 3}, {4, 5, 6} }` on `int m[2][3]`) is an unpacked
+        // array whose elements fill the matched sub-array, in order. It was
+        // broadcast as a packed scalar, so every element of a row read the
+        // last item's value (#1875).
+        if let ExprKind::Concatenation(xs) = &e.kind {
+            let vals =
+                self.unpacked_concat_operand_values(xs.iter().collect(), true, None);
+            return Some(vals);
         }
         if let Some(suffixes) = self.unpacked_row_suffixes(e) {
             return Some(

@@ -2,6 +2,31 @@
 
 use super::*;
 
+impl Csp {
+    /// §18.6.1: a cached solve can run on another object of the same class.
+    /// Fixed-array storage keys contain the handle used when translating it.
+    pub(super) fn rebind_object(&mut self, handle: usize) {
+        if self.handle == handle {
+            return;
+        }
+        let old_prefix = format!("{}#", self.handle);
+        let new_prefix = format!("{handle}#");
+        for key in self
+            .vars
+            .iter_mut()
+            .map(|v| &mut v.key)
+            .chain(self.wide_free.iter_mut().map(|(key, _)| key))
+        {
+            if let VarKey::Elem(name) = key
+                && name.starts_with(&old_prefix)
+            {
+                name.replace_range(..old_prefix.len(), &new_prefix);
+            }
+        }
+        self.handle = handle;
+    }
+}
+
 impl Simulator {
     pub(super) fn csp_src_fixed(&self, csp: &Csp, st: &St, src: usize) -> bool {
         !csp.srcs[src].stale && st.all_fixed(&csp.srcs[src].deps)
@@ -57,7 +82,10 @@ impl Simulator {
     /// nothing else; a scope solve keeps the caller's locals visible.
     pub(super) fn csp_frame(&self, binds: &[(String, Value)]) -> HashMap<String, Value> {
         let mut frame: HashMap<String, Value> = if CSP_SCOPE.with(|c| c.get()) {
-            self.local_stack.last().cloned().unwrap_or_default()
+            self.local_stack
+                .last()
+                .map(|f| (**f).clone())
+                .unwrap_or_default()
         } else {
             HashMap::default()
         };
@@ -238,7 +266,7 @@ impl Simulator {
         let mut joint = if obj_arrays.is_empty() {
             constraints.to_vec()
         } else {
-            self.csp_obj_prepare(csp, constraints, &obj_arrays)?
+            self.csp_obj_prepare(csp, constraints, &obj_arrays, subs)?
         };
         let mut sub_dynamic = false;
         let mut held_wide = Vec::new();

@@ -397,6 +397,7 @@ impl Simulator {
             Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier {
                             name: name.to_string(),
@@ -1871,10 +1872,7 @@ impl Simulator {
             ) else {
                 continue;
             };
-            if self.has_array_entry(&spec_key)
-                || self.module.arrays_2d.contains_key(&spec_key)
-                || self.module.arrays_nd.contains_key(&spec_key)
-            {
+            if self.has_array_entry(&spec_key) || self.has_array_2d_or_nd(&spec_key) {
                 continue;
             }
             self.class_context_stack.push(Some(cname.clone()));
@@ -1976,6 +1974,7 @@ impl Simulator {
             };
             self.this_stack.pop();
             self.class_context_stack.pop();
+            self.sync_static_proxy_init(&spec_key, &v);
             self.class_statics.insert(spec_key.clone(), v);
         }
         self.current_spec = Some((base.to_string(), sig.to_string()));
@@ -4222,16 +4221,16 @@ impl Simulator {
     /// §20.6.2: the bits of a multi-dimensional unpacked array `name`
     /// (element bits × every dimension's size), from the 2-D / N-D tables.
     pub(super) fn unpacked_nd_bits(&self, name: &str) -> Option<u64> {
-        if let Some(&((a0, a1), (b0, b1), ew)) = self.module.arrays_2d.get(name) {
+        if let Some(((a0, a1), (b0, b1), ew)) = self.array_2d_opt(name) {
             let n = ((a1 - a0).unsigned_abs() + 1) * ((b1 - b0).unsigned_abs() + 1);
             return Some(n * ew as u64);
         }
-        let (shape, ew) = self.module.arrays_nd.get(name)?;
+        let (shape, ew) = self.array_nd_opt(name)?;
         let n: u64 = shape
             .iter()
             .map(|(l, h)| (h - l).unsigned_abs() + 1)
             .product();
-        Some(n * *ew as u64)
+        Some(n * ew as u64)
     }
 
     /// Value of `pkg::MEMBER` for an enum member declared by package `pkg`
@@ -4811,6 +4810,7 @@ impl Simulator {
                 }
                 _ => self.fit_static_cell(&key, prop, init),
             };
+            self.sync_static_proxy_init(&key, &init);
             self.class_statics.insert(key.clone(), init);
         }
         self.class_statics.get(&key).cloned()
@@ -4834,6 +4834,14 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> bool {
+        // §25.9: every form below binds a virtual interface, which needs a
+        // declared interface to name. This ran the package-strip, a
+        // `var_decl_types` hash lookup and the frame/heap alias scans on
+        // EVERY procedural assignment, which is a measurable share of a
+        // plain RTL design's write path.
+        if !self.any_vif_possible() {
+            return false;
+        }
         // §25.9 / §26.3: bind a package-qualified variable through the same
         // storage name used by ordinary package reads and writes.
         if !self.module.packages.is_empty()
@@ -5005,6 +5013,17 @@ impl Simulator {
         {
             return false;
         }
+        // §8.4: a COLLECTION local or formal of the current frame (assoc
+        // array, queue, dynamic or fixed array — the `local_dyn` rename
+        // frames) hides the property just as a scalar local does. It was
+        // invisible here, so a method-local `em_t other;` in a class with a
+        // same-named property made `other[k][l:r] = v` look like a write to a
+        // "hidden packed property"; the write arm then matched neither the
+        // property (the assoc store check in `instance_assoc_member` said it
+        // was the local) nor the local, and the write was dropped.
+        if self.dyn_name_lookup_innermost(name).is_some() {
+            return false;
+        }
         let mut cur = self
             .heap
             .get(th)
@@ -5017,6 +5036,43 @@ impl Simulator {
                 break;
             };
             if cd.property_types.contains_key(name) && !cd.static_properties.contains(name) {
+                return true;
+            }
+            cur = cd.extends.as_deref();
+        }
+        false
+    }
+
+    /// §8.11, §8.23: is the receiver `name` of a dotted call `name.m(...)`
+    /// a property of `this` (own or inherited, instance or static) rather
+    /// than a class name? A class scope is selected with `::`; a bare name
+    /// in a method is looked up in the method's class before any package or
+    /// compilation-unit scope (§26.3), so `scoreboard.add()` on a property
+    /// `SB_T scoreboard;` calls through that handle even when a class named
+    /// `scoreboard` exists elsewhere in the design. Locals are the callers'
+    /// first check.
+    pub(super) fn this_prop_names_receiver(&self, name: &str) -> bool {
+        let Some(th) = self
+            .this_stack
+            .last()
+            .copied()
+            .flatten()
+            .filter(|&h| h != 0)
+        else {
+            return false;
+        };
+        let mut cur = self
+            .heap
+            .get(th)
+            .and_then(|o| o.as_ref())
+            .map(|i| i.class_name.as_str());
+        let mut hops = 0;
+        while let Some(cn) = cur {
+            hops += 1;
+            let Some(cd) = self.module.classes.get(cn).filter(|_| hops < 64) else {
+                break;
+            };
+            if cd.property_types.contains_key(name) {
                 return true;
             }
             cur = cd.extends.as_deref();
@@ -5633,6 +5689,7 @@ impl<'a> ConstSpecExprParser<'a> {
             let ident_expr = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
+                    module_scoped: false,
                     path,
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

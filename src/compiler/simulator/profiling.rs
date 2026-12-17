@@ -921,6 +921,7 @@ impl Simulator {
                 };
                 has_side_effect
                     && e.cold.write_signal_ids.iter().all(|&w| {
+                        let w = w as usize;
                         w + 1 >= offs.len()
                             || deps[offs[w] as usize..offs[w + 1] as usize]
                                 .iter()
@@ -951,110 +952,83 @@ impl Simulator {
         self.comb_has_nba = vec![false; n];
         self.build_comb_self_exempt();
         self.comb_par_safe = vec![false; n];
-        // Writer-count pre-pass: a signal written by >1 comb entry is
-        // multi-driven; entries touching such a signal CANNOT run in the
-        // parallel level dispatch (two threads writing the same Value would
-        // race). Only single-writer entries are par_safe → disjoint writes
-        // within any level are then guaranteed.
+        // Count resolved copy targets in addition to the general dependency
+        // metadata, which can predate fanout lowering.
         let mut comb_writer_count: HashMap<usize, u32> = HashMap::default();
-        for e in &self.comb_entries {
-            for &w in &e.cold.write_signal_ids {
-                *comb_writer_count.entry(w).or_insert(0) += 1;
+        if self.bsp_par {
+            for e in &self.comb_entries {
+                for &w in &e.cold.write_signal_ids {
+                    *comb_writer_count.entry(w as usize).or_insert(0) += 1;
+                }
+                if let Some((_, dsts)) = super::isolated_gates::parallel_copy(&e.item) {
+                    for &dst in dsts {
+                        if !e.cold.write_signal_ids.iter().any(|&w| w as usize == dst) {
+                            *comb_writer_count.entry(dst).or_insert(0) += 1;
+                        }
+                    }
+                }
             }
         }
         for i in 0..n {
             let e = &self.comb_entries[i];
-            let single_writer = e
-                .cold
-                .write_signal_ids
-                .iter()
-                .all(|w| comb_writer_count.get(w).copied().unwrap_or(0) <= 1);
             use super::bytecode::Insn;
-            match &e.item {
-                // Simple isolated-safe items (no &mut self, no NBA).
-                CombItem::Noop
-                | CombItem::FastDirectCopy { .. }
-                | CombItem::FastDirectFanout { .. }
-                | CombItem::DirectCopy { .. }
-                | CombItem::FusedGate { .. }
-                | CombItem::FusedBufFanout { .. }
-                | CombItem::FusedAndFanout { .. } => {
-                    self.comb_par_safe[i] = single_writer;
-                }
-                CombItem::CompiledContAssign { compiled, .. }
-                | CombItem::CompiledAlwaysBlock { compiled, .. } => {
-                    let mut has_nba = false;
-                    let mut unsupported = false;
-                    for ins in &compiled.instructions {
-                        match ins {
-                            Insn::NbaAssign(..)
-                            | Insn::NbaAssignConst(..)
-                            | Insn::NbaAssignRange(..)
-                            | Insn::NbaAssignRangeDyn(..)
-                            | Insn::NbaAssignBitDyn(..)
-                            | Insn::NbaAssignArray(..)
-                            | Insn::NbaAssignArrayRange(..)
-                            | Insn::NbaAssignArrayRead(..) => has_nba = true,
-                            // Insns the isolated evaluator can't handle (see the
-                            // catch-all in exec_comb_block_isolated): array /
-                            // dynamic-range blocking writes and AST fallback.
-                            Insn::StmtFallback(..)
-                            | Insn::CovHit(..)
-                            | Insn::EvalExprFallback(..)
-                            | Insn::LoadStaticLocal(..)
-                            | Insn::StoreStaticLocal(..)
-                            | Insn::LoadDynElem(..)
-                            | Insn::QueuePop(..)
-                            | Insn::StoreDynElem(..)
-                            | Insn::BlockingAssignArray(..)
-                            | Insn::BlockingAssignArrayRange(..)
-                            | Insn::BlockingAssignRangeDyn(..) => unsupported = true,
-                            // A packed-arena memory has no slot in the
-                            // isolated evaluator's signal view.
-                            Insn::LoadArrayElem(_, a, _) if self.array_operand_is_packed(a) => {
-                                unsupported = true
-                            }
-                            _ => {}
-                        }
-                    }
-                    self.comb_has_nba[i] = has_nba;
-                    // par_safe only if the isolated path fully handles it, it
-                    // has no deferred NBA, and all its writes are single-driver
-                    // (disjoint-write safety for parallel level eval).
-                    self.comb_par_safe[i] =
-                        !has_nba && !unsupported && single_writer && !self.comb_self_exempt[i];
-                }
-                // AST entries always need &mut self.
-                CombItem::ContAssign { .. } | CombItem::AlwaysBlock { .. } => {}
-                // §29 UDPs mutate per-instance state — never parallel-safe.
-                // GateRegion: serial-only in v1 (no isolated batch arm yet).
-                CombItem::Udp { .. }
-                | CombItem::UdpBatch { .. }
-                | CombItem::TimingCheck { .. }
-                | CombItem::GateRegion { .. }
-                | CombItem::VectorGate { .. }
-                | CombItem::ScatterGate { .. }
-                | CombItem::CtlGate { .. }
-                | CombItem::BulkArrayCopy { .. } => {}
+            if let CombItem::CompiledContAssign { compiled, .. }
+            | CombItem::CompiledAlwaysBlock { compiled, .. } = &e.item
+            {
+                self.comb_has_nba[i] = compiled.instructions.iter().any(|ins| {
+                    matches!(ins,
+                        Insn::NbaAssign(..)
+                        | Insn::NbaAssignConst(..)
+                        | Insn::NbaAssignRange(..)
+                        | Insn::NbaAssignRangeDyn(..)
+                        | Insn::NbaAssignBitDyn(..)
+                        | Insn::NbaAssignArray(..)
+                        | Insn::NbaAssignArrayRange(..)
+                        | Insn::NbaAssignArrayRead(..)
+                    )
+                });
             }
             if e.has_unresolved_reads {
                 unresolved += 1;
             }
             let mut lvl = 0u32;
             for &rs in &e.cold.read_signal_ids {
-                if let Some(&pl) = sig_prod_level.get(&rs) {
+                if let Some(&pl) = sig_prod_level.get(&(rs as usize)) {
                     if pl + 1 > lvl {
                         lvl = pl + 1;
                     }
                 }
             }
-            for &ws in &e.cold.write_signal_ids {
-                let cur = sig_prod_level.entry(ws).or_insert(0);
-                if lvl > *cur {
-                    *cur = lvl;
+            let copy = self.bsp_par.then(|| super::isolated_gates::parallel_copy(&e.item)).flatten();
+            if let Some((src, dsts)) = copy {
+                if let Some(&producer) = sig_prod_level.get(&src) {
+                    lvl = lvl.max(producer + 1);
+                }
+                for &dst in dsts {
+                    let producer = sig_prod_level.entry(dst).or_insert(0);
+                    *producer = (*producer).max(lvl);
                 }
             }
+            for &ws in &e.cold.write_signal_ids {
+                let producer = sig_prod_level.entry(ws as usize).or_insert(0);
+                *producer = (*producer).max(lvl);
+            }
             self.comb_level[i] = lvl;
+        }
+        if self.bsp_par {
+            // Back-edges ignored during level assignment also stay serial.
+            for (i, e) in self.comb_entries.iter().enumerate() {
+                let Some((src, dsts)) = super::isolated_gates::parallel_copy(&e.item) else {
+                    continue;
+                };
+                let read_before = |id| {
+                    sig_prod_level.get(&id).is_none_or(|&producer| producer < self.comb_level[i])
+                };
+                self.comb_par_safe[i] = !e.has_unresolved_reads
+                    && dsts.iter().all(|dst| comb_writer_count.get(dst) == Some(&1))
+                    && read_before(src)
+                    && e.cold.read_signal_ids.iter().all(|&id| read_before(id as usize));
+            }
         }
         if std::env::var_os("XEZIM_SETTLE_LEVELS").is_none() {
             return; // levels computed/stored; skip the diagnostic print
@@ -1225,6 +1199,7 @@ impl Simulator {
                                 r.push(whole(*src as usize));
                             }
                             Insn::BlockingAssign(s, _, _)
+                            | Insn::BlockingAssignDelayed(s, _, _)
                             | Insn::NbaAssign(s, _, _)
                             | Insn::NbaAssignConst(s, _, _)
                             | Insn::BlockingAssignString(s, _)
@@ -1241,11 +1216,13 @@ impl Simulator {
                     }
                     // any signal in the cold sets that the scan did not see at all: keep whole
                     for &sid in &ent.cold.read_signal_ids {
+                        let sid = sid as usize;
                         if !r.iter().any(|x| x.0 == sid) {
                             r.push(whole(sid));
                         }
                     }
                     for &sid in &ent.cold.write_signal_ids {
+                        let sid = sid as usize;
                         if !w.iter().any(|x| x.0 == sid) {
                             w.push(whole(sid));
                         }
@@ -1254,12 +1231,12 @@ impl Simulator {
                 _ => {}
             }
             if !ranged {
-                r = ent.cold.read_signal_ids.iter().map(|&s| whole(s)).collect();
+                r = ent.cold.read_signal_ids.iter().map(|&s| whole(s as usize)).collect();
                 w = ent
                     .cold
                     .write_signal_ids
                     .iter()
-                    .map(|&s| whole(s))
+                    .map(|&s| whole(s as usize))
                     .collect();
             } else {
                 ranged_entries += 1;
@@ -1446,6 +1423,7 @@ impl Simulator {
         let mut written = vec![false; self.signal_table.len()];
         for ent in &self.comb_entries {
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w < written.len() {
                     written[w] = true;
                 }
@@ -1622,6 +1600,7 @@ impl Simulator {
         let mut cone_writes: Vec<bool> = vec![false; num_signals];
         while let Some(e) = frontier.pop() {
             for &w in &self.comb_entries[e].cold.write_signal_ids {
+                let w = w as usize;
                 if w < num_signals && !cone_writes[w] {
                     cone_writes[w] = true;
                     push_readers(w, &mut frontier, &mut in_cone);
@@ -1644,6 +1623,7 @@ impl Simulator {
             let ent = &self.comb_entries[e];
             let mut wide = false;
             for &r in &ent.cold.read_signal_ids {
+                let r = r as usize;
                 if r < num_signals {
                     if self.signal_widths[r] > 64 {
                         wide = true;
@@ -1657,6 +1637,7 @@ impl Simulator {
                 }
             }
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w < num_signals && self.signal_widths[w] > 64 {
                     wide = true;
                 }
@@ -1825,6 +1806,7 @@ impl Simulator {
             let mut succ: Option<usize> = None;
             let mut ok = true;
             for &w in &ent.cold.write_signal_ids {
+                let w = w as usize;
                 if w >= num_signals {
                     ok = false;
                     break;
@@ -2131,7 +2113,7 @@ impl Simulator {
         // it: a change of `s[7:1]` must still re-run it so `y` picks up the
         // current `x`.
         let rids = &entry.cold.read_signal_ids;
-        if out.iter().any(|(s, _)| !rids.contains(&(*s as usize))) {
+        if out.iter().any(|(s, _)| !rids.contains(&(*s as u32))) {
             return None;
         }
         Some(out)
@@ -2274,7 +2256,7 @@ impl Simulator {
                 || yes_id == no_id
                 || selector == yes_id
                 || selector == no_id
-                || entry.cold.write_signal_ids.as_slice() != [dst]
+                || entry.cold.write_signal_ids.as_slice() != [dst as u32]
                 || !self
                     .name_opt(dst)
                     .is_some_and(|name| self.module.nets.contains(name))
@@ -2294,8 +2276,8 @@ impl Simulator {
             ));
         }
         for entry in &self.comb_entries {
-            for dst in &entry.cold.write_signal_ids {
-                if let Some(count) = writers.get_mut(dst) {
+            for &dst in &entry.cold.write_signal_ids {
+                if let Some(count) = writers.get_mut(&(dst as usize)) {
                     *count += 1;
                 }
             }
@@ -3221,7 +3203,7 @@ impl Simulator {
                 continue;
             };
             for &d in &entry.cold.write_signal_ids {
-                cand_dst_ids.insert(d);
+                cand_dst_ids.insert(d as usize);
             }
             cands.push(Cand {
                 eidx,
@@ -3315,6 +3297,7 @@ impl Simulator {
                 }
             }
             for &w in &entry.cold.write_signal_ids {
+                let w = w as usize;
                 if cand_dst_ids.contains(&w) {
                     *comb_writers.entry(w).or_insert(0) += 1;
                 }
@@ -3518,6 +3501,7 @@ impl Simulator {
             let entry = &self.comb_entries[eidx];
             let mut dsts_ok = true;
             for &dst in &entry.cold.write_signal_ids {
+                let dst = dst as usize;
                 if comb_writers.get(&dst).copied().unwrap_or(0) != 1
                     || disqualified_ids.contains(&dst)
                 {
@@ -4740,6 +4724,7 @@ impl Simulator {
             Insn::WaitDelayReg(..) => "WaitDly",
             Insn::WaitEdge(..) => "WaitEdge",
             Insn::CovHit(..) => "CovHit",
+            Insn::AssertImm(..) => "AssertImm",
             Insn::CaseLut(..) => "CaseLut",
             Insn::CaseJump(..) => "CaseJump",
             Insn::CaseMaskJump(..) => "CaseMaskJump",
@@ -4822,6 +4807,7 @@ impl Simulator {
             Insn::NbaAssignRangeDyn(..) => "NbaAssignRangeDyn",
             Insn::NbaAssignBitDyn(..) => "NbaAssignBitDyn",
             Insn::BlockingAssign(..) => "BlockingAssign",
+            Insn::BlockingAssignDelayed(..) => "BlockingAssignDelayed",
             Insn::BlockingAssignRange(..) => "BlockingAssignRange",
             Insn::BlockingAssignRangeDyn(..) => "BlockingAssignRangeDyn",
             Insn::BlockingAssignBitDyn(..) => "BlockingAssignBitDyn",
@@ -5001,14 +4987,14 @@ impl Simulator {
                             .iter()
                             .take(3)
                             .map(|&r| {
-                                self.name_for_id(r)
+                                self.name_for_id(r as usize)
                                     .rsplit('.')
                                     .next()
                                     .unwrap_or("")
                                     .to_string()
                             })
                             .collect();
-                        names.push((c, format!("{} <- {:?}", self.name_for_id(w), reads)));
+                        names.push((c, format!("{} <- {:?}", self.name_for_id(w as usize), reads)));
                     }
                 }
                 names.sort_by(|a, b| b.0.cmp(&a.0));
@@ -5106,16 +5092,17 @@ impl Simulator {
                     }
                     CombItem::ContAssign { .. }
                     | CombItem::CompiledContAssign { .. }
-                    | CombItem::CtlGate { .. } => {
+                    | CombItem::CtlGate { .. }
+                    | CombItem::NetDelay { .. } => {
                         if let Some(&id) = entry.cold.write_signal_ids.first() {
-                            self.name_for_id(id)
+                            self.name_for_id(id as usize)
                         } else {
                             continue;
                         }
                     }
                     CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. } => {
                         if let Some(&id) = entry.cold.write_signal_ids.first() {
-                            self.name_for_id(id)
+                            self.name_for_id(id as usize)
                         } else {
                             continue;
                         }

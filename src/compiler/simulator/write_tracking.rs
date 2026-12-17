@@ -90,6 +90,17 @@ pub(super) fn name_bit(n: &str) -> u64 {
     (1u64 << (h & 63)) | (1u64 << ((h >> 6) & 63))
 }
 
+/// Whether `filter` — an OR of [`name_bit`] over a name set — can hold
+/// `name`. `false` means the set certainly does NOT contain it, so the
+/// caller may skip its exact (hashing) lookup. A saturated filter answers
+/// `true` for every name, which is the conservative direction: it can only
+/// cost a redundant lookup, never hide a member.
+#[inline]
+pub(super) fn name_bit_may_be_set(filter: u64, name: &str) -> bool {
+    let bits = name_bit(name);
+    filter & bits == bits
+}
+
 /// Two filter bits of a formal-metadata key's base name (the text before the
 /// first `.`), from its first two bytes: constant time on every write (see
 /// `Simulator::meta_note`).

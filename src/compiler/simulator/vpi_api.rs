@@ -118,12 +118,16 @@ struct SiteTable {
     sites: Vec<SystfSite>,
 }
 
+/// A simulation owns the registrations and callsite data for its loaded VPI libraries.
+#[derive(Default)]
+pub(super) struct VpiSystfState {
+    pub(super) entries: HashMap<String, VpiSystf>,
+    sites: SiteTable,
+    /// Registration order and stable C names for `vpi_get_systf_info`.
+    registered: Vec<(String, std::ffi::CString)>,
+}
+
 thread_local! {
-    static SITES: RefCell<SiteTable> = RefCell::new(SiteTable::default());
-    /// Registered `$name`s in registration order, each with a C copy of the
-    /// name that stays put for `vpi_get_systf_info`'s `tfname`.
-    static REGISTERED: RefCell<Vec<(String, std::ffi::CString)>> =
-        const { RefCell::new(Vec::new()) };
     /// Source span of the system task call statement being executed; read
     /// back when that task turns out to be a registered `$systf`.
     static TASK_CALL_SPAN: Cell<(u32, u32)> = const { Cell::new((0, 0)) };
@@ -148,7 +152,7 @@ pub(super) fn take_task_call_span() -> crate::ast::Span {
 /// from one place in two module instances, has two instances, while a call
 /// in a loop is the same instance on every iteration. Returns the site and
 /// whether this is its first invocation.
-pub(super) fn systf_site(sim: &Simulator, name: &str, span: crate::ast::Span) -> (usize, bool) {
+pub(super) fn systf_site(sim: &mut Simulator, name: &str, span: crate::ast::Span) -> (usize, bool) {
     let scope = if sim.m_block_active {
         sim.m_block_scope.clone()
     } else {
@@ -160,31 +164,52 @@ pub(super) fn systf_site(sim: &Simulator, name: &str, span: crate::ast::Span) ->
         span.end as usize,
         scope,
     );
-    SITES.with(|t| {
-        let mut t = t.borrow_mut();
-        let next = t.sites.len();
-        let idx = *t.index.entry(key).or_insert(next);
-        if idx == next {
-            t.sites.push(SystfSite {
-                userdata: 0,
-                called: false,
-            });
-        }
-        let first = !t.sites[idx].called;
-        t.sites[idx].called = true;
-        (idx, first)
-    })
+    let table = &mut sim.vpi_systfs.sites;
+    let next = table.sites.len();
+    let idx = *table.index.entry(key).or_insert(next);
+    if idx == next {
+        table.sites.push(SystfSite {
+            userdata: 0,
+            called: false,
+        });
+    }
+    let first = !table.sites[idx].called;
+    table.sites[idx].called = true;
+    (idx, first)
 }
 
-/// Record a `vpi_register_systf` registration (first registration order).
-pub(super) fn note_registered_systf(name: &str) {
-    REGISTERED.with(|r| {
-        let mut r = r.borrow_mut();
-        if !r.iter().any(|(n, _)| n == name) {
-            let c = std::ffi::CString::new(name).unwrap_or_default();
-            r.push((name.to_string(), c));
-        }
-    });
+pub(super) fn register_systf(sim: &mut Simulator, name: &str, entry: VpiSystf) {
+    let state = &mut sim.vpi_systfs;
+    if state.entries.insert(name.to_owned(), entry).is_none() {
+        let c = std::ffi::CString::new(name).unwrap_or_default();
+        state.registered.push((name.to_owned(), c));
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn systf_registrations_and_call_sites_belong_to_one_simulation() {
+    let mut first = crate::simulate("module top; endmodule", 0).unwrap();
+    let mut second = crate::simulate("module top; endmodule", 0).unwrap();
+    let name = "$per_simulation";
+    let span = crate::ast::Span::new(0, 1);
+    register_systf(
+        &mut first,
+        name,
+        VpiSystf {
+            calltf: 0,
+            compiletf: 0,
+            sizetf: 0,
+            user_data: 0,
+            tf_type: vpi::SYS_TASK,
+            func_type: 0,
+        },
+    );
+    assert!(first.vpi_systf_registered(name));
+    assert!(!second.vpi_systf_registered(name));
+    assert_eq!(systf_site(&mut first, name, span), (0, true));
+    assert_eq!(systf_site(&mut first, name, span), (0, false));
+    assert_eq!(systf_site(&mut second, name, span), (0, true));
 }
 
 /// The `vpiUserSystf` object for a registered `$name`.
@@ -196,7 +221,7 @@ pub(super) fn user_systf_handle(name: &str) -> VpiHandle {
 
 /// `vpi_handle(vpiUserSystf, call)`: the registration behind a call handle.
 pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(refh) }) else {
+    let Some(h) = vpi_lookup(refh) else {
         vpi_error(
             vpi::ERROR,
             "vpi_handle(vpiUserSystf): the reference must be a system task or function call handle"
@@ -204,7 +229,13 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
         );
         return std::ptr::null_mut();
     };
-    if h.kind != VpiKind::SysTfCall || !vpi_systf_registered(&h.name) {
+    let h = h.as_ref();
+    if h.kind != VpiKind::SysTfCall
+        || !try_active_sim("vpi_handle(vpiUserSystf)", |sim| {
+            sim.vpi_systf_registered(&h.name)
+        })
+        .unwrap_or(false)
+    {
         vpi_error(
             vpi::ERROR,
             "vpi_handle(vpiUserSystf): the reference is not a call of a registered $systf".into(),
@@ -215,7 +246,7 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
 }
 
 fn systf_call_site(obj: *mut c_void, who: &str) -> Option<usize> {
-    match unsafe { vpi_deref(obj) } {
+    match vpi_lookup(obj) {
         Some(h) if h.kind == VpiKind::SysTfCall => Some(h.signal_id),
         Some(_) => {
             vpi_error(
@@ -238,13 +269,16 @@ pub extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c
     let Some(site) = systf_call_site(obj, "vpi_put_userdata") else {
         return 0;
     };
-    SITES.with(|t| match t.borrow_mut().sites.get_mut(site) {
-        Some(s) => {
-            s.userdata = userdata as usize;
-            1
+    try_active_sim("vpi_put_userdata", |sim| {
+        match sim.vpi_systfs.sites.sites.get_mut(site) {
+            Some(s) => {
+                s.userdata = userdata as usize;
+                1
+            }
+            None => 0,
         }
-        None => 0,
     })
+    .unwrap_or(0)
 }
 
 /// §38.14: the user data of a call instance; NULL when none was put, or on
@@ -254,17 +288,23 @@ pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
     let Some(site) = systf_call_site(obj, "vpi_get_userdata") else {
         return std::ptr::null_mut();
     };
-    SITES.with(|t| {
-        t.borrow()
+    try_active_sim("vpi_get_userdata", |sim| {
+        sim.vpi_systfs
+            .sites
             .sites
             .get(site)
             .map_or(std::ptr::null_mut(), |s| s.userdata as *mut c_void)
     })
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// §38.12: fill `data` from a `vpiUserSystf` handle.
+///
+/// # Safety
+/// `obj` must be NULL or a live `VpiHandle` pointer, and `data` must be NULL
+/// or point to a writable `s_vpi_systf_data`.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
+pub unsafe extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_data) {
     if data.is_null() {
         vpi_error(
             vpi::ERROR,
@@ -272,7 +312,7 @@ pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_da
         );
         return;
     }
-    let name = match unsafe { vpi_deref(obj) } {
+    let name = match vpi_lookup(obj) {
         Some(h) if h.kind == VpiKind::UserSystf => h.name.clone(),
         _ => {
             vpi_error(
@@ -282,21 +322,23 @@ pub extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_systf_da
             return;
         }
     };
-    let Some(entry) = VPI_SYSTFS.with(|m| m.borrow().get(&name).copied()) else {
+    let Some((entry, tfname)) = try_active_sim("vpi_get_systf_info", |sim| {
+        let entry = sim.vpi_systfs.entries.get(&name).copied()?;
+        let tfname = sim
+            .vpi_systfs
+            .registered
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(std::ptr::null_mut(), |(_, c)| c.as_ptr().cast_mut());
+        Some((entry, tfname))
+    })
+    .flatten() else {
         vpi_error(
             vpi::ERROR,
             format!("vpi_get_systf_info: '{}' is not registered", name),
         );
         return;
     };
-    let tfname = REGISTERED.with(|r| {
-        r.borrow()
-            .iter()
-            .find(|(n, _)| *n == name)
-            .map_or(std::ptr::null_mut(), |(_, c)| {
-                c.as_ptr() as *mut libc::c_char
-            })
-    });
     let d = unsafe { &mut *data };
     d.type_ = entry.tf_type;
     d.sysfunctype = entry.func_type;
@@ -320,16 +362,18 @@ pub(super) fn iterate_extra(type_: c_int, refh: *mut c_void) -> Option<*mut c_vo
                 );
                 return Some(std::ptr::null_mut());
             }
-            let names: Vec<String> = REGISTERED.with(|r| {
-                r.borrow()
-                    .iter()
-                    .map(|(n, _)| n.clone())
-                    .filter(|n| vpi_systf_registered(n))
-                    .collect()
-            });
-            Some(vpi_make_iterator(
-                names.iter().map(|n| user_systf_handle(n)).collect(),
-            ))
+            Some(
+                try_active_sim("vpi_iterate(vpiUserSystf)", |sim| {
+                    vpi_make_iterator(
+                        sim.vpi_systfs
+                            .registered
+                            .iter()
+                            .map(|(name, _)| user_systf_handle(name))
+                            .collect(),
+                    )
+                })
+                .unwrap_or(std::ptr::null_mut()),
+            )
         }
         vc::MOD_PATH | vc::TCHK => Some(iterate_timing_objects(type_, refh)),
         _ => None,
@@ -338,9 +382,10 @@ pub(super) fn iterate_extra(type_: c_int, refh: *mut c_void) -> Option<*mut c_vo
 
 /// The module paths / timing checks of one module instance.
 fn iterate_timing_objects(type_: c_int, refh: *mut c_void) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(refh) }) else {
+    let Some(h) = vpi_lookup(refh) else {
         return std::ptr::null_mut();
     };
+    let h = h.as_ref();
     if h.kind != VpiKind::Module {
         return std::ptr::null_mut();
     }
@@ -390,7 +435,8 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     const MODULE: c_int = 32;
     const EXPR: c_int = 102;
     const MOD_PATH_OUT: c_int = 96;
-    let h = unsafe { vpi_deref(obj) }?;
+    let h = vpi_lookup(obj)?;
+    let h = h.as_ref();
     if h.kind != VpiKind::Obj || (h.type_code != vc::MOD_PATH && h.type_code != vc::TCHK) {
         return None;
     }
@@ -399,6 +445,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
         let mut v = Vec::new();
         if !it.is_null() {
             loop {
+                // SAFETY: `it` is a live iterator handle from `vpi_iterate`.
                 let x = super::vpi_scan(it);
                 if x.is_null() {
                     break;
@@ -415,7 +462,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     let model_list = scan(super::vpi_iterate(type_, module));
     let k = model_list
         .iter()
-        .position(|&x| unsafe { vpi_deref(x) }.is_some_and(|y| y.signal_id == model_idx))?;
+        .position(|&x| vpi_lookup(x).is_some_and(|y| y.signal_id == model_idx))?;
     let native_list = scan(iterate_timing_objects(type_, module));
     if type_ == vc::TCHK {
         return native_list.get(k).copied();
@@ -423,7 +470,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
     let out_net = |p: *mut c_void| -> Option<usize> {
         let terms = scan(super::vpi_iterate(MOD_PATH_OUT, p));
         let e = super::vpi_handle(EXPR, *terms.first()?);
-        unsafe { vpi_deref(e) }.map(|eh| eh.signal_id)
+        vpi_lookup(e).map(|eh| eh.signal_id)
     };
     let net = out_net(model_list[k])?;
     let ordinal = model_list[..k]
@@ -431,7 +478,7 @@ fn native_timing_handle(obj: *mut c_void) -> Option<*mut c_void> {
         .filter(|&&p| out_net(p) == Some(net))
         .count();
     native_list.into_iter().find(|&p| {
-        unsafe { vpi_deref(p) }.is_some_and(|n| n.signal_id == net && n.lsb as usize == ordinal)
+        vpi_lookup(p).is_some_and(|n| n.signal_id == net && n.lsb as usize == ordinal)
     })
 }
 
@@ -547,20 +594,79 @@ fn cell_two_state(sim: &Simulator, id: usize) -> bool {
     }
 }
 
-/// A VPI deposit (`vpi_put_value` with vpiNoDelay): the value lands and the
-/// signal's readers are woken, exactly as `vpi_put_value` does it.
-fn deposit(sim: &mut Simulator, id: usize, value: Value) {
-    if is_packed_id(id) {
-        sim.cell_write(id, &value);
-        return;
+/// `XEZIM_DEPOSIT_STICKY=1`: a VPI deposit on a net outlives the design's
+/// later driver updates.
+///
+/// §38.34 says a deposit lasts only until some driver of the net changes
+/// value. That is the standard behaviour and stays the default, but a
+/// testbench that models a board pin by depositing on a top-level `inout`
+/// (`dut.pad = 0`) is relying on the older, more forgiving reading that some
+/// simulators implement: the deposited value survives while the design drives
+/// other bits of the same vector. With this flag a deposit on an `inout` port
+/// is recorded in `Simulator::sticky_net_deposits` and re-merged as a
+/// pull-strength contribution after every write to that signal, so driver bits
+/// of `0`/`1` still win but bits the design leaves tri-stated keep the
+/// deposited level. A second deposit replaces the entry and `vpi_release`
+/// clears it.
+pub(super) fn sticky_net_deposits() -> bool {
+    static FLAG: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *FLAG.get_or_init(|| {
+        std::env::var("XEZIM_DEPOSIT_STICKY")
+            .ok()
+            .is_some_and(|v| !v.is_empty() && v != "0")
+    })
+}
+/// The nets `id` is one net with, `id` included. §23.3.3.7: a port that
+/// connects two nets by whole-net identifiers joins them into a single net,
+/// so a deposit on either name (§38.34) is seen through both. The simulator
+/// keeps an output connect as its own propagation step
+/// (`collapse_identity_port_nets`), so a deposit on the driven side would
+/// stop there. A variable on either side is a continuous assignment instead
+/// (§23.3.3.2) and is left out.
+pub(super) fn port_net_peers(sim: &mut Simulator, id: usize) -> Option<Rc<[usize]>> {
+    if sim.port_net_peers.is_none() {
+        fn root(up: &HashMap<usize, usize>, mut x: usize) -> usize {
+            while let Some(&p) = up.get(&x) {
+                x = p;
+            }
+            x
+        }
+        let mut up: HashMap<usize, usize> = HashMap::default();
+        let mut members: Vec<usize> = Vec::new();
+        for (formal, actual) in &sim.module.port_aliases {
+            let (Some(&f), Some(&a)) = (
+                sim.signal_name_to_id.get(formal.as_str()),
+                sim.signal_name_to_id.get(actual.as_str()),
+            ) else {
+                continue;
+            };
+            if f == a
+                || !sim.module.nets.contains(formal.as_str())
+                || !sim.module.nets.contains(actual.as_str())
+                || sim.signal_widths.get(f) != sim.signal_widths.get(a)
+            {
+                continue;
+            }
+            members.extend([f, a]);
+            let (rf, ra) = (root(&up, f), root(&up, a));
+            if rf != ra {
+                up.insert(rf, ra);
+            }
+        }
+        members.sort_unstable();
+        members.dedup();
+        let mut groups: HashMap<usize, Vec<usize>> = HashMap::default();
+        for &x in &members {
+            groups.entry(root(&up, x)).or_default().push(x);
+        }
+        let mut peers: HashMap<usize, Rc<[usize]>> = HashMap::default();
+        for group in groups.into_values() {
+            let group: Rc<[usize]> = group.into();
+            peers.extend(group.iter().map(|&x| (x, Rc::clone(&group))));
+        }
+        sim.port_net_peers = Some(peers);
     }
-    write_sig!(sim, id, value);
-    sim.after_signal_write(id);
-    if id < sim.dirty_signals.len() && !sim.dirty_signals[id] {
-        sim.dirty_signals[id] = true;
-        sim.dirty_list.push(id);
-    }
-    sim.dirty_any = true;
+    sim.port_net_peers.as_ref()?.get(&id).cloned()
 }
 
 /// `vpiPropagateOff`: the value lands, but nothing that reads the signal is
@@ -645,7 +751,7 @@ pub(super) fn set_strength_hint_for_obj(
     if format != vc::STRENGTH_VAL {
         return;
     }
-    let id = unsafe { super::vpi_deref(obj) }.map(|h| h.signal_id);
+    let id = super::vpi_lookup(obj).map(|h| h.signal_id);
     STRENGTH_HINT.with(|c| {
         c.set(match (id, type_code) {
             (Some(id), Some(t)) => signal_strengths(sim, id, t),
@@ -1363,10 +1469,11 @@ pub extern "C" fn vpi_handle_by_multi_index(
     num_index: c_int,
     index_array: *mut c_int,
 ) -> *mut c_void {
-    let Some(h) = (unsafe { vpi_deref(obj) }) else {
+    let Some(h) = vpi_lookup(obj) else {
         vpi_error(vpi::ERROR, "vpi_handle_by_multi_index: null handle".into());
         return std::ptr::null_mut();
     };
+    let h = h.as_ref();
     if num_index <= 0 || index_array.is_null() {
         vpi_error(
             vpi::ERROR,
@@ -1563,7 +1670,8 @@ pub extern "C" fn vpi_get_value_array(
     }
     let av = unsafe { &mut *arrayvalue_p };
     let result = (|| -> Result<(), String> {
-        let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
+        let h = vpi_lookup(obj).ok_or_else(|| "null handle".to_string())?;
+        let h = h.as_ref();
         let format = av.format as c_int;
         let user_alloc = av.flags & vc::USER_ALLOC_FLAG != 0;
         if user_alloc && av.value.is_null() {
@@ -1700,7 +1808,8 @@ pub extern "C" fn vpi_put_value_array(
             return Err("null s_vpi_arrayvalue pointer".into());
         }
         let av = unsafe { &*arrayvalue_p };
-        let h = unsafe { vpi_deref(obj) }.ok_or_else(|| "null handle".to_string())?;
+        let h = vpi_lookup(obj).ok_or_else(|| "null handle".to_string())?;
+        let h = h.as_ref();
         let allowed = vc::PROPAGATE_OFF | vc::ONE_VALUE | vc::NO_DELAY;
         if av.flags & !allowed != 0 {
             return Err(format!(
@@ -1748,7 +1857,7 @@ pub extern "C" fn vpi_put_value_array(
                 if quiet {
                     deposit_quiet(sim, id, v);
                 } else {
-                    deposit(sim, id, v);
+                    super::vpi_value::deposit(sim, id, v);
                 }
             }
             Ok(())
@@ -1804,7 +1913,7 @@ pub extern "C" fn xezim_vpi_handle_multi(
         );
         return std::ptr::null_mut();
     }
-    let (Some(a), Some(b)) = (unsafe { vpi_deref(ref1) }, unsafe { vpi_deref(ref2) }) else {
+    let (Some(a), Some(b)) = (vpi_lookup(ref1), vpi_lookup(ref2)) else {
         vpi_error(
             vpi::ERROR,
             "vpi_handle_multi(vpiInterModPath): needs two port handles".into(),
@@ -1812,8 +1921,8 @@ pub extern "C" fn xezim_vpi_handle_multi(
         return std::ptr::null_mut();
     };
     let made = try_active_sim("vpi_handle_multi", |sim| -> Result<VpiHandle, String> {
-        let pa = port_ref(sim, a).ok_or("the first reference is not a port")?;
-        let pb = port_ref(sim, b).ok_or("the second reference is not a port")?;
+        let pa = port_ref(sim, &a).ok_or("the first reference is not a port")?;
+        let pb = port_ref(sim, &b).ok_or("the second reference is not a port")?;
         let drives = |d: c_int| d == vpi::OUTPUT || d == vpi::INOUT;
         let loads = |d: c_int| d == vpi::INPUT || d == vpi::INOUT;
         // Output port first, as §38.22 lists them; accept the pair either way.
@@ -1912,7 +2021,7 @@ fn delayed_drivers(sim: &Simulator, id: usize) -> Vec<usize> {
         .enumerate()
         .filter(|(_, e)| {
             matches!(e.item, CombItem::ContAssign { delay, .. } if delay > 0)
-                && e.cold.write_signal_ids.contains(&id)
+                && e.cold.write_signal_ids.contains(&(id as u32))
         })
         .map(|(i, _)| i)
         .collect()
@@ -1994,7 +2103,7 @@ fn set_net_delays(
             .comb_entries
             .iter()
             .enumerate()
-            .filter(|(_, e)| e.cold.write_signal_ids.contains(&id))
+            .filter(|(_, e)| e.cold.write_signal_ids.contains(&(id as u32)))
             .map(|(i, _)| i)
             .collect();
         if writers.is_empty() {
@@ -2177,7 +2286,8 @@ fn delay_call(
     obj: *mut c_void,
     d: &s_vpi_delay,
 ) -> Result<(DelayObj, i32, f64), String> {
-    let h = unsafe { vpi_deref(obj) }.ok_or("null handle")?;
+    let h = vpi_lookup(obj).ok_or("null handle")?;
+    let h = h.as_ref();
     let o = delay_obj(h)?;
     if d.da.is_null() {
         return Err("null da array".into());

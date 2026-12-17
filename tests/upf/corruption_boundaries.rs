@@ -1,0 +1,191 @@
+use super::isolation_root_domain::run;
+use std::process::Command;
+
+const SUPPLIES: &str = "
+set_design_top tb
+create_supply_net VDD
+create_supply_net VSS
+connect_supply_net VDD -ports {VDD}
+connect_supply_net VSS -ports {VSS}
+create_power_domain PD -elements {u_dut}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+";
+
+/// IEEE 1801 §4.4 and IEEE 1800 §26.3: retain the declaring package when
+/// resolving the alias and its aggregate members.
+#[test]
+fn corrupts_package_typedefs_using_the_declaring_scope() {
+    let src = r#"
+package types_pkg;
+  typedef struct { logic a; real b; } storage_t;
+  typedef storage_t exported_t;
+  typedef logic [3:0] array_t [0:1];
+endpackage
+module dut;
+  typedef logic storage_t;
+  import types_pkg::exported_t;
+  exported_t u;
+  types_pkg::array_t ar;
+endmodule
+module tb;
+  import UPF::*;
+  dut u_dut();
+  initial begin
+    supply_on("/tb/VDD", 1.0); supply_on("/tb/VSS", 0.0);
+    #1;
+    u_dut.u.a = 1; u_dut.u.b = 2.5;
+    u_dut.ar[0] = 3; u_dut.ar[1] = 5;
+    #1;
+    if (u_dut.u.a !== 1'b1 || u_dut.u.b != 2.5 || u_dut.ar[1] !== 4'd5)
+      $fatal(1, "could not prime the package-typed storage");
+    supply_off("/tb/VDD");
+    #1;
+    if (u_dut.u.a !== 1'bx || u_dut.u.b != 0.0 ||
+        u_dut.ar[0] !== 4'bx || u_dut.ar[1] !== 4'bx)
+      $fatal(1, "package-typed storage was not corrupted");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let text = run("package_typedef_scope", src, SUPPLIES, None);
+    assert!(text.contains("TEST PASS"), "{text}");
+}
+
+/// IEEE 1801 §4.4 and §6.49: use the elaborated bounds, including an
+/// overridden parameter, and preserve an individual retained element.
+#[test]
+fn corrupts_parameter_sized_arrays_and_preserves_retained_cells() {
+    let src = r#"
+module dut #(parameter int N = 2);
+  logic [3:0] ar [N-1:0];
+  logic [3:0] matrix [N-1:0][-1:0];
+endmodule
+module tb;
+  import UPF::*;
+  dut #(.N(3)) u_dut();
+  initial begin
+    supply_on("/tb/VDD", 1.0); supply_on("/tb/VSS", 0.0);
+    #1;
+    u_dut.ar[0] = 3; u_dut.ar[1] = 5; u_dut.ar[2] = 7;
+    u_dut.matrix[2][-1] = 9; u_dut.matrix[0][0] = 10;
+    #1 supply_off("/tb/VDD");
+    #1;
+    u_dut.ar[1] = 4'd1;
+    #1;
+    if (u_dut.ar[0] !== 4'bx || u_dut.ar[1] !== 4'd5 || u_dut.ar[2] !== 4'bx ||
+        u_dut.matrix[2][-1] !== 4'bx || u_dut.matrix[0][0] !== 4'd10)
+      $fatal(1, "wrong corruption or retention for a parameter-sized array");
+    supply_on("/tb/VDD", 1.0);
+    #1;
+    u_dut.ar[0] = 4'd2;
+    u_dut.ar[1] = 4'd8;
+    u_dut.matrix[2][-1] = 4'd6;
+    #1;
+    if (u_dut.ar[0] !== 4'd2 || u_dut.ar[1] !== 4'd8 || u_dut.matrix[2][-1] !== 4'd6)
+      $fatal(1, "array cell was not released on power-up");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let upf = format!(
+        "{SUPPLIES}create_power_domain PD -update -exclude_elements {{u_dut/matrix[0][0]}}\n\
+         set_retention keep -domain PD -elements {{u_dut/ar[1]}}\n"
+    );
+    let text = run("param_array_corruption", src, &upf, None);
+    assert!(text.contains("TEST PASS"), "{text}");
+}
+
+/// IEEE 1801-2018 §6.20: a nested domain owns its own storage and its own
+/// force/release transitions.
+#[test]
+fn parent_and_child_domains_power_cycle_independently() {
+    let src = r#"
+module leaf(output logic cq);
+  assign cq = 1'b1;
+endmodule
+module mid;
+  logic mreg;
+  assign mreg = 1'b1;
+  leaf u_leaf(.cq());
+endmodule
+module tb;
+  import UPF::*;
+  mid u_mid();
+  initial begin
+    supply_on("/tb/VDD_P", 1.0); supply_on("/tb/VDD_C", 1.0);
+    supply_on("/tb/VSS", 0.0);
+    #1 supply_off("/tb/VDD_P");
+    #1;
+    if (u_mid.mreg !== 1'bx || u_mid.u_leaf.cq !== 1'b1)
+      $fatal(1, "powered child was corrupted");
+    supply_off("/tb/VDD_C");
+    #1 supply_on("/tb/VDD_P", 1.0);
+    #1;
+    if (u_mid.mreg !== 1'b1 || u_mid.u_leaf.cq !== 1'bx)
+      $fatal(1, "parent released a still-off child's corruption");
+    supply_on("/tb/VDD_C", 1.0);
+    #1;
+    if (u_mid.u_leaf.cq !== 1'b1) $fatal(1, "child did not recover");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let upf = "
+set_design_top tb
+create_supply_net VDD_P
+create_supply_net VDD_C
+create_supply_net VSS
+create_power_domain PD_PARENT -elements {u_mid}
+set_domain_supply_net PD_PARENT -primary_power_net VDD_P -primary_ground_net VSS
+create_power_domain PD_CHILD -elements {u_mid/u_leaf}
+set_domain_supply_net PD_CHILD -primary_power_net VDD_C -primary_ground_net VSS
+";
+    let text = run("nested_corruption", src, upf, None);
+    assert!(text.contains("TEST PASS"), "{text}");
+}
+
+#[test]
+fn cached_simulation_reads_changed_nested_power_intent() {
+    let dir = std::env::temp_dir().join(format!("xezim_upf_cache_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("case.upf"), "load_upf intent.upf\n").unwrap();
+    std::fs::write(
+        dir.join("case.sv"),
+        r#"
+module dut;
+  wire q = 1'b1;
+endmodule
+module tb;
+  import UPF::*;
+  dut u_dut();
+  initial begin
+    supply_on("/tb/VDD", 1.0); supply_on("/tb/VSS", 0.0);
+    #1 supply_off("/tb/VDD");
+    #1 $display("PWR q=%b", u_dut.q);
+    $finish;
+  end
+endmodule
+"#,
+    ).unwrap();
+    let simulate = || {
+        Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .current_dir(&dir)
+            .args(["--cache-dir", "cache", "--simulate", "-s", "tb", "--upf", "case.upf", "case.sv"])
+            .output()
+            .unwrap()
+    };
+    std::fs::write(dir.join("intent.upf"), SUPPLIES).unwrap();
+    let with_corruption = simulate();
+    let no_domain = SUPPLIES.replace("-elements {u_dut}", "-elements {}");
+    std::fs::write(dir.join("intent.upf"), no_domain).unwrap();
+    let without_corruption = simulate();
+    std::fs::remove_dir_all(&dir).unwrap();
+    for (run, expected) in [(with_corruption, "PWR q=x"), (without_corruption, "PWR q=1")] {
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && stdout.contains(expected), "{stdout}\n{}",
+            String::from_utf8_lossy(&run.stderr));
+    }
+}

@@ -550,11 +550,9 @@ impl<'a> BytecodeCompiler<'a> {
                 None
             }
             ExprKind::StringLiteral(s) => {
-                let mut v = if s.is_empty() {
-                    Value::zero(8)
-                } else {
-                    Value::from_string(s)
-                };
+                // Empty literal `""` is a packed 8'b0 (§6.16 / issue #2029 #2),
+                // folded via the shared helper.
+                let mut v = Value::from_sv_string_literal(s);
                 if ctx_width > 0 {
                     v = v.resize(ctx_width);
                 }
@@ -569,12 +567,16 @@ impl<'a> BytecodeCompiler<'a> {
                 // (pre) value. Width discipline identical to the statement
                 // form: 0 = self-determined member store (heap truncates
                 // at the declared width), Resize only for width>0 targets.
-                if self.method_mode
-                    && matches!(
-                        op,
-                        UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
-                    )
-                {
+                if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) {
+                    // Bypass lowering before emitting any operand instructions:
+                    // the interpreter will evaluate the full increment.
+                    if !self.method_mode || !Self::incdec_operand_pure(operand) {
+                        self.bail("Expr_IncrExprIndex");
+                        return None;
+                    }
                     let width = self.infer_lhs_width(operand);
                     let start = self.insns.len();
                     let start_reg = self.next_reg;
@@ -1198,13 +1200,9 @@ impl<'a> BytecodeCompiler<'a> {
                 let arms_unsigned = unsigned_context
                     || self.expr_signedness(then_expr) == Some(false)
                     || self.expr_signedness(else_expr) == Some(false);
-                let arm_ctx = if arms_unsigned {
-                    ctx_width
-                        .max(self.lrm_self_width(then_expr))
-                        .max(self.lrm_self_width(else_expr))
-                } else {
-                    ctx_width
-                };
+                let arm_ctx = ctx_width
+                    .max(self.lrm_self_width(then_expr))
+                    .max(self.lrm_self_width(else_expr));
                 // §11.4.11: a known condition evaluates only the selected
                 // arm, which matters when an arm has an effect (`h == null ?
                 // "" : h.name()` must not call through null).
@@ -1236,6 +1234,9 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let str_cond = self.expr_has_string_type_static(then_expr)
                     || self.expr_has_string_type_static(else_expr);
+                // §11.6.1: a self-determined integral conditional
+                // still extends both arms to the wider arm's width.
+                let result_width = if str_cond { ctx_width } else { arm_ctx };
                 let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
                 let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {
@@ -1256,7 +1257,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // 0000009c). And §11.4.11's x-condition per-bit merge must
                 // happen at the CONTEXT width — merging at arm width and
                 // zero-extending after produced 000000XX for xxxxxxXX.
-                if ctx_width > 0 {
+                if result_width > 0 {
                     let ts = self.expr_signedness(then_expr);
                     let es = self.expr_signedness(else_expr);
                     if ts == Some(false) || es == Some(false) {
@@ -1267,8 +1268,8 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::ClearSigned(else_reg));
                         }
                     }
-                    self.emit(Insn::Resize(then_reg, ctx_width));
-                    self.emit(Insn::Resize(else_reg, ctx_width));
+                    self.emit(Insn::Resize(then_reg, result_width));
+                    self.emit(Insn::Resize(else_reg, result_width));
                 }
                 let Some((to_then, to_else, dest)) = pick else {
                     let dest = self.alloc_reg();
@@ -1294,11 +1295,11 @@ impl<'a> BytecodeCompiler<'a> {
                         self.emit(Insn::StrOp(tr, StrOpKind::ToStr, Box::new(vec![r])));
                         r = tr;
                     }
-                    if ctx_width > 0 {
+                    if result_width > 0 {
                         if mixed && !arms_unsigned && !self.operand_scrub_is_noop(arm) {
                             self.emit(Insn::ClearSigned(r));
                         }
-                        self.emit(Insn::Resize(r, ctx_width));
+                        self.emit(Insn::Resize(r, result_width));
                     }
                     self.emit(Insn::Move(dest, r));
                     ends.push(self.insns.len());
@@ -1320,12 +1321,37 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     return r;
                 }
+                // §7.4.5: a local handle's array member can name an
+                // unpacked row. The generic second-index path assumes a
+                // packed selection and can read the wrong member cell.
+                if let ExprKind::Index { expr: root, .. } = &expr.kind
+                    && let ExprKind::MemberAccess { expr: receiver, .. } = &root.kind
+                    && matches!(&receiver.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].selects.is_empty()
+                            && self.names_local(&h.path[0].name.name))
+                {
+                    self.bail("local_member_array_rank");
+                    return None;
+                }
                 // §13.4.1, §7.4.1: two or more indices into a packed-array
                 // member of a call result (`mk().f0[i][j]`) have no shape
                 // here: past the first, each was a bit select of the
                 // element. The AST path takes the member's dimensions.
                 if matches!(&expr.kind, ExprKind::Index { .. }) && chain_has_call_base(expr) {
                     self.bail("call_member_index_chain");
+                    return None;
+                }
+                // §6.16.3: the runtime resolves a call's result type and
+                // selects a character when it returns a string.
+                let mut select_base = expr.as_ref();
+                while let ExprKind::Paren(inner) = &select_base.kind {
+                    select_base = inner;
+                }
+                if matches!(select_base.kind, ExprKind::Call { .. }) {
+                    if let Some(dest) = self.emit_expr_fallback(whole, ctx_width, "call_result_index") {
+                        return Some(dest);
+                    }
+                    self.bail("call_result_index");
                     return None;
                 }
                 // Step 8 (string formals): a select on a string formal takes
@@ -1928,7 +1954,10 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 let idx = self.compile_expr(index, 0)?;
                 let idx = match sel_dim {
-                    Some(d) => self.emit_packed_slot_index(Some(d), idx),
+                    Some(d) => {
+                        let idx = self.widen_part_select_base(index, idx);
+                        self.emit_packed_slot_index(Some(d), idx)
+                    },
                     None => idx,
                 };
                 let dest = self.alloc_reg();
@@ -2176,10 +2205,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     let idx = self.compile_expr(left, 0)?;
-                    let idx = match elem {
-                        Some(_) => self.widen_part_select_base(left, idx),
-                        None => idx,
-                    };
+                    let idx = self.widen_part_select_base(left, idx);
                     // §7.4.6/§11.5.1: the base index is a DECLARED index, but
                     // `RangeSelect` takes physical bit offsets — rebase it for a
                     // non-zero-based vector exactly as the plain bit select

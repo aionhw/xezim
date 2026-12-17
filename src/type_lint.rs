@@ -57,7 +57,7 @@ use xezim_core::ast::module::PortList;
 use xezim_core::ast::stmt::{ForInit, ProceduralContinuous, Statement, StatementKind};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, IntegerVectorType, Lifetime, PackedDimension,
-    PortDirection, RealType, Signing, SimpleType, StructUnionKind, StructUnionType,
+    PortDirection, RealType, Signing, SimpleType, StructUnionKind, StructUnionType, TypeName,
     UnpackedDimension,
 };
 use xezim_core::elaborate::ElaboratedModule;
@@ -255,6 +255,17 @@ fn class_base(n: &str) -> &str {
     }
 }
 
+/// A unique class's bare spelling and its package-qualified spelling can
+/// reach this pass through different declaration paths (§6.22.1, §26.3).
+fn same_class_base(a: &str, b: &str, names: &HashMap<String, usize>) -> bool {
+    let (a, b) = (class_base(a), class_base(b));
+    a == b || [(a, b), (b, a)].into_iter().any(|(bare, scoped)| {
+        !bare.contains("::")
+            && scoped.rsplit_once("::").is_some_and(|(_, leaf)| leaf == bare)
+            && names.get(bare) == Some(&1)
+    })
+}
+
 /// `n` names a DIFFERENT EXPLICIT `#(...)` specialization of the same base
 /// class (the LHS target `n` carries a specialization tag).
 fn is_tagged_class(n: &str) -> bool {
@@ -448,6 +459,11 @@ struct Scope {
     /// A class scope whose ancestry is not fully visible: an unqualified name
     /// may be an inherited member, so a lookup that reaches it gives up.
     opaque: bool,
+    /// User-defined nettype names declared here (§6.6.5).
+    nettypes: HashSet<String>,
+    /// Variables/nets declared with a user-defined nettype type: a force on a
+    /// bit/part/member-select of one must drive the whole net (§10.6.2).
+    nettype_nets: HashSet<String>,
 }
 
 enum Layer<'a> {
@@ -895,28 +911,26 @@ impl<'a> Ck<'a> {
                 data_type: Some(dt),
                 ..
             } => {
+                // §7.4.2, §7.8: `[N]` is a fixed-size dimension when `N`
+                // names a value and an associative one only when it names a
+                // type. The parser cannot tell the two apart, so a bare name
+                // reaches here as an associative key type; a parameter whose
+                // value is not known here (an overridable module parameter,
+                // `p::N`, an imported package parameter) is still a value.
                 if let DataType::TypeReference {
                     name,
                     dimensions,
                     type_args,
                     ..
                 } = dt.as_ref()
-                    && !name.has_scope()
                     && dimensions.is_empty()
                     && type_args.is_empty()
+                    && let Some(len) = self.value_dim_len(name)
                 {
-                    let n = name.name.name.as_str();
-                    let is_known_type =
-                        matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown));
-                    if !is_known_type
-                        && !self.is_class_name(n)
-                        && let Some(v) = self.lookup_const_val(n)
-                    {
-                        return Dim::Fixed {
-                            len: u64::try_from(v).ok(),
-                            desc: Some(false),
-                        };
-                    }
+                    return Dim::Fixed {
+                        len,
+                        desc: Some(false),
+                    };
                 }
                 let kty = self.resolve(dt).flat().into_owned();
                 let key = match kty {
@@ -1005,6 +1019,32 @@ impl<'a> Ck<'a> {
     fn declare_nettype(&mut self, nt: &xezim_core::ast::decl::NettypeDeclaration) {
         let t = self.resolve(&nt.data_type);
         self.top().types.insert(nt.name.name.clone(), t);
+        self.top().nettypes.insert(nt.name.name.clone());
+    }
+
+    /// Is `n` the name of a user-defined nettype (declared in the current or
+    /// an enclosing scope)?
+    fn lookup_nettype(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.nettypes.contains(n) {
+                return true;
+            }
+            // A variable/typedef with the same name hides the nettype.
+            if s.opaque || s.vars.contains_key(n) || s.types.contains_key(n) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Is a net/var declared with a user-defined nettype as its type? Only
+    /// nets (NetDeclaration) matter for the §10.6.2 whole-net force rule.
+    fn declared_as_nettype(&self, dt: &DataType) -> bool {
+        match dt {
+            DataType::TypeReference { name, .. } => self.lookup_nettype(&name.name.name),
+            _ => false,
+        }
     }
 
     fn base_kind(&self, td: &TypedefDeclaration) -> Option<BaseKind> {
@@ -1392,16 +1432,28 @@ impl<'a> Ck<'a> {
                 ModuleItem::ImportDeclaration(imp) => self.declare_import(imp),
                 ModuleItem::DataDeclaration(d) => {
                     let t = self.resolve(&d.data_type);
+                    let is_nettype = self.declared_as_nettype(&d.data_type);
                     for dc in &d.declarators {
                         let vt = self.with_resolved_dims(t.clone(), &dc.dimensions);
                         self.declare_value(&dc.name.name, vt);
+                        if is_nettype {
+                            self.top().nettype_nets.insert(dc.name.name.clone());
+                        }
                     }
                 }
                 ModuleItem::NetDeclaration(n) => {
                     let t = self.resolve(&n.data_type);
+                    // A user-defined nettype net is still a net, but §10.6.2
+                    // says a force on it must drive the WHOLE net (no
+                    // select). Record such nets so the force target can be
+                    // constrained.
+                    let is_nettype = self.declared_as_nettype(&n.data_type);
                     for dc in &n.declarators {
                         let vt = self.with_resolved_dims(t.clone(), &dc.dimensions);
                         self.declare_value(&dc.name.name, vt);
+                        if is_nettype {
+                            self.top().nettype_nets.insert(dc.name.name.clone());
+                        }
                     }
                 }
                 ModuleItem::PortDeclaration(pd) => {
@@ -2817,6 +2869,7 @@ impl<'a> Ck<'a> {
     fn check_value(&mut self, lt: &Ty, rhs: &Expression, what: impl FnOnce() -> String) {
         let lt = lt.flat();
         let lt = &*lt;
+        self.uac_arity_check(lt, rhs);
         if is_new_call(rhs)
             && let Ty::Class(c) = lt
         {
@@ -2958,6 +3011,170 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// §10.10.1/§10.9.1: the mandatory legality checks for an unpacked array
+    /// concatenation (UAC) that `ty_of` cannot see because a concatenation
+    /// is otherwise an unsigned integral value. The reference simulator
+    /// rejects, at elaboration: a UAC whose flat element count does not match
+    /// a fixed-size unpacked target's width (whole array, a slice, or a single
+    /// row); a UAC assigned to an associative array; an empty `{}` everywhere
+    /// but a queue/dynamic target; a replication in a UAC; and an untyped
+    /// assignment pattern inside a UAC whose element type is not itself an
+    /// unpacked array. A nested concatenation is a single self-determined
+    /// element (so `{a3, {4,5,6}}` counts 4 and a `[4]` target is legal while
+    /// a `[6]` target is not), and any operand whose extent is not statically
+    /// known (dynamic/queue/parameterized) makes the count fail open rather
+    /// than reject.
+    fn uac_arity_check(&mut self, lt: &Ty, rhs: &Expression) {
+        match &lt {
+            Ty::Unpacked { dims, .. } => match dims.first() {
+                Some(Dim::Queue) | Some(Dim::Dynamic) => {}
+                Some(Dim::Assoc(_)) => {
+                    if matches!(peel_parens(rhs).kind, ExprKind::Concatenation(_)) {
+                        self.report(
+                            rhs.span,
+                            "an associative array cannot be assigned an unpacked \
+                             concatenation (IEEE 1800-2023 §7.8)"
+                                .into(),
+                        );
+                    }
+                }
+                Some(Dim::Fixed { len: Some(n), .. }) => {
+                    let rhs = peel_parens(rhs);
+                    match &rhs.kind {
+                        ExprKind::Concatenation(items) => {
+                            // A 2-D (or deeper) target takes rows; counting
+                            // its flat items is ambiguous, so leave multi-D
+                            // alone (the matching row-arities are accepted
+                            // only when the pattern is explicit).
+                            if dims.len() > 1 {
+                                return;
+                            }
+                            let mut total: Option<u64> = Some(0);
+                            for i in items {
+                                match self.uac_item_count(i) {
+                                    Some(c) => total = total.and_then(|t| t.checked_add(c)),
+                                    None => {
+                                        total = None;
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(total) = total
+                                && total != *n
+                            {
+                                self.report(
+                                    rhs.span,
+                                    format!(
+                                        "unpacked array concatenation has {total} elements, \
+                                         but this target of type {} holds {n} \
+                                         (IEEE 1800-2023 §10.10.1)",
+                                        lt.describe()
+                                    ),
+                                );
+                            }
+                        }
+                        ExprKind::Replication { .. } => {
+                            self.report(
+                                rhs.span,
+                                format!(
+                                    "a replication is a packed value and cannot be assigned \
+                                     to an unpacked array of type {} (IEEE 1800-2023 §10.10.1)",
+                                    lt.describe()
+                                ),
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+                Some(Dim::Fixed { len: None, .. }) => {}
+                None => {}
+            },
+            // An empty `{}` is only legal as a queue/dynamic initializer. A
+            // scalar, packed vector, struct, enum, real or string target that
+            // receives `{}` must be rejected.
+            _ => {
+                if let ExprKind::Concatenation(items) = &peel_parens(rhs).kind
+                    && items.is_empty()
+                {
+                    self.report(
+                        rhs.span,
+                        "'{ }' may only be used to initialize a queue or dynamic array, \
+                         not a scalar (IEEE 1800-2023 §10.10.1)"
+                            .into(),
+                    );
+                }
+            }
+        }
+        // An untyped assignment pattern that appears inside a UAC element
+        // position is illegal unless the element itself is an unpacked array
+        // (§10.9.1); the pattern `'{...}` wants an assignment-like context of
+        // its own.
+        if let ExprKind::Concatenation(items) = &peel_parens(rhs).kind {
+            for i in items {
+                if !matches!(peel_parens(i).kind, ExprKind::AssignmentPattern(_)) {
+                    continue;
+                }
+                let elem_unpacked = matches!(&lt, Ty::Unpacked { dims, .. } if dims.len() > 1);
+                if !elem_unpacked {
+                    self.report(
+                        i.span,
+                        "an untyped assignment pattern cannot appear inside an unpacked array \
+                         concatenation unless its element is itself an unpacked array \
+                         (IEEE 1800-2023 §10.9.1, §10.10.1)"
+                            .into(),
+                    );
+                }
+            }
+        }
+    }
+
+    /// How many elements of the enclosing UAC a single flat item contributes:
+    /// 1 for a scalar/literal, the array's declared length for a whole
+    /// fixed-size 1-D unpacked array operand (so `{a2, 3, 4, 5}` with `int
+    /// a2[2]` counts 5). None when the item is an unknown-size value (a
+    /// dynamic/queue/parameterized operand), which the caller takes as a
+    /// signal to fail open rather than reject.
+    fn uac_item_count(&mut self, e: &Expression) -> Option<u64> {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Concatenation(_) | ExprKind::AssignmentPattern(_) => return Some(1),
+            // A typed unpacked-array pattern `AI3_t'{...}` contributes the
+            // array's declared length, like an array operand (§10.10.1).
+            ExprKind::TypedPattern { ty, .. } => {
+                return match &*self.resolve(ty).flat() {
+                    Ty::Unpacked { dims, .. } => match dims.first() {
+                        Some(Dim::Fixed { len: Some(len), .. }) => Some(*len),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+            }
+            ExprKind::Replication { count, .. } => {
+                return match self.eval_const(count) {
+                    Some(CVal::Int(v)) if v > 0 => Some(v as u64),
+                    _ => None,
+                };
+            }
+            // A conditional contributes whichever branch the target takes.
+            ExprKind::Conditional { then_expr, else_expr, .. } => {
+                let a = self.uac_item_count(then_expr);
+                let b = self.uac_item_count(else_expr);
+                return match (a, b) {
+                    (Some(x), Some(y)) if x == y => Some(x),
+                    _ => None,
+                };
+            }
+            _ => {}
+        }
+        match &*self.ty_of(e).flat() {
+            Ty::Unpacked { dims, .. } => match dims.first() {
+                Some(Dim::Fixed { len: Some(len), .. }) => Some(*len),
+                _ => None,
+            },
+            _ => Some(1),
+        }
+    }
+
     /// Why a value of type `rt` cannot be assigned to type `lt` (None when it
     /// can, or when that is not certain).
     fn incompatible(&self, lt: &Ty, rt: &Ty) -> Option<String> {
@@ -2988,7 +3205,7 @@ impl<'a> Ck<'a> {
                     if a == b {
                         // Identical base and specialization tag (or both bare).
                         None
-                    } else if class_base(a) == class_base(b) {
+                    } else if same_class_base(a, b, self.env.class_names) {
                         // Same base class, different effective specialization.
                         // §8.25: a bare `C` handle is the DEFAULT specialization
                         // (`C#(1)` when `C #(int W = 1)`), so a bare `C` and a
@@ -3082,7 +3299,7 @@ impl<'a> Ck<'a> {
                     // the reference simulator.
                     let enum_from_int =
                         matches!(**le, Ty::Enum { .. }) && matches!(**re, Ty::Int { .. });
-                    if enum_from_int || equivalent(le, re) == Some(false) {
+                    if enum_from_int || equivalent(le, re, self.env.class_names) == Some(false) {
                         return Some(format!(
                             "element types {} and {} are not equivalent (IEEE 1800-2017 \
                              §6.22.2, §7.6)",
@@ -3223,7 +3440,7 @@ impl<'a> Ck<'a> {
                     let p_ty = p.ty.clone();
                     if actual_ty != Ty::Unknown
                         && p_ty != Ty::Unknown
-                        && Self::not_ref_equivalent(&p_ty, &actual_ty)
+                        && self.not_ref_equivalent(&p_ty, &actual_ty)
                     {
                         self.report(
                             e.span,
@@ -3928,42 +4145,114 @@ impl<'a> Ck<'a> {
     }
 
     /// §6.21: an automatic variable is not written by a nonblocking
-    /// assignment.
+    /// assignment. §10.4.2 (IEEE 1800-2023 p.254): "It shall be illegal to
+    /// make nonblocking assignments to automatic variables or to elements of
+    /// dynamically sized array variables." The rule holds for the WHOLE
+    /// automatic object, so an indexed/member-selected lvalue
+    /// (`av[0] <= v`), an element of a dynamically sized automatic array
+    /// (`da[0] <= v`, `q[i] <= v`, `aa[k] <= v`), and an element of a
+    /// concatenation containing such a target (`{av, x} <= v`) are every bit
+    /// as illegal as the bare `Ident`.
     fn check_nba_target(&mut self, lv: &Expression) {
-        if let ExprKind::Ident(h) = &lv.kind
-            && h.root.is_none()
-            && h.path.len() == 1
-            && h.path[0].selects.is_empty()
-            && self.is_auto(&h.path[0].name.name)
-        {
-            self.report(
-                lv.span,
-                format!(
-                    "automatic variable '{}' cannot be written by a nonblocking assignment \
-                     (IEEE 1800-2017 §6.21)",
-                    h.path[0].name.name
-                ),
-            );
+        self.scan_nba_auto(lv);
+    }
+
+    /// Recursively walk an NBA lvalue to its root(s) and reject any automatic
+    /// VARIABLE root whose storage lives in the frame (a scalar, fixed-packed
+    /// array, or struct value — IEEE 1800-2023 §6.21.2/§10.4.2: "illegal to
+    /// make nonblocking assignments to automatic variables"). A
+    /// dynamically-sized collection root (`da[0]`, `q[i]`, `aa[k]`) is
+    /// deliberately EXEMPT: its backing storage lives on the heap and xezim
+    /// commits it via the context-NBA rename mechanism, so the write is not a
+    /// frame-local immediate-blocking one (reference  simulators reject the
+    /// NBA only as an unsupported-construct limitation).
+    fn scan_nba_auto(&mut self, lv: &Expression) {
+        match &lv.kind {
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.scan_nba_auto(expr);
+            }
+            ExprKind::Concatenation(xs) => {
+                for x in xs {
+                    self.scan_nba_auto(x);
+                }
+            }
+            // Member access (`tr.sc`, `cfg.vif.data`, `auto_s.f`) names an
+            // object member whose storage is outside the frame; the reference
+            // simulator allows these (class/vif-handle §10.4.2 lvalues).
+            ExprKind::MemberAccess { .. } => {}
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                let n = &h.path[0].name.name;
+                if self.is_auto(n) && !self.is_nba_exempt_collection(n) {
+                    self.report(
+                        lv.span,
+                        format!(
+                            "automatic variable '{}' cannot be written by a nonblocking \
+                             assignment (IEEE 1800-2017 §6.21)",
+                            n
+                        ),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// An automatic root whose backing storage is NOT a frame slot and so is
+    /// safe to NBA (xezim resolves it via the context-NBA rename): a
+    /// dynamically-sized collection (dynamic array / queue / associative
+    /// array — the dims carry `Dynamic`/`Queue`/`Assoc`), a string, or a
+    /// handle type.
+    fn is_nba_exempt_collection(&self, n: &str) -> bool {
+        match self.lookup_var(n) {
+            Some(Ty::Unpacked { dims, .. }) => dims.iter().any(|d| {
+                matches!(d, Dim::Dynamic | Dim::Queue | Dim::Assoc(_))
+            }),
+            Some(
+                Ty::Str
+                | Ty::Class(_)
+                | Ty::Event
+                | Ty::Chandle,
+            ) => true,
+            _ => false,
         }
     }
 
     /// §10.6: `assign` / `force` inside a procedure. The `assign` target is a
     /// whole variable (§10.6.1), and neither side reads an automatic variable.
     fn check_proc_continuous(&mut self, pc: &ProceduralContinuous) {
-        let (lv, rv) = match pc {
+        let (lv, rv, check_lvalue, is_force) = match pc {
             ProceduralContinuous::Assign { lvalue, rvalue } => {
-                if has_select(lvalue) {
-                    self.report(
-                        lvalue.span,
-                        "a procedural assign target must be a whole variable, not a bit-, \
-                         part- or element-select (IEEE 1800-2017 §10.6.1)"
-                            .into(),
-                    );
-                }
-                (lvalue, rvalue)
+                (lvalue, Some(rvalue), true, false)
             }
-            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, rvalue),
-            _ => return,
+            ProceduralContinuous::Deassign(lvalue) => (lvalue, None, true, false),
+            ProceduralContinuous::Force { lvalue, rvalue } => (lvalue, Some(rvalue), false, true),
+            ProceduralContinuous::Release(lvalue) => (lvalue, None, false, false),
+        };
+        // §10.6.1/§10.6.2 (§9.2.2.4): the LHS of a procedural `assign`/`deassign`
+        // must be a whole variable — a bit-, part- or element-select is illegal
+        // (matches the reference's vlog-10504), as is the field-select of a
+        // locally-declared struct/union variable (the reference reports
+        // "Field-select not allowed"). `force`/`release` accept those shapes
+        // (a forced bit can be a select of a variable or a regular net), so
+        // they are restricted only when the target is a bit/part/member-select
+        // of a USER-DEFINED NETTYPE net, which must be forced as a whole
+        // (§10.6.2, reference vlog-13224).
+        if check_lvalue && !self.proc_assign_lvalue_ok(lv) {
+            self.report(
+                lv.span,
+                "a procedural assign/deassign target must be a whole variable, not a bit-, \
+                 part-, element- or member-select (IEEE 1800-2017 §10.6.1)".into(),
+            );
+        }
+        if is_force && self.force_nettype_select(lv) {
+            self.report(
+                lv.span,
+                "a force on a user-defined nettype net must drive the whole net, not a \
+                 bit-, part- or member-select (IEEE 1800-2017 §10.6.2)".into(),
+            );
+        }
+        let Some(rv) = rv else {
+            return;
         };
         let mut autos: Vec<(String, Span)> = Vec::new();
         for e in [lv, rv] {
@@ -3985,6 +4274,122 @@ impl<'a> Ck<'a> {
                      assignment (IEEE 1800-2017 §10.6)"
                 ),
             );
+        }
+    }
+
+    /// §10.6.1: is `lv` a legal procedural-continuous `assign`/`deassign`
+    /// target? It must be a whole variable: no bit-/part-/element-select and
+    /// no field-select of a locally-declared struct/union variable (an
+    /// hierarchical path through a module/interface instance, e.g.
+    /// `u.s.f`, remains legal because it names storage resolved by that
+    /// instance).
+    fn proc_assign_lvalue_ok(&mut self, lv: &Expression) -> bool {
+        if has_select(lv) {
+            return false;
+        }
+        !self.lvalue_field_select_of_local(lv)
+    }
+
+    /// Walk `e`; return true if any `MemberAccess` names a field of a
+    /// locally-declared (non-hierarchical) struct/union variable.
+    fn lvalue_field_select_of_local(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. } => {
+                // Leftmost base root: a local variable suggests a plain struct
+                // field select; anything not a local variable (module/interface
+                // instance or hierarchical name) is not restricted.
+                let root_is_local_var = self.base_is_local_variable(expr);
+                if root_is_local_var {
+                    true
+                } else {
+                    self.lvalue_field_select_of_local(expr)
+                }
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(|x| self.lvalue_field_select_of_local(x)),
+            ExprKind::Paren(x) => self.lvalue_field_select_of_local(x),
+            _ => false,
+        }
+    }
+
+    /// `force` on a bit/part/member-select of a user-defined nettype net must
+    /// instead drive the whole net (§10.6.2). Return true when `lv` is such a
+    /// select whose base root is a nettype-declared net.
+    fn force_nettype_select(&mut self, lv: &Expression) -> bool {
+        match &lv.kind {
+            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                self.nettype_root(expr)
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                // A member of a nettype NET is still a select of that net
+                // (nettype nets are scalar-by-definition, so a member access
+                // resolves through the net).
+                self.nettype_root(expr) || self.force_nettype_select(expr)
+            }
+            ExprKind::Concatenation(xs) => xs.iter().any(|x| self.force_nettype_select(x)),
+            ExprKind::Paren(x) => self.force_nettype_select(x),
+            _ => false,
+        }
+    }
+
+    /// Is the leftmost root of `e` a net declared with a user-defined nettype
+    /// type?
+    fn nettype_root(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. }
+            | ExprKind::Index { expr, .. }
+            | ExprKind::RangeSelect { expr, .. }
+            | ExprKind::Paren(expr) => self.nettype_root(expr),
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && self.is_nettype_net(&h.path[0].name.name)
+            }
+            _ => false,
+        }
+    }
+
+    /// Is `n` a net declared with a user-defined nettype type (in the current
+    /// or an enclosing scope)?
+    fn is_nettype_net(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.nettype_nets.contains(n) {
+                return true;
+            }
+            if s.opaque {
+                return false;
+            }
+            // A later variable with the same name shadows it.
+            if s.vars.contains_key(n) {
+                return false;
+            }
+        }
+        false
+    }
+
+    /// Is the leftmost identifier of `e` a local (in-scope) variable?
+    fn base_is_local_variable(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::MemberAccess { expr, .. }
+            | ExprKind::Index { expr, .. }
+            | ExprKind::RangeSelect { expr, .. }
+            | ExprKind::Paren(expr) => self.base_is_local_variable(expr),
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && match self.lookup_var(&h.path[0].name.name) {
+                        // A module/interface instance or generate-block label is
+                        // kept in the var table as Ty::Unknown; it is not a
+                        // locally-declared struct/union variable, so a member
+                        // through it (`u.x`) stays a legal hierarchical target.
+                        Some(Ty::Unknown) => false,
+                        Some(_) => true,
+                        None => false,
+                    }
+            }
+            _ => false,
         }
     }
 
@@ -4137,19 +4542,27 @@ impl<'a> Ck<'a> {
                         type_args,
                         ..
                     } = kdt.as_ref()
-                        && !kname.has_scope()
                         && dimensions.is_empty()
                         && type_args.is_empty()
                     {
                         let kn = kname.name.name.as_str();
-                        let is_known_type =
-                            matches!(self.lookup_type(kn), Some(t) if !matches!(t, Ty::Unknown));
-                        if !is_known_type
-                            && !self.is_class_name(kn)
-                            && let Some(v) = self.lookup_const_val(kn)
-                        {
+                        if self.dim_name_reads_variable(kname) {
+                            self.report(
+                                *dspan,
+                                format!(
+                                    "unpacked array '{name}' dimension size must be a constant \
+                                     expression, but '{}' is a variable (IEEE 1800-2023 §7.4)",
+                                    kname.qualified(),
+                                ),
+                            );
+                            continue;
+                        }
+                        if let Some(len) = self.value_dim_len(kname) {
                             is_param_size = true;
-                            if v <= 0 {
+                            if len == Some(0)
+                                || (!kname.has_scope()
+                                    && self.lookup_const_val(kn).is_some_and(|v| v < 0))
+                            {
                                 self.report(
                                     *dspan,
                                     format!(
@@ -4202,6 +4615,74 @@ impl<'a> Ck<'a> {
         }
     }
 
+    /// The length of an unpacked dimension `[name]` when `name` names a
+    /// value rather than a type (§7.4.2): `Some(None)` for a value whose
+    /// value is not known here, `None` when it is a type or unknown.
+    fn value_dim_len(&self, name: &TypeName) -> Option<Option<u64>> {
+        if self.dim_name_reads_variable(name) {
+            return None;
+        }
+        let n = name.name.name.as_str();
+        if let Some(scope) = name.single_scope() {
+            // §26.3: `p::N`, a parameter of package `p`.
+            self.read_packages.set(true);
+            let p = self.env.packages.get(&scope.name)?;
+            if p.types.contains_key(n) || !p.vars.contains_key(n) {
+                return None;
+            }
+            return Some(match p.consts.get(n) {
+                Some(CVal::Int(v)) => u64::try_from(*v).ok(),
+                _ => None,
+            });
+        }
+        if name.has_scope()
+            || matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown))
+            || self.is_class_name(n)
+        {
+            return None;
+        }
+        if let Some(v) = self.lookup_const_val(n) {
+            return Some(u64::try_from(v).ok());
+        }
+        self.is_value_name(n).then_some(None)
+    }
+
+    fn dim_name_reads_variable(&self, name: &TypeName) -> bool {
+        let n = name.name.name.as_str();
+        if let Some(scope) = name.single_scope() {
+            return self.env.packages.get(&scope.name).is_some_and(|package| {
+                package.nonconst.contains(n) && !package.types.contains_key(n)
+            });
+        }
+        !name.has_scope()
+            && !matches!(self.lookup_type(n), Some(t) if !matches!(t, Ty::Unknown))
+            && !self.is_class_name(n)
+            && self.is_nonconst(n)
+    }
+
+    /// `n` names a value (a parameter, constant or variable) where it is
+    /// used, not a type.
+    fn is_value_name(&self, n: &str) -> bool {
+        for l in self.stack.iter().rev() {
+            let s = l.get();
+            if s.vars.contains_key(n) {
+                return true;
+            }
+            if s.types.contains_key(n) {
+                return false;
+            }
+            if s.opaque {
+                break;
+            }
+        }
+        if let Some(unit) = self.stack.first()
+            && unit.get().vars.contains_key(n)
+        {
+            return true;
+        }
+        self.elab.parameters.contains_key(n)
+    }
+
     fn lookup_const_val(&self, n: &str) -> Option<i64> {
         for l in self.stack.iter().rev() {
             let s = l.get();
@@ -4226,10 +4707,10 @@ impl<'a> Ck<'a> {
         self.elab.parameters.get(n).and_then(|v| v.to_i64())
     }
 
-    fn not_ref_equivalent(lt: &Ty, rt: &Ty) -> bool {
+    fn not_ref_equivalent(&self, lt: &Ty, rt: &Ty) -> bool {
         match (lt, rt) {
             (Ty::Unpacked { dims: ld, elem: le }, Ty::Unpacked { dims: rd, elem: re }) => {
-                if ld.len() != rd.len() || equivalent(le, re) == Some(false) {
+                if ld.len() != rd.len() || equivalent(le, re, self.env.class_names) == Some(false) {
                     return true;
                 }
                 for (a, b) in ld.iter().zip(rd.iter()) {
@@ -4249,7 +4730,7 @@ impl<'a> Ck<'a> {
                 }
                 false
             }
-            _ => equivalent(lt, rt) == Some(false),
+            _ => equivalent(lt, rt, self.env.class_names) == Some(false),
         }
     }
 
@@ -5443,7 +5924,7 @@ fn int_shape(t: &Ty) -> (Option<u64>, bool) {
 
 /// §6.22.2 type equivalence of array elements: Some(false) only when the two
 /// types are definitely not equivalent.
-fn equivalent(a: &Ty, b: &Ty) -> Option<bool> {
+fn equivalent(a: &Ty, b: &Ty, class_names: &HashMap<String, usize>) -> Option<bool> {
     if matches!(a, Ty::Unknown) || matches!(b, Ty::Unknown) {
         return None;
     }
@@ -5478,7 +5959,9 @@ fn equivalent(a: &Ty, b: &Ty) -> Option<bool> {
         (Ty::Enum { key: x, .. }, Ty::Enum { key: y, .. }) => Some(x == y),
         (Ty::Struct(x), Ty::Struct(y)) if !x.packed && !y.packed => Some(x.key == y.key),
         (Ty::Struct(x), Ty::Struct(y)) if x.packed != y.packed => Some(false),
-        (Ty::Class(x), Ty::Class(y)) => Some(x == y),
+        (Ty::Class(x), Ty::Class(y)) => Some(
+            same_class_base(x, y, class_names) && class_tag_sig(x) == class_tag_sig(y)
+        ),
         (Ty::Class(_), _) | (_, Ty::Class(_)) => Some(false),
         _ => None,
     }
@@ -6103,9 +6586,27 @@ pub(crate) fn check_with_selection(
 fn declare_package_items(ck: &mut Ck<'_>, items: &[PackageItem]) {
     for it in items {
         match it {
+            PackageItem::Class(c) => {
+                // §6.22.1, §26.3: a bare class name in a package signature
+                // denotes the same nominal type as pkg::Class at a call site.
+                let name = &c.name.name;
+                let (leaf, qualified) = if let Some((_, leaf)) = name.rsplit_once("::") {
+                    (leaf, name.clone())
+                } else {
+                    (name.as_str(), format!("{}::{name}", ck.owner))
+                };
+                ck.top().types.insert(leaf.to_string(), Ty::Class(qualified.into()));
+            }
             PackageItem::Typedef(td) => ck.declare_typedef(td),
             PackageItem::Nettype(nt) => ck.declare_nettype(nt),
-            PackageItem::Parameter(pd) => ck.declare_param(pd),
+            PackageItem::Parameter(pd) => {
+                // §6.20.4: in a package `parameter` is a synonym for
+                // `localparam`; nothing overrides it, so its value is fixed.
+                let saved = ck.params_fixed;
+                ck.params_fixed = true;
+                ck.declare_param(pd);
+                ck.params_fixed = saved;
+            }
             PackageItem::Import(imp) => ck.declare_import(imp),
             PackageItem::Data(d) => {
                 let t = ck.resolve(&d.data_type);

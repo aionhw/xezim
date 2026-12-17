@@ -202,15 +202,34 @@ impl Simulator {
         }
         // §18.5.10: an unconditional function relation, at the top or under
         // a conjunction only.
-        fn top_funs(n: &Node, aux: &mut Aux) {
+        fn top_dependencies(n: &Node, aux: &mut Aux, order_count: bool) {
             match n {
-                Node::And(ns) => ns.iter().for_each(|m| top_funs(m, aux)),
+                Node::And(ns) => ns
+                    .iter()
+                    .for_each(|m| top_dependencies(m, aux, order_count)),
                 Node::Fun { var, .. } => aux.fun_var[*var] = true,
+                // Assign the value being counted before guessing individual
+                // elements. Leave explicit solve-before orders in control.
+                Node::Count {
+                    elems,
+                    value: CountedValue::Variable(var),
+                    ..
+                } if order_count => {
+                    for &elem in elems {
+                        if elem != *var
+                            && aux.dists[elem].is_empty()
+                            && !aux.preds[elem].contains(var)
+                        {
+                            aux.preds[elem].push(*var);
+                            aux.succs[*var].push(elem);
+                        }
+                    }
+                }
                 _ => {}
             }
         }
         for nd in &csp.nodes {
-            top_funs(nd, &mut aux);
+            top_dependencies(nd, &mut aux, csp.order.is_empty());
         }
         // `x == k*y + c` (|k| > 1) defines `x` by the others: decided after
         // them it is narrowed to its value instead of guessed among the
@@ -433,6 +452,15 @@ impl Simulator {
         }
     }
 
+    fn csp_count_bounds(elems: &[usize], value: i128, st: &St) -> (usize, usize) {
+        let fixed = elems
+            .iter()
+            .filter(|&&v| st.fixed(v) == Some(value))
+            .count();
+        let possible = elems.iter().filter(|&&v| dom_has(&st.d[v], value)).count();
+        (fixed, possible)
+    }
+
     /// Make `n` hold under the current domains; false on a conflict.
     fn csp_enforce(&mut self, csp: &Csp, n: &Node, st: &mut St) -> bool {
         match n {
@@ -560,6 +588,38 @@ impl Simulator {
                 }
                 // pigeonhole: the free variables need that many values
                 free == 0 || dom_size(&dom_norm(pool)) >= free
+            }
+            Node::Count {
+                elems,
+                value,
+                required,
+            } => {
+                let Some(value) = value.fixed(st) else {
+                    return true;
+                };
+                let (fixed, possible) = Self::csp_count_bounds(elems, value, st);
+                if !(fixed..=possible).contains(required) {
+                    return false;
+                }
+                if fixed == possible {
+                    return true;
+                }
+                let singleton = vec![(value, value)];
+                for &v in elems {
+                    if st.fixed(v).is_none() && dom_has(&st.d[v], value) {
+                        let next = if fixed == *required {
+                            dom_minus(&st.d[v], &singleton)
+                        } else if possible == *required {
+                            singleton.clone()
+                        } else {
+                            continue;
+                        };
+                        if !st.set(v, next) {
+                            return false;
+                        }
+                    }
+                }
+                true
             }
             Node::Mul { p, x, y } => Self::csp_mul_enforce(*p, *x, *y, st),
             Node::Wrap { v, u, w, s } => Self::csp_wrap_enforce(*v, *u, *w, *s, st),
@@ -999,6 +1059,11 @@ impl Simulator {
                     }
                 }
             }
+        } else if let Some(runs) = Self::csp_wrap_scaled_runs(c, rest, lo, hi, &target, m) {
+            // A target interval maps back to one run of x per multiple of
+            // 2^w that c·x + rest spans (`t * 8 <= 5000` for an unsigned
+            // 32-bit t: t in [j·2^29, j·2^29 + 625], j = 0..7).
+            allowed = runs;
         } else {
             // c·x ≡ t - rest (mod 2^w) for each target value t: solvable
             // when 2^tz(c) divides it, then x is fixed modulo 2^(w - tz).
@@ -1038,6 +1103,53 @@ impl Simulator {
         }
         let nd = dom_meet(&st.d[v], &dom_norm(allowed));
         Some(st.set(v, nd))
+    }
+
+    /// §11.4.3/§11.8.2: the values of `x` in `[lo, hi]` for which
+    /// `c·x + rest`, wrapped modulo `m`, lies in `target`. The product is
+    /// monotonic in `x`, so each target interval, shifted by each multiple
+    /// of `m` the product spans, is one run of `x`: a target too wide to
+    /// list value by value (`t * 8 <= 5000`) is still exact. None when the
+    /// product spans too many multiples of `m` to list the runs.
+    fn csp_wrap_scaled_runs(
+        c: i128,
+        rest: i128,
+        lo: i128,
+        hi: i128,
+        target: &Dom,
+        m: i128,
+    ) -> Option<Vec<(i128, i128)>> {
+        const MAX_RUNS: i128 = 64;
+        if c == 0 {
+            return None;
+        }
+        // c·x + rest in [a, b] (mod m) is (-c)·x - rest in [-b, -a].
+        let (c, rest, target): (i128, i128, Dom) = if c > 0 {
+            (c, rest, target.clone())
+        } else {
+            (
+                -c,
+                -rest,
+                dom_norm(target.iter().map(|&(a, b)| (-b, -a)).collect()),
+            )
+        };
+        let (tlo, thi) = (target.first()?.0, target.last()?.1);
+        let (ylo, yhi) = (c.checked_mul(lo)? + rest, c.checked_mul(hi)? + rest);
+        let (j0, j1) = (ceil_div(ylo - thi, m), floor_div(yhi - tlo, m));
+        if (j1 - j0 + 1) * target.len() as i128 > MAX_RUNS {
+            return None;
+        }
+        let mut runs = Vec::new();
+        for j in j0..=j1 {
+            for &(a, b) in &target {
+                let xa = ceil_div(a + j * m - rest, c).max(lo);
+                let xb = floor_div(b + j * m - rest, c).min(hi);
+                if xa <= xb {
+                    runs.push((xa, xb));
+                }
+            }
+        }
+        Some(runs)
     }
 
     /// §11.8.2: a relation (`<=`, `!=`, …) compares its two sides each
@@ -1215,6 +1327,18 @@ impl Simulator {
                 let mut xs: Vec<i128> = vs.iter().map(|&v| st.fixed(v).unwrap()).collect();
                 xs.sort_unstable();
                 Some(xs.windows(2).all(|w| w[0] != w[1]))
+            }
+            Node::Count {
+                elems,
+                value,
+                required,
+            } => {
+                let (fixed, possible) = Self::csp_count_bounds(elems, value.fixed(st)?, st);
+                if !(fixed..=possible).contains(required) {
+                    Some(false)
+                } else {
+                    (fixed == possible).then_some(true)
+                }
             }
             Node::Eval { src, neg }
             | Node::Fun {

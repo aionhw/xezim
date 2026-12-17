@@ -188,10 +188,14 @@ impl Simulator {
                                 }
                                 match store {
                                     VarStore::Frame => {
-                                        if let Some(cur) = self
+                                        if self
                                             .local_stack
-                                            .last_mut()
-                                            .and_then(|l| l.get_mut(&*base))
+                                            .last()
+                                            .is_some_and(|l| l.contains_key(&*base))
+                                            && let Some(cur) = self
+                                                .local_stack
+                                                .last_mut()
+                                                .and_then(|l| l.make_mut().get_mut(&*base))
                                         {
                                             return cur.copy_bits_from(
                                                 lo,
@@ -445,9 +449,17 @@ impl Simulator {
                 let elem = format!("{}[{}]", row, k);
                 // §10.6/§5.7.1: the element takes the row's element width
                 // (a `'1` fill fills every bit of a struct element).
-                let val = match self.array_bounds_opt(&row) {
-                    Some((_, _, w)) if w != val.width || val.is_fill => val.resize_for_assign(w),
-                    _ => val.clone(),
+                let val = if self.is_string_collection(&row) || self.class_coll_holds_strings(&row)
+                {
+                    val.clone()
+                } else {
+                    let fitted = self.fit_queue_push_elem(&row, val.clone());
+                    match self.array_bounds_opt(&row) {
+                        Some((_, _, w)) if w > 0 && (w != fitted.width || fitted.is_fill) => {
+                            fitted.resize_for_assign(w)
+                        }
+                        _ => fitted,
+                    }
                 };
                 let prev = self.get_signal_value_by_name(&elem);
                 let changed = prev.as_ref() != Some(&val);
@@ -469,6 +481,37 @@ impl Simulator {
                 }
                 return changed;
             }
+            if !self.expr_root_is_frame_local(expr)
+                && self.extra_fixed_oob_row_default(&row, 1, 32).is_some()
+            {
+                return false;
+            }
+        }
+        // §7.8.2: element write into the row of a class-held STRUCT member
+        // whose element type is itself an associative array (`h.st.d[0]["x"]`
+        // on `struct { int d[][string]; } st;`). `class_array_of_coll_key`
+        // above only sees DIRECT class properties, not struct-nested members,
+        // and `indexed_assoc_base` builds a module-style `h.st.d[0]` name that
+        // has no handle, so without this arm the write is silently dropped
+        // (reads then come back x). Mirror the read path (`coll_elem_expr_key`
+        // + `is_associative_array`): resolve the row to `<h>#st.d[0]` and store
+        // via `assoc_set_scalar` (which materializes the row's AssocTable).
+        if matches!(expr.kind, ExprKind::Index { .. })
+            && !self.no_class_objects()
+            && let Some(row) = self.coll_elem_expr_key(expr)
+            && row.contains('#')
+            && self.is_associative_array(&row)
+        {
+            let Some(key) = self.eval_assoc_key(&row, index) else {
+                self.warn_invalid_assoc_index(&row);
+                return false;
+            };
+            let fitted = self.fit_assoc_elem_val(&row, val.clone());
+            let changed = self.assoc_set_scalar(&row, key, fitted);
+            if changed {
+                self.touch_queue(&row);
+            }
+            return changed;
         }
         if let Some(qn) = self.indexed_queue_base(expr) {
             // `$` is the last valid index of THIS queue.
@@ -653,15 +696,21 @@ impl Simulator {
                         // bit loop over a wide local quadratic.
                         let bit = i as usize;
                         let two_state_local = self.name_is_two_state(&base);
-                        if let Some(cur) = self
+                        if let Some((cur_w, cur_bit)) = self
                             .local_stack
-                            .last_mut()
-                            .and_then(|f| f.get_mut(base.as_ref()))
-                            && bit < cur.width as usize
+                            .last()
+                            .and_then(|f| f.get(base.as_ref()))
+                            .map(|cur| (cur.width as usize, cur.get_bit(bit)))
+                            && bit < cur_w
                         {
                             let nb = Self::coerce_bit_two_state(val.bits_first(), two_state_local);
-                            let changed = cur.get_bit(bit) != nb;
-                            if changed {
+                            let changed = cur_bit != nb;
+                            if changed
+                                && let Some(cur) = self
+                                    .local_stack
+                                    .last_mut()
+                                    .and_then(|f| f.make_mut().get_mut(base.as_ref()))
+                            {
                                 cur.set_bit(bit, nb);
                             }
                             return changed;
@@ -878,8 +927,8 @@ impl Simulator {
                 cur = inner_e.as_ref();
             }
             if let ExprKind::Ident(hier) = &cur.kind {
-                let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
-                if let Some((shape, _w)) = self.module.arrays_nd.get(&*base_name).cloned() {
+                let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
+                if let Some((shape, _w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                     if rev_idxs.len() == shape.len() {
                         // §7.4.6: any X/Z or out-of-bounds index writes nothing.
                         let mut name = base_name.to_string();
@@ -965,7 +1014,7 @@ impl Simulator {
                             return false;
                         }
                         let rem = rev_idxs.len() - split;
-                        if rem == 2 && let Some(&(rows, cols, _)) = self.module.arrays_2d.get(pref.as_str()) {
+                        if rem == 2 && let Some((rows, cols, _)) = self.array_2d_opt(pref.as_str()) {
                             let dyn_outer = self.has_dynamic_array(pref.as_str());
                             let (Some(i), Some(j)) = (
                                 self.eval_expr(rev_idxs[1]).to_index(),
@@ -1003,7 +1052,7 @@ impl Simulator {
                             }
                             return changed;
                         }
-                        if let Some((shape, _)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                        if let Some((shape, _)) = self.array_nd_opt(pref.as_str()).map(|(sh, w)| (sh.to_vec(), w))
                             && rem == shape.len()
                         {
                             let mut elem_name = pref.clone();
@@ -1052,9 +1101,9 @@ impl Simulator {
                 // so the id lookup alone dropped `row[i][j][k] = 1` inside a
                 // method (#1331) — fall back to a by-name RMW bit write.
                 if rev_idxs.len() >= 3 {
-                    let depth = match self.module.arrays_nd.get(&*base_name) {
+                    let depth = match self.array_nd_opt(&*base_name) {
                         Some((shape, _)) => shape.len(),
-                        None if self.module.arrays_2d.contains_key(&*base_name) => 2,
+                        None if self.has_array_2d(&*base_name) => 2,
                         None => 0,
                     };
                     if depth >= 2 && rev_idxs.len() == depth + 1 {
@@ -1068,7 +1117,7 @@ impl Simulator {
                         }
                         if let Some(&id) = self.signal_name_to_id.get(elem.as_str()) {
                             if let Some(changed) =
-                                self.store_unpacked_elem_select(&base_name, &elem, id, index, val)
+                                self.store_unpacked_elem_select(&base_name, id, index, val)
                             {
                                 return changed;
                             }
@@ -1080,13 +1129,11 @@ impl Simulator {
                             // canonical by-name accessors, defaulting a
                             // never-written element to zero at its declared
                             // width.
-                            let ew = match self.module.arrays_2d.get(&*base_name) {
-                                Some(&(_, _, w)) => w as u32,
+                            let ew = match self.array_2d_opt(&*base_name) {
+                                Some((_, _, w)) => w,
                                 None => self
-                                    .module
-                                    .arrays_nd
-                                    .get(&*base_name)
-                                    .map(|(_, w)| *w as u32)
+                                    .array_nd_opt(&*base_name)
+                                    .map(|(_, w)| w)
                                     .unwrap_or(0),
                             };
                             if let Some(cur) = self
@@ -1140,14 +1187,13 @@ impl Simulator {
                 // Only a plain unpacked array: an `arrays_2d` entry is a
                 // genuine two-dimensional index and is handled below.
                 if self.has_array_entry(&*name)
-                    && !self.module.arrays_2d.contains_key(&*name)
-                    && !self.module.arrays_nd.contains_key(&*name)
+                    && !self.has_array_2d_or_nd(&*name)
                 {
                     let i = self.eval_expr(inner_idx).to_i64().unwrap_or(0);
                     let elem = format!("{}[{}]", name, i);
                     if let Some(&id) = self.signal_name_to_id.get(elem.as_str()) {
                         if let Some(changed) =
-                            self.store_unpacked_elem_select(&name, &elem, id, index, val)
+                            self.store_unpacked_elem_select(&name, id, index, val)
                         {
                             return changed;
                         }
@@ -1218,7 +1264,7 @@ impl Simulator {
         } = &expr.kind
         {
             if let ExprKind::Ident(hier) = &inner_expr.kind {
-                let mut name = self.multidim_array_store(hier, inner_expr, |s, n| s.module.arrays_2d.contains_key(n));
+                let mut name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
                 // A bare name written from inside a SUBMODULE — e.g. the
                 // body of a `foreach` in an `always_comb`, evaluated from
                 // the settle path where no scope hint is installed and the
@@ -1251,7 +1297,7 @@ impl Simulator {
                         }
                     }
                 }
-                if self.module.arrays_2d.contains_key(&*name) {
+                if let Some(((il, ih), (jl, jh), _)) = self.array_2d_opt(&*name) {
                     // §7.4.5 / §11.5.1: unpacked indices are signed;
                     // an unknown or out-of-bounds index performs no write.
                     let (Some(i), Some(j)) = (
@@ -1260,7 +1306,6 @@ impl Simulator {
                     ) else {
                         return false;
                     };
-                    let &((il, ih), (jl, jh), _) = &self.module.arrays_2d[&*name];
                     let (outer_lo, outer_hi) = if self.has_dynamic_array(&*name) {
                         // The 2-D table's initial allocation is a placeholder;
                         // new[N] sets the live outer dimension (§7.5.1).
@@ -1976,7 +2021,9 @@ impl Simulator {
                         if c {
                             let mut nv = cur.clone();
                             nv.set_bit(idx, nb);
-                            self.local_stack[last_idx].insert(hier.path[0].name.name.clone(), nv);
+                            self.local_stack[last_idx]
+                                .make_mut()
+                                .insert(hier.path[0].name.name.clone(), nv);
                         }
                         return c;
                     }
@@ -2069,7 +2116,7 @@ impl Simulator {
                         let mut nv = cur;
                         nv.set_bit(idx, nb);
                         if let Some(frame) = self.local_stack.last_mut() {
-                            frame.insert(name.to_string(), nv);
+                            frame.make_mut().insert(name.to_string(), nv);
                         }
                     }
                     return c;
@@ -2343,6 +2390,7 @@ impl Simulator {
                 Some(Expression::new(
                     ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
+                        module_scoped: false,
                         path,
                         span: e.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),

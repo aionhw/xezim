@@ -113,3 +113,142 @@ endmodule
     );
     check_output(&source, &["child 11 12 int 105 106"]);
 }
+
+/// A WHOLE-ARRAY driver of a resolved nettype array in the TOP module: the
+/// eager path kept `assign d = r;` whole on the container key while the
+/// resolver keys are per element, so every element resolved empty (§6.7.3).
+/// Split the whole driver per element (full copies, slices, and patterns) so
+/// each element folds its own driver. Issue #1655; the expected lines are the
+/// reference simulator's.
+#[test]
+fn top_whole_array_driver_splits_per_element() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module top;
+  import p::*;
+  real rr[4] = '{1.0, 2.0, 3.0, 4.0};
+  N whole[4];
+  assign whole = rr;              // whole-array copy: fold each rr[i]
+  N sl[2];
+  assign sl = rr[1:2];            // slice driver: fold rr[1], rr[2]
+  N pat[2];
+  assign pat = '{5.0, 6.0};       // pattern driver: fold 5.0, fold 6.0
+  N ok[1];
+  assign ok[0] = 99.0;            // unrelated net must stay uncorrupted
+  initial begin
+    #1;
+    $display("whole %g %g %g %g", whole[0], whole[1], whole[2], whole[3]);
+    $display("sl %g %g", sl[0], sl[1]);
+    $display("pat %g %g", pat[0], pat[1]);
+    $display("ok %g", ok[0]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(
+        &source,
+        &["whole 11 12 13 14", "sl 12 13", "pat 15 16", "ok 109"],
+    );
+}
+
+/// A DELAYED driver of a resolved-nettype array element keeps its own delay
+/// (§10.3.3) in front of the per-element resolution: `assign #2 a = '{2.5};`
+/// stages that contribution onto its own `a[0]$drv0` signal (behind its own
+/// delay) and the element re-resolves the moment it fires, so 13.5 shows at 3
+/// ns, not 11. A VARIABLE delay `#(dv)` routes through the same stage with the
+/// runtime delay expression instead of the one-tick placeholder. Issue #1655;
+/// the expected lines are the reference simulator's.
+#[test]
+fn delayed_driver_of_an_element_stages_own_delay() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module top;
+  import p::*;
+  N ca[1];
+  assign ca = '{1.0};
+  assign #2 ca = '{2.5};          // constant delayed driver (2 ns)
+  N va[1];
+  int dv = 2;
+  assign va = '{1.0};
+  assign #(dv) va = '{2.5};       // variable delayed driver (#(dv))
+  initial begin
+    #1 $display("cR1 %g vR1 %g", ca[0], va[0]);
+    #2 $display("cR3 %g vR3 %g", ca[0], va[0]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(&source, &["cR1 11 vR1 11", "cR3 13.5 vR3 13.5"]);
+}
+
+/// A pattern driver of a PACKED-STRUCT nettype array element: the element type
+/// is the nettype NAME (`NP`), which the whole-array pattern expansion must
+/// resolve to its data type (the packed struct `P`) so the inner pattern
+/// `'{a: 2, b: 3}` is evaluated typed (no "uncovered member" warning) and each
+/// driver folds its members. Issue #1655; the expected lines are the reference
+/// simulator's.
+#[test]
+fn packed_struct_nettype_element_pattern() {
+    let pkg = r#"`timescale 1ns/1ps
+package p;
+  typedef struct packed { int a; int b; } P;
+  function automatic P pfold(input P d[]);
+    P r;
+    r.a = 0;
+    r.b = 0;
+    foreach (d[i]) begin r.a += d[i].a; r.b += d[i].b; end
+    return r;
+  endfunction
+  nettype P NP with pfold;
+endpackage
+"#;
+    let source = format!(
+        "{pkg}{}",
+        r#"
+module top;
+  import p::*;
+  NP pb[1];
+  assign pb = '{'{a: 2, b: 3}};
+  assign pb = '{'{a: 1, b: 1}};   // two drivers fold member-wise
+  initial begin
+    #1 $display("%0d %0d", pb[0].a, pb[0].b);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(&source, &["3 4"]);
+}
+
+/// A DELAYED whole-array driver in a CHILD module reaching the array through an
+/// output PORT (the lazy pending-materialization path): `assign #2 o = '{2.5};`
+/// on `output N o[1]` must keep its own delay and re-resolve `a[0]` (merged via
+/// the port) when it fires, so 13.5 shows at 3 ns, not 11. Issue #1655; the
+/// expected lines are the reference simulator's.
+#[test]
+fn child_delayed_driver_reaches_port_merged_element() {
+    let source = format!(
+        "{PKG}{}",
+        r#"
+module child import p::*; (output N o[1]);
+  assign o = '{1.0};
+  assign #2 o = '{2.5};          // delayed whole-array driver on the lazy path
+endmodule
+module top;
+  import p::*;
+  N a[1];
+  child c(a);
+  initial begin
+    #1 $display("R1 %g", a[0]);
+    #2 $display("R3 %g", a[0]);
+    $finish;
+  end
+endmodule
+"#
+    );
+    check_output(&source, &["R1 11", "R3 13.5"]);
+}

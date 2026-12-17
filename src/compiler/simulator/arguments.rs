@@ -26,6 +26,13 @@ impl Simulator {
             return None;
         }
         let name = h.path.last()?.name.name.as_str();
+        let chain_key = match h.path.len() {
+            1 => name.to_string(),
+            2 if self.module.packages.contains(&h.path[0].name.name) => {
+                format!("{}::{}", h.path[0].name.name, name)
+            }
+            _ => return None,
+        };
         let ld = match h.path.len() {
             1 => self.module.lets.get(name)?.clone(),
             2 if self.module.packages.contains(&h.path[0].name.name) => {
@@ -46,8 +53,21 @@ impl Simulator {
         {
             return None;
         }
+        if self.let_call_chain.iter().any(|n| *n == chain_key) {
+            // §11.13 (issue #2029 #7): a `let` body that (mutually) re-enters
+            // its own expansion is a recursive declaration and is illegal;
+            // report it cleanly instead of overflowing the stack.
+            eprintln!(
+                "Error: recursive let '{}' — a let body may not call itself, directly or mutually (IEEE 1800-2023 §11.13)",
+                chain_key
+            );
+            return None;
+        }
         let e = ld.expand(args, func.span).ok()?;
-        Some(self.eval_expr_ctx(&e, ctx_width))
+        self.let_call_chain.push(chain_key);
+        let v = self.eval_expr_ctx(&e, ctx_width);
+        self.let_call_chain.pop();
+        Some(v)
     }
 
     /// IEEE 1800-2023 §11.13: a let the parser could not expand where it was
@@ -57,8 +77,21 @@ impl Simulator {
     /// their defaults), evaluated self-determined.
     pub(super) fn exec_let_call(&mut self, ld: &LetDeclaration, args: &[Expression]) -> Value {
         let span = args.first().map(|a| a.span).unwrap_or(ld.span);
+        let key = &ld.name.name;
+        if self.let_call_chain.iter().any(|n| n == key) {
+            eprintln!(
+                "Error: recursive let '{}' — a let body may not call itself, directly or mutually (IEEE 1800-2023 §11.13)",
+                key
+            );
+            return Value::zero(32);
+        }
         match ld.expand(args, span) {
-            Ok(e) => self.eval_expr(&e),
+            Ok(e) => {
+                self.let_call_chain.push(key.clone());
+                let v = self.eval_expr(&e);
+                self.let_call_chain.pop();
+                v
+            }
             Err(msg) => {
                 eprintln!("Error: {} (IEEE 1800-2023 §11.13)", msg);
                 Value::zero(32)
@@ -836,8 +869,16 @@ impl Simulator {
     /// lives on the typedef rather than the port?
     pub(super) fn port_is_assoc_array(&self, port: &crate::ast::decl::FunctionPort) -> bool {
         use crate::ast::types::UnpackedDimension as UD;
+        // `a[N]` with a parameter N is a fixed size, which the parser hands over as `a[key_t]`.
         if port
             .dimensions
+            .iter()
+            .any(|d| matches!(d, UD::Associative { .. }))
+            && super::elaborate::normalize_unpacked_dims(
+                &port.dimensions,
+                &self.module.parameters,
+                &self.module.typedef_types,
+            )
             .iter()
             .any(|d| matches!(d, UD::Associative { .. }))
         {
@@ -1433,6 +1474,7 @@ impl Simulator {
         let base = Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier {
                         name: base_name.to_string(),
@@ -2298,6 +2340,7 @@ impl Simulator {
             return Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: hier.root.clone(),
+                    module_scoped: hier.module_scoped,
                     path,
                     span: base.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2408,8 +2451,7 @@ impl Simulator {
         self.has_array_entry(name)
             || self.has_dynamic_array(name)
             || self.has_assoc_entry(name)
-            || self.module.arrays_2d.contains_key(name)
-            || self.module.arrays_nd.contains_key(name)
+            || self.has_array_2d_or_nd(name)
     }
 
     /// Bind an ASSOCIATIVE-array formal. Returns `(storage, caller, prior)`:
@@ -2809,9 +2851,7 @@ impl Simulator {
         // goes to the caller's array while the call runs and nothing is
         // copied back.
         if matches!(port.direction, PortDirection::Ref)
-            && (self.has_array_entry(&*caller)
-                || self.module.arrays_2d.contains_key(&*caller)
-                || self.module.arrays_nd.contains_key(&*caller))
+            && (self.has_array_entry(&*caller) || self.has_array_2d_or_nd(&*caller))
         {
             self.map_formal_dyn(&port.name.name, &caller);
             return Some((caller, String::new(), lo, hi));
@@ -2823,9 +2863,7 @@ impl Simulator {
         // copy back through `writeback_array_args`. Only the first dimension
         // was handled before: a 2-D formal read x and never wrote back.
         if dims.len() >= 2 {
-            if !self.module.arrays_2d.contains_key(&*caller)
-                && !self.module.arrays_nd.contains_key(&*caller)
-            {
+            if !self.has_array_2d_or_nd(&*caller) {
                 return None;
             }
             let param = self.array_formal_key(port);
@@ -2837,11 +2875,9 @@ impl Simulator {
                 .collect();
             let suffixes = Self::nd_elem_suffixes(&declared);
             let w = self
-                .module
-                .arrays_2d
-                .get(&*caller)
+                .array_2d_opt(&*caller)
                 .map(|s| s.2)
-                .or_else(|| self.module.arrays_nd.get(&*caller).map(|s| s.1))?;
+                .or_else(|| self.array_nd_opt(&*caller).map(|s| s.1))?;
             if numeric.len() == 2 {
                 class_metadata!(
                     self.module.arrays_2d,
@@ -2922,7 +2958,7 @@ impl Simulator {
             (0i64, (dyn_len as i64) - 1, false)
         } else {
             let (clo, chi, _) = self.array_bounds_opt(&*caller).unwrap_or((0, -1, 32));
-            (clo, chi, self.module.descending_arrays.contains(&*caller))
+            (clo, chi, self.is_descending_array(&*caller))
         };
         let out_default = if param == caller {
             None
@@ -3142,10 +3178,10 @@ impl Simulator {
 
     /// Element suffixes of a name registered as a multi-dimensional array.
     pub(super) fn nd_formal_suffixes(&self, name: &str) -> Option<Vec<String>> {
-        if let Some(&(a, b, _)) = self.module.arrays_2d.get(name) {
+        if let Some((a, b, _)) = self.array_2d_opt(name) {
             return Some(self.nd_ordered_suffixes(name, &[a, b], 0));
         }
-        if let Some((shape, _)) = self.module.arrays_nd.get(name) {
+        if let Some((shape, _)) = self.array_nd_opt(name) {
             return Some(self.nd_ordered_suffixes(name, shape, 0));
         }
         None
@@ -3227,7 +3263,7 @@ impl Simulator {
                 }
                 if let Some((lo, hi, _)) = self.array_bounds_opt(&*name) {
                     if !self.has_dynamic_array(&*name) {
-                        let desc = self.module.descending_arrays.contains(&*name);
+                        let desc = self.is_descending_array(&*name);
                         let mut sfx: Vec<String> = (lo..=hi).map(|i| format!("[{}]", i)).collect();
                         if desc {
                             sfx.reverse();
@@ -3251,9 +3287,7 @@ impl Simulator {
                         let n = self.resolve_hier_name(h).into_owned();
                         if let Some(store) = self.class_nd_store(expr, &n) {
                             store
-                        } else if self.module.arrays_2d.contains_key(&n)
-                            || self.module.arrays_nd.contains_key(&n)
-                        {
+                        } else if self.has_array_2d_or_nd(&n) {
                             n
                         } else if self.is_associative_array(&n)
                             && let Some((dims, desc)) = self.coll_fixed_row_dims(&n)
@@ -3279,13 +3313,13 @@ impl Simulator {
                     _ => return None,
                 };
                 let rest: Vec<(i64, i64)> =
-                    if let Some(&(a, b, _)) = self.module.arrays_2d.get(&*name) {
+                    if let Some((a, b, _)) = self.array_2d_opt(&*name) {
                         vec![a, b]
-                    } else if let Some((shape, _)) = self.module.arrays_nd.get(&*name) {
+                    } else if let Some((shape, _)) = self.array_nd_opt(&*name) {
                         if shape.len() < 2 {
                             return None;
                         }
-                        shape.clone()
+                        shape.to_vec()
                     } else {
                         return None;
                     };
@@ -3323,9 +3357,8 @@ impl Simulator {
                 .then(|| self.instance_assoc_member(bare))
                 .flatten()
         })?;
-        ((self.module.arrays_2d.contains_key(&store) || self.module.arrays_nd.contains_key(&store))
-            && !self.has_dynamic_array(&store))
-        .then_some(store)
+        (self.has_array_2d_or_nd(&store) && !self.has_dynamic_array(&store))
+            .then_some(store)
     }
 
     /// Whether a single index selects a fixed unpacked row (§7.6)
@@ -3349,8 +3382,7 @@ impl Simulator {
             return false;
         }
         let name = self.resolve_hier_name(h);
-        self.module.arrays_2d.contains_key(name.as_ref())
-            || self.module.arrays_nd.contains_key(name.as_ref())
+        self.has_array_2d_or_nd(name.as_ref())
     }
 
     /// `w = v` / `r = v[1]` / `v[1] = r` over multi-dimensional unpacked
@@ -3362,8 +3394,7 @@ impl Simulator {
     ) -> bool {
         // An associative array of fixed-size rows has a declared shape and no
         // 2-D table entry.
-        if self.module.arrays_2d.is_empty()
-            && self.module.arrays_nd.is_empty()
+        if !self.has_any_arrays_2d_or_nd()
             && self.module.coll_shapes.is_empty()
             && self.no_class_objects()
         {
@@ -3474,7 +3505,7 @@ impl Simulator {
                 .or_else(|| self.p_elem_type(caller))
                 .and_then(|dt| self.unpacked_struct_of(&dt));
             let formal_len = (*hi - *lo + 1).max(0) as usize;
-            let p_desc = self.module.descending_arrays.contains(param);
+            let p_desc = self.is_descending_array(param);
             let caller_is_dyn = self.has_dynamic_array(caller.as_str());
             let (clo, chi, c_desc) = if caller_is_dyn {
                 let dyn_len = self.get_queue_size(caller) as usize;
@@ -3490,7 +3521,7 @@ impl Simulator {
                 }
                 (0i64, (dyn_len as i64) - 1, false)
             } else if let Some((c_lo, c_hi, _)) = self.array_bounds_opt(caller.as_str()) {
-                (c_lo, c_hi, self.module.descending_arrays.contains(caller.as_str()))
+                (c_lo, c_hi, self.is_descending_array(caller.as_str()))
             } else {
                 (*lo, *hi, p_desc)
             };
@@ -3865,7 +3896,11 @@ impl Simulator {
         if !store && depth > 0 && self.fb_frame_depths.last() == Some(&(depth - 1)) {
             return;
         }
-        let Some(copy) = self.local_stack.last_mut().and_then(|f| f.get_mut(name)) else {
+        let Some(copy) = self
+            .local_stack
+            .last_mut()
+            .and_then(|f| f.make_mut().get_mut(name))
+        else {
             return;
         };
         if !store {

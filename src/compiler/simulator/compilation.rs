@@ -5,6 +5,62 @@ use super::*;
 use crate::{log_eprintln as eprintln, log_println as println};
 
 impl Simulator {
+    fn has_structural_startup_event(
+        &self,
+        event: &EventControl,
+        scope: Option<&str>,
+        structural_outputs: &[bool],
+    ) -> bool {
+        let saved = self.name_resolve_hint.replace(scope.map(str::to_owned));
+        let structural = !self.is_clocking_event(event)
+            && self.resolve_sens_ids(&self.event_to_sens(event)).iter().any(|term| {
+                !term.cell && (term.alias_t0 != 0
+                    || structural_outputs.get(term.signal_id).copied().unwrap_or(false))
+            });
+        self.name_resolve_hint.replace(saved);
+        structural
+    }
+
+    fn prearm_initial_structural_event_waits(&mut self, structural_outputs: &[bool]) {
+        let eligible = |stmt: &Statement| {
+            Self::plain_structural_event_head(stmt).is_some() && !Self::stmt_has_static_decl(stmt)
+        };
+        let mut initial = std::mem::take(&mut self.module.initial_blocks);
+        let mut pending = std::mem::take(&mut self.module.pending_initial);
+        let should_prearm = |ib: &xezim_core::elaborate::InitialBlock| {
+            !Self::stmt_has_static_decl(&ib.stmt)
+                && Self::plain_structural_event_head(&ib.stmt).is_some_and(|event| {
+                    self.has_structural_startup_event(event, Some(&ib.scope), structural_outputs)
+                })
+        };
+        let mut listeners: Vec<_> = initial.extract_if(.., |ib| should_prearm(ib)).collect();
+        pending.retain(|pending| {
+            if !eligible(&pending.source) {
+                return true;
+            }
+            let ib = pending.clone().materialize();
+            if should_prearm(&ib) {
+                listeners.push(ib);
+                false
+            } else {
+                true
+            }
+        });
+        self.module.initial_blocks = initial;
+        self.module.pending_initial = pending;
+
+        for ib in listeners {
+            let ib = self.cov_initial(ib);
+            let pid = self.next_pid;
+            self.next_pid += 1;
+            self.process_origin.insert(pid, (ib.stmt.span, "initial block"));
+            if !ib.scope.is_empty() {
+                self.process_scope_hint.insert(pid, ib.scope);
+            }
+            self.run_scheduled_process(pid, &vec![ib.stmt].into());
+        }
+    }
+
     pub fn compile(&mut self) {
         if self.compiled {
             return;
@@ -814,6 +870,7 @@ impl Simulator {
                             // A static collection's initializer ran above,
                             // element by element, into its store.
                             && !cd.static_collections.iter().any(|(n, ..)| n == *p)
+                            && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == *p)
                             && (Self::expr_contains_call(e)
                                 // bare `= new` (no parens) parses as an Ident,
                                 // not a Call — `static C inst = new;` must
@@ -947,6 +1004,7 @@ impl Simulator {
                 v
             };
             for key in cells {
+                self.sync_static_proxy_init(&key, &v);
                 self.class_statics.insert(key, v.clone());
             }
         }
@@ -989,161 +1047,6 @@ impl Simulator {
         for (base, sig) in referenced_specs {
             self.ensure_spec_statics(&base, &sig);
         }
-
-        // §8.25/§8.9: real simulators elaborate the static initializers of
-        // EVERY referenced class specialization at time 0 — UVM's factory
-        // registration (`local static this_type me = get();` inside each
-        // `*_registry#(T,"T")`) depends on exactly that. xezim runs per-spec
-        // statics lazily on first instantiation, which is too late for
-        // `run_test`/`create_*_by_name` (nothing is registered when the
-        // by-name lookup happens). Eagerly run them for every registry
-        // specialization referenced by a class-scope `type_id` typedef.
-        let reg_specs: Vec<(String, String)> = self
-            .module
-            .classes
-            .iter()
-            .filter_map(|(_, cd)| {
-                let dt = cd.typedef_targets.get("type_id")?;
-                if let DataType::TypeReference {
-                    name, type_args, ..
-                } = dt
-                {
-                    if name.name.name.contains("registry") && !type_args.is_empty() {
-                        let base = name.name.name.clone();
-                        let frags: Vec<Option<String>> = type_args
-                            .iter()
-                            .map(|e| self.expr_to_spec_fragment(e))
-                            .collect();
-                        if frags.iter().any(|f| f.is_none()) {
-                            return None;
-                        }
-                        let sig = frags
-                            .into_iter()
-                            .map(|f| f.unwrap())
-                            .collect::<Vec<_>>()
-                            .join(",");
-                        return Some((base, sig));
-                    }
-                }
-                None
-            })
-            .collect();
-        let reg_dbg = std::env::var("XEZIM_REG_DBG").is_ok();
-        for (base, sig) in reg_specs {
-            if reg_dbg {
-                eprintln!("[REG] ensure {}#({})", base, sig);
-            }
-            self.ensure_spec_statics(&base, &sig);
-            // 1800.2: the factory registration lives one hop further — in
-            // `uvm_registry_common#(...)`'s `m__initialized =
-            // __deferred_init();` static, reached through the registry
-            // class's own `common_type` typedef. Resolve that typedef under
-            // the registry's spec and run its statics too (harmless no-op
-            // for 1.x registries, which have no `common_type`).
-            let saved = self.current_spec.clone();
-            self.current_spec = Some((base.clone(), sig.clone()));
-            let common = self.resolve_class_member_typedef_spec(&base, "common_type");
-            if reg_dbg {
-                eprintln!("[REG]   common_type -> {:?}", common);
-            }
-            if let Some((b2, s2)) = common {
-                self.ensure_spec_statics(&b2, &s2);
-            }
-            self.current_spec = saved;
-        }
-
-        // The base loop resolves each class's `type_id` registry spec with the
-        // class's OWN parameters at their DEFAULTS (e.g. `base_class#(0)` from
-        // `typedef uvm_object_registry#(base_class#(P)) type_id;`) — correct
-        // when a parameterized class is only ever used at its default impl, but
-        // the factory/registry tests instantiate NON-default specializations
-        // (`typedef base_class#(9) BaseType;`) and assert their registry is
-        // registered BEFORE any `create()`. Register the concrete specializations
-        // referenced by typedefs too: every module/class-scoped typedef that
-        // names a parameterized class (or a registry) yields its concrete spec,
-        // and we run the statics of the associated registry specialization
-        // (via the class's `type_id` or directly for a registry typedef).
-        let mut extra_specs: Vec<(String, String)> = Vec::new();
-        {
-            use crate::ast::types::DataType;
-            // Snapshot typedef targets (module + all classes) so the param-
-            // resolving processing below can borrow `self` mutably without
-            // aliasing the iteration borrows.
-            let mut targets: Vec<DataType> = Vec::new();
-            for dt in self.module.typedef_types.values() {
-                targets.push(dt.clone());
-            }
-            for cd in self.module.classes.values() {
-                for dt in cd.typedef_targets.values() {
-                    targets.push(dt.clone());
-                }
-            }
-            for target in targets {
-                let DataType::TypeReference {
-                    name, type_args, ..
-                } = &target
-                else {
-                    continue;
-                };
-                if type_args.is_empty() {
-                    continue;
-                }
-                let base = name.name.name.clone();
-                if !self.module.classes.contains_key(&base) {
-                    continue;
-                }
-                // Resolve concrete args (a type arg may itself be a typedef,
-                // e.g. `uvm_object_registry#(BaseType)`).
-                let frags: Vec<String> = type_args
-                    .iter()
-                    .filter_map(|e| self.expr_to_spec_fragment(e))
-                    .collect();
-                if frags.len() != type_args.len() {
-                    continue;
-                }
-                let cls = base.split('#').next().unwrap_or(&base).to_string();
-                let sig = self.canonicalize_spec_sig(&cls, &frags.join(","));
-                if sig.is_empty() {
-                    continue;
-                }
-                // Registry typedef itself → register this specialization.
-                if base.contains("registry") {
-                    extra_specs.push((base.clone(), sig.clone()));
-                    continue;
-                }
-                // Parameterized user class → register ITS `type_id` registry
-                // with this class's params bound to the concrete args.
-                let tid = self
-                    .module
-                    .classes
-                    .get(&cls)
-                    .and_then(|c| c.typedef_targets.get("type_id").cloned());
-                if tid.is_some() {
-                    let saved = self.current_spec.take();
-                    self.current_spec = Some((cls.clone(), sig.clone()));
-                    if let Some((rb, rsig)) =
-                        self.resolve_class_member_typedef_spec(&cls, "type_id")
-                    {
-                        extra_specs.push((rb, rsig));
-                    }
-                    self.current_spec = saved;
-                }
-            }
-        }
-        for (base, sig) in extra_specs {
-            if reg_dbg {
-                eprintln!("[REG2] ensure {}#({})", base, sig);
-            }
-            self.ensure_spec_statics(&base, &sig);
-            let saved = self.current_spec.clone();
-            self.current_spec = Some((base.clone(), sig.clone()));
-            let common = self.resolve_class_member_typedef_spec(&base, "common_type");
-            if let Some((b2, s2)) = common {
-                self.ensure_spec_statics(&b2, &s2);
-            }
-            self.current_spec = saved;
-        }
-        mark_compile_phase("registry spec static init", &mut compile_phase_start);
 
         // Evaluate parameter expressions whose initializers contained function
         // calls and were deferred by the elaborator.
@@ -1320,13 +1223,13 @@ impl Simulator {
                         .cold
                         .read_signal_ids
                         .iter()
-                        .filter_map(|&i| self.name_opt(i))
+                        .filter_map(|&i| self.name_opt(i as usize))
                         .collect();
                     let wn: Vec<&str> = e
                         .cold
                         .write_signal_ids
                         .iter()
-                        .filter_map(|&i| self.name_opt(i))
+                        .filter_map(|&i| self.name_opt(i as usize))
                         .collect();
                     eprintln!(
                         "[ENTRY] #{} kind={} unresolved={} reads={:?} writes={:?}",
@@ -1512,6 +1415,7 @@ impl Simulator {
                     .iter()
                     .chain(entry.cold.write_signal_ids.iter())
                 {
+                    let sid = sid as usize;
                     if sid < total_signals && !is_hot[sid] {
                         is_hot[sid] = true;
                         hot_count += 1;
@@ -1665,6 +1569,23 @@ impl Simulator {
                 .initial_blocks
                 .extract_if(.., |ib| Self::is_synthesized_decl_init(ib)),
         );
+        // §10.5: always-block-local `static` declaration initializers observe
+        // module/package non-constant decl inits, so they run after them —
+        // flush the hoists collected during `classify_always_blocks` here so
+        // they land behind the module decl inits in pre_inits (#1872 §10.5).
+        // Also hoist `final`-block statics so they observe module decl inits
+        // too and initialize at time 0 with those values in view.
+        {
+            let finals = std::mem::take(&mut self.module.final_blocks);
+            for fb in &finals {
+                self.hoist_static_decls_deferred(&fb.stmt, &fb.scope);
+            }
+            self.module.final_blocks = finals;
+        }
+        pre_inits.extend(std::mem::take(&mut self.deferred_always_static_hoists));
+        // §10.5: subroutine-static `initialize` statements and other late
+        // statics also observe module/package decl inits.
+        pre_inits.extend(std::mem::take(&mut self.module.late_static_init_blocks));
         {
             let init_blocks = std::mem::take(&mut self.module.initial_blocks);
             for ib in &init_blocks {
@@ -1674,6 +1595,13 @@ impl Simulator {
         }
         pre_inits.extend(std::mem::take(&mut self.module.static_init_blocks));
         self.exec_pre_time0_init_blocks(pre_inits, false);
+        // §10.5/§8.9: class static property initializers (call-based, `= new`,
+        // and plain expressions like `static int sc = pk::p2 + 1;`) must run
+        // AFTER the package/module non-constant decl inits, exactly once at
+        // time 0. The lazy read path would otherwise evaluate the initializer
+        // on first use — re-evaluating against a later-mutated package var.
+        // Run them here, once, after the package values are final.
+        self.exec_class_static_property_inits();
         // §16.5.1: a sampled-value function's default sampled values are the
         // values before time 0 — declaration initializers, else type
         // defaults — so take them before the time-0 settle drives any net or
@@ -1683,6 +1611,9 @@ impl Simulator {
         // §16.14.6: the clocks whose time-step start a procedural concurrent
         // assertion's registration reads.
         self.collect_sva_clock_watch();
+        // §16.13.6: the end-point sites of the sequences whose `triggered` or
+        // `matched` a process reads run from the first clock tick.
+        self.register_seq_endpoints();
         // §16.9.3: pre-register sampled-value watches BEFORE the initial
         // blocks are consumed into scheduled processes, so clock-edge
         // history accumulates from the first edge.
@@ -1713,6 +1644,12 @@ impl Simulator {
                 self.dirty_packed_segs.push(seg);
             }
         }
+        for &(first_id, _, _) in &self.sig_range_deps {
+            if first_id < self.dirty_signals.len() && !self.dirty_signals[first_id] {
+                self.dirty_signals[first_id] = true;
+                self.dirty_list.push(first_id);
+            }
+        }
         self.dirty_any = !self.dirty_list.is_empty()
             || !self.dirty_packed_segs.is_empty()
             || !self.comb_time0_idx.is_empty();
@@ -1738,9 +1675,66 @@ impl Simulator {
         self.snapshot_edge_signals_full();
         self.hold_time0_effect_entries();
         self.in_pre_process_settle = true;
+        // §9.2.2.1: a plain leading event control only parks its process.
+        // Arm it before the structural settle, so the first transition can
+        // wake that process even when its body can suspend.
+        let startup_waiters = std::mem::take(&mut self.t0_structural_wait_heads);
+        // Use the compiled write targets, which include bit and part select
+        // drivers of a vector and UDP outputs. A whole-net driver table alone
+        // misses those.
+        let mut structural_outputs = vec![false; self.signal_table.len()];
+        for entry in &self.comb_entries {
+            if !matches!(
+                entry.item,
+                CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+                    | CombItem::TimingCheck { .. }
+            ) && !entry.cold.time0_effects && !entry.defer_at_time0
+            {
+                for &id in &entry.cold.write_signal_ids {
+                    if let Some(driven) = structural_outputs.get_mut(id as usize) {
+                        *driven = true;
+                    }
+                }
+            }
+        }
+        // A process FSM flushes pending combinational work when it parks.
+        // Hold that flush until every startup listener has registered.
+        let was_settling = std::mem::replace(&mut self.settling, true);
+        if !startup_waiters.is_empty() {
+            for (pid, continuation) in self.event_queue.remove(0) {
+                let structural_wait = startup_waiters.contains(&pid) && {
+                    let event = if let Some(fsm) = self.proc_fsm.get(&pid) {
+                        fsm.waits.first().map(|(event, _, _)| event)
+                    } else if let Some(Statement { kind: StatementKind::Forever { body }, .. }) =
+                        continuation.first()
+                    {
+                        Self::plain_structural_event_head(body)
+                    } else {
+                        None
+                    };
+                    event.is_some_and(|event| self.has_structural_startup_event(
+                        event,
+                        self.process_scope_hint.get(&pid).map(String::as_str),
+                        &structural_outputs,
+                    ))
+                };
+                if structural_wait {
+                    self.run_scheduled_process(pid, &continuation);
+                } else {
+                    self.event_queue.schedule(0, pid, continuation);
+                }
+            }
+        }
+        self.prearm_initial_structural_event_waits(&structural_outputs);
+        drop(structural_outputs);
+        self.settling = was_settling;
         self.settle_combinatorial();
         self.fire_time0_input_port_blocks();
         self.record_time0_port_edges();
+        // These listeners were armed against the pre-settle net values.
+        // Capture the wakeups before any later startup pass changes their
+        // baselines, then resume them through the normal Active queue.
+        let structural_wakeups = self.drain_triggered_event_waiters();
         self.in_pre_process_settle = false;
         self.time0_settled = true;
         mark_compile_phase("time-0 settle", &mut compile_phase_start);
@@ -1941,6 +1935,10 @@ impl Simulator {
         self.m_block_scope = saved_block_scope;
         self.m_block_scope_id = saved_block_scope_id;
         self.m_block_active = saved_block_active;
+        // §16.9.5 (#1717): standalone (not-by-an-assertion) sequence and
+        // property declarations are evaluated as clocked monitors so their
+        // names are real events (`@(seq)`, `seq.triggered`/`.ended`).
+        self.register_sequence_monitors();
         enum InitItem {
             Materialized(super::elaborate::InitialBlock),
             Lazy(super::elaborate::PendingInitial),
@@ -2066,7 +2064,11 @@ impl Simulator {
                     // loop ran 8.6x slower on the AST path than as an FSM).
                     let fsm_mode = self.proc_fsm_mode;
                     let timing = stmts.iter().map(Self::count_timing_controls).sum::<usize>();
-                    let admit = timing >= 1
+                    // A task the block enables can carry the waits (the `run()`
+                    // stimulus task), so both the opt-in mode and the default
+                    // arm below count one level into the callee.
+                    let calls_delay_task = self.stmts_call_delay_task(stmts);
+                    let admit = (timing >= 1 || calls_delay_task)
                         && match fsm_mode {
                             1 => true,
                             0 => false,
@@ -2082,12 +2084,19 @@ impl Simulator {
                                 // `forever` after untimed set-up is not such a
                                 // sequence but a free-running loop, the
                                 // `always` form that compiles by default
-                                // (§9.2.2.1).
+                                // (§9.2.2.1) — and so is the task-called form:
+                                // the block enables a delay-only stimulus task
+                                // (`run_clocked()`), which inlines into the FSM
+                                // with its waits.
                                 std::env::var_os("XEZIM_VALUE_TRACE").is_none()
                                     && block_label.is_none()
                                     && ((stmts.iter().any(Self::stmt_contains_event_control)
                                         && stmts.iter().all(|st| self.stmt_is_plain_stimulus(st)))
-                                        || self.stmts_end_in_delay_loop(stmts))
+                                        || self.stmts_end_in_delay_loop(stmts)
+                                        || (calls_delay_task
+                                            && stmts
+                                                .iter()
+                                                .all(|st| self.stmt_is_plain_stimulus(st))))
                             }
                         };
                     if admit {
@@ -2128,6 +2137,9 @@ impl Simulator {
             }
         }
         self.order_time0_processes();
+        for (pid, continuation) in structural_wakeups {
+            self.event_queue.schedule(0, pid, continuation);
+        }
         // LRM §24: `program` initial blocks execute in the reactive region.
         // Stash each program-initial's statements into `pending_reactive` so
         // `drain_reactive_region` picks them up at the first time-0 reactive
@@ -2195,6 +2207,275 @@ impl Simulator {
         all_blocking(s)
     }
 
+    /// Is `expr` a compile-time constant (only literals, parameters and
+    /// operators on those)? A plain (non-call, non-`= new`) class static with a
+    /// constant initializer is already seeded correctly by the elaborator's
+    /// const-folded default (`bit [7:0] s8 = '1` -> `ff`, `string nm = "q"` ->
+    /// `q`), so seeding it again at time 0 would be both redundant and wrong (a
+    /// 1-bit fill value, or a string re-padded out to the 1024-bit max string
+    /// width). Only non-constant plain statics — ones that reference a
+    /// package/module STATIC VARIABLE whose runtime value the elaborator cannot
+    /// see — need the eager time-0 seed here.
+    fn class_static_init_is_plain_const(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::Null
+            | ExprKind::Dollar
+            | ExprKind::This => true,
+            ExprKind::Ident(h) => {
+                // A parameter / localparam reference is constant. Build both
+                // the bare head and the full qualified spelling and consult
+                // `module.parameters`. Anything else (`pk::p2` where `p2` is a
+                // package STATIC VARIABLE, a class static read, an enum-of-
+                // variable) is runtime state and must be seeded eagerly.
+                let names: Vec<String> =
+                    h.path.iter().map(|p| p.name.name.clone()).collect();
+                let head = names[0].clone();
+                let qual = names.join("::");
+                self.module.parameters.contains_key(&head)
+                    || self.module.parameters.contains_key(&qual)
+            }
+            ExprKind::Unary { operand, .. } => {
+                self.class_static_init_is_plain_const(operand)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.class_static_init_is_plain_const(left)
+                    && self.class_static_init_is_plain_const(right)
+            }
+            ExprKind::Paren(inner) => self.class_static_init_is_plain_const(inner),
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.class_static_init_is_plain_const(condition)
+                    && self.class_static_init_is_plain_const(then_expr)
+                    && self.class_static_init_is_plain_const(else_expr)
+            }
+            ExprKind::MemberAccess { expr, .. } => {
+                self.class_static_init_is_plain_const(expr)
+            }
+            ExprKind::Index { expr, index } => {
+                self.class_static_init_is_plain_const(expr)
+                    && self.class_static_init_is_plain_const(index)
+            }
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => {
+                self.class_static_init_is_plain_const(expr)
+                    && self.class_static_init_is_plain_const(left)
+                    && self.class_static_init_is_plain_const(right)
+            }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().all(|p| self.class_static_init_is_plain_const(p))
+            }
+            ExprKind::Replication { count, exprs } => {
+                self.class_static_init_is_plain_const(count)
+                    && exprs
+                        .iter()
+                        .all(|p| self.class_static_init_is_plain_const(p))
+            }
+            // Calls, system calls, patterns, etc. -> not a constant.
+            _ => false,
+        }
+    }
+
+    /// Execute class static property initializers once at time 0, AFTER the
+    /// package/module non-constant declaration initializers have run (§10.5,
+    /// §8.9). Covers call-based initializers (`static bit _ = register(NAME)`),
+    /// `= new` constructions, and plain expressions that previously relied on a
+    /// lazy read path (`static int sc = pk::p2 + 1;`). Running them lazily
+    /// re-evaluated the initializer on first use — against a later-mutated
+    /// package var — and never matched the reference's at-time-0 seed. Each
+    /// declaring class's static context is pushed (no `this`).
+    fn exec_class_static_property_inits(&mut self) {
+        let static_call_inits: Vec<(String, String, Expression)> = self
+            .module
+            .classes
+            .iter()
+            // §6.8 / §8.9: a module class's compatibility alias is the
+            // same type as its instance-qualified entry, not a second
+            // declaration whose initializer may execute again.
+            .filter(|(cn, cd)| {
+                cd.declaring_module.is_none()
+                    || *cn == &cd.name
+                    || !self.module.classes.get(&cd.name).is_some_and(|canonical| {
+                        // Cached designs reconstruct separate Arcs for
+                        // aliases; declaration identity survives that.
+                        canonical.name == cd.name
+                            && canonical.declaring_module == cd.declaring_module
+                    })
+            })
+            .flat_map(|(cn, cd)| {
+                cd.property_inits
+                    .iter()
+                    .filter(|(p, e)| {
+                        cd.static_properties.contains(*p)
+                            // A static collection's / fixed-array initializer
+                            // runs separately, element by element, into its
+                            // store.
+                            && !cd.static_collections.iter().any(|(n, ..)| n == *p)
+                            && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == *p)
+                            // §10.5: seed PLAIN (non-call, non-`= new`)
+                            // statics only — the call/`= new` initializers
+                            // have already run in `compile()` before the
+                            // spec/process stages. A plain initializer such as
+                            // `static int sc = pk::p2 + 1;` must be seeded here
+                            // AFTER the package/module decl inits (its runtime
+                            // value), because the lazy read path re-evaluated
+                            // it on first use against a later-mutated package
+                            // var, and the elaborator's const-folded default
+                            // cannot see a package STATIC's runtime value.
+                            // CONSTANT plain statics are left to the
+                            // elaborator's const-folded default / lazy read,
+                            // which already hold the correct value.
+                            && !Self::expr_contains_call(e)
+                            && !matches!(&e.kind, ExprKind::Ident(h)
+                                if h.path.len() == 1 && h.path[0].name.name == "new")
+                            && !self.class_static_init_is_plain_const(e)
+                    })
+                    .map(|(p, e)| (cn.clone(), p.clone(), e.clone()))
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        // §6.8 / §8.9: a package class is listed under `pkg::C` and `C`.
+        // Its initializer runs once, and every spelling's cell holds the
+        // result. Keyed by declaration (name, property, initializer span) so
+        // cached designs, which rebuild separate Arcs, dedupe too.
+        let decl_of =
+            |classes: &HashMap<String, Arc<crate::compiler::elaborate::ElaboratedClass>>,
+             cn: &String,
+             prop: &String,
+             init: &Expression| {
+                let name = classes
+                    .get(cn)
+                    .map_or_else(|| cn.clone(), |cd| cd.name.clone());
+                (
+                    name,
+                    prop.clone(),
+                    init.span.start as usize,
+                    init.span.end as usize,
+                )
+            };
+        let mut spellings: HashMap<(String, String, usize, usize), Vec<String>> =
+            HashMap::default();
+        for (cn, prop, init) in &static_call_inits {
+            spellings
+                .entry(decl_of(&self.module.classes, cn, prop, init))
+                .or_default()
+                .push(cn.clone());
+        }
+        for (cn, prop, init) in static_call_inits {
+            let decl = decl_of(&self.module.classes, &cn, &prop, &init);
+            let Some(names) = spellings.remove(&decl) else {
+                continue;
+            };
+            // Run under the class's own name when it is registered: other
+            // static cells the initializer writes (`m_policy_names[...]` in
+            // uvm_reg_field) are read through that spelling.
+            let cn = if names.contains(&decl.0) { decl.0 } else { cn };
+            // A parameterized class's static initializers must NOT run here
+            // with no active specialization (`current_spec` is None at
+            // startup). Doing so collapses every value specialization
+            // (e.g. `special_comp#(1)` and `#(2)`) onto ONE bare-typedef
+            // typeid, because the class-local typedef
+            // `typedef special_comp#(N) special_comp_type;` cannot resolve
+            // its value parameter `N` without a spec. Instead, these run
+            // per-specialization via `ensure_spec_statics`, triggered when
+            // each specialization is first instantiated (see
+            // `instantiate_class_with_type_args`).
+            if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            // A STATIC mailbox/semaphore with `= new()` (e.g. class
+            // `static mailbox m_box = new();`) must be allocated as a
+            // real container — eval_expr of bare new() doesn't create one, so
+            // try_put/get silently fail.
+            let cont_kind = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|cd| cd.properties.get(&prop))
+                .and_then(|s| s.type_name.as_deref())
+                .and_then(|t| self.builtin_container_kind(t));
+            let (is_new, ctor_args): (bool, Vec<Expression>) = match &init.kind {
+                ExprKind::Call { func, args }
+                    if matches!(&func.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].name.name == "new") =>
+                {
+                    (true, args.clone())
+                }
+                ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => {
+                    (true, Vec::new())
+                }
+                _ => (false, Vec::new()),
+            };
+            // Seed before evaluating: a constructor or initializer function
+            // can read this static while it still holds its default. Unseeded,
+            // the lazy read ran the initializer again (a second constructor
+            // call, whose own read of the handle saw x).
+            let seed = self
+                .module
+                .classes
+                .get(&cn)
+                .and_then(|cd| cd.properties.get(&prop))
+                .map(|p| p.value.to_value())
+                .unwrap_or_else(|| Value::zero(32));
+            // Only seed statics that are NOT already materialized. A static
+            // already seeded by an earlier mechanism (e.g. `ensure_spec_statics`
+            // constructing a parameterized class's `inst`, whose constructor
+            // incremented a shared `ledger::calls`) must keep that value; an
+            // unconditional overwrite here would reset constructor side effects
+            // back to the elaborator's default (0).
+            let fresh: Vec<String> = names
+                .iter()
+                .flat_map(|n| {
+                    std::iter::once(format!("{}::{}", n, prop))
+                        .chain(self.static_prop_key(n, &prop))
+                })
+                .filter(|key| !self.class_statics.contains_key(key))
+                .collect();
+            for key in &fresh {
+                self.class_statics.insert(key.clone(), seed.clone());
+            }
+            let v = if let (Some(kind), true) = (cont_kind, is_new) {
+                // §15.3.1/§15.4.1: the constructor argument is the initial
+                // key count / the bound — allocating a zero-key semaphore
+                // made the first `get()` block forever.
+                let ch = self.alloc_builtin_container(kind, &ctor_args);
+                Value::from_u64(ch as u64, 32)
+            } else if is_new {
+                // A CLASS-typed static with `= new(...)`/`= new` constructs
+                // the shared instance once at startup (§8.9) — eval_expr of a
+                // bare `new` has no receiver class and yielded 0 (null).
+                self.class_context_stack.push(Some(cn.clone()));
+                self.this_stack.push(None);
+                let v = self
+                    .construct_static_property(&cn, &prop, &ctor_args)
+                    .unwrap_or_else(|| Value::zero(32));
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                v
+            } else {
+                self.class_context_stack.push(Some(cn.clone()));
+                self.this_stack.push(None);
+                let v = self.eval_expr(&init);
+                self.this_stack.pop();
+                self.class_context_stack.pop();
+                // A plain runtime initializer (`static int sc = pk::p2 + 1`)
+                // is stored at the width `eval_expr` produced. Constant-typed
+                // statics (which `resize`ping here would corrupt, e.g. a string
+                // re-padded to the 1024-bit max width) are excluded above by
+                // class_static_init_is_plain_const.
+                v
+            };
+            for key in fresh {
+                self.class_statics.insert(key, v.clone());
+            }
+        }
+    }
+
     /// Execute static and synthesized declaration initializer blocks before
     /// time 0 (`compile()`), cleaning up transient process state and dirty
     /// tracking so initialization generates no time-0 change events (§6.8).
@@ -2206,11 +2487,8 @@ impl Simulator {
         if blocks.is_empty() {
             return;
         }
-        let prev_active = ACTIVE_SIMULATOR.with(|cell| cell.get());
         let self_ptr = self as *mut Simulator;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
-        let prev_global =
-            GLOBAL_ACTIVE_SIMULATOR.swap(self_ptr, std::sync::atomic::Ordering::AcqRel);
+        let active_sim = ActiveSimGuard::enter(self_ptr);
         self.vpi_self_ptr = self_ptr;
 
         let saved_pid = self.current_pid;
@@ -2241,7 +2519,7 @@ impl Simulator {
                 self.process_scope_hint.insert(tmp_pid, ib.scope);
             }
             self.exec_statement(&ib.stmt);
-            if !self.process_parents.values().any(|&p| p == tmp_pid) {
+            if !self.has_direct_children(tmp_pid) {
                 self.process_scope_hint.remove(&tmp_pid);
                 self.process_m_scope.remove(&tmp_pid);
                 self.process_m_label.remove(&tmp_pid);
@@ -2261,8 +2539,7 @@ impl Simulator {
         self.m_block_scope = saved_block_scope;
         self.m_block_scope_id = saved_block_scope_id;
         self.m_block_active = saved_block_active;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
-        GLOBAL_ACTIVE_SIMULATOR.store(prev_global, std::sync::atomic::Ordering::Release);
+        drop(active_sim);
 
         if refresh_edge_snap {
             for &id in &self.dirty_list {

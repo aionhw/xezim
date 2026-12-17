@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const DEPOSIT_C: &str = r#"
+#include <stddef.h>
 #include "vpi_user.h"
 
 static void deposit(const char *path, s_vpi_value *value) {
@@ -23,6 +24,46 @@ void deposit_bits(const char *path) {
     s_vpi_vecval bits = { .aval = 0x4a, .bval = 0 };
     s_vpi_value value = { .format = vpiVectorVal, .value.vector = &bits };
     deposit(path, &value);
+}
+
+void deposit_delayed_bits(const char *path) {
+    s_vpi_vecval bits = { .aval = 0x4a, .bval = 0 };
+    s_vpi_value value = { .format = vpiVectorVal, .value.vector = &bits };
+    s_vpi_time delay = { .type = vpiScaledRealTime, .real = 2.0 };
+    vpiHandle net = vpi_handle_by_name((PLI_BYTE8 *)path, NULL);
+    vpi_put_value(net, &value, &delay, vpiInertialDelay);
+    vpi_free_object(net);
+}
+
+void force_bits(const char *path) {
+    s_vpi_vecval bits = { .aval = 0x33, .bval = 0 };
+    s_vpi_value value = { .format = vpiVectorVal, .value.vector = &bits };
+    vpiHandle net = vpi_handle_by_name((PLI_BYTE8 *)path, NULL);
+    vpi_put_value(net, &value, NULL, vpiForceFlag);
+    vpi_free_object(net);
+}
+
+static vpiHandle peer;
+
+static PLI_INT32 report(p_cb_data data) {
+    s_vpi_value value = { .format = vpiHexStrVal };
+    vpi_get_value(peer, &value);
+    vpi_printf("T|callback %s %s\n", data->value->value.str, value.value.str);
+    return 0;
+}
+
+void watch(const char *path, const char *other) {
+    static s_vpi_time time = { .type = vpiSuppressTime };
+    static s_vpi_value value = { .format = vpiHexStrVal };
+    peer = vpi_handle_by_name((PLI_BYTE8 *)other, NULL);
+    s_cb_data cb = {
+        .reason = cbValueChange,
+        .cb_rtn = report,
+        .obj = vpi_handle_by_name((PLI_BYTE8 *)path, NULL),
+        .time = &time,
+        .value = &value,
+    };
+    vpi_register_cb(&cb);
 }
 "#;
 
@@ -348,4 +389,161 @@ fn image_compiled_without_net_drivers_reevaluates_the_driver() {
             "driver changed 17",
         ],
     );
+}
+
+const PORT_NETS: &str = r#"
+`timescale 1ns/1ps
+module child(input logic clk, output wire [7:0] o);
+  logic [7:0] r;
+  assign o = r;
+  always @(posedge clk) r <= 8'h11;
+endmodule
+module implicit(input logic clk, output [7:0] o);
+  logic [7:0] r;
+  assign o = r;
+  always @(posedge clk) r <= 8'h11;
+endmodule
+module mid(input logic clk, output wire [7:0] o);
+  child c(.clk(clk), .o(o));
+endmodule
+module top;
+  import "DPI-C" context function void deposit_bits(input string path);
+  logic clk = 0;
+  wire [7:0] n, m, k, j;
+  logic [7:0] v;
+  child u(.clk(clk), .o(n));
+  child w(.clk(clk), .o(v));
+  mid q(.clk(clk), .o(m));
+  child z(.clk(clk), .o(k));
+  implicit y(.clk(clk), .o(j));
+  initial begin
+    #1 deposit_bits("top.n");
+    deposit_bits("top.v");
+    deposit_bits("top.m");
+    deposit_bits("top.z.o");
+    deposit_bits("top.j");
+    #1 $display("T|deposited %h %h %h %h %h %h %h %h %h %h", n, u.o, v, w.o, m, q.o, q.c.o, k, j, y.o);
+    clk = 1;
+    #1 $display("T|driver changed %h %h %h %h %h %h %h %h %h %h", n, u.o, v, w.o, m, q.o, q.c.o, k, j, y.o);
+    $finish;
+  end
+endmodule
+"#;
+
+/// IEEE 1800-2023 §23.3.3.7, §38.34: an output port that connects two nets
+/// joins them into one, so a deposit on the parent's net (`n`, and `m`
+/// through two levels) is seen on the port's net too, until the driver
+/// behind the port changes, whether the port's net is declared (`wire`) or
+/// implicit (`j`). A variable (`v`) is assigned from the port and takes the
+/// deposit alone.
+#[test]
+fn deposit_on_a_port_connected_net_reaches_the_port() {
+    check_deposit(
+        PORT_NETS,
+        &[
+            "deposited 4a 4a 4a xx 4a 4a 4a 4a 4a 4a",
+            "driver changed 11 11 11 11 11 11 11 11 11 11",
+        ],
+    );
+}
+
+const PORT_NET_EVENTS: &str = r#"
+`timescale 1ns/1ps
+module child(input logic clk, output wire [7:0] o);
+  logic [7:0] r;
+  assign o = r;
+  always @(posedge clk) r <= 8'h11;
+endmodule
+module top;
+  import "DPI-C" context function void deposit_bits(input string path);
+  import "DPI-C" context function void force_bits(input string path);
+  import "DPI-C" context function void watch(input string path, input string other);
+  logic clk = 0;
+  wire [7:0] n, f, peer_forced;
+  logic [31:0] before_deposit;
+  child u(.clk(clk), .o(n));
+  child v(.clk(clk), .o(f));
+  child w(.clk(clk), .o(peer_forced));
+  initial begin
+    watch("top.u.o", "top.n");
+    #1 deposit_bits("top.n");
+    force_bits("top.f");
+    force_bits("top.w.o");
+    #1 before_deposit = {f, v.o, peer_forced, w.o};
+    deposit_bits("top.f");
+    deposit_bits("top.v.o");
+    deposit_bits("top.peer_forced");
+    deposit_bits("top.w.o");
+    #1 $display("T|forced %b %b %b", f === 8'h33, w.o === 8'h33,
+               {f, v.o, peer_forced, w.o} === before_deposit);
+    $finish;
+  end
+endmodule
+"#;
+
+/// IEEE 1800-2023 §38.36.1, §10.6.2: a value-change callback on one name of a
+/// port-joined net (`u.o`) sees the deposit on every name (`n`), and a forced
+/// net (`f`) ignores a deposit on all of its names (`v.o`).
+#[test]
+fn deposit_on_a_port_connected_net_is_one_event() {
+    check_deposit(PORT_NET_EVENTS, &["callback 4a 4a", "forced 1 1 1"]);
+}
+
+/// §38.34: apply a scheduled deposit to both names when its delay expires.
+#[test]
+fn delayed_deposit_reaches_the_port_connected_net() {
+    check_deposit(
+        r#"
+`timescale 1ns/1ps
+module child(input logic clk, output wire [7:0] o);
+  logic [7:0] r;
+  assign o = r;
+  always @(posedge clk) r <= 8'h11;
+endmodule
+module top;
+  import "DPI-C" context function void deposit_delayed_bits(input string path);
+  logic clk = 0;
+  wire [7:0] n;
+  child u(.clk(clk), .o(n));
+  initial begin
+    #1 deposit_delayed_bits("top.n");
+    #1 $display("T|queued %h %h", n, u.o);
+    #2 $display("T|landed %h %h", n, u.o);
+    clk = 1;
+    #1 $display("T|driver changed %h %h", n, u.o);
+    $finish;
+  end
+endmodule
+"#,
+        &["queued xx xx", "landed 4a 4a", "driver changed 11 11"],
+    );
+}
+
+const INPUT_PORT: &str = r#"
+`timescale 1ns/1ps
+module child(input logic [7:0] i, output logic [7:0] o);
+  assign o = i + 1;
+endmodule
+module top;
+  import "DPI-C" context function void deposit_bits(input string path);
+  wire [7:0] n;
+  wire [7:0] out;
+  child u(.i(n), .o(out));
+  initial begin
+    #1 $display("T|initial %h", out);
+    deposit_bits("top.n");
+    #1 $display("T|deposited %h %h", out, u.i);
+    $finish;
+  end
+endmodule
+"#;
+
+/// IEEE 1800-2023 §38.36.1 in the input direction: a deposit on the net that
+/// feeds a port (`top.n`) is the value the design reads through the port's
+/// `input` (`u.i`), so the output follows (`4b` = `0x4a + 1`). The output-port
+/// tests above cover an internal driver reaching out; this is the mirror where
+/// the deposited value flows in.
+#[test]
+fn deposit_on_a_port_input_reaches_the_design() {
+    check_deposit(INPUT_PORT, &["initial xx", "deposited 4b 4a"]);
 }

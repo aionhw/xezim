@@ -1081,8 +1081,7 @@ impl Simulator {
     fn resolve_memory_name(&self, expr: &Expression, kind: MemKind) -> Option<(String, bool)> {
         let is_mem = |n: &str| -> Option<bool> {
             let one = kind != MemKind::MultiDim && self.has_array_entry(n);
-            let multi = kind != MemKind::OneDim
-                && (self.module.arrays_2d.contains_key(n) || self.module.arrays_nd.contains_key(n));
+            let multi = kind != MemKind::OneDim && self.has_array_2d_or_nd(n);
             if one {
                 Some(false)
             } else if multi {
@@ -1445,6 +1444,7 @@ impl Simulator {
         Some(Expression::new(
             ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                 root,
+                module_scoped: false,
                 path,
                 span: e.span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1481,25 +1481,66 @@ impl Simulator {
     }
 
     pub(super) fn read_memory_file(&mut self, args: &[Expression], default_radix: u32) -> Value {
+        self.read_memory_text(args, default_radix, None)
+    }
+
+    /// Annex D `$sreadmemb`/`$sreadmemh(mem, start, finish, string {, string})`:
+    /// the data come from the strings, in the format of a `$readmem` file
+    /// (whitespace-separated values, `@address`), one after the other.
+    pub(super) fn sread_memory(&mut self, args: &[Expression], default_radix: u32) {
+        if args.len() < 4 {
+            let name = if default_radix == 2 { "$sreadmemb" } else { "$sreadmemh" };
+            let msg = format!(
+                "Warning: {name} needs a memory, a start and a finish address and at least one string — memory left unchanged"
+            );
+            self.warn_system_task_once(name, &msg);
+            return;
+        }
+        let mut text = String::new();
+        for a in &args[3..] {
+            text.push_str(&self.system_string_arg(a));
+            text.push('\n');
+        }
+        // `read_memory_text` takes the arguments of `$readmem`: a file name
+        // that the text replaces, the memory, then the start and finish.
+        let mut readmem_args = Vec::with_capacity(4);
+        readmem_args.push(Expression::new(
+            ExprKind::StringLiteral(String::new()),
+            args[0].span,
+        ));
+        readmem_args.extend_from_slice(&args[..3]);
+        let _ = self.read_memory_text(&readmem_args, default_radix, Some(text));
+    }
+
+    /// `$readmem*` over `text` when given, else over the file named by the
+    /// first argument.
+    fn read_memory_text(
+        &mut self,
+        args: &[Expression],
+        default_radix: u32,
+        text: Option<String>,
+    ) -> Value {
         self.flush_file_writes();
         if args.len() < 2 {
             sim_dbg_eprintln!("[DEBUG] $readmem*: missing arguments");
             return Value::zero(32);
         }
         // §21.4.3: a multidimensional array, or a partially indexed one.
+        let task = match (text.is_some(), default_radix) {
+            (true, 2) => "$sreadmemb",
+            (true, _) => "$sreadmemh",
+            (false, 2) => "$readmemb",
+            (false, 10) => "$readmemd",
+            (false, _) => "$readmemh",
+        };
         if let Some(mem) = self.nd_memory_target(&args[1]) {
-            return self.read_nd_memory_file(args, default_radix, mem);
+            return self.read_nd_memory_file(args, default_radix, mem, task, text);
         }
         let path = self.system_string_arg(&args[0]);
-        if path.is_empty() {
+        if text.is_none() && path.is_empty() {
             sim_dbg_eprintln!("[DEBUG] $readmem*: empty path");
             return Value::zero(32);
         }
-        let task = match default_radix {
-            2 => "$readmemb",
-            10 => "$readmemd",
-            _ => "$readmemh",
-        };
         let Some(MemoryTaskTarget {
             name: mem_name,
             lo,
@@ -1533,7 +1574,10 @@ impl Simulator {
         let min_idx = lo.min(hi);
         let max_idx = lo.max(hi);
         let empty_dyn = !assoc && hi < lo && self.has_dynamic_array(&mem_name);
-        let content = match std::fs::read_to_string(&path) {
+        let content = match text
+            .map(Ok::<String, std::io::Error>)
+            .unwrap_or_else(|| std::fs::read_to_string(&path))
+        {
             Ok(c) => c,
             Err(e) => {
                 // §21.4: the memory is left unchanged; say why, as the
@@ -1599,8 +1643,9 @@ impl Simulator {
                             if self.signal_table[id] != resized {
                                 write_sig!(self, id, resized);
                                 self.table_modified = true;
-                                let has_dependents = id + 1 < self.comb_dep_offsets.len()
-                                    && self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1];
+                                let has_dependents = (id + 1 < self.comb_dep_offsets.len()
+                                    && self.comb_dep_offsets[id] != self.comb_dep_offsets[id + 1])
+                                    || self.has_sig_range_dep(id);
                                 if has_dependents || !self.comb_unresolved_idx.is_empty() {
                                     self.mark_dirty_id(id);
                                 } else if self.activity_mon {
@@ -1858,7 +1903,7 @@ impl Simulator {
     /// `ram [4][2][3:0]`; §21.4.3). `None` for anything else, which the
     /// one-dimensional path then takes or reports.
     fn nd_memory_target(&mut self, arg: &Expression) -> Option<NdMemory> {
-        if self.module.arrays_2d.is_empty() && self.module.arrays_nd.is_empty() {
+        if !self.has_any_arrays_2d_or_nd() {
             return None;
         }
         // The subarray selects, outermost first. `ram[1]` is an index
@@ -1880,6 +1925,7 @@ impl Simulator {
             let stripped = Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
                     root: h.root.clone(),
+                    module_scoped: h.module_scoped,
                     path,
                     span: h.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1908,9 +1954,9 @@ impl Simulator {
             return None;
         }
         let dims = self.multi_dim_memory_dims(&base)?;
-        let width = match self.module.arrays_2d.get(&base) {
-            Some(&(_, _, w)) => w,
-            None => self.module.arrays_nd.get(&base)?.1,
+        let width = match self.array_2d_opt(&base) {
+            Some((_, _, w)) => w,
+            None => self.array_nd_opt(&base)?.1,
         };
         if selects.len() >= dims.len() {
             return None;
@@ -1948,16 +1994,16 @@ impl Simulator {
         {
             return None;
         }
-        if let Some(&(r0, r1, _)) = self.module.arrays_2d.get(name) {
-            return Some(match self.module.unpacked_decl_dims.get(name) {
+        if let Some((r0, r1, _)) = self.array_2d_opt(name) {
+            return Some(match self.unpacked_decl_dims_opt(name) {
                 Some(d) if d.len() == 2 => d.to_vec(),
                 _ => vec![r0, r1],
             });
         }
-        let (shape, _) = self.module.arrays_nd.get(name)?;
-        Some(match self.module.unpacked_decl_dims.get(name) {
+        let (shape, _) = self.array_nd_opt(name)?;
+        Some(match self.unpacked_decl_dims_opt(name) {
             Some(d) if d.len() == shape.len() => d.to_vec(),
-            _ => shape.clone(),
+            _ => shape.to_vec(),
         })
     }
 
@@ -1969,14 +2015,11 @@ impl Simulator {
         args: &[Expression],
         default_radix: u32,
         mem: NdMemory,
+        task: &str,
+        text: Option<String>,
     ) -> Value {
-        let task = match default_radix {
-            2 => "$readmemb",
-            10 => "$readmemd",
-            _ => "$readmemh",
-        };
         let path = self.system_string_arg(&args[0]);
-        if path.is_empty() {
+        if text.is_none() && path.is_empty() {
             return Value::zero(32);
         }
         let (lo, hi) = mem.addr_range();
@@ -1989,7 +2032,7 @@ impl Simulator {
             None => hi,
         };
         let step: i64 = if start <= end_addr { 1 } else { -1 };
-        let content = match std::fs::read_to_string(&path) {
+        let content = match text.map(Ok).unwrap_or_else(|| std::fs::read_to_string(&path)) {
             Ok(c) => c,
             Err(e) => {
                 let m = format!(

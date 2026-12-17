@@ -1405,7 +1405,7 @@ impl Simulator {
 
     /// `a - b + k REL 0` as a node, decided at once when the declared
     /// domains already decide it.
-    fn csp_wide_lin(&mut self, csp: &mut Csp, a: &Lin, b: &Lin, k: i128, rel: Rel) -> Node {
+    pub(super) fn csp_wide_lin(&mut self, csp: &mut Csp, a: &Lin, b: &Lin, k: i128, rel: Rel) -> Node {
         let mut t: Vec<(usize, i128)> =
             a.t.iter()
                 .copied()

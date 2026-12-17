@@ -1509,12 +1509,10 @@ pub fn compile_and_load(source: &str, verbose: bool, planes: (u64, u32)) -> Opti
     // process (cargo test threads) would otherwise overwrite each other's
     // crate — and dlopen caches by PATH, silently handing a test another
     // design's library.
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("xezim_aot_{}_{}", std::process::id(), seq));
-    std::fs::create_dir_all(&dir).ok()?;
-    let rs = dir.join("xezim_aot.rs");
-    let so = dir.join("libxezim_aot.so");
+    use super::temp_build_dir::TempBuildDir;
+    let dir = TempBuildDir::new(&std::env::temp_dir(), "xezim-aot").ok()?;
+    let rs = dir.path().join("xezim_aot.rs");
+    let so = dir.path().join("libxezim_aot.so");
     // Roadmap step 16: persistent native cache. The key hashes the FULL
     // generated source (which transitively encodes the design: signal ids,
     // widths, constants), the opt level, target-cpu mode and this xezim
@@ -1621,9 +1619,12 @@ pub fn compile_and_load(source: &str, verbose: bool, planes: (u64, u32)) -> Opti
             t0.elapsed().as_secs_f64()
         );
     }
-    if let Some(cp) = &cache_so {
-        // Atomic publish: write beside, rename over.
-        let tmp = cp.with_extension(format!("tmp{}", std::process::id()));
+    if let Some(cp) = &cache_so
+        && let Some(parent) = cp.parent()
+        && let Ok(staging) = TempBuildDir::new(parent, "xezim-cache")
+    {
+        // Publish a complete object by renaming within the cache filesystem.
+        let tmp = staging.path().join("library.so");
         if std::fs::copy(&so, &tmp).is_ok() {
             let _ = std::fs::rename(&tmp, cp);
         }

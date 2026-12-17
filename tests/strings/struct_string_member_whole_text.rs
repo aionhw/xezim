@@ -8,7 +8,8 @@
 //! designs these are; in this copy of the first one the struct `t` is declared
 //! at module scope instead of in the initial block, see the module comment
 //! there). The reference simulator prints `PASS` for every check of the four
-//! designs.
+//! designs (and of the fifth, `procblock.sv`, which puts the struct INSIDE an
+//! `initial` block, the one store path the change note lists as left).
 
 use std::process::Command;
 
@@ -109,4 +110,16 @@ fn very_long_text_and_hot_methods_keep_whole_text() {
         assert!(out.contains("LONG 2000 0"), "{mode}:\n{out}");
         assert!(out.contains("HOT 0"), "{mode}:\n{out}");
     }
+}
+
+/// A string member of an unpacked struct declared INSIDE a procedural block
+/// keeps its whole text (8 checks). The struct's leaves live in the name-keyed
+/// signal copy only, the store path the other designs do not reach.
+#[test]
+fn procedural_block_string_member_keeps_whole_text() {
+    check_all_pass(
+        "procblock",
+        include_str!("struct_string_member/procblock.sv"),
+        8,
+    );
 }

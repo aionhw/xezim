@@ -161,7 +161,7 @@ fn declined_children_release_metadata_after_native_stack_unwinds() {
     sim.dpi_export_depth = 1;
     sim.release_killed_process_state(pid);
     sim.killed_pids.insert(pid);
-    sim.process_parents.remove(&pid);
+    sim.remove_process_parent(pid);
     sim.reset_stall_window();
     assert!(sim.process_origin.contains_key(&pid));
     sim.dpi_export_depth = 0;
@@ -239,13 +239,13 @@ fn retirement_sweep_preserves_live_children_and_clears_request() {
     )
     .unwrap();
     let live = *sim.process_parents.keys().next().unwrap();
-    let ended = *sim.finished_pids.iter().next().unwrap();
+    let ended = sim.finished_pids.iter().next().unwrap();
     // Exercise an actual native-guard decline; ordinary window deferrals
     // no longer request a sweep. Recreate the child's pre-retirement link.
     sim.dpi_export_depth = 1;
-    sim.process_parents.insert(ended, 0);
+    sim.set_process_parent(ended, 0);
     sim.release_killed_process_state(ended);
-    sim.process_parents.remove(&ended);
+    sim.remove_process_parent(ended);
     assert!(sim.retired_fork_sweep_needed);
     sim.reset_stall_window();
     assert!(sim.retired_fork_sweep_needed);
@@ -301,7 +301,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     let mut sim = crate::simulate("module top; initial #1000000; endmodule", 1).unwrap();
     let span = sim.process_origin.values().next().unwrap().0;
     let add_child = |sim: &mut super::Simulator, pid| {
-        sim.process_parents.insert(pid, 0);
+        sim.set_process_parent(pid, 0);
         sim.process_origin
             .insert(pid, (span, super::FORK_CHILD_ORIGIN));
         sim.process_scope_hint.insert(pid, "top".into());
@@ -313,7 +313,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         add_child(&mut sim, pid);
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         sim.reset_stall_window();
     }
     assert!(sim.retired_fork_pids.is_empty());
@@ -357,7 +357,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         }
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
-        sim.process_parents.remove(&pid);
+        sim.remove_process_parent(pid);
         assert!(!sim.retired_fork_sweep_needed);
         assert_eq!(sim.retired_fork_pids.len(), 1);
         if sim.proc_depth != 0 {
@@ -373,4 +373,112 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     }
     sim.reset_stall_window();
     assert_eq!(sim.retired_fork_reset_visits, 10301);
+}
+
+#[test]
+fn intra_timing_avoids_intra_saved_and_virtual_pid_bloat() {
+    if rerun_without_diagnostics("intra_timing_avoids_intra_saved_and_virtual_pid_bloat") {
+        return;
+    }
+    let source = r#"
+        `timescale 1ns/1ns
+        module top;
+          logic clk = 0;
+          always #5 clk = ~clk;
+          class Box;
+            event ev;
+            int prop = 0;
+          endclass
+          Box b;
+          int src = 0;
+          int r_delay = 0, r_ev = 0, r_rep = 0;
+          int r_nba_ev = 0, r_nba_rep = 0, r_obj_ev = 0, r_prop_vc = 0, r_rep_zero = 0;
+          initial begin
+            b = new;
+            for (int k = 1; k <= 300; k++) begin
+              src = k * 10;
+              r_delay = #1 src;
+              r_ev = @(posedge clk) src + 1;
+              r_rep = repeat(2) @(posedge clk) src + 2;
+              r_nba_ev <= @(posedge clk) src + 3;
+              r_nba_rep <= repeat(2) @(posedge clk) src + 4;
+              r_obj_ev <= @(b.ev) src + 5;
+              r_prop_vc <= @(b.prop) src + 6;
+              r_rep_zero <= repeat(0) @(posedge clk) src + 7;
+              src = 999999;
+              #1;
+              b.prop = k;
+              -> b.ev;
+              repeat(3) @(posedge clk);
+            end
+            $finish;
+          end
+        endmodule
+    "#;
+    let sim = crate::simulate(source, 50_000).expect("intra-timing fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.finished);
+    assert!(
+        sim.intra_saved.is_empty(),
+        "unexpected intra_saved entries: {}",
+        sim.intra_saved.len()
+    );
+    assert_eq!(
+        sim.intra_saved_next, 0,
+        "scalar/packed intra-timing must not allocate intra_saved slots (saw {})",
+        sim.intra_saved_next
+    );
+    assert!(
+        sim.next_pid < 20,
+        "NBA intra-assignment event waits must not allocate virtual pids (next_pid={})",
+        sim.next_pid
+    );
+    assert!(
+        sim.finished_pids.len() < 20,
+        "NBA intra-assignment event waits must not bloat finished_pids (len={})",
+        sim.finished_pids.len()
+    );
+    let sig = |name: &str| {
+        sim.get_signal(name)
+            .or_else(|| sim.get_signal(&format!("top.{name}")))
+            .and_then(|v| v.to_u64())
+    };
+    assert_eq!(sig("r_delay"), Some(3000));
+    assert_eq!(sig("r_ev"), Some(3001));
+    assert_eq!(sig("r_rep"), Some(3002));
+    assert_eq!(sig("r_nba_ev"), Some(3003));
+    assert_eq!(sig("r_nba_rep"), Some(3004));
+    assert_eq!(sig("r_obj_ev"), Some(3005));
+    assert_eq!(sig("r_prop_vc"), Some(3006));
+    assert_eq!(sig("r_rep_zero"), Some(3007));
+}
+
+#[test]
+fn pid_bit_set_tracks_and_compacts_one_bit_per_pid() {
+    let mut set = super::PidBitSet::default();
+    assert!(set.is_empty());
+    assert_eq!(set.len(), 0);
+    assert!(!set.contains(&0));
+
+    for pid in (0..10_000).step_by(3) {
+        assert!(set.insert(pid));
+        assert!(!set.insert(pid));
+    }
+    let expected_len = (0..10_000).step_by(3).count();
+    assert_eq!(set.len(), expected_len);
+    assert!(!set.is_empty());
+    // 1 bit per PID: 10,000 PIDs occupy ceil(10_000 / 64) = 157 u64 words (~1.25 KB).
+    assert_eq!(set.words.len(), (9999 >> 6) + 1);
+
+    for pid in 0..10_000 {
+        assert_eq!(set.contains(&pid), pid % 3 == 0);
+    }
+    let collected: Vec<usize> = set.iter().collect();
+    let expected: Vec<usize> = (0..10_000).step_by(3).collect();
+    assert_eq!(collected, expected);
+
+    assert!(set.remove(&9999));
+    assert!(!set.remove(&9999));
+    assert!(!set.contains(&9999));
+    assert_eq!(set.len(), expected_len - 1);
 }

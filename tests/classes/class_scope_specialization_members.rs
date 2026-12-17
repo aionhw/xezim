@@ -251,3 +251,53 @@ fn spec_scope_in_class() {
         ],
     );
 }
+
+/// §8.25, §13.5.1: a call through an associative array uses the queue
+/// receiver's type parameter. Copying a handle into its formal keeps all bits.
+#[test]
+fn receiver_type_param_keeps_every_bit_of_queue_handles() {
+    let src = r#"
+class item;
+    int id;
+endclass
+class fifo #(type T = item);
+    T entries[$];
+    function void push(T value);
+        entries.push_back(value);
+    endfunction
+    function T get();
+        return entries[0];
+    endfunction
+endclass
+class pool #(type T = string);
+    fifo #(item) objects[string];
+    fifo #(string) labels;
+    function void put(item value);
+        objects["key"].push(value);
+    endfunction
+    function item fetch();
+        return objects["key"].get();
+    endfunction
+endclass
+module top;
+    initial begin
+        automatic pool #(string) p = new;
+        item pad[254];
+        item value;
+        foreach (pad[i]) pad[i] = new;
+        value = new;
+        value.id = 17;
+        p.objects["key"] = new;
+        p.labels = new;
+        p.put(value);
+        p.labels.push("text");
+        $display("T|ok=%0d label=%s", p.fetch() == value, p.labels.get());
+    end
+endmodule
+"#;
+    let sim = xezim::simulate(src, 1000).expect("simulate failed");
+    assert!(
+        sim.output.iter().any(|o| o.message == "T|ok=1 label=text"),
+        "{:?}", sim.output
+    );
+}

@@ -460,6 +460,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// elements; callers that need "is this a packed array at all" — where a
     /// further select indexes INSIDE an element — must use this instead.
     pub(super) fn is_packed_multi_dim(&self, hier: &HierarchicalIdentifier) -> bool {
+        if self.names_inlined_local(hier) {
+            return false;
+        }
         let raw = Self::hier_raw_name(hier);
         self.packed_elem_widths
             .and_then(|m| {
@@ -472,7 +475,28 @@ impl<'a> BytecodeCompiler<'a> {
             .is_some()
     }
 
+    /// §13.4, §13.5: a bare name that an inlined subroutine binds to one of
+    /// its own formals or locals (a VM register) names that variable, not
+    /// the design signal of the same name, so the design's packed-geometry
+    /// tables do not describe it. Top-level signals are keyed by their bare
+    /// name, so without this check `key_out[66:62]` on a function's
+    /// `logic [127:0] key_out` took the element layout of a top-level
+    /// `logic [1:0][3:0][127:0] key_out` and selected whole elements. A
+    /// local's own packed layout is on file in `local_var_elem` and
+    /// `local_packed_types`.
+    pub(super) fn names_inlined_local(&self, hier: &HierarchicalIdentifier) -> bool {
+        !self.inlining_stack.is_empty()
+            && hier.root.is_none()
+            && hier.path.len() == 1
+            && self
+                .local_var_regs
+                .contains_key(hier.path[0].name.name.as_str())
+    }
+
     pub(super) fn packed_elem_width_of(&self, hier: &HierarchicalIdentifier) -> Option<u32> {
+        if self.names_inlined_local(hier) {
+            return None;
+        }
         let raw = Self::hier_raw_cow(hier);
         let top_rest = self.top_module_name.as_ref()
             .and_then(|top| raw.strip_prefix(top.as_str()).and_then(|s| s.strip_prefix('.')));
@@ -569,6 +593,9 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &cur.kind else {
             return false;
         };
+        if self.names_inlined_local(h) {
+            return false;
+        }
         let raw = Self::hier_raw_name(h);
         let leaf = h.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
         let Some(dims) = self

@@ -54,6 +54,29 @@ impl Simulator {
                     NumberBase::Decimal => 10,
                 };
                 let mut v = Value::from_literal_text(value, r, w);
+                // §5.7.1/§27.4: a NEGATIVE literal whose TEXT carries the minus
+                // sign (spelled `-2`, as `genvar_const_expr` substitutes a
+                // negative genvar into a generate body) carries a sign `..1`
+                // MSB. Mirror the cached fast-path's inline-storage
+                // convention — width-`w` signed bits held sign-extended in the
+                // 64-bit inline word (`genvar_const_expr` caches `(value as
+                // u64, 0, 32)` = the 64-bit two's-complement already) — so a
+                // widen in an unsigned expression context (a delay's 64-bit
+                // tick arithmetic) keeps the sign instead of zero-extending
+                // `-2` to 4294967294 (`-2 + 5` must be 3, not 4294967299).
+                if *signed
+                    && value.starts_with('-')
+                    && w > 0
+                    && w <= 64
+                {
+                    if let Some((vb, xz)) = v.inline_bits()
+                        && (vb >> (w - 1)) & 1 == 1
+                        && (xz >> (w - 1)) & 1 == 0
+                        && w < 64
+                    {
+                        v = Value::from_inline(vb | (u64::MAX << w as u32), xz, w);
+                    }
+                }
                 // Cache inline values (width <= 64)
                 if w <= 64 {
                     if let Some((vb, xz)) = v.inline_bits() {
@@ -288,6 +311,7 @@ impl Simulator {
         };
         let mut saved = Vec::with_capacity(binds.len());
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, v) in binds {
                 saved.push((n.clone(), f.insert(n.clone(), v.clone())));
             }
@@ -298,6 +322,7 @@ impl Simulator {
     pub(super) fn pop_pattern_bindings(&mut self, st: (bool, Vec<(String, Option<Value>)>)) {
         let (pushed, saved) = st;
         if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
             for (n, prev) in saved {
                 match prev {
                     Some(v) => {
@@ -373,22 +398,47 @@ impl Simulator {
     pub(super) fn exec_fork_block_decls<'a>(
         &mut self,
         stmts: &'a [Statement],
-    ) -> (Vec<&'a Statement>, usize) {
+    ) -> (Vec<&'a Statement>, usize, bool) {
         let saved_auto_len = self.auto_loop_vars.len();
+        let fork_has_scope = if !self.local_stack.is_empty() && Self::stmts_declare_vars(stmts) {
+            if let Some(sv) = self.block_scope_enter(stmts) {
+                self.block_scope_saves.push(sv);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
         let mut processes = Vec::with_capacity(stmts.len());
         for s in stmts {
-            if let StatementKind::VarDecl { declarators, .. }
-            | StatementKind::ParamDecl { declarators, .. } = &s.kind
-            {
-                self.exec_statement(s);
-                for d in declarators {
-                    self.auto_loop_vars.push(d.name.name.clone());
+            match &s.kind {
+                StatementKind::VarDecl {
+                    lifetime,
+                    declarators,
+                    ..
+                } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty()
+                        && !matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                    {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
                 }
-            } else {
-                processes.push(s);
+                StatementKind::ParamDecl { declarators, .. } => {
+                    self.exec_statement(s);
+                    if self.local_stack.is_empty() {
+                        for d in declarators {
+                            self.auto_loop_vars.push(d.name.name.clone());
+                        }
+                    }
+                }
+                _ => processes.push(s),
             }
         }
-        (processes, saved_auto_len)
+        (processes, saved_auto_len, fork_has_scope)
     }
 
     /// Collapse a canonical full-dimension packed fill into one write.
@@ -549,8 +599,7 @@ impl Simulator {
             };
             let root_name = self.resolve_hier_name(root);
             if self.has_array_entry(&*root_name)
-                || self.module.arrays_2d.contains_key(&*root_name)
-                || self.module.arrays_nd.contains_key(&*root_name)
+                || self.has_array_2d_or_nd(&*root_name)
                 || self.has_dynamic_array(&*root_name)
                 || self.has_assoc_entry(&*root_name)
             {
@@ -697,7 +746,7 @@ impl Simulator {
         let Some((lo, hi, _)) = self.array_bounds_opt(name) else {
             return false;
         };
-        let descending = self.module.descending_arrays.contains(name);
+        let descending = self.is_descending_array(name);
         // §7.2, §13.4.1: an unpacked-struct element has member leaves and no
         // value of its own. Its copy goes to a store of its own that records
         // the element type, so the caller copies it member by member too.
@@ -756,8 +805,7 @@ impl Simulator {
             return false;
         }
         if !(self.has_array_entry(&bn)
-            || self.module.arrays_2d.contains_key(&bn)
-            || self.module.arrays_nd.contains_key(&bn)
+            || self.has_array_2d_or_nd(&bn)
             || self.has_dynamic_array(&bn)
             || self.is_associative_array(&bn))
         {
@@ -797,7 +845,7 @@ impl Simulator {
             {
                 // §7.6: whole-array assignment pairs elements in each
                 // declaration's order, including descending/nonzero ranges.
-                let descending = self.module.descending_arrays.contains(&dst);
+                let descending = self.is_descending_array(&dst);
                 if src == Self::RET_STRUCT_SNAP
                     && let Some(su) = self.queue_elem_struct(&src)
                 {
@@ -983,13 +1031,24 @@ impl Simulator {
             return;
         }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
-        let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
-        let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
         let (lo, hi, _w) = self.array_bounds_opt(lname)
             .unwrap_or((0, -1, 32));
-        let n_vals = all_vals.len();
-        let descending = self.module.descending_arrays.contains(lname);
-        for (i, v) in all_vals.into_iter().enumerate() {
+        let descending = self.is_descending_array(lname);
+        // §15.5/§25.7: an event or virtual-interface array element is a bind
+        // through `event_aliases` / a vif token, not a numeric signal value.
+        // `eq = {e1, e2}` was silent because the aliases were never set, and
+        // `vq = {i1, null, i2}` wrote no vif tokens (#1875).
+        if self.is_event_collection(lname) || self.is_vif_collection(lname) {
+            self.assign_unpacked_concat_handles(lname, &items, lo, hi, descending);
+            return;
+        }
+        let expand_rows = check_rows && elem_is_scalar && self.concat_has_non_array_elements(lname);
+        let all_vals = self.unpacked_concat_operand_values(items, expand_rows, first_row);
+        // §7.10.5: drop elements above a bounding queue's bound before
+        // writing, so out-of-bound cells never land in signals (#1875).
+        let write_n = usize::try_from(self.bounded_write_len(lname, all_vals.len()))
+            .unwrap_or(all_vals.len());
+        for (i, v) in all_vals.into_iter().take(write_n).enumerate() {
             let idx = if descending { hi - i as i64 } else { lo + i as i64 };
             // Dynamic arrays/queues grow to fit; only fixed
             // arrays are bounded by their declared range.
@@ -1005,7 +1064,89 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{}[{}]", lname, idx), v);
         }
         if is_dyn {
-            self.set_queue_size(lname, n_vals as u64);
+            self.set_queue_size(lname, write_n as u64);
+        }
+    }
+
+    pub(super) fn is_event_collection(&self, name: &str) -> bool {
+        let root = name.split('[').next().unwrap_or(name);
+        self.module.events.contains(root)
+    }
+    pub(super) fn is_vif_collection(&self, name: &str) -> bool {
+        let root = name.split('[').next().unwrap_or(name);
+        self.vif_collection(root)
+    }
+
+    /// §15.5/§25.10: assign the elements of a QUEUE or DYNAMIC (or fixed)
+    /// array of EVENT or VIRTUAL-INTERFACE handles from an unpacked-array
+    /// concatenation (`eq = {e1, e2}`, `vq = {i1, null, i2}`): each element
+    /// is a bind, not a numeric value. Events re-alias `event_aliases[
+    /// <elem>]` to the operand's canonical key so `@(elem)` / `->` cross-
+    /// wake; virtual-interface elements store the instance's handle token
+    /// (0 = null).
+    pub(super) fn assign_unpacked_concat_handles(
+        &mut self,
+        lname: &str,
+        items: &[&Expression],
+        lo: i64,
+        hi: i64,
+        descending: bool,
+    ) {
+        let is_event = self.is_event_collection(lname);
+        let is_vif = self.is_vif_collection(lname);
+        let is_dyn = self.has_dynamic_array(lname) || self.class_queue_prop(lname);
+        for (i, e) in items.iter().enumerate() {
+            let idx = if descending { hi - i as i64 } else { lo + i as i64 };
+            if !is_dyn && (idx < lo || idx > hi) {
+                break;
+            }
+            let cell = format!("{}[{}]", lname, idx);
+            if is_event {
+                let lkey = cell.clone();
+                if let Some(target) = self.event_handle_capture_key(e) {
+                    note_event_trigger();
+                    if *target == lkey {
+                        self.event_aliases.remove(&lkey);
+                    } else {
+                        self.event_aliases.insert(lkey, target);
+                    }
+                } else {
+                    // `null` / a handle value: mirror `try_event_handle_assign`.
+                    let v = self.eval_expr(e);
+                    let canon = Self::decode_event_handle_value(&v).or_else(|| {
+                        let sv = v.to_sv_string();
+                        (sv == Self::EVENT_NULL_KEY)
+                            .then(|| Self::EVENT_NULL_KEY.to_string())
+                    });
+                    if let Some(canon) = canon {
+                        note_event_trigger();
+                        if canon.as_str() == lkey {
+                            self.event_aliases.remove(&lkey);
+                        } else {
+                            self.event_aliases.insert(lkey, canon);
+                        }
+                    }
+                }
+                continue;
+            }
+            if is_vif {
+                let bound = self.vif_operand(e).flatten().or_else(|| {
+                    if matches!(e.kind, ExprKind::Null) {
+                        None
+                    } else {
+                        self.resolve_vif_rhs_name_strict(e)
+                    }
+                });
+                let token = bound.as_deref().map_or(0, Self::iface_handle_token);
+                if token != 0 {
+                    self.vif_tokens_stored = true;
+                }
+                self.set_signal_value_by_name(&cell, Value::from_u64(token, 32));
+                continue;
+            }
+        }
+        if is_dyn {
+            self.set_queue_size(lname, items.len() as u64);
         }
     }
 
@@ -1029,8 +1170,7 @@ impl Simulator {
         }
         let ln = self.resolve_hier_name(lh);
         if self.has_array_entry(ln.as_ref())
-            || self.module.arrays_2d.contains_key(ln.as_ref())
-            || self.module.arrays_nd.contains_key(ln.as_ref())
+            || self.has_array_2d_or_nd(ln.as_ref())
             || self.is_associative_array(&ln)
         {
             return false;
@@ -1621,10 +1761,10 @@ impl Simulator {
         let mut base = flat;
         let mut selects = 0;
         loop {
-            if self.module.arrays_2d.contains_key(base) {
+            if self.has_array_2d(base) {
                 return selects < 2;
             }
-            if let Some((dims, _)) = self.module.arrays_nd.get(base) {
+            if let Some((dims, _)) = self.array_nd_opt(base) {
                 return selects < dims.len();
             }
             match base.strip_suffix(']').and_then(|b| b.rfind('[')) {
@@ -1642,8 +1782,7 @@ impl Simulator {
     pub(super) fn nd_elem_struct(&self, flat: &str) -> Option<crate::ast::types::StructUnionType> {
         let mut base = flat;
         loop {
-            if self.module.arrays_2d.contains_key(base) || self.module.arrays_nd.contains_key(base)
-            {
+            if self.has_array_2d_or_nd(base) {
                 let dt = self.module.var_decl_types.get(base)?;
                 return self.unpacked_struct_of(dt);
             }
@@ -1770,13 +1909,11 @@ impl Simulator {
         };
         let count = (hi - lo + 1).min(c.hi - c.lo + 1).max(0) as usize;
         let (left, right) = self
-            .module
-            .unpacked_decl_dims
-            .get(&name)
+            .unpacked_decl_dims_opt(&name)
             .and_then(|d| d.first())
             .copied()
             .unwrap_or_else(|| {
-                if self.module.descending_arrays.contains(&name) {
+                if self.is_descending_array(&name) {
                     (hi, lo)
                 } else {
                     (lo, hi)
@@ -1942,7 +2079,7 @@ impl Simulator {
         // §7.6, §11.3.2: parentheses preserve an unpacked row operand.
         // Resolve the copy before scalar probes can consume its selector.
         let rvalue = Self::unparen(rvalue);
-        let row_source = (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+        let row_source = self.has_any_arrays_2d_or_nd()
             && self.is_fixed_row_select(rvalue);
         let frozen_rhs = if row_source && Self::is_effect_select_read(rvalue) {
             self.rewrite_lvalue_index_side_effects(rvalue)
@@ -2014,6 +2151,14 @@ impl Simulator {
             self.exec_stmt_blocking_assign_body(stmt, lvalue, pattern);
             return;
         }
+        // IEEE 1800-2023 §10.9: untyped positional LHS assignment pattern
+        // destructuring `'{l1, l2, ...} = rhs`.
+        if matches!(lvalue.kind, ExprKind::AssignmentPattern(_)) {
+            if self.exec_lhs_assignment_pattern_assign(lvalue, rvalue) {
+                self.settle_after_proc_write();
+            }
+            return;
+        }
         // §10.4.1, §10.9.1, §10.9.2: the right-hand side is evaluated before
         // the target is written, but a pattern store reads each item just
         // before it writes that item's element, so a pattern reading its own
@@ -2040,7 +2185,7 @@ impl Simulator {
         // or a row of one, copies element by element and member by member.
         // Ahead of the element and struct paths below, which took a row
         // (`b[1] = a[0]`) for one element.
-        if (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+        if self.has_any_arrays_2d_or_nd()
             && self.nd_struct_array_root(lvalue)
             && self.copy_multi_dim_array(lvalue, rvalue)
         {
@@ -2098,7 +2243,7 @@ impl Simulator {
                 } else if let Some((lo, hi, _)) = dst_fixed
                     && idx.len() as i64 == hi - lo + 1
                 {
-                    let descending = self.module.descending_arrays.contains(&dst);
+                    let descending = self.is_descending_array(&dst);
                     for (pos, i) in idx.iter().enumerate() {
                         let di = if descending {
                             hi - pos as i64
@@ -2486,7 +2631,9 @@ impl Simulator {
                     self.settle_after_proc_write();
                     return;
                 }
-                class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                if !self.has_dynamic_array(&row) {
+                    class_metadata!(self.module.dynamic_arrays, insert(row.clone()));
+                }
                 self.fill_sized_new(&row, n_expr, src_expr);
                 self.settle_after_proc_write();
                 return;
@@ -3520,9 +3667,20 @@ impl Simulator {
                         for k in stale {
                             self.sig_remove(&k);
                         }
-                        class_metadata!(self.module.dynamic_arrays, insert(lname.to_string()));
-                        class_metadata!(self.module.arrays, entry(lname.to_string()))
-                            .or_insert((0, 63, w));
+                        // A per-object-routed class property (already on the
+                        // instance's `extra` map) resolves its element width
+                        // via `array_bounds_opt`; don't re-insert its owned
+                        // name into the global tables.
+                        if !self.has_dynamic_array(&*lname) {
+                            class_metadata!(
+                                self.module.dynamic_arrays,
+                                insert(lname.to_string())
+                            );
+                        }
+                        if !self.has_array_entry(&*lname) {
+                            class_metadata!(self.module.arrays, entry(lname.to_string()))
+                                .or_insert((0, 63, w));
+                        }
                         // A STRUCT-element array keeps each member in its
                         // own leaf signal (`arr[i].path`); registering a
                         // packed container instead made every later
@@ -3649,10 +3807,14 @@ impl Simulator {
                         .last()
                         .is_some_and(|m| m.contains_key(lh.path[0].name.name.as_str()));
                 if !is_ref_aliased
+                    && self
+                        .local_stack
+                        .last()
+                        .is_some_and(|f| f.contains_key(&*lname))
                     && let Some(slot) = self
                         .local_stack
                         .last_mut()
-                        .and_then(|f| f.get_mut(&*lname))
+                        .and_then(|f| f.make_mut().get_mut(&*lname))
                 {
                     *slot = sval;
                     // §13.4.2: this direct frame write still updates the
@@ -3774,7 +3936,7 @@ impl Simulator {
                         .or_else(|| self.queue_elem_struct(&dst))
                 {
                     let n = self.get_queue_size(&src).min((hi - lo + 1) as u64);
-                    let descending = self.module.descending_arrays.contains(&dst);
+                    let descending = self.is_descending_array(&dst);
                     for i in 0..n {
                         let index = if descending { hi - i as i64 } else { lo + i as i64 };
                         self.copy_unpacked_struct(
@@ -3862,8 +4024,8 @@ impl Simulator {
             if let (ExprKind::Ident(lh), ExprKind::Ident(rh)) = (&lbase.kind, &rbase.kind) {
                 let lname = self.resolve_hier_name(lh);
                 let rname = self.resolve_hier_name(rh);
-                let lshape = self.module.arrays_nd.get(&*lname).cloned();
-                let rshape = self.module.arrays_nd.get(&*rname).cloned();
+                let lshape = self.array_nd_opt(&*lname).map(|(s, w)| (s.to_vec(), w));
+                let rshape = self.array_nd_opt(&*rname).map(|(s, w)| (s.to_vec(), w));
                 if let (Some((ls, _)), Some((rs, _))) = (lshape, rshape) {
                     if ls.len() == rs.len() && lrev.len() < ls.len() && lrev.len() == rrev.len() {
                         let given = lrev.len();
@@ -3919,9 +4081,7 @@ impl Simulator {
                 // array from index 2, a 2-D array row by row); elements the
                 // stream does not reach are zero.
                 if !self.has_dynamic_array(&lname)
-                    && (self.has_array_entry(&lname)
-                        || self.module.arrays_2d.contains_key(&lname)
-                        || self.module.arrays_nd.contains_key(&lname))
+                    && (self.has_array_entry(&lname) || self.has_array_2d_or_nd(&lname))
                     && let Some((names, elem_w)) = self.stream_elem_order(&lname)
                 {
                     let sv = self.eval_expr_ctx(rvalue, 0);
@@ -4056,8 +4216,7 @@ impl Simulator {
                         let n = self.resolve_hier_name(h);
                         if self.has_dynamic_array(&*n)
                             || self.has_array_entry(&*n)
-                            || self.module.arrays_2d.contains_key(&*n)
-                            || self.module.arrays_nd.contains_key(&*n)
+                            || self.has_array_2d_or_nd(&*n)
                         {
                             let ew = match self.stream_elem_order(&n) {
                                 Some((_, ew)) if !self.has_dynamic_array(&*n) => ew,
@@ -4083,7 +4242,7 @@ impl Simulator {
                 // is streamed", so it may read a target unpacked to its left
                 // by this same statement (`p.payload with [0 +: p.len]`).
                 let ranged = if Self::stream_operand_has_range(e) {
-                    self.stream_operand_elems(e, Some(msb))
+                    self.stream_operand_elems(e, true, Some(msb))
                 } else {
                     None
                 };
@@ -4536,6 +4695,7 @@ impl Simulator {
                                     self.local_stack
                                         .last_mut()
                                         .unwrap()
+                                        .make_mut()
                                         .insert(lhs_name.to_string(), cur);
                                 } else {
                                     self.set_signal_value_by_name(&lhs_name, cur);
@@ -4963,7 +5123,7 @@ impl Simulator {
         let r_fix = self.fixed_array_operand(rvalue);
         // LHS dynamic array/prop  ←  RHS fixed array
         if let (Some(dst), Some((src, lo, hi))) = (l_dyn.clone(), r_fix) {
-            let desc = self.module.descending_arrays.contains(&src);
+            let desc = self.is_descending_array(&src);
             let n = (hi - lo + 1) as u64;
             // §7.6, §7.2: an unpacked-struct element has no value of its own,
             // only member leaves: copy each element member by member.
@@ -5002,7 +5162,7 @@ impl Simulator {
         // the pattern of those values. It was read as one scalar. Only a
         // design with multidimensional storage has one.
         if r_dyn.is_none()
-            && (!self.module.arrays_2d.is_empty() || !self.module.arrays_nd.is_empty())
+            && self.has_any_arrays_2d_or_nd()
             && matches!(
                 rvalue.kind,
                 ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
@@ -5016,7 +5176,7 @@ impl Simulator {
             return;
         }
         if let (Some((dst, lo, hi)), Some(src)) = (l_fix, r_dyn.clone()) {
-            let desc = self.module.descending_arrays.contains(&dst);
+            let desc = self.is_descending_array(&dst);
             let cap = (hi - lo + 1).max(0) as u64;
             let rsize = self.get_queue_size(&src);
             if rsize != cap {
@@ -5108,8 +5268,8 @@ impl Simulator {
                     let dynamic_dst = self.has_dynamic_array(&*lname);
                     let count = if dynamic_dst { self.get_queue_size(&rname) as usize }
                         else { lsize.min(rsize) };
-                    let l_desc = self.module.descending_arrays.contains(&*lname);
-                    let r_desc = self.module.descending_arrays.contains(&*rname);
+                    let l_desc = self.is_descending_array(&*lname);
+                    let r_desc = self.is_descending_array(&*rname);
                     for i in 0..count {
                         let li = if dynamic_dst { i as i64 } else if l_desc { lhi-i as i64 } else { llo+i as i64 };
                         let ri = if r_desc { rhi-i as i64 } else { rlo+i as i64 };
@@ -5126,7 +5286,7 @@ impl Simulator {
                 if self.has_dynamic_array(&*lname)
                     && !self.has_dynamic_array(&*rname)
                 {
-                    let r_desc = self.module.descending_arrays.contains(&*rname);
+                    let r_desc = self.is_descending_array(&*rname);
                     for i in 0..rsize {
                         let ridx = if r_desc {
                             rhi - i as i64
@@ -5143,8 +5303,8 @@ impl Simulator {
                     return;
                 }
                 let count = lsize.min(rsize);
-                let l_desc = self.module.descending_arrays.contains(&*lname);
-                let r_desc = self.module.descending_arrays.contains(&*rname);
+                let l_desc = self.is_descending_array(&*lname);
+                let r_desc = self.is_descending_array(&*rname);
                 for i in 0..count {
                     let ridx = if r_desc {
                         rhi - i as i64
@@ -5253,7 +5413,17 @@ impl Simulator {
                     let is_dyn = self.has_dynamic_array(&*lname);
                     let (lo, hi, _w) = self.array_bounds_opt(&*lname)
                         .unwrap_or((0, -1, 32));
-                    let descending = self.module.descending_arrays.contains(&*lname);
+                    let descending = self.is_descending_array(&*lname);
+                    if (self.is_event_collection(&lname) || self.is_vif_collection(&lname))
+                        && items
+                            .iter()
+                            .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+                    {
+                        let exprs: Vec<&Expression> = items.iter().map(|it| it.expr()).collect();
+                        self.assign_unpacked_concat_handles(&lname, &exprs, lo, hi, descending);
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     for (i, item) in items.iter().enumerate() {
                         let idx = if descending {
                             hi - i as i64
@@ -5318,5 +5488,167 @@ impl Simulator {
         }
         self.assign_value(lvalue, &val);
         self.settle_after_proc_write();
+    }
+
+    /// IEEE 1800-2023 §10.9: destructure `rvalue` into an untyped positional
+    /// LHS assignment pattern `'{l1, l2, ...} = rvalue`. Captures all RHS
+    /// element/member values before writing any LHS target.
+    fn exec_lhs_assignment_pattern_assign(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        use crate::ast::expr::AssignmentPatternItem;
+
+        let ExprKind::AssignmentPattern(lhs_items) = &lvalue.kind else {
+            return false;
+        };
+        if lhs_items.is_empty()
+            || !lhs_items
+                .iter()
+                .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+        {
+            return false;
+        }
+        let values = self.resolve_lhs_pattern_rhs_values(rvalue, lhs_items.len());
+        let mut any_assigned = false;
+        for (item, val) in lhs_items.iter().zip(values.iter()) {
+            if let AssignmentPatternItem::Ordered(target) = item {
+                self.assign_value(target, val);
+                any_assigned = true;
+            }
+        }
+        any_assigned
+    }
+
+    /// Resolve `rvalue` into a sequence of `Value`s in order for LHS
+    /// assignment pattern destructuring:
+    /// 1. Unpacked fixed-size array (leftmost index to rightmost).
+    /// 2. Dynamic array or queue (0..size).
+    /// 3. Unpacked struct (member declaration order).
+    /// 4. Packed struct (member declaration order).
+    /// 5. Typed RHS assignment pattern (positional items in order).
+    /// 6. Packed scalar/vector (sliced MSB-to-LSB into `n` chunks).
+    fn resolve_lhs_pattern_rhs_values(
+        &mut self,
+        rvalue: &Expression,
+        n: usize,
+    ) -> Vec<Value> {
+        use crate::ast::expr::AssignmentPatternItem;
+
+        let rvalue = Self::unparen(rvalue);
+
+        // 1. Unpacked fixed-size array
+        if let Some((src, lo, hi)) = self.fixed_array_operand(rvalue) {
+            let desc = self.is_descending_array(&src);
+            let count = (hi - lo + 1).max(0) as usize;
+            let mut vals = Vec::with_capacity(count);
+            for i in 0..count {
+                let ridx = if desc { hi - i as i64 } else { lo + i as i64 };
+                let elem_name = format!("{}[{}]", src, ridx);
+                let v = self
+                    .get_local_or_signal(&elem_name)
+                    .unwrap_or_else(|| Value::zero(32));
+                vals.push(v);
+            }
+            return vals;
+        }
+
+        // 2. Dynamic array or queue
+        if let Some(src) = self.expr_assoc_name(rvalue)
+            && (self.has_dynamic_array(&src) || self.class_queue_prop(&src))
+        {
+            let sz = self.get_queue_size(&src) as usize;
+            let mut vals = Vec::with_capacity(sz);
+            for i in 0..sz {
+                let elem_name = format!("{}[{}]", src, i);
+                let v = self
+                    .get_local_or_signal(&elem_name)
+                    .unwrap_or_else(|| Value::zero(32));
+                vals.push(v);
+            }
+            return vals;
+        }
+
+        // 3 & 4. Unpacked struct or packed struct
+        if Self::cond_expr_is_effect_free(rvalue, false)
+            && let Some(src) = self.flat_member_name(rvalue)
+        {
+            if let Some(dt) = self.module.var_decl_types.get(&src).cloned()
+                && let DataType::Struct(su) = self.resolve_dt(&dt)
+                && Self::spreads_member_wise(&su)
+            {
+                let mut vals = Vec::new();
+                for m in &su.members {
+                    for md in &m.declarators {
+                        let sname = format!("{}.{}", src, md.name.name);
+                        let v = self
+                            .struct_leaf_value(&sname)
+                            .unwrap_or_else(|| Value::zero(32));
+                        vals.push(v);
+                    }
+                }
+                return vals;
+            }
+            if let Some(fields) = self.module.packed_struct_fields.get(&src).cloned() {
+                let whole = self.eval_expr(rvalue);
+                if let Some(member_order) = self.module.struct_members.get(&src).cloned() {
+                    let mut vals = Vec::with_capacity(member_order.len());
+                    for mname in member_order.iter() {
+                        if let Some((_, off, w)) = fields.iter().find(|(f, _, _)| f == mname) {
+                            vals.push(whole.range_select((*off + *w - 1) as usize, *off as usize));
+                        }
+                    }
+                    return vals;
+                }
+                let mut sorted: Vec<_> = fields.iter().collect();
+                sorted.sort_by(|a, b| b.1.cmp(&a.1));
+                return sorted
+                    .into_iter()
+                    .map(|(_, off, w)| whole.range_select((*off + *w - 1) as usize, *off as usize))
+                    .collect();
+            }
+            if let Some(member_order) = self.module.struct_members.get(&src).cloned() {
+                let mut vals = Vec::with_capacity(member_order.len());
+                for mname in member_order.iter() {
+                    let sname = format!("{}.{}", src, mname);
+                    let v = self
+                        .struct_leaf_value(&sname)
+                        .unwrap_or_else(|| Value::zero(32));
+                    vals.push(v);
+                }
+                return vals;
+            }
+        }
+
+        // 5. Typed RHS assignment pattern unwrapped by `unpacked_typed_pattern`
+        if let ExprKind::AssignmentPattern(items) = &rvalue.kind {
+            return items
+                .iter()
+                .filter_map(|it| match it {
+                    AssignmentPatternItem::Ordered(e) => Some(self.eval_expr(e)),
+                    _ => None,
+                })
+                .collect();
+        }
+
+        // 6. Packed scalar / vector: slice MSB-to-LSB into `n` chunks
+        let whole = self.eval_expr(rvalue);
+        if n == 0 {
+            return Vec::new();
+        }
+        let w = whole.width as usize;
+        if w >= n {
+            let elem_w = w / n;
+            let mut vals = Vec::with_capacity(n);
+            for i in 0..n {
+                let hi = w - i * elem_w - 1;
+                let lo = w - (i + 1) * elem_w;
+                vals.push(whole.range_select(hi, lo));
+            }
+            vals
+        } else {
+            vec![whole; n]
+        }
     }
 }

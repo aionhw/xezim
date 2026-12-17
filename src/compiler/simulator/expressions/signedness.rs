@@ -208,8 +208,7 @@ impl Simulator {
         (whole.width == width
             && !frame.contains_key(format!("\u{1}array_formal:{n}").as_str())
             && !self.has_array_entry(n)
-            && !self.module.arrays_2d.contains_key(n)
-            && !self.module.arrays_nd.contains_key(n)
+            && !self.has_array_2d_or_nd(n)
             && !self.has_dynamic_array(n)
             && !self.has_queue_var(n))
         .then_some(depth)
@@ -244,20 +243,28 @@ impl Simulator {
 
     /// Declared expression signedness without executing conditional arms or
     /// calls. Context-determined operands need this type before evaluation.
+    /// §11.8.1 signedness of `expr` for a context-determined operand, without
+    /// executing conditional arms or calls. The operator-shape rules live in
+    /// the shared `expr_typing` oracle; this engine only supplies the
+    /// leaf-signedness of names/members/calls/numbers that the oracle recurses
+    /// into.
     #[inline(never)]
     pub(in crate::compiler::simulator) fn expression_signed_hint(
         &mut self,
         expr: &Expression,
     ) -> Option<bool> {
-        fn joint(left: Option<bool>, right: Option<bool>) -> Option<bool> {
-            if left == Some(false) || right == Some(false) {
-                Some(false)
-            } else if left == Some(true) && right == Some(true) {
-                Some(true)
-            } else {
-                None
-            }
-        }
+        super::elaborate::expression_signedness(expr, self)
+    }
+}
+
+impl super::elaborate::TypeEnv for Simulator {
+    /// Engine-specific §11.8.1 leaf signedness: the declared signedness of a
+    /// number, a named variable/formal/local, a member, an indexed element,
+    /// a call result, or an unknown shape — the base type the shared
+    /// operator-shape rules combine. Leaves are handed here only after the
+    /// oracle has consumed every operator node, so none of the branches below
+    /// sees an operator shape.
+    fn leaf_signedness(&mut self, expr: &Expression) -> Option<bool> {
         match &expr.kind {
             ExprKind::Number(n) => Some(self.eval_number(n).is_signed),
             ExprKind::Ident(h) => {
@@ -288,7 +295,6 @@ impl Simulator {
                 self.get_expr_type_name(expr)
                     .and_then(|name| self.concrete_type_signed(&name))
             }),
-            ExprKind::Paren(e) => self.expression_signed_hint(e),
             ExprKind::Index { .. } => {
                 let mut root = expr;
                 let mut indices = 0;
@@ -317,9 +323,9 @@ impl Simulator {
                         .and_then(|name| self.concrete_type_signed(&name));
                 }
                 let name = self.resolve_hier_name(h);
-                let unpacked = if let Some((dims, _)) = self.module.arrays_nd.get(name.as_ref()) {
+                let unpacked = if let Some((dims, _)) = self.array_nd_opt(name.as_ref()) {
                     dims.len()
-                } else if self.module.arrays_2d.contains_key(name.as_ref()) {
+                } else if self.has_array_2d(name.as_ref()) {
                     2
                 } else {
                     usize::from(
@@ -344,65 +350,9 @@ impl Simulator {
                     super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                 })
             }
-            ExprKind::Unary {
-                op:
-                    UnaryOp::Plus
-                    | UnaryOp::Minus
-                    | UnaryOp::BitNot
-                    | UnaryOp::PreIncr
-                    | UnaryOp::PreDecr
-                    | UnaryOp::PostIncr
-                    | UnaryOp::PostDecr,
-                operand,
-            } => self.expression_signed_hint(operand),
-            ExprKind::Unary { .. } => Some(false),
-            ExprKind::Binary {
-                op:
-                    BinaryOp::ShiftLeft
-                    | BinaryOp::ShiftRight
-                    | BinaryOp::ArithShiftLeft
-                    | BinaryOp::ArithShiftRight
-                    | BinaryOp::Power,
-                left,
-                ..
-            } => self.expression_signed_hint(left),
-            ExprKind::Binary {
-                op:
-                    BinaryOp::Add
-                    | BinaryOp::Sub
-                    | BinaryOp::Mul
-                    | BinaryOp::Div
-                    | BinaryOp::Mod
-                    | BinaryOp::BitAnd
-                    | BinaryOp::BitOr
-                    | BinaryOp::BitXor
-                    | BinaryOp::BitXnor,
-                left,
-                right,
-            } => {
-                let l = self.expression_signed_hint(left);
-                let r = self.expression_signed_hint(right);
-                joint(l, r)
-            }
-            ExprKind::Binary { .. } => Some(false),
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                let t = self.expression_signed_hint(then_expr);
-                let e = self.expression_signed_hint(else_expr);
-                joint(t, e)
-            }
-            ExprKind::Concatenation(_)
-            | ExprKind::Replication { .. }
-            | ExprKind::RangeSelect { .. }
-            | ExprKind::StringLiteral(_) => Some(false),
             ExprKind::Call { func, .. } => self.call_return_type(func).map(|dt| {
                 super::elaborate::is_type_signed_resolved(&dt, &self.module.typedef_types)
             }),
-            ExprKind::SystemCall { name, .. } if name == "$signed" => Some(true),
-            ExprKind::SystemCall { name, .. } if name == "$unsigned" => Some(false),
             _ => self
                 .get_expr_type_name(expr)
                 .and_then(|name| self.concrete_type_signed(&name)),

@@ -36,3 +36,18 @@ module t;
 endmodule";
     assert_eq!(lines(src), vec!["tx=1"]);
 }
+
+#[test]
+fn non_ansi_real_output_initializer_keeps_fraction() {
+    let src = r#"
+module dut(o);
+  output o;
+  real o = 3.75;
+endmodule
+module t;
+  real v;
+  dut d(v);
+  initial #1 $display("%0.2f", v);
+endmodule"#;
+    assert_eq!(lines(src), ["3.75"]);
+}

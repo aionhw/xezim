@@ -417,7 +417,11 @@ impl Simulator {
                     return true;
                 }
                 let mut idx: Vec<i64> = dims.iter().map(|d| d.0).collect();
-                let outer = self.local_stack.last().cloned().unwrap_or_default();
+                let outer = self
+                    .local_stack
+                    .last()
+                    .map(|f| (**f).clone())
+                    .unwrap_or_default();
                 loop {
                     let mut frame = outer.clone();
                     for (k, v) in vars.iter().enumerate() {
@@ -953,6 +957,18 @@ impl Simulator {
         false
     }
 
+    /// Does `frame` hold `name` as an unpacked struct? Such a local or
+    /// formal has no entry of its own: its member leaves (`rw.addr`) are the
+    /// storage, with a `rw.` marker beside them on some binding paths. It is
+    /// still a caller-scope name (§18.7), so its members must be frozen
+    /// before the solve switches to the object's scope, where they would
+    /// read as an unknown name (0).
+    fn frame_holds_struct_leaves(frame: &HashMap<String, Value>, name: &str) -> bool {
+        frame.keys().any(|k| {
+            k.len() > name.len() && k.as_bytes()[name.len()] == b'.' && k.starts_with(name)
+        })
+    }
+
     fn bind_of(&self, h: &HierarchicalIdentifier, cx: &CallerScope, bound: &[String]) -> Bind {
         let Some(first) = h.path.first() else {
             return Bind::Neutral;
@@ -972,8 +988,13 @@ impl Simulator {
         {
             return Bind::Object;
         }
-        if self.local_stack.last().is_some_and(|f| f.contains_key(n))
-            || self.local_vif_frame().is_some_and(|f| f.bindings.contains_key(n))
+        if self
+            .local_stack
+            .last()
+            .is_some_and(|f| f.contains_key(n) || Self::frame_holds_struct_leaves(f, n))
+            || self
+                .local_vif_frame()
+                .is_some_and(|f| f.bindings.contains_key(n))
             || self.dyn_name_lookup_innermost(n).is_some()
             || self.class_chain_declares(cx.caller_class.as_deref(), n)
         {
@@ -1548,13 +1569,24 @@ impl Simulator {
     fn rebase_item(it: &mut ConstraintItem, t: &Rebase<'_>, hit: &mut bool) -> bool {
         match it {
             ConstraintItem::Expr(e) => Self::rebase_expr(e, t, hit),
-            ConstraintItem::Inside { expr, range, .. } => {
+            ConstraintItem::Inside {
+                expr,
+                range,
+                dist_weights,
+                ..
+            } => {
                 Self::rebase_expr(expr, t, hit)
                     && range.iter_mut().all(|r| match r {
                         ConstraintRange::Value(v) => Self::rebase_expr(v, t, hit),
                         ConstraintRange::Range { lo, hi } => {
                             Self::rebase_expr(lo, t, hit) && Self::rebase_expr(hi, t, hit)
                         }
+                    })
+                    // §18.5.4: the weights are read in the same scope as
+                    // the items; one naming the enclosing object keeps the
+                    // whole `dist` with the enclosing solve.
+                    && dist_weights.iter_mut().flatten().all(|w| match w {
+                        DistWeight::Each(e) | DistWeight::Total(e) => Self::rebase_expr(e, t, hit),
                     })
             }
             ConstraintItem::Implication {
@@ -1816,6 +1848,7 @@ impl Simulator {
         let mut e = Expression::new(
             ExprKind::Ident(HierarchicalIdentifier {
                 root: None,
+                module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: ident(&names[0]),
                     selects: Vec::new(),

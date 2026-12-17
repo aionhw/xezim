@@ -307,25 +307,64 @@ impl Simulator {
             // above and below (including the package strip), so the select fell
             // through to a bit-select of the whole-array read and returned 0.
             // Unwrap the wrapper for the package-collection shape and re-enter.
-            if let ExprKind::Index { expr: base, index } = &expr.kind
-                && let ExprKind::Paren(inner) = &base.kind
-                && let ExprKind::Ident(h) = &inner.kind
-                && h.path.len() == 2
-                && h.path[0].selects.is_empty()
-                && self.module.packages.contains(&h.path[0].name.name)
-                && self
-                    .pkg_qual_collection_key(&h.path[0].name.name, &h.path[1].name.name)
-                    .is_some()
-            {
-                let rewritten = Expression::new(
-                    ExprKind::Index {
-                        expr: inner.clone(),
-                        index: index.clone(),
-                    },
-                    expr.span,
-                );
-                return self.eval_expr_ctx(&rewritten, ctx_width);
+            //
+            // Generalised (issue #2029): a `Paren` around a select base is
+            // SEMANTICALLY TRANSPARENT — `(arr)[i]` ≡ `arr[i]`, and a packed
+            // select `(scalar)[i]` ≡ `scalar[i]` — but it defeats EVERY
+            // base-shape probe above and below (the unpacked-array element
+            // reads, nested-collection reads, the package strip). That is the
+            // shape `let_subst` emits when a let actual is an unpacked
+            // array/collection actual (wrapped in a Paren so it binds as one
+            // operand, §11.13), so an array-formal let `let lget(a,i)=a[i]`
+            // called as `lget(arr,2)` fell through to a bit-select of the
+            // whole-array read and returned x. Unwrap and re-enter for ALL
+            // bases; the select then resolves through its normal collection
+            // arms.
+            let unwrap_paren = match &expr.kind {
+                ExprKind::Index { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                ExprKind::RangeSelect { expr: base, .. } => {
+                    matches!(base.kind, ExprKind::Paren(_))
+                }
+                _ => false,
+            };
+            if unwrap_paren {
+                match &expr.kind {
+                    ExprKind::Index { expr: base, index } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::Index {
+                                expr: inner.clone(),
+                                index: index.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    ExprKind::RangeSelect {
+                        expr: base, kind, left, right,
+                    } => {
+                        let ExprKind::Paren(inner) = &base.kind else {
+                            unreachable!()
+                        };
+                        let rewritten = Expression::new(
+                            ExprKind::RangeSelect {
+                                expr: inner.clone(),
+                                kind: *kind,
+                                left: left.clone(),
+                                right: right.clone(),
+                            },
+                            expr.span,
+                        );
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    _ => unreachable!(),
+                }
             }
+
             // §13.5.2: an indexed / part-selected read through a `ref` formal
             // reads the caller's actual (see `ref_formal_redirect_hier`).
             if matches!(
@@ -551,13 +590,10 @@ impl Simulator {
                 // IEEE 1800-2023 §5.9 / §6.16: A string literal is a packed array
                 // of 8-bit characters; an empty string literal `""` in an integral
                 // context is 8'h00 (`Value::zero(8)`). When converted to `string`,
-                // NUL bytes are removed. `Value::from_string` maps chars > 0x7F to
-                // Latin-1 bytes (1 byte per char).
-                if s.is_empty() {
-                    Value::zero(8)
-                } else {
-                    Value::from_string(s)
-                }
+                // NUL bytes are removed. `Value::from_sv_string_literal` maps chars
+                // > 0x7F to Latin-1 bytes (1 byte per char) and an empty literal to
+                // `zero(8)`.
+                Value::from_sv_string_literal(s)
             }
             ExprKind::Ident(hier) => {
                 // §14.3: the flat spelling of `cb.sig[i]` (the select on the
@@ -599,6 +635,12 @@ impl Simulator {
                         if let Some(v) = self.cg_option_read(idx, &field) {
                             return v;
                         }
+                    }
+                }
+                // §19.7: `g.cp.option.weight` — an option of a coverpoint or cross.
+                if hier.path.len() >= 4 && Self::cg_option_ident_field(hier).is_some() {
+                    if let Some(v) = self.cg_item_option_read(hier) {
+                        return v;
                     }
                 }
                 // §26.3: a PACKAGE-scoped reference (`P::s.x` = [P, s, x])
@@ -794,6 +836,23 @@ impl Simulator {
                         };
                     }
                 }
+                // §16.13.6: `s.triggered` / `s.matched` on a named sequence
+                // reads the time step of its last match's end. Any other head
+                // name is turned away by `seq_endpoint_leaves` first.
+                if hier.path.len() >= 2
+                    && !self.seq_endpoint_leaves.is_empty()
+                    && let Some(last) = hier.path.last()
+                    && last.selects.is_empty()
+                    && matches!(last.name.name.as_str(), "triggered" | "matched")
+                    && self
+                        .seq_endpoint_leaves
+                        .contains(hier.path[hier.path.len() - 2].name.name.as_str())
+                {
+                    let head = Expression::new(ExprKind::Ident(hier_prefix(hier)), expr.span);
+                    if let Some(v) = self.seq_method_value(&head, &last.name.name) {
+                        return v;
+                    }
+                }
                 // §15.5.5.3: non-scalar / class-member event handle in boolean
                 // context (`e.ev`, `u.sub_e`, `arr[i]`) must precede generic
                 // property / hierarchical signal reads.
@@ -827,6 +886,7 @@ impl Simulator {
                     head.selects.clear();
                     let head_id = HierarchicalIdentifier {
                         root: hier.root.clone(),
+                        module_scoped: hier.module_scoped,
                         path: vec![head],
                         span: hier.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1061,12 +1121,6 @@ impl Simulator {
                 }
                 if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
                     let name = &hier.path[0].name.name;
-                    if name == "UVM_ACTIVE" {
-                        return Value::from_u64(1, 32);
-                    }
-                    if name == "UVM_PASSIVE" {
-                        return Value::from_u64(0, 32);
-                    }
                     // §13.5.2: an ALIASED `ref` formal reads the caller's
                     // storage NOW — external writes made while this call was
                     // suspended must be visible (see `ref_alias_stack`). The
@@ -1103,7 +1157,12 @@ impl Simulator {
                             return v;
                         }
                     }
-                    if let Some(locals) = self.local_stack.last() {
+                    // §11.13: a free identifier of a design-element `let` body
+                    // binds in the let's declaring scope — a same-named CALLER
+                    // block local does not shadow it.
+                    if !hier.module_scoped
+                        && let Some(locals) = self.local_stack.last()
+                    {
                         if let Some(val) = locals.get(name) {
                             return val.clone();
                         }
@@ -1191,6 +1250,13 @@ impl Simulator {
                             }
                             if self.name_stats_on {
                                 self.name_stats[3].set(self.name_stats[3].get() + 1);
+                            }
+                            let prop_end = key.find('.').unwrap_or(key.len());
+                            if key[..prop_end].contains("][")
+                                && let Some(v) =
+                                    self.get_signal_value_by_name(&format!("{handle}#{key}"))
+                            {
+                                return v;
                             }
                             if let Some(Some(instance)) = self.heap.get(handle) {
                                 if let Some(val) = instance.read_prop(key) {
@@ -1924,7 +1990,12 @@ impl Simulator {
                                 .is_some_and(|owner| owner == &hier.path[0].name.name);
                         let instance_fn =
                             !package_head && self.module.functions.contains_key(&joined);
-                        if package_fn || instance_fn {
+                        let package_let = package_head
+                            && self.get_signal_value_by_name(leaf).is_none()
+                            && (self.module.lets.contains_key(&scoped)
+                                || self.module.lets.contains_key(leaf));
+                        let instance_let = !package_head && self.module.lets.contains_key(&joined);
+                        if package_fn || package_let || instance_fn || instance_let {
                             return self.eval_call(expr, &[]);
                         }
 
@@ -1954,6 +2025,26 @@ impl Simulator {
                 // after, so `~a + 32'd0` printed 0000005c for ffffff5c while
                 // the identical assign was right. Reductions/! stay
                 // self-determined.
+                // §11.4.2: freeze side-effecting indices before the read
+                // so the increment reads and writes the same element.
+                let own_operand;
+                let write_operand: &Expression = if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr
+                ) {
+                    match Self::lvalue_has_incdec_index(operand)
+                        .then(|| self.rewrite_lvalue_index_side_effects(operand))
+                        .flatten()
+                    {
+                        Some(f) => {
+                            own_operand = f;
+                            &own_operand
+                        }
+                        None => operand,
+                    }
+                } else {
+                    operand
+                };
                 let v = if ctx_width > 0
                     && matches!(op, UnaryOp::Minus | UnaryOp::BitNot | UnaryOp::Plus)
                 {
@@ -1964,7 +2055,7 @@ impl Simulator {
                         v0
                     }
                 } else {
-                    self.eval_expr(operand)
+                    self.eval_expr(write_operand)
                 };
                 match op {
                     UnaryOp::Plus => v,
@@ -1979,22 +2070,22 @@ impl Simulator {
                     UnaryOp::BitXnor => v.reduce_xor().logic_not(),
                     UnaryOp::PreIncr => {
                         let nv = v.add(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         nv
                     }
                     UnaryOp::PostIncr => {
                         let nv = v.add(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         v
                     }
                     UnaryOp::PreDecr => {
                         let nv = v.sub(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         nv
                     }
                     UnaryOp::PostDecr => {
                         let nv = v.sub(&Self::inc_dec_step(&v));
-                        self.assign_value(operand, &nv);
+                        self.assign_value(write_operand, &nv);
                         v
                     }
                     UnaryOp::HashHash => Value::zero(1),
@@ -3039,6 +3130,29 @@ impl Simulator {
                 inner.replicate(n as usize)
             }
             ExprKind::Index { expr, index } => {
+                // §7.8.1, §11.4.2: probing whether an associative row is
+                // a queue must not consume the first key's side effects.
+                if self.has_any_assoc_arrays()
+                    && let ExprKind::Index { expr: root, index: first } = &expr.kind
+                    && !Self::cond_expr_is_effect_free(first, false)
+                    && self.assoc_array_storage_name(root).is_some()
+                {
+                    let row = Expression::new(
+                        ExprKind::Index {
+                            expr: root.clone(),
+                            index: Box::new(self.capture_index_literal(first, root)),
+                        },
+                        expr.span,
+                    );
+                    let frozen = Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(row),
+                            index: index.clone(),
+                        },
+                        whole.span,
+                    );
+                    return self.eval_expr_ctx_inner(&frozen, ctx_width, unsigned_context);
+                }
                 // §7.4.1/§11.5.1: a bit of a vector the call frame holds, at
                 // the bit its declared range labels; it hides a design
                 // variable of its name.
@@ -3051,7 +3165,8 @@ impl Simulator {
                 // `this.s[i]`, `C::st[i]`, `h.q[k][i]`, `h.parr[1].name[0]`,
                 // `get().n.t[1]`, `mkst().name[1]` returns signed `byte` (0 out
                 // of range), not bit `i` of the 1024-bit container.
-                if (!self.module.classes.is_empty() || !self.string_member_names.is_empty())
+                let string_call = matches!(&Self::unparen(expr).kind, ExprKind::Call { .. });
+                if (string_call || !self.module.classes.is_empty() || !self.string_member_names.is_empty())
                     && self.string_prop_char_receiver(expr)
                 {
                     let s = self.eval_expr(expr);
@@ -3640,17 +3755,18 @@ impl Simulator {
                 // through a class member (`m[i][j]`, `obj.m[i][j]`): the base
                 // `m[i]` is itself a dynamic array, stored flat under the
                 // instance-scoped row name `<h>#m[i]`.
-                if let Some(row) = self.coll_elem_expr_key(expr) {
-                    if self.has_dynamic_array(&row) {
+                let first_coll_row = self.coll_elem_expr_key(expr);
+                if let Some(row) = first_coll_row.as_deref() {
+                    if self.has_dynamic_array(row) {
                         let j = self.eval_expr(index).to_i64().unwrap_or(0);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
-                            .live_coll_size(&row)
+                            .live_coll_size(row)
                             .is_some_and(|n| j < 0 || j as u64 >= n)
                         {
                             return self
-                                .coll_missing_elem_value(&row)
+                                .coll_missing_elem_value(row)
                                 .unwrap_or_else(|| Value::zero(32));
                         }
                         return self
@@ -3659,9 +3775,14 @@ impl Simulator {
                     }
                     // Associative element of an array-of-collections class
                     // property (`aa[0][key]`).
-                    if self.is_associative_array(&row) {
-                        return self.assoc_read_expr(&row, &row, index, ctx_width);
+                    if self.is_associative_array(row) {
+                        return self.assoc_read_expr(row, row, index, ctx_width);
                     }
+                }
+                if let Some(v) =
+                    self.extra_fixed_oob_elem_read(expr, first_coll_row.as_deref(), ctx_width)
+                {
+                    return v;
                 }
                 // Ascending packed vector bit-select (`logic [0:7] pa; pa[i]`):
                 // label i is the MSB end, so it reads internal bit (W-1)-i
@@ -3751,10 +3872,10 @@ impl Simulator {
                     {
                         return ev;
                     }
-                    // §7.9.11: a `default:` the array was assigned.
-                    if !self.class_assoc_defaults.is_empty()
-                        && let Some(v) = self.class_assoc_defaults.get(&an)
-                    {
+                    // §7.9.11: a `default:` the array was assigned (rides
+                    // the AssociTable's evaluated_default, never a global
+                    // `class_assoc_defaults` key).
+                    if let Some(v) = self.assoc_default_val(&an) {
                         return v.clone();
                     }
                     // §7.8.6: a missing key reads the element type's default
@@ -3777,7 +3898,7 @@ impl Simulator {
                         cur = inner_e.as_ref();
                     }
                     if let ExprKind::Ident(hier) = &cur.kind {
-                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.module.arrays_nd.contains_key(n));
+                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
                         let oob_default_val = |sim: &Self, arr_name: &str, w: u32| -> Value {
                             if let Some(v) = sim.coll_missing_elem_value(arr_name) {
                                 return v;
@@ -3795,7 +3916,7 @@ impl Simulator {
                                 Value::new(w.max(1))
                             }
                         };
-                        if let Some((shape, w)) = self.module.arrays_nd.get(&*base_name).cloned() {
+                        if let Some((shape, w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                             if rev_idxs.len() == shape.len() {
                                 let mut name = base_name.to_string();
                                 let mut valid = true;
@@ -3863,11 +3984,11 @@ impl Simulator {
                                     }
                                 }
                                 if oob {
-                                    let w = self.widths.get(root.as_ref()).copied().unwrap_or(32);
+                                    let w = self.width_get(root.as_ref()).unwrap_or(32);
                                     return oob_default_val(self, root.as_ref(), w);
                                 }
                                 let rem = rev_idxs.len() - split;
-                                if rem == 2 && let Some(&(rows, cols, w)) = self.module.arrays_2d.get(pref.as_str()) {
+                                if rem == 2 && let Some((rows, cols, w)) = self.array_2d_opt(pref.as_str()) {
                                     let dyn_outer = self.has_dynamic_array(pref.as_str());
                                     if dyn_outer {
                                         self.dollar_bound.push(self.get_queue_size(&pref) as i64 - 1);
@@ -3901,7 +4022,7 @@ impl Simulator {
                                     }
                                     return oob_default_val(self, &pref, w);
                                 }
-                                if let Some((shape, w)) = self.module.arrays_nd.get(pref.as_str()).cloned()
+                                if let Some((shape, w)) = self.array_nd_opt(pref.as_str()).map(|(sh, w)| (sh.to_vec(), w))
                                     && rem == shape.len()
                                 {
                                     let mut elem_name = pref.clone();
@@ -3943,8 +4064,8 @@ impl Simulator {
                 } = &expr.kind
                 {
                     if let ExprKind::Ident(hier) = &inner_expr.kind {
-                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.module.arrays_2d.contains_key(n));
-                        if let Some(&(rows, cols, w)) = self.module.arrays_2d.get(&*name) {
+                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
+                        if let Some((rows, cols, w)) = self.array_2d_opt(&*name) {
                             // §7.10.1: in the row select of a queue of
                             // fixed-size rows (`q[$][1]`), `$` is the queue's
                             // last index.
@@ -4507,20 +4628,46 @@ impl Simulator {
                             let lo_b = dl.min(dr);
                             if lo_b != 0 {
                                 // §11.5.1: below the declared low bound (or an
-                                // x/z index) reads x, not the low bit.
+                                // x/z index) reads x for a 4-state type, 0 for a
+                                // 2-state one (issue #2028 #1).
+                                let ts = self.module.two_state_signals.contains(&*nm);
                                 return match self.eval_expr(index).to_index() {
                                     Some(i) if i >= lo_b => {
                                         self.eval_expr(expr).bit_select((i - lo_b) as usize)
                                     }
+                                    _ if ts => Value::zero(1),
                                     _ => Value::new(1),
                                 };
                             }
                         }
                     }
                 }
+                // §11.5.1: a bit-select into a 2-state vector out of the
+                // declared range reads 0 (issue #2028 #1); a 4-state one reads
+                // x. `Value::bit_select` only knows the runtime value (which
+                // for an all-defined `bit` is indistinguishable from an
+                // all-defined `logic`), so the declared 2-state-ness has to be
+                // supplied here, from the elaborated `two_state_signals`.
+                let base_two_state = self
+                    .module
+                    .two_state_signals
+                    .contains(base_nm.as_deref().unwrap_or(""));
                 match self.eval_expr(index).to_index() {
-                    Some(i) if i >= 0 => self.eval_expr(expr).bit_select(i as usize),
-                    _ => Value::new(1),
+                    Some(i) if i >= 0 => {
+                        let base = self.eval_expr(expr);
+                        if base_two_state && (i as u64) >= base.width as u64 {
+                            Value::zero(1)
+                        } else {
+                            base.bit_select(i as usize)
+                        }
+                    }
+                    _ => {
+                        if base_two_state {
+                            Value::zero(1)
+                        } else {
+                            Value::new(1)
+                        }
+                    }
                 }
             }
             ExprKind::RangeSelect {
@@ -4960,9 +5107,56 @@ impl Simulator {
                 }
             }
             ExprKind::AssignExpr { lvalue, rvalue } => {
-                let v = self.eval_expr(rvalue);
-                self.assign_value(lvalue, &v);
-                v
+                // §11.4.1: an lvalue index with a side effect (`x[i++] = v`,
+                // `x[i++] += 2`) is evaluated exactly ONCE. `assign_value`
+                // re-evaluates it in several candidate branches, so fold it to
+                // the literal of its value first. A compound assign was
+                // desugared by the parser into `x[i++] = x[i++] + 2` with a
+                // CLONED lvalue (same span) on the RHS — point that clone at
+                // the same folded index so the increment still happens once.
+                let (own_lhs, own_rhs);
+                let (lvalue_ref, rvalue_ref): (&Expression, &Expression) =
+                    if Self::lvalue_has_incdec_index(lvalue) {
+                        match self.rewrite_lvalue_index_side_effects(lvalue) {
+                            Some(nl) => {
+                                let nr = match &rvalue.kind {
+                                    ExprKind::Binary { op, left, right }
+                                        if left.span == lvalue.span
+                                            && std::mem::discriminant(&left.kind)
+                                                == std::mem::discriminant(&lvalue.kind) =>
+                                    {
+                                        Expression::new(
+                                            ExprKind::Binary {
+                                                op: *op,
+                                                left: Box::new(nl.clone()),
+                                                right: right.clone(),
+                                            },
+                                            rvalue.span,
+                                        )
+                                    }
+                                    _ => (**rvalue).clone(),
+                                };
+                                own_lhs = nl;
+                                own_rhs = nr;
+                                (&own_lhs, &own_rhs)
+                            }
+                            None => (lvalue, rvalue),
+                        }
+                    } else {
+                        (lvalue, rvalue)
+                    };
+                // §10.4.1: the assignment expression's value is the value
+                // assigned to the LHS, evaluated in the LHS's width context and
+                // truncated to it (`y = (b = 8'hAB)` with a 4-bit `b` is 4'hB).
+                let lpw = self.infer_lhs_width(lvalue_ref);
+                let w = if lpw == 0 { 32 } else { lpw };
+                let v = self.eval_expr_ctx(rvalue_ref, w);
+                let _ = self.assign_value(lvalue_ref, &v);
+                if v.is_real || lpw == 0 {
+                    v
+                } else {
+                    v.resize_for_assign(lpw)
+                }
             }
             ExprKind::SystemCall { name, args } => {
                 if name == "$__xz_named_cast" && args.len() == 2 {

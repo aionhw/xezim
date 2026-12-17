@@ -293,6 +293,12 @@ impl Simulator {
                         || (cd.properties.get(*name).is_some_and(|s| s.is_const)
                             && !cd.property_order.contains(*name))
                 }).cloned());
+                constant_arrays.extend(
+                    cd.param_order
+                        .iter()
+                        .filter(|name| self.class_param_typedef_unpacked_bounds(cd, name).is_some())
+                        .cloned(),
+                );
                 constant_arrays.extend(cd.static_fixed_arrays.iter().map(|(name, ..)| name.clone()));
                 static_methods.extend(cd.static_methods.iter().cloned());
                 params.extend(cd.type_param_names.iter().cloned());
@@ -403,8 +409,6 @@ impl Simulator {
                     }
                 }
             }
-            ident_slow.insert("UVM_ACTIVE".to_string());
-            ident_slow.insert("UVM_PASSIVE".to_string());
             let mut param_first = [false; 256];
             for n in &params {
                 if let Some(&b) = n.as_bytes().first() {
@@ -810,6 +814,7 @@ impl Simulator {
                             .as_bytes()
                             .iter()
                             .any(|&b| b == b'[' || b == b'.' || b == b':')
+                        && !Self::is_assoc_of_assoc_prop(cdef, p)
                 })
                 .map(|(p, &is_str)| (p, is_str))
                 .collect();
@@ -927,6 +932,24 @@ impl Simulator {
             coll_slots,
             meta_id: std::cell::Cell::new(0),
         }
+    }
+
+    /// True when `prop` on `cdef` is a bare (path-free) associative-array
+    /// property whose element is recursively associative (Category C: every
+    /// declared dimension is `Dim::Assoc`, with `dims.len() >= 2`).
+    pub(super) fn is_assoc_of_assoc_prop(
+        cdef: &crate::compiler::elaborate::ElaboratedClass,
+        prop: &str,
+    ) -> bool {
+        !prop.bytes().any(|b| matches!(b, b'[' | b'.' | b':'))
+            && cdef.assoc_properties.contains_key(prop)
+            && cdef.prop_coll_shapes.get(prop).is_some_and(|sh| {
+                sh.dims.len() >= 2
+                    && sh
+                        .dims
+                        .iter()
+                        .all(|d| matches!(d, crate::compiler::elaborate::Dim::Assoc(_)))
+            })
     }
 
     /// Return `Some((elem_width, is_signed))` when queue/dynamic-array property
@@ -1545,7 +1568,6 @@ impl Simulator {
                 };
                 Some(RetPlan {
                     is_string,
-                    decl_string: Self::is_string_data_type(rt),
                     dyn_ret,
                     unpacked: self.unpacked_struct_of(rt),
                     width: self.specialized_decl_width(rt).unwrap_or_else(|| {
@@ -1557,7 +1579,14 @@ impl Simulator {
                     }),
                     signed: super::elaborate::is_type_signed(rt),
                     real: self.dt_is_real(rt),
-                    two_state: super::elaborate::is_type_two_state(rt),
+                    // §8.4: a class handle starts as `null` (zero), so the
+                    // implicit return variable of a handle-typed method does
+                    // too; a path that falls off the end must yield null, not
+                    // x (UVM's `find_wrapper_by_name` does this for an unknown
+                    // name).
+                    two_state: super::elaborate::is_type_two_state(rt)
+                        || class.is_some()
+                        || Self::dt_is_class_handle(rt, &self.module),
                     class,
                     collection: self.fn_returns_collection(rt),
                 })
@@ -1688,6 +1717,44 @@ impl Simulator {
         self.this_stack.pop();
         self.restore_spec_pooled(saved);
         w
+    }
+
+    /// §8.25: whether the method's return type, which may be a CLASS TYPE
+    /// PARAMETER (`function T get();`), resolves to a class handle in THIS
+    /// receiver's specialization. Unlike the type-param resolution done once
+    /// at `build_method_call_plan` (which has no receiver yet), this resolves
+    /// against the live receiver instance, so `T` bound to `item` in a
+    /// `box#(item)` specialization yields a null-seeded handle return on every
+    /// call, and `T` bound to an integral type does not.
+    pub(super) fn method_return_type_is_class_handle(
+        &mut self,
+        handle: usize,
+        cname: &str,
+        dt: &DataType,
+    ) -> bool {
+        // Only a class-scoped (`T`, a class type parameter) reference can be
+        // bound by the specialization; a direct class name is already handled
+        // by `rp.two_state` via the plan's `class` field.
+        let DataType::TypeReference { name, .. } = dt else {
+            return false;
+        };
+        if name.has_scope()
+            || self.module.classes.contains_key(&name.name.name)
+            || self.module.typedef_types.contains_key(&name.name.name)
+        {
+            return false;
+        }
+        let saved = self.seed_callee_spec_from_instance(handle, cname);
+        self.this_stack.push(Some(handle));
+        self.class_context_stack.push(Some(cname.to_string()));
+        let concrete = self.local_type_param_concrete(dt);
+        self.class_context_stack.pop();
+        self.this_stack.pop();
+        self.restore_spec_pooled(saved);
+        concrete
+            .as_deref()
+            .is_some_and(|c| self.module.classes.contains_key(c.trim()))
+            && !self.module.interfaces.contains(concrete.as_deref().unwrap().trim())
     }
 
     pub(super) fn seed_callee_spec_from_instance(
@@ -2202,6 +2269,37 @@ impl Simulator {
         self.bound_typedef_dt(&binding?)
     }
 
+    /// §8.25, §13.5.1: classify the method's declared type using its
+    /// receiver, before evaluating an actual in the caller's frame.
+    fn method_decl_type_is_string(&self, handle: usize, cname: &str, dt: &DataType) -> bool {
+        let DataType::TypeReference { name, dimensions, type_args, .. } = dt else {
+            return Self::is_string_data_type(dt);
+        };
+        if !dimensions.is_empty() || !type_args.is_empty() {
+            return false;
+        }
+        let (owner, resolved) = if name.has_scope() {
+            (cname, dt)
+        } else {
+            self.class_typedef_target_chain(cname, &name.name.name).unwrap_or((cname, dt))
+        };
+        let Some(cd) = self.module.classes.get(owner) else {
+            return self.typedef_chain_is_string(resolved);
+        };
+        if let DataType::TypeReference { name, dimensions, type_args, .. } = resolved
+            && !name.has_scope()
+            && dimensions.is_empty()
+            && type_args.is_empty()
+            && cd.type_param_names.iter().any(|tp| *tp == name.name.name)
+        {
+            return self.obj_type_param(handle, owner, &name.name.name)
+                .or_else(|| cd.type_param_defaults.iter()
+                    .find(|(tp, _)| *tp == name.name.name).map(|(_, b)| b.clone()))
+                .is_some_and(|bound| self.bound_type_name_is_string(&bound, cd));
+        }
+        self.dt_names_string(resolved, cd)
+    }
+
     pub(super) fn exec_method_in_class_hierarchy(
         &mut self,
         handle: usize,
@@ -2222,40 +2320,6 @@ impl Simulator {
                 }
             }
             return value;
-        }
-        // Re-entrant registration guard: a factory `register(obj)` whose
-        // body calls `obj.get_type_name()` can trigger a parameterized class
-        // specialization's lazy static init, which re-enters
-        // `factory.register(obj)` for the SAME object. Skip the re-entrant
-        // call so the outer one performs the single registration (else the
-        // outer call resumes to find the type already stored -> UVM TPRGED).
-        // `register`'s argument is a handle; `insert` returns false when the
-        // handle is already mid-registration.
-        let reg_guard_obj: Option<usize> = if method_name == "register" {
-            if let Some(vals) = vm_val_args.as_ref() {
-                vals.first()
-                    .and_then(|v| v.to_u64())
-                    .map(|h| h as usize)
-                    .filter(|&h| h != 0)
-            } else {
-                args.first()
-                    .and_then(|a| self.eval_expr(a).to_u64())
-                    .map(|h| h as usize)
-                    .filter(|&h| h != 0)
-            }
-        } else {
-            None
-        };
-        if let Some(h) = reg_guard_obj {
-            if !self.factory_reg_in_progress.insert(h) {
-                if let Some(mut buf) = vm_val_args.take() {
-                    buf.clear();
-                    if self.vm_val_args_pool.len() < 32 {
-                        self.vm_val_args_pool.push(buf);
-                    }
-                }
-                return Value::zero(32);
-            }
         }
         // Find the DEFINING class by borrow before doing any work: the old
         // form allocated `start_class.to_string()` plus one `extends.clone()`
@@ -2421,14 +2485,14 @@ impl Simulator {
                             Some(s) => s,
                             None => match &method.kind {
                                 ClassMethodKind::Function(f) => {
-                                    self.method_return_is_string(&f.return_type)
+                                    self.method_decl_type_is_string(handle, cname, &f.return_type)
                                 }
                                 _ => false,
                             },
                         }
                     }
                     (ClassMethodKind::Function(f), _) => {
-                        self.method_return_is_string(&f.return_type)
+                        self.method_decl_type_is_string(handle, cname, &f.return_type)
                     }
                     _ => false,
                 };
@@ -2804,6 +2868,8 @@ impl Simulator {
                         && !self.vif_collection_formal(port)
                         && self.method_formal_vif_kind(handle, cname, &port.data_type)
                             == Some(true);
+                    let formal_is_string = port.dimensions.is_empty()
+                        && self.method_decl_type_is_string(handle, cname, &port.data_type);
                     let mut val = if let Some(value) = ref_storage.as_deref().and_then(|key| self.ref_alias_peek(key)) {
                         value
                     } else if (plain_class || is_vif_formal) && port.direction == PortDirection::Output {
@@ -2859,12 +2925,7 @@ impl Simulator {
                                 None => self.eval_expr(&args[i]),
                             },
                         };
-                        let value = self.fit_string_formal_arg(
-                            &port.data_type,
-                            port.dimensions.is_empty(),
-                            &args[i],
-                            value,
-                        );
+                        let value = self.fit_string_actual(formal_is_string, &args[i], value);
                         self.vif_argument_value_resolved(is_vif_formal, false, &args[i], value)
                     } else if let Some((def, def_owner)) = static_default_override
                         .as_ref()
@@ -2882,12 +2943,7 @@ impl Simulator {
                         self.push_local_frame_typed(locals.clone(), frame_types.clone());
                         self.push_pending_formal_dyn(&formal_dyn);
                         let v = self.eval_formal_default(port, def);
-                        let v = self.fit_string_formal_arg(
-                            &port.data_type,
-                            port.dimensions.is_empty(),
-                            def,
-                            v,
-                        );
+                        let v = self.fit_string_actual(formal_is_string, def, v);
                         let v = self.vif_argument_value_resolved(is_vif_formal, false, def, v);
                         self.pop_pending_formal_dyn();
                         self.pop_local_frame();
@@ -2896,9 +2952,7 @@ impl Simulator {
                         self.this_stack.pop();
                         self.restore_spec_pooled(saved_spec);
                         v
-                    } else if port.dimensions.is_empty()
-                        && self.method_return_is_string(&port.data_type)
-                    {
+                    } else if formal_is_string {
                         Value::zero(0)
                     } else {
                         Value::zero(32)
@@ -3033,7 +3087,11 @@ impl Simulator {
                         ..
                     } = &port.data_type
                     {
-                        let type_name = tn.name.name.clone();
+                        let type_name = if Self::is_process_state_type_ref(tn) {
+                            "process::state".to_string()
+                        } else {
+                            tn.name.name.clone()
+                        };
                         // A plain class is a class here; a forward-declared
                         // one is registered as its typedef. Class check
                         // first — see the exec_function_call port loop (a
@@ -3191,7 +3249,7 @@ impl Simulator {
                     } else if let (ClassMethodKind::Function(f), Some(rp)) =
                         (&method.kind, plan.ret.as_ref())
                     {
-                        if rp.decl_string {
+                        if ret_is_string {
                             Value::from_string("")
                         } else {
                             // Size the implicit return cell to the declared
@@ -3226,8 +3284,21 @@ impl Simulator {
                             }
                             // §13.4.1: type default — x for 4-state (see
                             // the module-function twin above).
+                            // §8.25: a return type that is a CLASS TYPE
+                            // PARAMETER (`function T get();`) is a handle of
+                            // the concrete bound class in THIS receiver's
+                            // specialization, so it starts null — a path that
+                            // falls off the end (UVM's `find_wrapper_by_name`
+                            // does this for an unknown name) must yield null,
+                            // not x.
                             if rp.real {
                                 Value::from_f64(0.0)
+                            } else if self.method_return_type_is_class_handle(
+                                handle,
+                                cname,
+                                &f.return_type,
+                            ) {
+                                Value::zero(rw)
                             } else if rp.two_state {
                                 Value::zero(rw)
                             } else {
@@ -3239,7 +3310,7 @@ impl Simulator {
                     };
                     if let Some(rp) = plan.ret.as_ref()
                         && rp.class.is_none()
-                        && !rp.decl_string
+                        && !ret_is_string
                         && !rp.collection
                     {
                         init.is_signed = rp.signed;
@@ -3583,7 +3654,7 @@ impl Simulator {
                     };
                 if let (Some(f), Some(rn)) = (&method_ret_coll, fn_ret_name) {
                     if let Some(frame) = self.local_stack.last_mut() {
-                        frame.remove(rn);
+                        frame.make_mut().remove(rn);
                     }
                     self.widths.remove(rn);
                     let decl = Statement::new(
@@ -3646,6 +3717,10 @@ impl Simulator {
                 // call-count tier: compiling every task on its first call
                 // paid a whole plan + compile for each of the many tasks a
                 // UVM run calls only a few times.
+                let is_fn_method = matches!(method.kind, ClassMethodKind::Function(_));
+                if is_fn_method {
+                    self.in_function_depth += 1;
+                }
                 let mut ast_string_cleanup = None;
                 let compiled_val = if compiled_methods_enabled() {
                     if !aliased_formals {
@@ -3709,20 +3784,16 @@ impl Simulator {
                         && let Some(aliases) = self.ref_alias_stack.last()
                         && let Some(frame) = self.local_stack.last_mut()
                     {
+                        let frame = frame.make_mut();
                         for (formal, storage) in aliases {
                             if formal == storage {
                                 frame.remove(formal);
                             }
                         }
                     }
-                    let string_ret = match &method.kind {
-                        ClassMethodKind::Function(f)
-                            if plan.ret.as_ref().is_some_and(|r| r.decl_string) =>
-                        {
-                            Some(f.name.name.name.as_str())
-                        }
-                        _ => None,
-                    };
+                    // §8.25, §13.4.1: the implicit result variable has
+                    // the specialization's resolved type, like the result.
+                    let string_ret = fn_ret_name.filter(|_| ret_is_string);
                     let string_frame = self.method_string_frame_begin(
                         cname,
                         ports,
@@ -3772,6 +3843,9 @@ impl Simulator {
                     }
                     ast_string_cleanup = Some(string_frame);
                 } // end else: AST interpreter path
+                if is_fn_method {
+                    self.in_function_depth -= 1;
+                }
                 if let Some(prev) = _prev_meth {
                     CUR_METHOD_HASH.store(prev, Ordering::Relaxed);
                 }
@@ -4127,14 +4201,8 @@ impl Simulator {
                         self.formal_parts_pool.push(formal_parts);
                     }
                 }
-                if let Some(h) = reg_guard_obj {
-                    self.factory_reg_in_progress.remove(&h);
-                }
                 return ret;
             }
-        }
-        if let Some(h) = reg_guard_obj {
-            self.factory_reg_in_progress.remove(&h);
         }
         Value::zero(32)
     }

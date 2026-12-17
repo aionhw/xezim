@@ -1,6 +1,6 @@
 //! Checkpoint gating visits shared source once and ignores runtime value tables.
 
-use super::{Walk, scan_sources};
+use super::{StartupSystemTasks, Walk, scan_sources, startup_system_tasks};
 
 #[test]
 fn checkpoint_scan_deduplicates_deferred_bodies() {
@@ -35,7 +35,10 @@ module top; leaf u(); endmodule
         );
         let (_, module) =
             xezim_core::parse_and_elaborate_multi(&[source], Some("top"), &[], &[], &[]).unwrap();
-        assert!(super::in_design(&module), "{checkpoint}");
+        assert!(
+            startup_system_tasks(&module, StartupSystemTasks::default()).checkpoint,
+            "{checkpoint}"
+        );
     }
     let (_, mut module) = xezim_core::parse_and_elaborate_multi(
         &["module top; string text=\"$restart\"; initial #1; endmodule".into()],
@@ -53,4 +56,20 @@ module top; leaf u(); endmodule
     let mut walk = Walk::default();
     scan_sources(&module, &mut walk).unwrap();
     assert!(walk.seen.len() < 10);
+}
+
+#[test]
+fn startup_task_scan_finds_sdf_without_source_text() {
+    let (_, mut module) = xezim_core::parse_and_elaborate_multi(
+        &["module top; initial #1 $sdf_annotate(\"design.sdf\"); endmodule".into()],
+        Some("top"),
+        &[],
+        &[],
+        &[],
+    )
+    .unwrap();
+    module.source_texts.clear();
+    let found = startup_system_tasks(&module, StartupSystemTasks::default());
+    assert!(found.sdf);
+    assert!(!found.checkpoint);
 }

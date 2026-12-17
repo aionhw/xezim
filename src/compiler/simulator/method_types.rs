@@ -343,16 +343,18 @@ impl Simulator {
                         return self.signal_widths[id];
                     }
                 }
+                let name = self.resolve_hier_name(h);
                 // A bare leaf may be a local or a signal, so the id cache above
                 // is skipped for it and the whole ladder below re-ran on every
                 // assignment. Its STATIC answers (a signal's declared width, a
                 // declared local/module width) are remembered per identifier
-                // span; the class-property and default answers are not.
+                // span AND resolved name; the class-property and default answers
+                // are not.
                 // Synthetic identifiers all carry the dummy (0, 0) span and
                 // must not share a cache slot: a never-driven trireg's implicit
                 // self-driver read a 1-bit width from another synthetic name.
                 let leaf_key = if is_ambiguous_leaf && !(h.span.start == 0 && h.span.end == 0) {
-                    let k = (h.span.start as usize, h.span.end as usize);
+                    let k = (h.span.start as usize, h.span.end as usize, name.to_string());
                     if let Some(&w) = self.lhs_leaf_width_cache.get(&k) {
                         return w;
                     }
@@ -360,7 +362,6 @@ impl Simulator {
                 } else {
                     None
                 };
-                let name = self.resolve_hier_name(h);
                 // §6.19 a bare-leaf LHS naming an ACTIVE subroutine/block
                 // local shadows any same-named design signal — the lvalue's
                 // width is the LOCAL's, not the signal's. Without this, the
@@ -635,13 +636,13 @@ impl Simulator {
                         }
                     }
                     if depth == 2 {
-                        if let Some((_, _, w)) = self.module.arrays_2d.get(&*n) {
-                            return *w;
+                        if let Some((_, _, w)) = self.array_2d_opt(&*n) {
+                            return w;
                         }
                     }
-                    if let Some((shape, w)) = self.module.arrays_nd.get(&*n) {
+                    if let Some((shape, w)) = self.array_nd_opt(&*n) {
                         if depth == shape.len() {
-                            return *w;
+                            return w;
                         }
                     }
                     // Multi-D PACKED vector (`logic [1:0][3:0][7:0] foo`):
@@ -658,9 +659,9 @@ impl Simulator {
                     // The unpacked element's width comes from the same
                     // lookup, for the packed-select width below.
                     let (num_unpacked, unpacked_elem_w) =
-                        if let Some((d, w)) = self.module.arrays_nd.get(&*n) {
-                            (d.len(), Some(*w))
-                        } else if let Some(&(_, _, w)) = self.module.arrays_2d.get(&*n) {
+                        if let Some((d, w)) = self.array_nd_opt(&*n) {
+                            (d.len(), Some(w))
+                        } else if let Some((_, _, w)) = self.array_2d_opt(&*n) {
                             (2, Some(w))
                         } else if let Some((_, _, w)) = self.array_bounds_opt(&*n) {
                             (1, Some(w))

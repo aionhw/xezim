@@ -205,7 +205,7 @@ fn print_usage() {
     eprintln!("  --compile        Parse + elaborate, report diagnostics (no simulation)");
     eprintln!("  --simulate       Parse + elaborate + simulate (default)");
     eprintln!("Options:");
-    eprintln!("  -V               Print version and exit");
+    eprintln!("  -V, --version, -version  Print version and exit");
     eprintln!("  -I <dir>         Add directory to include search path");
     eprintln!("  -D <name>[=val]  Define a macro");
     eprintln!("  -uvm, --uvm      Add the UVM library named by XEZIM_UVM_DIR (its src include");
@@ -218,6 +218,7 @@ fn print_usage() {
     eprintln!(
         "  --max-time <n>[fs|ps|ns|us|ms|s]   Maximum simulation time; bare <n> is ns (default: 100ms)"
     );
+    eprintln!("                   0 or none: no cap, run until $finish or no events remain");
     eprintln!("  --save-at <time>[,<file>]  Save a checkpoint at the end of the last time slot at");
     eprintln!(
         "                   or before <time> (<n>[fs|ps|ns|us|ms|s], bare <n> is ns; file default"
@@ -243,7 +244,11 @@ fn print_usage() {
                    (two continuous assigns, continuous plus procedural writes,
                    an always_comb/always_latch/always_ff variable written by
                    another process; §6.5, §9.2.2) as a warning instead of an
-                   error. Also enabled by XEZIM_RELAX_DRIVER_CONFLICTS=1."
+                   error. Also enabled by XEZIM_RELAX_DRIVER_CONFLICTS=1.
+  --compat         Other simulators' defaults in one flag: no time cap (an
+                   explicit --max-time or -do run time still sets one),
+                   --relax-implicit-static, --relax-driver-conflicts and
+                   --error-exit. Also enabled by XEZIM_COMPAT=1."
     );
     for f in sv_parser::relax_flags() {
         eprintln!("  --relax-{}  Accept, with a warning: {}.", f.name, f.help);
@@ -459,7 +464,7 @@ fn print_usage() {
     );
     eprintln!("                   (instance values still win); -g/<top>/NAME=VAL: one module only");
     eprintln!("  -GNAME=VAL       Same, and it also replaces instance and defparam values");
-    eprintln!("  -sv_seed <n|random>  Same as +seed=<n|random>; also -svseed, -seed and the");
+    eprintln!("  -sv_seed <n|random>  Set the RNG seed without adding a plusarg; aliases -svseed, -seed and the");
     eprintln!("                   =<n> forms (-sv_seed=5), on the command line or in -f files");
     eprintln!("  -sv_lib <name>, -sv_root <dir>  DPI library <dir>/<name>.so (see --dpi-lib)");
     eprintln!("  -CFLAGS \"<args>\", -LDFLAGS \"<args>\"  Extra compiler / linker arguments");
@@ -470,11 +475,17 @@ fn print_usage() {
         "  -work/-L/-Lf/-lib <lib>  Ignored with one warning: every run compiles from source"
     );
     eprintln!("  -sv12compat, -sv17compat  Same as --sv2017 (-sv05compat/-sv09compat warn)");
+    eprintln!("  -define <N>[=<v>], -incdir <dir>  Same as -D, -I");
     eprintln!("  +cover[=<letters>], -coverage  Code coverage (see --code-coverage): s, b, t");
     eprintln!("                   = stmt, branch, toggle; bare = all three. Other letters are");
     eprintln!("                   ignored with a warning");
+    eprintln!("  -coverage <types>  all, or B:E:F:T:U letters: B = stmt + branch, T = toggle;");
+    eprintln!("                   E and F are ignored with a warning, U adds nothing");
+    eprintln!("  -covworkdir <dir>, -covscope <name>, -covtest <name>  Write the results to");
+    eprintln!("                   <dir>/<scope>/<test>/xezim_cov.json (cov_work/scope/test)");
     eprintln!("  -sv, -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
-    eprintln!("  -suppress <ids>, +fcover, -sva,");
+    eprintln!("  -suppress <ids>, -nowarn <ids>, -access <spec>, +access+.., -licqueue, -R,");
+    eprintln!("  -errormax <n>, -covoverwrite, +fcover, -sva,");
     eprintln!("  -assertdebug     Accepted, no effect");
     eprintln!("  -sfcu, -t <res>, -wlf <file>  Accepted with a warning (one compilation unit;");
     eprintln!("                   finest precision; waveforms come from --fst/--wave)");
@@ -561,9 +572,14 @@ fn parse_timescale_value(d: &str) -> Result<(i32, i32), String> {
 /// `1ms`, `2s` (case-insensitive; `us` or `µs`). Returns nanoseconds.
 /// A customer run set `--max-time 30000000` intending picoseconds under a
 /// 1ps timescale and got 30 ms — the unit was invisible and unspellable.
+/// `none` or a bare `0` lifts the cap, as `-do "run -all"` does: the run
+/// goes until `$finish` or no events remain. Zero with a unit stays an error.
 fn parse_max_time(raw: &str) -> Result<u64, String> {
     let t = raw.trim();
     let lower = t.to_ascii_lowercase();
+    if lower == "none" {
+        return Ok(RUN_ALL_NS);
+    }
     let (num_str, factor_ns): (&str, f64) = if let Some(n) = lower
         .strip_suffix("fs")
         .filter(|n| n.trim().parse::<f64>().is_ok())
@@ -586,10 +602,13 @@ fn parse_max_time(raw: &str) -> Result<u64, String> {
     };
     let num: f64 = num_str.trim().parse().map_err(|_| {
         format!(
-            "invalid --max-time value '{}' (expected <n>[fs|ps|ns|us|ms|s])",
+            "invalid --max-time value '{}' (expected <n>[fs|ps|ns|us|ms|s], or none)",
             raw
         )
     })?;
+    if num == 0.0 && num_str == lower {
+        return Ok(RUN_ALL_NS);
+    }
     if !(num > 0.0) {
         return Err(format!("--max-time must be positive, got '{}'", raw));
     }
@@ -795,7 +814,9 @@ fn handle_gls_flag(flag: &str) -> bool {
         }
         // Path delays are what xezim already uses when a specify block is
         // present — recognized, no behavior change.
-        "+delay_mode_path" | "-delay_mode_path" => {}
+        "+delay_mode_path" | "-delay_mode_path" => {
+            xezim::compiler::simulator::set_delay_mode(0);
+        }
         "+no_notifier" => xezim::compiler::simulator::set_no_notifier(true),
         "+no_tchk_msg" => xezim::compiler::simulator::set_no_tchk_msg(true),
         // Negative limits are always honored; the rest have no xezim analogue.
@@ -1042,7 +1063,7 @@ fn process_command_file(
         let mut i = 0usize;
         while i < toks.len() {
             let t = toks[i].as_str();
-            let used = cli_compat::handle_flag(&toks, i, compat, plusargs)
+            let used = cli_compat::handle_flag(&toks, i, base, compat)
                 .map_err(|e| format!("{} (in args file '{}')", e, path))?;
             if used > 0 {
                 i += used;
@@ -1064,13 +1085,13 @@ fn process_command_file(
                     toks.get(i + 1).map(|s| s.as_str()),
                     &compat.libs,
                 ) => {}
-                "-I" => {
+                "-I" | "-incdir" => {
                     i += 1;
                     if i < toks.len() {
                         include_dirs.push(resolve_rel(base, &toks[i]));
                     }
                 }
-                "-D" => {
+                "-D" | "-define" => {
                     i += 1;
                     if i < toks.len() {
                         push_define_token(&toks[i], defines);
@@ -1280,6 +1301,7 @@ fn process_command_file(
                     top_modules.push(t[2..].to_string());
                 }
                 _ if t.starts_with('+') => {
+                    compat.note_seed_plusarg(t);
                     plusargs.push(t.to_string());
                 }
                 _ if t.starts_with('-') => {
@@ -1414,7 +1436,31 @@ fn tee_stdio_to_log(path: &str) -> std::io::Result<()> {
         libc::fflush(std::ptr::null_mut());
     }
     let parent = unsafe { libc::getpid() };
+    // Block the terminal signals across the fork: the helper inherits the
+    // mask, so a group termination (`kill(0, SIGTERM)` from a VPI routine)
+    // can no longer kill it in the window between `fork()` and its
+    // `signal(SIG_IGN)` calls. The helper never unblocks them; the parent
+    // restores its mask right after the fork, so a signal that arrives in
+    // that instant is merely delivered a moment later, as before.
+    let mut block: libc::sigset_t = unsafe { std::mem::zeroed() };
+    unsafe {
+        libc::sigemptyset(&mut block);
+        libc::sigaddset(&mut block, libc::SIGINT);
+        libc::sigaddset(&mut block, libc::SIGTERM);
+        libc::sigaddset(&mut block, libc::SIGHUP);
+        libc::sigaddset(&mut block, libc::SIGPIPE);
+    }
+    let mut previous: libc::sigset_t = unsafe { std::mem::zeroed() };
+    if unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, &block, &mut previous) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
     let pid = unsafe { libc::fork() };
+    // Only the parent restores its mask; the helper keeps the blocked one.
+    if pid != 0 {
+        unsafe {
+            libc::pthread_sigmask(libc::SIG_SETMASK, &previous, std::ptr::null_mut());
+        }
+    }
     if pid < 0 {
         return Err(std::io::Error::last_os_error());
     }
@@ -1427,6 +1473,9 @@ fn tee_stdio_to_log(path: &str) -> std::io::Result<()> {
             libc::signal(libc::SIGPIPE, libc::SIG_IGN);
             // Terminal/group termination belongs to the simulator. Keep the
             // helper alive long enough to drain the simulator's final output.
+            // The signals are also blocked: the mask is inherited from the
+            // parent (blocked across the fork), and the helper never unblocks
+            // them, so no delivery window exists at all.
             libc::signal(libc::SIGINT, libc::SIG_IGN);
             libc::signal(libc::SIGTERM, libc::SIG_IGN);
             libc::signal(libc::SIGHUP, libc::SIG_IGN);
@@ -2206,7 +2255,7 @@ fn main() {
     if env::args().len() == 1
         || matches!(
             env::args().nth(1).as_deref(),
-            Some("-V" | "-h" | "--help" | "--show-env-avail")
+            Some("-V" | "--version" | "-version" | "-h" | "--help" | "--show-env-avail")
         )
     {
         std::process::exit(run_main());
@@ -2428,7 +2477,7 @@ fn run_main() -> i32 {
         let arg = &args[i];
         // Other simulators' spellings first: several (`-sv_seed`, `-suppress`,
         // `-lib`) would otherwise read as the glued `-s<top>` / `-l<file>`.
-        match cli_compat::handle_flag(&args, i, &mut compat, &mut plusargs) {
+        match cli_compat::handle_flag(&args, i, Path::new("."), &mut compat) {
             Ok(0) => {}
             Ok(n) => {
                 i += n;
@@ -2448,7 +2497,9 @@ fn run_main() -> i32 {
                 xezim::env_vars::print_env_avail();
                 std::process::exit(0);
             }
-            "-I" => {
+            // `-incdir <dir>` and `-define <NAME>[=<val>]` are other
+            // simulators' long spellings of `-I` and `-D`.
+            "-I" | "-incdir" => {
                 i += 1;
                 if i < args.len() {
                     include_dirs.push(args[i].clone());
@@ -2457,7 +2508,7 @@ fn run_main() -> i32 {
             _ if arg.starts_with("-I") && arg.len() > 2 => {
                 include_dirs.push(arg[2..].to_string());
             }
-            "-D" => {
+            "-D" | "-define" => {
                 i += 1;
                 if i < args.len() {
                     push_define_token(&args[i], &mut defines);
@@ -2734,6 +2785,7 @@ fn run_main() -> i32 {
                     xezim::compiler::simulator::set_warn_x_limit(n);
                 }
                 direct_plusarg_positions.push(i);
+                compat.note_seed_plusarg(arg);
                 plusargs.push(arg.clone());
             }
             // `-v <file>` — a library FILE (traditional library semantics): its
@@ -2769,12 +2821,9 @@ fn run_main() -> i32 {
                 xezim_core::elaborate::set_relax_driver_conflicts(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
-            // counters). Every reader consults the environment switch, so
-            // the flag sets it before the simulator is constructed.
+            // counters). The CLI flag and environment share the same check.
             "--profile" => {
-                // SAFETY: argument parsing runs single-threaded, before any
-                // simulator thread exists.
-                unsafe { std::env::set_var("XEZIM_PROFILE_REPORT", "1") };
+                xezim::set_profile_report(true);
             }
             "--verbose" => {
                 verbose = true;
@@ -2797,7 +2846,7 @@ fn run_main() -> i32 {
             "--no-strict-top" => {
                 xezim::set_strict_top(false);
             }
-            "-V" => {
+            "-V" | "--version" | "-version" => {
                 print_version();
                 std::process::exit(0);
             }
@@ -3401,9 +3450,25 @@ fn run_main() -> i32 {
         }
         i += 1;
     }
+    // `--compat` (or XEZIM_COMPAT=1): other simulators' defaults, so a flow
+    // written for one runs with one flag. The run goes until `$finish` or
+    // no events remain (an explicit `--max-time` or a `-do "run <time>"`
+    // still sets the length), implicitly static initializers (§6.21) and
+    // conflicting variable drivers (§6.5, §9.2.2) are warnings, and an
+    // `$error` fails the run (§20.10).
+    if compat.compat_mode || env::var("XEZIM_COMPAT").is_ok_and(|v| v == "1") {
+        xezim_core::elaborate::set_relax_implicit_static(true);
+        xezim_core::elaborate::set_relax_driver_conflicts(true);
+        error_exit = true;
+        if !max_time_explicit {
+            max_time = RUN_ALL_NS;
+        }
+    }
     // `--sv2017`/`--sv2023`, or a `-sv*compat` flag here or in an args file.
     let sv2023_mode = sv_parser::is_sv2023();
     dpi_libs.extend(cli_compat::resolve_sv_libs(&compat));
+    xezim::compiler::simulator::set_cli_rng_seed(compat.rng_seed.take());
+
     if !compat.param_overrides.is_empty() {
         xezim_core::set_param_overrides(
             compat
@@ -3459,7 +3524,7 @@ fn run_main() -> i32 {
     // Code coverage: `--code-coverage` wins over XEZIM_CODE_COVERAGE, which
     // wins over other simulators' `+cover` / `-coverage`.
     let cover_request = cli_compat::cover_request(&compat);
-    if let (Some(spec), Some((kinds, unsupported))) = (&compat.cover, &cover_request) {
+    if let Some((kinds, unsupported, spelling)) = &cover_request {
         if !unsupported.is_empty() {
             let names: Vec<String> = unsupported
                 .chars()
@@ -3481,8 +3546,8 @@ fn run_main() -> i32 {
             .map(|(_, n)| *n)
             .collect();
             eprintln!(
-                "Warning: +cover={}: xezim has no {} coverage; collecting {}",
-                spec,
+                "Warning: {}: xezim has no {} coverage; collecting {}",
+                spelling,
                 names.join(", "),
                 if kept.is_empty() {
                     "no code coverage".to_string()
@@ -3506,7 +3571,7 @@ fn run_main() -> i32 {
     };
     let code_cov = code_cov_kinds
         .or(env_cov)
-        .or(cover_request.map(|(k, _)| k))
+        .or(cover_request.map(|(k, _, _)| k))
         .unwrap_or(0);
     if code_cov != 0 {
         xezim::compiler::simulator::set_code_coverage(Some(
@@ -3517,6 +3582,23 @@ fn run_main() -> i32 {
         ));
     } else if !code_cov_scopes.is_empty() {
         eprintln!("Warning: --code-coverage-scope has no effect without --code-coverage");
+    }
+    // `-covworkdir`/`-covscope`/`-covtest`: the results file goes in the
+    // test's directory of a coverage work area, created here, unless
+    // XEZIM_COV_DB names a file.
+    if let Some(db) = cli_compat::cov_db(&compat)
+        .filter(|_| mode == Mode::Simulate && env::var_os("XEZIM_COV_DB").is_none())
+    {
+        if let Err(e) = std::fs::create_dir_all(db.parent().unwrap_or(Path::new("."))) {
+            eprintln!(
+                "Warning: cannot create the coverage directory for {}: {}",
+                db.display(),
+                e
+            );
+        }
+        // SAFETY: still argument handling: the simulator has started no
+        // thread, and the memory watchdog never reads the environment.
+        unsafe { env::set_var("XEZIM_COV_DB", &db) };
     }
 
     // Opt-in statistics footer: the CLI flag wins over XEZIM_REPORT_STATS.
@@ -3534,12 +3616,11 @@ fn run_main() -> i32 {
     }
     // Internal engine chatter (run banner, [PHASE] timings, end-of-run engine
     // counters) is off by default: a plain run prints the design's own
-    // output, warnings/errors and the final result line. `--profile` sets
-    // XEZIM_PROFILE_REPORT while parsing, so both spellings turn it on, and
-    // XEZIM_PROFILE_TIMING's timers are only ever read from those lines.
+    // output, warnings/errors and the final result line. Profiling enables
+    // chatter so its timing counters are printed.
     let env_on = |k: &str| env::var(k).ok().as_deref() == Some("1");
     xezim::set_verbose(
-        verbose || sim_debug || env_on("XEZIM_PROFILE_REPORT") || env_on("XEZIM_PROFILE_TIMING"),
+        verbose || sim_debug || xezim::profile_report_enabled() || env_on("XEZIM_PROFILE_TIMING"),
     );
 
     // `--fst-scope-file` given inside an args file.
@@ -3839,6 +3920,15 @@ suppressed but the explicit SDF annotation still applies."
             if head.len() == 8 && head[..7] == xezim::XEZIM_BYTECODE_MAGIC[..7] {
                 match xezim::read_compiled(sf) {
                     Ok(Some(elab)) => {
+                        use xezim::compiler::simulator as simulation;
+                        if simulation::configured_delay_mode().is_none()
+                            && let Some(mode) = elab.artifact_delay_mode
+                        {
+                            simulation::set_delay_mode(mode);
+                        }
+                        if elab.artifact_nospecify {
+                            simulation::set_nospecify(true);
+                        }
                         if !elab.adopted_libs.is_empty() {
                             xezim_core::restore_adopted_libs(&elab.adopted_libs);
                         }
@@ -3850,7 +3940,8 @@ suppressed but the explicit SDF annotation still applies."
                         xezim::compiler::simulator::set_sim_debug(sim_debug);
                         xezim::compiler::simulator::set_dump_timescales(dump_timescales);
                         xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
-                        xezim::compiler::simulator::set_vpi_libs(&vpi_libs);
+                        // SAFETY: The caller explicitly selected these native VPI libraries.
+                        unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
                         // The exclusion list applies to a compiled artifact's
                         // dumps as well.
                         xezim::compiler::simulator::set_wave_suppress(&wave_suppress);
@@ -4290,6 +4381,9 @@ suppressed but the explicit SDF annotation still applies."
                     }
                     xezim_core::scope_tree::clear();
                     xezim_core::release_free_memory();
+                    elab.artifact_delay_mode =
+                        xezim::compiler::simulator::configured_delay_mode();
+                    elab.artifact_nospecify = nospecify;
                     match xezim::write_compiled(&elab, out) {
                         Ok(()) => println!("Wrote compiled artifact to {}", out),
                         Err(e) => {
@@ -4319,7 +4413,8 @@ suppressed but the explicit SDF annotation still applies."
     xezim::compiler::simulator::set_sim_debug(sim_debug);
     xezim::compiler::simulator::set_dump_timescales(dump_timescales);
     xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
-    xezim::compiler::simulator::set_vpi_libs(&vpi_libs);
+    // SAFETY: The caller explicitly selected these native VPI libraries.
+    unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
 
     // The front-end pass's preprocessed texts are needed after the run only
     // for `--dump-merged-sv`; the simulator preprocesses on its own. Don't

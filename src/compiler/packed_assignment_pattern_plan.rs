@@ -113,6 +113,10 @@ pub(crate) fn named_type_of(e: &Expression) -> Option<DataType> {
 pub(crate) enum SliceSrc<'a> {
     /// An item, evaluated as an assignment to the slice's type.
     Expr(&'a Expression),
+    /// A `default:` item, evaluated self-determined (a default
+    /// correspondence is not an assignment-like context, §10.8) then
+    /// fit to the slice's type.
+    SelfDterm(&'a Expression),
     /// Bits no item sets.
     Const(Value),
     /// `count` copies of an item, each evaluated as an assignment to an
@@ -156,6 +160,7 @@ pub(crate) struct PackedPlan<'a> {
 #[derive(Clone)]
 pub(crate) enum CachedSliceSrc {
     Expr(Expression),
+    SelfDterm(Expression),
     Const(Value),
     Repeat {
         expr: Expression,
@@ -206,6 +211,7 @@ impl PackedPlan<'_> {
                 two_state: s.two_state,
                 src: match &s.src {
                     SliceSrc::Expr(e) => CachedSliceSrc::Expr((*e).clone()),
+                    SliceSrc::SelfDterm(e) => CachedSliceSrc::SelfDterm((*e).clone()),
                     SliceSrc::Const(v) => CachedSliceSrc::Const(v.clone()),
                     SliceSrc::Repeat { expr, elem, count } => CachedSliceSrc::Repeat {
                         expr: (*expr).clone(),
@@ -767,7 +773,20 @@ impl PlanBuilder<'_> {
         width: u32,
         out: &mut Vec<Slice<'a>>,
     ) -> Option<()> {
-        self.expr_with_outer(e, ty, offset, width, &[], out)
+        self.expr_with_outer(e, ty, offset, width, &[], false, out)
+    }
+
+    /// A `default:` item: evaluated self-determined (a default correspondence
+    /// is not an assignment-like context, §10.8).
+    fn expr_default<'a>(
+        &mut self,
+        e: &'a Expression,
+        ty: &DataType,
+        offset: u32,
+        width: u32,
+        out: &mut Vec<Slice<'a>>,
+    ) -> Option<()> {
+        self.expr_with_outer(e, ty, offset, width, &[], true, out)
     }
 
     fn expr_with_outer<'a>(
@@ -777,11 +796,12 @@ impl PlanBuilder<'_> {
         offset: u32,
         width: u32,
         outer_types: &[(DataType, &'a Expression)],
+        self_dterm: bool,
         out: &mut Vec<Slice<'a>>,
     ) -> Option<()> {
         match &e.kind {
             ExprKind::Paren(inner) if has_pattern(inner) => {
-                self.expr_with_outer(inner, ty, offset, width, outer_types, out)
+                self.expr_with_outer(inner, ty, offset, width, outer_types, self_dterm, out)
             }
             ExprKind::Conditional {
                 condition,
@@ -790,7 +810,7 @@ impl PlanBuilder<'_> {
             } if has_pattern(e) => {
                 let arm = |b: &mut Self, x: &'a Expression| -> Option<Box<PackedPlan<'a>>> {
                     let mut slices = Vec::new();
-                    b.expr_with_outer(x, ty, 0, width, outer_types, &mut slices)?;
+                    b.expr_with_outer(x, ty, 0, width, outer_types, self_dterm, &mut slices)?;
                     // An operand is a slice; the outer plan carries the sign.
                     Some(Box::new(PackedPlan {
                         width,
@@ -829,7 +849,11 @@ impl PlanBuilder<'_> {
                     offset,
                     width,
                     two_state,
-                    src: SliceSrc::Expr(e),
+                    src: if self_dterm {
+                        SliceSrc::SelfDterm(e)
+                    } else {
+                        SliceSrc::Expr(e)
+                    },
                 });
                 Some(())
             }
@@ -878,6 +902,18 @@ impl PlanBuilder<'_> {
                         return Some(());
                     }
                 }
+                // A 1-D packed vector with only positional items whose count
+                // differs from its bit width (`type(x)'{16'hA51C}` or
+                // `type(x)'{4'hA, 4'h5, 4'hC, 4'hD}`) is not a bit-per-item
+                // pattern; let the caller concatenate/evaluate the pattern.
+                if ew == 1
+                    && keys.keyed.is_empty()
+                    && keys.default.is_none()
+                    && keys.types.is_empty()
+                    && keys.ordered.len() != n
+                {
+                    return None;
+                }
                 let mut explicit: Vec<Option<&'a Expression>> = vec![None; n];
                 for (pos, e) in keys.ordered.iter().enumerate().take(n) {
                     explicit[pos] = Some(e);
@@ -903,7 +939,7 @@ impl PlanBuilder<'_> {
                     let at = offset + (n - 1 - pos) as u32 * ew;
                     match e {
                         Some(e) => {
-                            self.expr_with_outer(e, &elem, at, ew, &keys.outer_types, out)?
+                            self.expr_with_outer(e, &elem, at, ew, &keys.outer_types, false, out)?
                         }
                         None => self.unkeyed(keys, &elem, at, ew, out)?,
                     }
@@ -957,7 +993,7 @@ impl PlanBuilder<'_> {
                     };
                     match explicit {
                         Some(e) => {
-                            self.expr_with_outer(e, mty, at, w, &keys.outer_types, out)?
+                            self.expr_with_outer(e, mty, at, w, &keys.outer_types, false, out)?
                         }
                         // A union takes the members a key sets (§7.3.1).
                         None if union => {
@@ -1042,7 +1078,7 @@ impl PlanBuilder<'_> {
             && !combined_outer.is_empty()
             && !matches!(self.view(ty), None | Some(Shape::Leaf { .. }))
         {
-            return self.expr_with_outer(d, ty, offset, width, &combined_outer, out);
+            return self.expr_with_outer(d, ty, offset, width, &combined_outer, true, out);
         }
         if !combined_outer.is_empty() || keys.default.is_some() {
             if self.default_descends(ty, keys.default) {
@@ -1055,7 +1091,7 @@ impl PlanBuilder<'_> {
             }
         }
         if let Some(d) = keys.default {
-            return self.expr(d, ty, offset, width, out);
+            return self.expr_default(d, ty, offset, width, out);
         }
         self.uncovered = true;
         out.push(Slice {
@@ -1506,6 +1542,7 @@ pub(crate) fn ident_expr(id: &crate::ast::Identifier) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: None,
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: id.clone(),
                 selects: Vec::new(),

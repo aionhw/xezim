@@ -73,6 +73,8 @@ mod c910_settle_miri;
 mod case_wait_in_task;
 #[path = "scheduling/class_method_delay_timeunit.rs"]
 mod class_method_delay_timeunit;
+#[path = "scheduling/class_concat_event.rs"]
+mod class_concat_event;
 #[path = "scheduling/clock_gate_fanout.rs"]
 mod clock_gate_fanout;
 #[path = "scheduling/clock_t0_variable_delay_phase.rs"]
@@ -183,6 +185,8 @@ mod intra_assignment_array_capture;
 mod intra_assignment_delay;
 #[path = "scheduling/intra_assignment_event_identifier.rs"]
 mod intra_assignment_event_identifier;
+#[path = "scheduling/intra_event_list_multiterm.rs"]
+mod intra_event_list_multiterm;
 #[path = "scheduling/intra_delay_assignment_pattern.rs"]
 mod intra_delay_assignment_pattern;
 #[path = "scheduling/intra_delay_unpacked_array_shapes.rs"]
@@ -276,10 +280,14 @@ mod suspending_loop_depth_and_continue;
 mod sva_delay_operand_forms;
 #[path = "scheduling/sva_multiclock_delay_then_clock.rs"]
 mod sva_multiclock_delay_then_clock;
+#[path = "scheduling/multiclock_sequence.rs"]
+mod multiclock_sequence;
 #[path = "scheduling/sva_time0_default_samples.rs"]
 mod sva_time0_default_samples;
 #[path = "scheduling/task_body_delay_scaling.rs"]
 mod task_body_delay_scaling;
+#[path = "scheduling/task_delay_stimulus_fsm.rs"]
+mod task_delay_stimulus_fsm;
 #[path = "scheduling/time0_process_order.rs"]
 mod time0_process_order;
 #[path = "scheduling/timing_check_delayed_nets_singlelimit.rs"]
@@ -389,6 +397,8 @@ mod sva_instances_and_sequences;
 mod sva_local_diagnostics;
 #[path = "scheduling/sva_past_first_tick.rs"]
 mod sva_past_first_tick;
+#[path = "scheduling/sva_nested_past.rs"]
+mod sva_nested_past;
 #[path = "scheduling/sva_semantics_reference.rs"]
 mod sva_semantics_reference;
 #[path = "scheduling/waiter_cont_anyedge_wake.rs"]
@@ -673,3 +683,31 @@ mod sva_idle_guard_exactness;
 
 #[path = "scheduling/procedural_timing_controls_1717.rs"]
 mod procedural_timing_controls_1717;
+#[path = "scheduling/pending_intra_write_checkpoint.rs"]
+mod pending_intra_write_checkpoint;
+
+#[path = "scheduling/checker_event_formal_edge_actual.rs"]
+mod checker_event_formal_edge_actual;
+
+#[path = "scheduling/first_match_match_items.rs"]
+mod first_match_match_items;
+
+#[path = "scheduling/program_exit_24_7.rs"]
+mod program_exit_24_7;
+
+#[path = "scheduling/sequence_triggered_matched.rs"]
+mod sequence_triggered_matched;
+#[path = "scheduling/clocking_block_property.rs"]
+mod clocking_block_property;
+
+#[path = "scheduling/sva_empty_repetition.rs"]
+mod sva_empty_repetition;
+
+#[path = "scheduling/inferred_clock_default_argument.rs"]
+mod inferred_clock_default_argument;
+
+#[path = "scheduling/global_clocking_sampled_functions.rs"]
+mod global_clocking_sampled_functions;
+
+#[path = "scheduling/checker_free_variable.rs"]
+mod checker_free_variable;

@@ -395,11 +395,26 @@ impl Simulator {
 
     /// Evaluate a variable-free expression with the foreach indices bound.
     pub(super) fn csp_const_any(&mut self, e: &Expression, env: &Env) -> Value {
+        self.csp_const_in_context(e, env, None)
+    }
+
+    pub(super) fn csp_const_in_context(
+        &mut self,
+        e: &Expression,
+        env: &Env,
+        context: Option<(u32, bool)>,
+    ) -> Value {
         let real = Self::csp_obj_real(e);
         let e = real.as_ref().unwrap_or(e);
-        let frame = self.csp_frame(&env.binds);
+        let mut frame = self.csp_frame(&env.binds);
+        if let Some((iter, _, index)) = &env.it {
+            frame.insert(format!("{iter}.index"), Self::signed_loop_val(*index));
+        }
         self.push_local_frame(frame);
-        let v = self.eval_expr(e);
+        let v = match context {
+            Some((width, signed)) => self.eval_expr_typed(e, width, !signed),
+            None => self.eval_expr(e),
+        };
         self.pop_local_frame();
         v
     }
@@ -530,6 +545,21 @@ impl Simulator {
                 op: UnaryOp::Minus,
                 operand,
             } => return Some(Ae::Neg(Box::new(self.csp_ae(csp, operand, env)?))),
+            // §7.12.3: an index predicate in a reduction selects a known
+            // branch for each element. Preserve the conditional's operand
+            // type by folding only when the two arms agree on it.
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } if self.csp_free(csp, condition, env) => {
+                let cond = self.csp_const(condition, env)?.to_u64()? != 0;
+                let then_a = self.csp_ae(csp, then_expr, env)?;
+                let else_a = self.csp_ae(csp, else_expr, env)?;
+                if Self::csp_ws(&then_a) == Self::csp_ws(&else_a) {
+                    return Some(if cond { then_a } else { else_a });
+                }
+            }
             // Preserve the shift until comparison/cast context supplies its
             // width. A coefficient built at the left operand's own width
             // would truncate `1 << 48` to zero before a 64-bit comparison.
@@ -992,12 +1022,26 @@ impl Simulator {
                     y.scale(x.k)
                 } else if y.is_const() {
                     x.scale(y.k)
-                } else if let ([(a, 1)], [(b, 1)], 0, 0) = (&x.t[..], &y.t[..], x.k, y.k) {
+                } else if let ([(a, ca)], [(b, cb)]) = (&x.t[..], &y.t[..]) {
                     // Two variables (`cnt * pitch`): their product is a
                     // variable of its own, exact as an integer; computed at
                     // `w` bits it wraps like any other operand, which the
                     // side fits of the relation see.
-                    Some(Lin::var(cx.prod(*a, *b)?))
+                    if *ca == 1 && *cb == 1 && x.k == 0 && y.k == 0 {
+                        return Some(Lin::var(cx.prod(*a, *b)?));
+                    }
+                    if !cx.allow_affine_products {
+                        return None;
+                    }
+                    // A factor with a
+                    // coefficient or an offset (`t * (p + 1)`) distributes
+                    // (§11.4.3): ca·cb·(a·b) + ca·yk·a + cb·xk·b + xk·yk.
+                    let rest = Lin::var(*a)
+                        .scale(ca.checked_mul(y.k)?)?
+                        .plus(&Lin::var(*b).scale(cb.checked_mul(x.k)?)?, 1)?
+                        .plus(&Lin::konst(x.k.checked_mul(y.k)?), 1)?;
+                    let cab = ca.checked_mul(*cb)?;
+                    Lin::var(cx.prod(*a, *b)?).scale(cab)?.plus(&rest, 1)
                 } else {
                     None
                 }

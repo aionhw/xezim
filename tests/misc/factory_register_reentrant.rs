@@ -1,15 +1,6 @@
-//! Regression for the factory re-entrant-`register()` guard.
-//!
-//! In UVM, `factory.register(obj)` calls `obj.get_type_name()` as its first
-//! statement, and that call can trigger a parameterized class specialization's
-//! lazy static init which re-enters `factory.register(obj)` for the SAME
-//! object. Without the re-entrancy guard, the outer call resumes to find the
-//! object already stored and warns "already registered" (UVM `TPRGED`). The
-//! guard in `exec_method_in_class_hierarchy` skips the re-entrant call so the
-//! object is registered exactly once.
-//!
-//! This models the synchronous re-entrancy in pure SV and asserts the guard
-//! yields a single registration (reg_count==1, no double-register).
+//! IEEE 1800-2023 §8.10 and §7.8.1. A recursive call can pass the same object
+//! handle to the same method. The associative array tracks the object, and
+//! both invocations execute the declared body.
 use xezim::simulate;
 
 fn out_line(sim: &xezim::compiler::Simulator, tag: &str) -> String {
@@ -21,17 +12,18 @@ fn out_line(sim: &xezim::compiler::Simulator, tag: &str) -> String {
 }
 
 #[test]
-fn factory_register_reentrancy_is_idempotent() {
+fn recursive_registration_executes_both_calls() {
     const SRC: &str = r#"
 typedef class factory;
 class wrapper;
   string name;
+  bit entered;
   function new(string n); name = n; endfunction
   function string get_type_name();
-    // Simulate the lazy-static-init side effect: the first get_type_name on a
-    // "trigger" wrapper re-enters the factory to register this same object
-    // (UVM: __deferred_init -> initialize -> factory.register(this)).
-    if (name == "trigger") factory::get().register(this);
+    if (!entered) begin
+      entered = 1;
+      factory::get().register(this);
+    end
     return name;
   endfunction
 endclass
@@ -60,7 +52,7 @@ module top;
     w = new("trigger");
     factory::get().register(w);       // outer register; get_type_name re-enters
     $display("reg_count=%0d dbl_count=%0d", factory::get().reg_count, factory::get().dbl_count);
-    if (factory::get().reg_count == 1 && factory::get().dbl_count == 0)
+    if (factory::get().reg_count == 1 && factory::get().dbl_count == 1)
       $display("TAG_PASS");
     else
       $display("TAG_FAIL");
@@ -68,6 +60,6 @@ module top;
 endmodule
 "#;
     let sim = simulate(SRC, 100).expect("simulate failed");
-    assert_eq!(out_line(&sim, "reg_count="), "reg_count=1 dbl_count=0");
+    assert_eq!(out_line(&sim, "reg_count="), "reg_count=1 dbl_count=1");
     assert_eq!(out_line(&sim, "TAG_"), "TAG_PASS");
 }

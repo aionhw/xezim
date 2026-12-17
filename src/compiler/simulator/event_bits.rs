@@ -25,7 +25,9 @@ use super::*;
 
 /// A constant event select, compact for the common low-word case. Wide
 /// selects use the edge snapshot too, without an interpreted value waiter.
-#[derive(serde::Serialize, serde::Deserialize)]
+/// The form is canonical (`Low` exactly when every bit is below 64), so two
+/// masks of the same bits compare equal.
+#[derive(Clone, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
 pub(super) enum EventMask {
     Low(u64),
     Wide(Vec<u32>),
@@ -416,6 +418,7 @@ fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
     Expression::new(
         ExprKind::Ident(HierarchicalIdentifier {
             root: Some(crate::ast::expr::HierRoot::Root),
+            module_scoped: false,
             path: vec![HierPathSegment {
                 name: crate::ast::Identifier {
                     name: name.to_string(),

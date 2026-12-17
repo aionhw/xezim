@@ -193,6 +193,46 @@ fn c14_4_clocking_input_sampling() {
     );
 }
 
+// §14.13, §7.2: a member of a packed-struct clocking input (`cb.s.v`,
+// `vif.cb.s.n.hi`, `cb.r.v` on a renamed clockvar, `cb.s.d[7]`) reads that
+// member of the clockvar's sample, x before the first clocking event
+#[test]
+fn c14_13_clocking_read_struct_member() {
+    check(
+        "14.13_clocking_read_struct_member",
+        include_str!("sv/14.13_clocking_read_struct_member.sv"),
+        "c1413m",
+        Order::Exact,
+        &[
+            "T|14.13|before v=x d=xx",
+            "T|14.13|module v=1 d=a0 hi=9 d7=1 r.lo=7 w.v=1",
+            "T|14.13|task v=1 d=a0 hi=9 k=-3",
+            "T|14.13|class v=1 d=a1 hi=9 d7=1 r.v=1 r.lo=7 w.d=3c",
+        ],
+        &[],
+    );
+}
+
+// §14.13, §7.2, §9.4.2: an event control on a member of a packed-struct
+// clocking input (`@(cb.s.a)`, `@(vif.cb.s.n.hi)`, `@(posedge cb.s.b)`) waits
+// for that member's sampled value to change, instead of returning at once
+#[test]
+fn c14_13_clocking_event_struct_member() {
+    check(
+        "14.13_clocking_event_struct_member",
+        include_str!("sv/14.13_clocking_event_struct_member.sv"),
+        "c1413e",
+        Order::Exact,
+        &[
+            "T|14.13|t=16 y=1 z=1 dd=0",
+            "T|14.13|t=47 y=0 z=0 dd=3",
+            "T|14.13|class a=4 posedge b=2 n.hi=2 d[0]=2 a iff b=2",
+            "T|14.13|module a=4 posedge b=2 negedge b=2 d[1:0]=2",
+        ],
+        &[],
+    );
+}
+
 // §14.3, §14.4, §14.11, §14.12, §14.16: clocking blocks: skews, cycle delays, default clocking, ## drives
 #[test]
 fn c14_clocking_blocks() {
@@ -369,6 +409,57 @@ fn c14_4_clocking_edge_skew_select_alias_and_delay() {
             "T|chg|t=25000 t=1",
             "T|chg|t=25000 w=01",
             "T|chg|t=35000 t=0",
+        ],
+        &[],
+    );
+}
+
+/// §14.3, §14.13: clockvar names come from the declaration, even when
+/// their interface ports connect to differently named signals or selects.
+#[test]
+fn interface_clockvar_keeps_its_name_when_an_input_port_is_remapped() {
+    check(
+        "clockvar_name_differs_from_actual",
+        r#"
+interface sampled(input logic clk, input logic [3:0] a);
+    clocking cb @(posedge clk);
+        input a;
+    endclocking
+endinterface
+module top;
+    logic clk = 0;
+    logic [3:0] b = 0;
+    logic [7:0] data = 0;
+    always #5 clk = ~clk;
+    sampled u (.clk(clk), .a(b));
+    sampled v (.clk(clk), .a(data[7:4]));
+    initial begin
+        #12 b = 4'h9;
+        data = 8'ha5;
+        repeat (2) @(u.cb);
+        $display("T|sample=%h %h", u.cb.a, v.cb.a);
+        $finish;
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|sample=9 a"],
+        &[],
+    );
+}
+// §14.16, §7.2: member drives use the bound clockvar storage and skew.
+#[test]
+fn c14_16_clocking_drive_struct_member() {
+    check(
+        "14.16_clocking_drive_struct_member",
+        include_str!("sv/14.16_clocking_drive_struct_member.sv"),
+        "c1416m",
+        Order::Exact,
+        &[
+            "T|14.16|t=6 a=10003 r=10000 c=00000",
+            "T|14.16|t=16 c=0c300",
+            "T|14.16|t=36 b=15a00 r=18090 c=0c300",
         ],
         &[],
     );
