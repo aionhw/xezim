@@ -708,3 +708,6 @@ mod inferred_clock_default_argument;
 
 #[path = "scheduling/global_clocking_sampled_functions.rs"]
 mod global_clocking_sampled_functions;
+
+#[path = "scheduling/checker_free_variable.rs"]
+mod checker_free_variable;
