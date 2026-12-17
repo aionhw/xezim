@@ -1082,6 +1082,7 @@ impl Simulator {
                     | TsInsn::WOr { .. }
                     | TsInsn::WNot { .. }
                     | TsInsn::WRange { .. }
+                    | TsInsn::WAShr { .. }
                     | TsInsn::RangeFromW { .. }
                     | TsInsn::BitFromW { .. }
                     | TsInsn::WConcat { .. }

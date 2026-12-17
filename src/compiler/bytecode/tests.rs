@@ -1056,6 +1056,91 @@ fn two_state_lowering_refuses_a_fallback_that_carries_locals() {
 }
 
 #[test]
+fn wide_ashr_lowers_to_washr_in_the_wide_bank() {
+    // A signed wide (128-bit) source loaded via `LoadSignalSigned`, an
+    // arithmetic shift right by a narrow register amount, and a same-width
+    // blocking store back to the signed signal. Previously the `wide signed
+    // signal` load gate bailed the whole block; now the signed wide load is
+    // admitted into the wide bank and the AShr lowers to `WAShr`.
+    let cb = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+            Insn::AShr(2, 0, 1),
+            Insn::BlockingAssign(0, 2, 128),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    let ts = lower_two_state(
+        &cb,
+        &[128],
+        &[true],
+        &[false],
+        &HashMap::default(),
+    )
+    .expect("signed wide AShr lowers into the wide bank");
+    assert!(ts.has_wide);
+    assert!(ts
+        .insns
+        .iter()
+        .any(|i| matches!(i, TsInsn::WAShr { w: 128, .. })));
+    // A narrow AShr still lowers to the narrow `AShr` (not `WAShr`).
+    let narrow = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(2, 8))),
+            Insn::AShr(2, 0, 1),
+            Insn::BlockingAssign(0, 2, 8),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    let ts = lower_two_state(
+        &narrow,
+        &[8],
+        &[true],
+        &[false],
+        &HashMap::default(),
+    )
+    .expect("narrow AShr lowers");
+    assert!(ts
+        .insns
+        .iter()
+        .any(|i| matches!(i, TsInsn::AShr { w: 8, .. }) && !matches!(i, TsInsn::WAShr { .. })));
+    // An amount >= the bank's max (513 bits) still bails to 4-state.
+    let too_wide = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(2, 8))),
+            Insn::AShr(2, 0, 1),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    assert!(
+        lower_two_state(
+            &too_wide,
+            &[513],
+            &[true],
+            &[false],
+            &HashMap::default()
+        )
+        .is_none(),
+        ">512-bit signed wide AShr must stay on the 4-state path"
+    );
+}
+
+#[test]
 fn arithmetic_on_a_possibly_real_operand_keeps_its_resize() {
     // A signal's declared type may be `real`, and `Value::add` then returns
     // a 64-bit `from_f64` instead of `max(width)` — so the result width is
