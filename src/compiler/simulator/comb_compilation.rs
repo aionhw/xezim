@@ -724,12 +724,7 @@ impl Simulator {
     pub(super) fn has_indexed_scopes(&self) -> bool {
         *self
             .indexed_scopes
-            .get_or_init(|| {
-                self.module.instances.iter().any(|i| i.path.contains('['))
-                    || self.signal_name_to_id.keys().any(|name| {
-                        name.rsplit_once('.').is_some_and(|(scope, _)| scope.contains('['))
-                    })
-            })
+            .get_or_init(|| self.module.instances.iter().any(|i| i.path.contains('[')))
     }
 
     /// Whether `e` is a select chain over a member reached through a select
