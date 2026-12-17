@@ -391,6 +391,22 @@ thread_local! {
     pub(super) static ACTIVE_SCOPE: std::cell::Cell<*mut libc::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
+/// The next handle ID. IDs are never reused, so a stale one names nothing.
+static NEXT_VPI_HANDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+
+/// Set in the ID of a one-shot callback's handle.
+const ONE_SHOT_ID: usize = 1 << (usize::BITS - 1);
+
+/// Whether `handle` was issued for a one-shot callback, live or released.
+/// A client may still remove or free such a handle after the callback fired,
+/// when xezim has already released it.
+pub(super) fn is_one_shot_id(handle: *mut libc::c_void) -> bool {
+    let id = handle.addr();
+    id & ONE_SHOT_ID != 0
+        && (1..NEXT_VPI_HANDLE.load(std::sync::atomic::Ordering::Relaxed))
+            .contains(&(id & !ONE_SHOT_ID))
+}
+
 /// The C ABI carries opaque IDs. Keeping an owned reference from lookup
 /// through use makes removal independent of any in-flight readers.
 fn live_vpi_handles() -> &'static Mutex<HashMap<usize, Arc<VpiHandle>>> {
@@ -562,11 +578,23 @@ impl VpiHandle {
     }
 
     pub(super) fn into_raw(self) -> *mut libc::c_void {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)) else {
+        self.register(0)
+    }
+
+    /// Register the handle of a one-shot callback. xezim releases it when the
+    /// callback has fired; its ID stays recognizable (see [`is_one_shot_id`]).
+    pub(super) fn into_raw_one_shot(self) -> *mut libc::c_void {
+        self.register(ONE_SHOT_ID)
+    }
+
+    fn register(self, tag: usize) -> *mut libc::c_void {
+        use std::sync::atomic::Ordering;
+        let Ok(id) = NEXT_VPI_HANDLE.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            id.checked_add(1).filter(|&next| next < ONE_SHOT_ID)
+        }) else {
             return std::ptr::null_mut();
         };
+        let id = id | tag;
         let Ok(mut handles) = live_vpi_handles().lock() else {
             return std::ptr::null_mut();
         };
@@ -1923,7 +1951,7 @@ pub extern "C" fn vpi_free_object(handle: *mut libc::c_void) -> libc::c_int {
     // every free reported failure even though the handle was released — which
     // is what made cocotb log "Attempting to free root iterator failed!" after
     // a perfectly good root scan.
-    if VpiHandle::take_raw(handle).is_some() {
+    if VpiHandle::take_raw(handle).is_some() || is_one_shot_id(handle) {
         1
     } else {
         0
