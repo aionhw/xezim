@@ -445,6 +445,19 @@ pub enum TsInsn {
         i: u16,
         w: u32,
     },
+    /// Dynamic-indexed part-select `base[idx +: w]` (up) / `base[idx -: w]`
+    /// (down) of a ≤64-bit operand: `regs[d] = (regs[s] >> lo) & mask` with
+    /// `lo = idx` / `lo = idx - (w-1)` (clamped to 0). The base is X-free, so
+    /// an out-of-range index just truncates to the in-range bits (the
+    /// four-state all-X fill cannot arise).
+    RangeSelW {
+        d: u16,
+        s: u16,
+        i: u16,
+        w: u32,
+        down: bool,
+        mask: u64,
+    },
     Leq {
         d: u16,
         a: u16,
@@ -890,6 +903,33 @@ pub enum TsInsn {
         b: u16,
         mask: u64,
     },
+    /// Unsigned divide at max operand width (both operands unsigned); bails
+    /// on `b == 0`, matching the 4-state all-X result. `mask` keeps the
+    /// quotient masked to the static width.
+    Div {
+        d: u16,
+        a: u16,
+        b: u16,
+        mask: u64,
+    },
+    /// Two's-complement negation at the operand width, masked (`-src`). The
+    /// 4-state form yields all-X only when an operand bit is unknown; the
+    /// two-state pipeline runs X-free, so negation is just `!src + 1`.
+    Negate {
+        d: u16,
+        s: u16,
+        mask: u64,
+    },
+    /// Arithmetic shift-right of an UNSIGNED bit pattern, sign-filling from
+    /// its MSB (the bytecode emits this only for a signed context; the MSB
+    /// bit is runtime data, so the executor re-derives it). `w` is the
+    /// operand width.
+    AShr {
+        d: u16,
+        s: u16,
+        amt: u16,
+        w: u32,
+    },
     /// Wide (65..=512-bit) slice of a SIGNAL into the wide bank; bails
     /// when any bit of the slice holds X/Z.
     WSigRange {
@@ -1257,8 +1297,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Lt { .. }
             | TsInsn::CmpS { .. }
             | TsInsn::BitDyn { .. }
-            | TsInsn::Leq { .. }
-            | TsInsn::Gt { .. }
+            | TsInsn::Leq { .. }            | TsInsn::Gt { .. }
             | TsInsn::Geq { .. }
             | TsInsn::LogNot { .. }
             | TsInsn::LogAnd { .. }
@@ -1277,6 +1316,10 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::RedOr { .. }
             | TsInsn::RedXor { .. }
             | TsInsn::Mod { .. }
+            | TsInsn::Div { .. }
+            | TsInsn::Negate { .. }
+            | TsInsn::AShr { .. }
+            | TsInsn::RangeSelW { .. }
             | TsInsn::WRedOr { .. }
             | TsInsn::WRedAnd { .. }
             | TsInsn::RedAnd { .. }
@@ -2836,6 +2879,31 @@ pub fn lower_two_state(
                     }
                 });
             }
+            // §11.5.1 indexed part-select `base[idx +: w]` / `base[idx -: w]`
+            // with a constant width. The index is runtime; the base is an
+            // X-free two-state pattern, so an out-of-range index truncates the
+            // read to the in-range bits (no x fill). Computed as a dynamic
+            // shift+mask, matching `oob_range_select` on a clean value.
+            Insn::RangeSelectW(d, base, idx, w, up) => {
+                narrow_reg!(rw, *base, "wide operand (rngselw)");
+                let wi = narrow_reg!(rw, *idx, "wide part-select index");
+                if wi > 24 {
+                    gate!("wide part-select index");
+                }
+                let w = *w;
+                if w == 0 || w > 64 || rw[*base as usize].unwrap() > 64 {
+                    gate!("bare bail at bytecode.rs:range-select-w");
+                }
+                def!(rw, *d, w);
+                out.push(TsInsn::RangeSelW {
+                    d: *d as u16,
+                    s: *base as u16,
+                    i: *idx as u16,
+                    w,
+                    down: !*up,
+                    mask: ts_mask(w),
+                });
+            }
             // A plain register copy. Lowered as `d = s | s`, which is exact
             // (`x | x == x`) and needs no new opcode or executor arm — the
             // wide bank has the same identity. Worth an arm at all because
@@ -2988,6 +3056,24 @@ pub fn lower_two_state(
                     }
                 });
             }
+            // §11.4.3 two's-complement negation. Two-state patterns are X-free,
+            // and every lowered register is an unsigned bit pattern, so `-x`
+            // is `(!x + 1) & mask` — the 4-state all-X case (unknown operand
+            // bit) cannot arise. Result keeps the operand width.
+            Insn::Negate(d, s) => {
+                let w = rw[*s as usize]?;
+                if w > 64 {
+                    gate!("wide operand (negate)");
+                }
+                let s_sg = sg[*s as usize];
+                def!(rw, *d, w);
+                sg[*d as usize] = s_sg;
+                out.push(TsInsn::Negate {
+                    d: *d as u16,
+                    s: *s as u16,
+                    mask: ts_mask(w),
+                });
+            }
             // Wrapping at max operand width; zero-extension is the correct
             // §11.8.1 widening because both registers are unsigned.
             Insn::Add(d, a, b) | Insn::Sub(d, a, b) => {
@@ -3039,6 +3125,29 @@ pub fn lower_two_state(
                     }
                 } else {
                     TsInsn::Shr { d, a, b, w: wa }
+                });
+            }
+            // §11.4.10 arithmetic shift-right: preserves the SIGN bit, filling
+            // the vacated high bits with it. The bytecode emits `AShr` only in
+            // a signed context (§11.8.1), so the left operand is a signed bit
+            // pattern (MSB = sign, runtime data): the executor re-derives it.
+            // Result width = left operand width, like `Shr`.
+            Insn::AShr(d, a, b) => {
+                let wa = narrow_reg!(rw, *a, "wide operand (ashr)");
+                narrow_reg!(rw, *b, "wide shift amount");
+                if !sg[*a as usize] {
+                    // A logical shift on an unsigned register; bytecode normally
+                    // lowers this to `Shr`, but keep the identity explicit.
+                    gate!("ashr unsigned");
+                }
+                let a_sg = sg[*a as usize];
+                def!(rw, *d, wa);
+                sg[*d as usize] = a_sg;
+                out.push(TsInsn::AShr {
+                    d: *d as u16,
+                    s: *a as u16,
+                    amt: *b as u16,
+                    w: wa,
                 });
             }
             // 4-state table semantics (x/z selector -> default) cannot lower
@@ -3614,6 +3723,31 @@ pub fn lower_two_state(
                 let w = wa.max(wb);
                 def!(rw, *d, w);
                 out.push(TsInsn::Mod {
+                    d: *d as u16,
+                    a: *a as u16,
+                    b: *b as u16,
+                    mask: ts_mask(w),
+                });
+            }
+            // §11.4.3 integer division at max operand width. Two-state
+            // operands are X-free so `b == 0` (the only all-X case) bails to
+            // the 4-state VM; a non-zero divisor needs no x-plane merge.
+            Insn::Div(d, a, b) => {
+                let (wa, wb) = (
+                    narrow_reg!(rw, *a, "wide operand (div)"),
+                    narrow_reg!(rw, *b, "wide operand (div)"),
+                );
+                if sg[*a as usize] && sg[*b as usize] {
+                    gate!("signed div");
+                }
+                let w = wa.max(wb);
+                if sg[*a as usize] && sg[*b as usize] && wa != wb
+                    && (if wa < wb { mn!(*a) } else { mn!(*b) })
+                {
+                    gate!("signed widening (div)");
+                }
+                def!(rw, *d, w);
+                out.push(TsInsn::Div {
                     d: *d as u16,
                     a: *a as u16,
                     b: *b as u16,

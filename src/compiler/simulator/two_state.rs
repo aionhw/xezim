@@ -2828,6 +2828,44 @@ impl Simulator {
                     }
                     regs[*d as usize] = (regs[*a as usize] % rhs) & mask;
                 }
+                TsInsn::Div { d, a, b, mask } => {
+                    let rhs = regs[*b as usize];
+                    if rhs == 0 {
+                        // §11.4.3: divide-by-zero yields all-X in 4-state,
+                        // which the two-state pipeline cannot produce.
+                        bail!();
+                    }
+                    regs[*d as usize] = (regs[*a as usize] / rhs) & mask;
+                }
+                TsInsn::Negate { d, s, mask } => {
+                    regs[*d as usize] = ((!regs[*s as usize]).wrapping_add(1)) & mask;
+                }
+                TsInsn::AShr { d, s, amt, w } => {
+                    let x = regs[*s as usize];
+                    let n = regs[*amt as usize];
+                    let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                    let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                    regs[*d as usize] = if n >= *w as u64 {
+                        if sign { m } else { 0 }
+                    } else {
+                        let sh = x >> n;
+                        let vac = (*w as u64) - n;
+                        let fill = if sign {
+                            ((1u64 << n).wrapping_sub(1)) << vac
+                        } else {
+                            0
+                        };
+                        (sh | fill) & m
+                    };
+                }
+                TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                    let idx = regs[*i as usize] as i64;
+                    let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                    if lo < 0 {
+                        lo = 0;
+                    }
+                    regs[*d as usize] = (regs[*s as usize] >> lo as u64) & mask;
+                }
                 TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                 TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
                     // FSM streams run on the control executor only.
@@ -3853,6 +3891,42 @@ impl Simulator {
                             return false;
                         }
                         r!(*d) = (r!(*a) % rhs) & mask;
+                    }
+                    TsInsn::Div { d, a, b, mask } => {
+                        let rhs = r!(*b);
+                        if rhs == 0 {
+                            return false;
+                        }
+                        r!(*d) = (r!(*a) / rhs) & mask;
+                    }
+                    TsInsn::Negate { d, s, mask } => {
+                        r!(*d) = (!r!(*s)).wrapping_add(1) & mask;
+                    }
+                    TsInsn::AShr { d, s, amt, w } => {
+                        let x = r!(*s);
+                        let n = r!(*amt);
+                        let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                        let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                        r!(*d) = if n >= *w as u64 {
+                            if sign { m } else { 0 }
+                        } else {
+                            let sh = x >> n;
+                            let vac = (*w as u64) - n;
+                            let fill = if sign {
+                                ((1u64 << n).wrapping_sub(1)) << vac
+                            } else {
+                                0
+                            };
+                            (sh | fill) & m
+                        };
+                    }
+                    TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                        let idx = r!(*i) as i64;
+                        let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                        if lo < 0 {
+                            lo = 0;
+                        }
+                        r!(*d) = (r!(*s) >> lo as u64) & mask;
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
@@ -5505,6 +5579,43 @@ impl Simulator {
                             return false;
                         }
                         (*rp.add(*d as usize)) = ((*rp.add(*a as usize)) % rhs) & mask;
+                    }
+                    TsInsn::Div { d, a, b, mask } => {
+                        let rhs = *rp.add(*b as usize);
+                        if rhs == 0 {
+                            return false;
+                        }
+                        (*rp.add(*d as usize)) = ((*rp.add(*a as usize)) / rhs) & mask;
+                    }
+                    TsInsn::Negate { d, s, mask } => {
+                        (*rp.add(*d as usize)) =
+                            (!*rp.add(*s as usize)).wrapping_add(1) & mask;
+                    }
+                    TsInsn::AShr { d, s, amt, w } => {
+                        let x = *rp.add(*s as usize);
+                        let n = *rp.add(*amt as usize);
+                        let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                        let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                        (*rp.add(*d as usize)) = if n >= *w as u64 {
+                            if sign { m } else { 0 }
+                        } else {
+                            let sh = x >> n;
+                            let vac = (*w as u64) - n;
+                            let fill = if sign {
+                                ((1u64 << n).wrapping_sub(1)) << vac
+                            } else {
+                                0
+                            };
+                            (sh | fill) & m
+                        };
+                    }
+                    TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                        let idx = *rp.add(*i as usize) as i64;
+                        let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                        if lo < 0 {
+                            lo = 0;
+                        }
+                        (*rp.add(*d as usize)) = ((*rp.add(*s as usize)) >> lo as u64) & mask;
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { ix, resume } => {
