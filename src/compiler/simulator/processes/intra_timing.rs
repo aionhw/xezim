@@ -382,6 +382,16 @@ impl Simulator {
             self.freeze_array_rhs_selectors(rhs)
         };
         let rhs = frozen.as_ref().unwrap_or(rhs);
+        if let ExprKind::AssignmentPattern(items) = &lvalue.kind {
+            let values = self.resolve_lhs_pattern_rhs_values(rhs, items.len());
+            let slots: Vec<_> = (self.intra_saved_next..)
+                .take(values.len())
+                .collect();
+            return PendingIntraRhs::Expr {
+                expr: self.saved_array_pattern(values, span),
+                release: Some(Self::intra_release_stmt(&slots, span)),
+            };
+        }
         let mut inner = rhs;
         while let ExprKind::Paren(e) = &inner.kind {
             inner = e;

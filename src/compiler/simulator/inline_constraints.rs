@@ -4,6 +4,10 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+pub(super) type DistDeck = (u64, Vec<usize>, usize);
+pub(super) const MAX_DIST_DECKS: usize = 8;
+pub(super) const MAX_DIST_DECK_LEN: usize = 4096;
+
 /// One item of an evaluated `dist` (a resolved `Value` or a `lo..=hi` span),
 /// paired with its mass. Built by `resolve_dist_geometry` and cached in hot
 /// foreach loops so the scalar bounds/weights are not re-evaluated per element.
@@ -4252,8 +4256,6 @@ impl Simulator {
         key: (usize, String),
         masses: &[u128],
     ) -> Option<usize> {
-        /// Weight sets remembered per variable.
-        const MAX_DECKS: usize = 8;
         let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
         for m in masses {
             sig ^= *m as u64 ^ (*m >> 64) as u64;
@@ -4263,7 +4265,8 @@ impl Simulator {
             .dist_decks
             .get(&key)
             .and_then(|ds| ds.iter().find(|d| d.0 == sig))
-            .is_some_and(|(_, deck, pos)| *pos < deck.len());
+            .and_then(|(_, deck, pos)| deck.get(*pos))
+            .is_some_and(|&item| masses.get(item).is_some_and(|&mass| mass > 0));
         if !live {
             let mut deck = self.build_dist_deck(masses)?;
             // The schedule opens on its heaviest item: start it at a random
@@ -4277,7 +4280,7 @@ impl Simulator {
             }
             let decks = self.dist_decks.entry(key.clone()).or_default();
             decks.retain(|d| d.0 != sig);
-            if decks.len() >= MAX_DECKS {
+            if decks.len() >= MAX_DIST_DECKS {
                 decks.remove(0);
             }
             decks.push((sig, deck, 0));
@@ -4299,8 +4302,6 @@ impl Simulator {
     /// repeating pattern while any window of it stays proportional.
     pub(super) fn build_dist_deck(&mut self, masses: &[u128]) -> Option<Vec<usize>> {
         use rand::Rng;
-        /// Longest schedule dealt; finer weights are drawn independently.
-        const MAX_DECK: u128 = 4096;
         fn gcd(a: u128, b: u128) -> u128 {
             if b == 0 { a } else { gcd(b, a % b) }
         }
@@ -4312,7 +4313,7 @@ impl Simulator {
             .max(1);
         let counts: Vec<u128> = masses.iter().map(|m| m / g).collect();
         let len = counts.iter().fold(0u128, |a, c| a.saturating_add(*c));
-        if len > MAX_DECK {
+        if len > MAX_DIST_DECK_LEN as u128 {
             return None;
         }
         if len == 0 {

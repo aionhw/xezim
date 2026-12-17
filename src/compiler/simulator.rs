@@ -846,7 +846,7 @@ pub(crate) use code_cov::{
 };
 pub use code_cov::{
     CodeCoverage, KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE,
-    parse_kinds as parse_code_coverage_kinds, set_code_coverage,
+    parse_kinds as parse_code_coverage_kinds, set_code_coverage, set_coverage_db_path,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
@@ -2344,7 +2344,7 @@ pub struct Simulator {
     /// §18.5.4/§18.10 dist schedules, keyed by (instance handle, variable):
     /// one (weight signature, item schedule, next slot) per weight set. See
     /// `pick_dist_value`.
-    dist_decks: heap_gc::ClassSlotMap<Vec<(u64, Vec<usize>, usize)>>,
+    dist_decks: heap_gc::ClassSlotMap<Vec<inline_constraints::DistDeck>>,
     /// Built-in semaphores (handle -> current count)
     semaphores: HashMap<usize, i64>,
     /// §8.30: Built-in `std::weak_reference#(T)` instances (wr_handle -> referent_handle; 0 = cleared/null).

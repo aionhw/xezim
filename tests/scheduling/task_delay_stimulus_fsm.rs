@@ -48,8 +48,9 @@ module top;
 endmodule
 "#;
 
-fn run_bin(args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
-    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("task_delay_stimulus_fsm");
+fn run_bin(case: &str, args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("task_delay_stimulus_fsm_{case}_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let sv_path = dir.join("t.sv");
     std::fs::write(&sv_path, TASK_STIMULUS_SV).unwrap();
@@ -60,6 +61,7 @@ fn run_bin(args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
         cmd.env(k, v);
     }
     let out = cmd.output().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
     let txt = format!(
         "{}{}",
         String::from_utf8_lossy(&out.stdout),
@@ -74,7 +76,7 @@ fn run_bin(args: &[&str], env: &[(&str, &str)]) -> (bool, String) {
 /// the `$display` fallback, and the statements after the call still run.
 #[test]
 fn task_delay_stimulus_compiles_to_proc_fsm_and_matches_ast_semantics() {
-    let (ok, txt) = run_bin(&[], &[("XEZIM_PROC_LOOP_STATS", "1")]);
+    let (ok, txt) = run_bin("compile", &[], &[("XEZIM_PROC_LOOP_STATS", "1")]);
     assert!(ok, "run failed:\n{txt}");
     assert!(
         txt.contains("drove 8 (run): sig=21"),
@@ -96,7 +98,7 @@ fn task_delay_stimulus_compiles_to_proc_fsm_and_matches_ast_semantics() {
 /// its argument: a `+iters=` plusarg must reach the task's bound.
 #[test]
 fn paren_wrapped_plusargs_fallback_writes_inside_proc_fsm() {
-    let (ok, txt) = run_bin(&["+iters=5"], &[]);
+    let (ok, txt) = run_bin("plusargs", &["+iters=5"], &[]);
     assert!(ok, "run failed:\n{txt}");
     assert!(
         txt.contains("drove 5 (run): sig=12"),
