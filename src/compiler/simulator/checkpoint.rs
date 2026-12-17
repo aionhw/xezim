@@ -71,7 +71,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §16.13.6: SvaClockedSite::seq_endpoint (a sequence's end-point record) and ::seq_reads.
 // §38.34: PendingPut::sticky and active sticky deposits.
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x36";
+// §15.4.6, §15.4.8: Simulator::mbx_msg_kinds, the type class of each queued mailbox message.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x37";
 
 #[derive(Default)]
 struct Session {
@@ -1621,6 +1622,7 @@ checkpoint_state!(
     max_settle_iters,
     mbx_free_ids,
     mbx_msg_seq,
+    mbx_msg_kinds,
     mbx_patterns,
     member_coll_cache,
     method_def_cache,

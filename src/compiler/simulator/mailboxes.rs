@@ -214,6 +214,7 @@ impl Simulator {
     }
 
     pub(super) fn release_mailbox_storage(&mut self, handle: usize) {
+        self.mbx_msg_kinds.remove(&handle);
         if let Some(messages) = self.mailboxes.remove(&handle) {
             for value in messages {
                 self.discard_mailbox_pattern(&value);
@@ -265,6 +266,7 @@ impl Simulator {
                 self.mailbox_put_waiters.remove(&handle);
             }
             self.mailboxes.get_mut(&handle).unwrap().push_back(w.value);
+            self.mbx_note_put(handle, mailbox_types::MbxMsgKind::Unknown);
             if w.cont.is_empty() {
                 self.child_finished(w.pid);
             } else {
@@ -294,6 +296,7 @@ impl Simulator {
             } = w;
             if !is_peek {
                 self.mailboxes.get_mut(&handle).unwrap().pop_front();
+                self.mbx_note_pop(handle);
                 // A consumed slot may admit a parked bounded-put producer.
                 self.admit_mailbox_put_waiter(handle);
             }
