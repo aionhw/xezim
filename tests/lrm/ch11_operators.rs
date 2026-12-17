@@ -1000,6 +1000,55 @@ endmodule
         "top",
     )
     .expect("a `null` class localparam must stay legal");
+
+    // class-body localparam (issue #2029 #1 last surface).
+    let e3 = t_lines(
+        r#"
+typedef union tagged packed {
+  void Invalid;
+  bit [7:0] Valid;
+} maybe_b;
+class C;
+  localparam maybe_b P = tagged Valid 8'hA5;
+endclass
+module top;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("class tagged localparam: expected elaboration error"));
+    assert!(
+        e3.contains("Parameter value must be constant"),
+        "class tagged localparam: missing expected message in {e3:?}"
+    );
+
+    // class localparam inside a package is rejected the same way.
+    let e4 = t_lines(
+        r#"
+package p;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  class C;
+    localparam maybe_b P = tagged Valid 8'hA5;
+  endclass
+endpackage
+module top;
+  import p::*;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("package class tagged localparam: expected elaboration error"));
+    assert!(
+        e4.contains("Parameter value must be constant"),
+        "package class tagged localparam: missing expected message in {e4:?}"
+    );
 }
 
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
