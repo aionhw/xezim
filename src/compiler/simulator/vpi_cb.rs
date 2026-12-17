@@ -474,6 +474,7 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     sim.vpi_sync_output();
     {
         let _context = CallbackContext::enter(sp, depth);
+        let _loan = SimLoan::new(sp);
         type CbFn = unsafe extern "C" fn(*mut s_cb_data) -> c_int;
         // SAFETY: the VPI client registered this routine with the callback ABI.
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
@@ -1472,7 +1473,7 @@ impl Simulator {
 /// cbPLIError: a VPI routine reported an error (which `vpi_chk_error` returns
 /// inside the routine, and still returns to the caller afterwards).
 pub(super) fn vpi_notify_pli_error() {
-    if ACTIVE_SIMULATOR.with(|c| c.get().is_null()) || IN_PLI_ERROR_CB.with(|c| c.get()) {
+    if !has_active_sim() || IN_PLI_ERROR_CB.with(|c| c.get()) {
         return;
     }
     if ACTIVE_SIM_BORROWED.with(|c| c.get()) {
@@ -1896,7 +1897,7 @@ pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
         vpi_error(vpi::ERROR, "vpi_remove_cb: not a callback handle".into());
         return 0;
     };
-    if !ACTIVE_SIMULATOR.with(|c| c.get().is_null()) && try_active_sim("vpi_remove_cb", |sim| {
+    if has_active_sim() && try_active_sim("vpi_remove_cb", |sim| {
         // An assertion callback (Clause 39.4.2, `vpi_assert.rs`).
         if id & vpi_assert::CB_ID_BASE != 0 {
             sim.vpi_assert_remove_cb(id);

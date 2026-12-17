@@ -452,6 +452,122 @@ impl Drop for SimBorrowGuard {
     }
 }
 
+/// A simulator whose thread is inside a foreign VPI routine. Until the routine
+/// returns, other threads it started or waits for (a cocotb `bridge`, say) may
+/// call VPI too: `ACTIVE_SIMULATOR` is empty on those, so they find the
+/// simulator here.
+struct Loan {
+    id: u64,
+    sim: usize,
+    /// The thread that holds a `&mut Simulator` under this loan, if any.
+    user: Option<std::thread::ThreadId>,
+}
+
+/// The loans of every simulator in the process, innermost last.
+static LOANS: Mutex<Vec<Loan>> = Mutex::new(Vec::new());
+static LOAN_FREED: std::sync::Condvar = std::sync::Condvar::new();
+
+fn loans() -> std::sync::MutexGuard<'static, Vec<Loan>> {
+    LOANS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn wait_for_loan(
+    held: std::sync::MutexGuard<'static, Vec<Loan>>,
+) -> std::sync::MutexGuard<'static, Vec<Loan>> {
+    LOAN_FREED.wait(held).unwrap_or_else(|e| e.into_inner())
+}
+
+/// Lends the simulator for the duration of a call of a foreign VPI routine.
+/// Dropping it waits for another thread's access to end, so the simulator
+/// never runs while one is in progress.
+pub(super) struct SimLoan(u64);
+
+impl SimLoan {
+    pub(super) fn new(simulator: *mut Simulator) -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        loans().push(Loan {
+            id,
+            sim: simulator.addr(),
+            user: None,
+        });
+        // Keeps the pointer usable by a thread that only knows its address.
+        simulator.expose_provenance();
+        Self(id)
+    }
+}
+
+impl Drop for SimLoan {
+    fn drop(&mut self) {
+        let mut held = loans();
+        while let Some(k) = held.iter().rposition(|l| l.id == self.0) {
+            if held[k].user.is_none() {
+                held.remove(k);
+                break;
+            }
+            held = wait_for_loan(held);
+        }
+    }
+}
+
+/// Exclusive use of a lent simulator, among all threads.
+struct LoanUse(u64);
+
+impl LoanUse {
+    /// For the thread that runs `simulator`. `None` when there is nothing to
+    /// exclude: it is not lent, or this thread has the use of it already.
+    fn own(simulator: *mut Simulator) -> Option<Self> {
+        let me = std::thread::current().id();
+        let mut held = loans();
+        loop {
+            let loan = held.iter_mut().rfind(|l| l.sim == simulator.addr())?;
+            match loan.user {
+                None => {
+                    loan.user = Some(me);
+                    return Some(Self(loan.id));
+                }
+                Some(user) if user == me => return None,
+                Some(_) => held = wait_for_loan(held),
+            }
+        }
+    }
+
+    /// For a thread that runs no simulator. `None` when none is lent, or when
+    /// several are, as nothing tells which one the call is meant for.
+    fn other_thread() -> Option<(Self, *mut Simulator)> {
+        let me = std::thread::current().id();
+        let mut held = loans();
+        loop {
+            let sim = single_lent_sim(&held)?;
+            let loan = held.last_mut()?;
+            if loan.user.is_none() {
+                loan.user = Some(me);
+                return Some((Self(loan.id), std::ptr::with_exposed_provenance_mut(sim)));
+            }
+            held = wait_for_loan(held);
+        }
+    }
+}
+
+impl Drop for LoanUse {
+    fn drop(&mut self) {
+        if let Some(loan) = loans().iter_mut().rfind(|l| l.id == self.0) {
+            loan.user = None;
+        }
+        LOAN_FREED.notify_all();
+    }
+}
+
+fn single_lent_sim(loans: &[Loan]) -> Option<usize> {
+    let sim = loans.last()?.sim;
+    loans.iter().all(|l| l.sim == sim).then_some(sim)
+}
+
+/// Whether a VPI call of this thread reaches a simulator.
+pub(super) fn has_active_sim() -> bool {
+    ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null()) || single_lent_sim(&loans()).is_some()
+}
+
 /// The kind of object associated with an opaque VPI handle.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum VpiKind {
@@ -822,15 +938,30 @@ fn dpi_scope_ids_stay_with_their_simulation() {
 /// Execute a closure with access to the active simulator.
 ///
 /// Returns `None` when there is no active simulator — a VPI call from
-/// outside a DPI context. This used to `panic!`, which unwinds across an
-/// `extern "C"` boundary and therefore aborts the process; every VPI
-/// entry point now degrades to its documented failure value instead.
+/// outside a DPI context. Another thread reaches the simulator while its own
+/// thread is inside a VPI routine (see [`SimLoan`]). This used to `panic!`,
+/// which unwinds across an `extern "C"` boundary and therefore aborts the
+/// process; every VPI entry point now degrades to its documented failure
+/// value instead.
 pub(super) fn try_active_sim<F, R>(who: &str, f: F) -> Option<R>
 where
     F: FnOnce(&mut Simulator) -> R,
 {
     let sim_ptr = ACTIVE_SIMULATOR.with(|cell| cell.get());
     if sim_ptr.is_null() {
+        if let Some((in_use, sim_ptr)) = LoanUse::other_thread() {
+            // SAFETY: the simulator's own thread is inside a foreign routine
+            // and cannot leave it, or enter the simulator, before `in_use`
+            // is dropped.
+            let result = {
+                let _in_use = in_use;
+                let _active = ActiveSimGuard::enter(sim_ptr);
+                let _borrow = SimBorrowGuard::enter();
+                f(unsafe { &mut *sim_ptr })
+            };
+            super::vpi_cb::vpi_flush_pli_error();
+            return Some(result);
+        }
         eprintln!(
             "[VPI] {}: no active simulator (call from outside a DPI context)",
             who
@@ -844,9 +975,11 @@ where
         );
         return None;
     }
+    let in_use = LoanUse::own(sim_ptr);
     let borrow = SimBorrowGuard::enter();
     let result = f(unsafe { &mut *sim_ptr });
     drop(borrow);
+    drop(in_use);
     super::vpi_cb::vpi_flush_pli_error();
     Some(result)
 }
@@ -1783,6 +1916,7 @@ impl Simulator {
         // Foreign code may read what the design wrote to a file.
         self.flush_file_writes();
         let _active = ActiveSimGuard::enter(self);
+        let loan = SimLoan::new(self);
         type TfFn = extern "C" fn(*mut libc::c_char) -> libc::c_int;
         // compiletf runs once per call instance, just before that instance's
         // first calltf: xezim has no separate compile phase to run it in.
@@ -1792,6 +1926,7 @@ impl Simulator {
         }
         let f: TfFn = unsafe { std::mem::transmute(entry.calltf as *const ()) };
         f(entry.user_data as *mut libc::c_char);
+        drop(loan);
 
         let frame = VPI_SYSTF_STACK.with(|st| st.borrow_mut().pop());
         if !is_func {

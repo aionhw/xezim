@@ -622,6 +622,12 @@ even when nothing else happens at time 0. Waveform dumps and toggle coverage
 record each write in the step it was made in, the end-of-step callbacks'
 included.
 
+While the simulator is inside a VPI callback or `$systf` routine, other
+threads may call VPI as well, one at a time: cocotb's `bridge` reads and
+writes signals from such a thread. Once the routine has returned, a call from
+another thread fails with a message. With several simulators running in one
+process, only their own threads can call VPI.
+
 xezim has no statement objects, so `cbStmt` takes a scope and reports that
 scope as `obj`, and `cbForce`/`cbRelease`/`cbAssign`/`cbDeassign` registered
 with a NULL `obj` report the affected net or variable (a handle valid only
