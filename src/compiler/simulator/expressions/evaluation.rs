@@ -47,32 +47,45 @@ impl Simulator {
         unsigned_context: bool,
     ) -> Value {
         // §18.7 receiver-prefixed reads inside `obj.randomize() with {…}`
-        // (see `strip_rand_receiver_expr`).
-        if self.rand_receiver.is_some() {
-            if let Some(stripped) = self.strip_rand_receiver_expr(expr) {
-                return self.eval_expr_ctx(&stripped, ctx_width);
+        // (see `strip_rand_receiver_expr`), and §7.4.1 packed-array-of-named-
+        // signed-type element reads. Hoisted behind `match &expr.kind` so
+        // scalar/leaf kinds (`Number`, `Ident`, `Binary`, `Unary`, etc.) skip
+        // both checks.
+        match &expr.kind {
+            ExprKind::Index { .. } => {
+                if self.rand_receiver.is_some()
+                    && let Some(stripped) = self.strip_rand_receiver_expr(expr)
+                {
+                    return self.eval_expr_ctx(&stripped, ctx_width);
+                }
+                if (self.packed_named_signed_types
+                    || !self.packed_named_signed.is_empty()
+                    || !self.packed_named_signed_props.is_empty())
+                    && self.packed_named_sign_guard != expr as *const Expression as usize
+                    && self.packed_named_select_signed(expr)
+                {
+                    let saved = std::mem::replace(
+                        &mut self.packed_named_sign_guard,
+                        expr as *const Expression as usize,
+                    );
+                    let mut v = self.eval_expr_ctx_inner(expr, ctx_width, unsigned_context);
+                    self.packed_named_sign_guard = saved;
+                    if !v.is_real {
+                        v.is_signed = true;
+                    }
+                    return v;
+                }
             }
-        }
-        // §7.4.1: an element of a packed array of a named signed type is
-        // signed; the slice that reads it is not. One length test when no
-        // variable is declared that way.
-        if (self.packed_named_signed_types
-            || !self.packed_named_signed.is_empty()
-            || !self.packed_named_signed_props.is_empty())
-            && matches!(expr.kind, ExprKind::Index { .. })
-            && self.packed_named_sign_guard != expr as *const Expression as usize
-            && self.packed_named_select_signed(expr)
-        {
-            let saved = std::mem::replace(
-                &mut self.packed_named_sign_guard,
-                expr as *const Expression as usize,
-            );
-            let mut v = self.eval_expr_ctx_inner(expr, ctx_width, unsigned_context);
-            self.packed_named_sign_guard = saved;
-            if !v.is_real {
-                v.is_signed = true;
+            ExprKind::RangeSelect { .. }
+            | ExprKind::MemberAccess { .. }
+            | ExprKind::Call { .. } => {
+                if self.rand_receiver.is_some()
+                    && let Some(stripped) = self.strip_rand_receiver_expr(expr)
+                {
+                    return self.eval_expr_ctx(&stripped, ctx_width);
+                }
             }
-            return v;
+            _ => {}
         }
         match &expr.kind {
             ExprKind::Ident(h) => {

@@ -1228,3 +1228,62 @@ endmodule
         &[],
     );
 }
+
+// §10.4.1 / §11.4.1 / §11.4.13 Compiled bytecode lowering for `AssignExpr`
+// and `inside` with constant-bound range members `[lo:hi]` in a clocked body.
+#[test]
+fn c11_compiled_assign_expr_and_inside_ranges() {
+    check(
+        "compiled_assign_expr_and_inside_ranges",
+        r#"
+module top;
+  logic clk = 0;
+  logic [7:0] a, c, x, y;
+  logic [3:0] b4;
+  bit   [7:0] bit8;
+  logic [7:0] u8;
+  logic signed [7:0] s8;
+  logic       u_lt, s_lt;
+  logic [3:0] sel;
+  logic       in_hit, in_miss, in_mix, in_xz;
+
+  always @(posedge clk) begin
+    y <= (x = a + 8'd1) + 8'd2;
+    b4 <= (c[3:0] = 8'hAB);
+    u_lt <= ((u8 = -1) < 0);
+    s_lt <= ((s8 = -1) < 0);
+    bit8 <= (bit8 = 8'h5x);
+    in_hit <= (sel inside {[4:7]});
+    in_miss <= (sel inside {[10:12]});
+    in_mix <= (sel inside {1, [4:7], 12});
+    in_xz <= (4'b111x inside {[4:7]});
+  end
+
+  initial begin
+    a = 8'd10; c = 8'd0; sel = 4'd4;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|1|%0d %0d %h %b %b %h %b %b %b %b",
+             x, y, b4, u_lt, s_lt, bit8, in_hit, in_miss, in_mix, in_xz);
+
+    a = 8'd20; sel = 4'd12;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|2|%0d %0d %h %b %b %h %b %b %b %b",
+             x, y, b4, u_lt, s_lt, bit8, in_hit, in_miss, in_mix, in_xz);
+
+    sel = 4'd8;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|3|%b %b %b", in_hit, in_miss, in_mix);
+    $finish;
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|1|11 13 b 0 1 50 1 0 1 x",
+            "T|2|21 23 b 0 1 50 0 1 1 x",
+            "T|3|0 0 0",
+        ],
+        &[],
+    );
+}
