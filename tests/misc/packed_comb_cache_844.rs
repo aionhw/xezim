@@ -61,8 +61,15 @@ endmodule
         .expect("prepared combinational cache");
     // Reject both the upstream order and the pre-port precise order: the latter
     // predates the scope-read, startup-event and held-observer updates, and the
-    // pre-fix order predates the dense whole-reader admission boundary.
-    for old_magic in [b"XZCMB028", b"XZCMB101", b"XZCMB102", b"XZCMB103"] {
+    // pre-fix order predates the dense whole-reader admission boundary. The
+    // pre-merge order predates the join above the direct writer limit (#1837).
+    for old_magic in [
+        b"XZCMB028",
+        b"XZCMB101",
+        b"XZCMB102",
+        b"XZCMB103",
+        b"XZCMB104",
+    ] {
         let mut bytes = std::fs::read(&prepared).unwrap();
         bytes[..8].copy_from_slice(old_magic);
         std::fs::write(&prepared, bytes).unwrap();
