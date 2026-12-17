@@ -3557,9 +3557,7 @@ fn run_main() -> i32 {
                 e
             );
         }
-        // SAFETY: still argument handling: the simulator has started no
-        // thread, and the memory watchdog never reads the environment.
-        unsafe { env::set_var("XEZIM_COV_DB", &db) };
+        xezim::compiler::simulator::set_coverage_db_path(db);
     }
 
     // Opt-in statistics footer: the CLI flag wins over XEZIM_REPORT_STATS.

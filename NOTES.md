@@ -30,6 +30,21 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   once in a design with associative arrays: `{m[i++]}` advanced `i` twice and
   `{get().ql}` called `get` twice. Splice the elements of a queue operand in
   braces (`{0, {q, 9}}`), which were dropped (§10.10, §10.10.3, #2107).
+- Preserve unpacked array types in virtual overrides and identify the first
+  static-task ref formal in declaration order (core #455, #449).
+- Keep nested global clocking and block-local names in their own scopes.
+  Check ref uses through expressions inside detached forks (core #445, #444, #448).
+- Treat input defaults as connection defaults. Evaluate and delay a
+  strength-marked concatenation driver once for all its leaves (core #450, #447).
+- Schedule writes to positional assignment-pattern targets as NBAs (#2076).
+- Capture object random state without consuming a draw or resetting its
+  distribution schedule (#2105).
+- Validate DPI export names and respect the UVM HDL formal width in the
+  bundled DPI driver (#2104).
+- Set the coverage work-area path without changing the process environment (#2100).
+- Keep read-only level-sensitive blocks in the observer pass when the
+  levelized settle is requested (#2108).
+
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).
 - Apply pull strength to strong values passed by resistive MOS switches

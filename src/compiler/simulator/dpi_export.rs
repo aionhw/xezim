@@ -31,6 +31,40 @@
 use super::*;
 use std::ffi::CString;
 
+/// DPI's C name is emitted as a function declarator (§35.5.3).
+fn valid_c_export_name(name: &str) -> bool {
+    let Some((&first, rest)) = name.as_bytes().split_first() else {
+        return false;
+    };
+    (first == b'_' || first.is_ascii_alphabetic())
+        && rest.iter().all(|b| *b == b'_' || b.is_ascii_alphanumeric())
+        && !matches!(
+            name,
+            "alignas" | "alignof" | "asm" | "auto" | "bool" | "break" | "case" | "char"
+                | "const" | "constexpr" | "continue" | "default" | "do" | "double"
+                | "else" | "enum" | "extern" | "false" | "float" | "for" | "goto"
+                | "if" | "inline" | "int" | "long" | "nullptr" | "register"
+                | "restrict" | "return" | "short" | "signed" | "sizeof" | "static"
+                | "static_assert" | "struct" | "switch" | "thread_local" | "true"
+                | "typedef" | "typeof" | "typeof_unqual" | "union" | "unsigned"
+                | "void" | "volatile" | "while" | "_Alignas" | "_Alignof" | "_Atomic"
+                | "_BitInt" | "_Bool" | "_Complex" | "_Decimal32" | "_Decimal64"
+                | "_Decimal128" | "_Generic" | "_Imaginary" | "_Noreturn" | "_Static_assert"
+                | "_Thread_local"
+        )
+}
+
+#[cfg(test)]
+#[test]
+fn only_c_identifiers_are_accepted_for_dpi_exports() {
+    for name in ["run_test", "_handler2", "UVM_report"] {
+        assert!(valid_c_export_name(name), "{name}");
+    }
+    for name in ["", "2name", "task.name", "two names", "café", "while"] {
+        assert!(!valid_c_export_name(name), "{name}");
+    }
+}
+
 /// A C scalar of the export ABI (Annex H.7.3, Table H.1).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum DpiCScalar {
@@ -572,6 +606,13 @@ impl Simulator {
             // one was declared, else the SV name.
             let c_name: &str = c_names.get(id).map(|s| s.as_str()).unwrap_or(name);
             if !seen_c.insert(c_name) {
+                continue;
+            }
+            if !valid_c_export_name(c_name) {
+                self.compile_errors.push(format!(
+                    "DPI export '{}' has invalid C identifier {:?} (IEEE 1800-2023 §35.5.3)",
+                    name, c_name
+                ));
                 continue;
             }
             let Some(sig) = self.dpi_export_signature(name) else {
