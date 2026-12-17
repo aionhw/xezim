@@ -464,6 +464,41 @@ endmodule
     );
 }
 
+// §11.4.14 / issue #2027 #4: a streaming LHS `{>>{list}} = rhs` distributes
+// the RHS bit stream MSB-first to each target. A PLAIN queue or dynamic array
+// target in any position (not just the last) resizes to absorb the bits the
+// targets after it leave — before, a non-last `q[$]` in `{>>{q, tail}} = src`
+// fell through to the scalar path and was never resized or filled (it came
+// back 4 zero bytes, tail 0). `{>>{q, tail}}` over 32'h11223344 gives a 3-byte
+// queue 11 22 33 and tail 44; a `new[2]` dynamic array grows to 3 to take
+// 11 22 33 and its scalar after it takes 44.
+#[test]
+fn c11_4_14_stream_plain_queue_and_dyn_array_mid_list() {
+    check(
+        "stream_plain_queue_and_dyn_array_mid_list",
+        r#"
+module top;
+  byte q[$];
+  byte tail;
+  logic [31:0] src = 32'h1122_3344;
+  byte d[];
+  byte d_tail;
+  initial begin
+    {>> {q, tail}} = src;
+    d = new[2];
+    {>> {d, d_tail}} = src;
+    $display("T|q_sz=%0d q0=%h tail=%h | d_sz=%0d d0=%h d1=%h dt=%h",
+      q.size(), q.size()>0 ? q[0] : 8'h0, tail, d.size(), d[0], d[1], d_tail);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|q_sz=3 q0=11 tail=44 | d_sz=3 d0=11 d1=22 dt=44"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their

@@ -1837,6 +1837,42 @@ impl Simulator {
         self.exec_stmt_blocking_assign_body(stmt, lvalue, rvalue)
     }
 
+    /// A bare queue/dynamic-array streaming target (`q` in `{>>{q, tail}}
+    /// = src`): names a dynamic array or queue via a select-free ident that
+    /// is NOT an associative array or a col-of-col shape (which the
+    /// `dyn_stream_operand` path handles).
+    fn is_plain_stream_queue(&mut self, e: &Expression) -> bool {
+        let Some((name, _)) = self.stream_queue_info(e) else {
+            return false;
+        };
+        !self.is_associative_array(&name) && !self.root_coll_shape(&name).is_some()
+    }
+
+    /// `(declared store name, element width)` for a bare queue/dynamic-array
+    /// stream target, or `None`.
+    fn stream_queue_info(&mut self, e: &Expression) -> Option<(String, u32)> {
+        let e = match &e.kind {
+            ExprKind::Paren(i) => i.as_ref(),
+            _ => e,
+        };
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if !h.path.last().is_some_and(|s| s.selects.is_empty()) {
+            return None;
+        }
+        let name = self.resolve_hier_name(h);
+        if !self.has_dynamic_array(&name) && !self.has_array_entry(&name) {
+            return None;
+        }
+        let ew = self
+            .array_bounds_opt(&name)
+            .map(|t| t.2)
+            .unwrap_or(8)
+            .max(1);
+        Some((name.to_string(), ew))
+    }
+
     /// `lhs = T'(operand)` with `T` an unpacked array / queue type: assign
     /// the operand's bit stream (`unpacked_bitstream_cast_rhs`). Returns
     /// false (nothing done) for any other cast.
@@ -4322,6 +4358,42 @@ impl Simulator {
                     let avail = msb.saturating_sub(after);
                     let taken = self.dyn_stream_unpack(&name, ew, &ordered, msb, avail);
                     msb -= taken;
+                } else if self.is_plain_stream_queue(e)
+                    && let Some((name, ew)) = self.stream_queue_info(e)
+                {
+                    // §11.4.14.3: a plain queue or dynamic array target in
+                    // ANY stream position resizes to take the bits the
+                    // targets after it leave, then fills from index 0 MSB
+                    // first — a non-last queue gets a partial share, the
+                    // elements after it get the rest (`{>>{q, tail}} = src`
+                    // gives q the top three bytes and tail the last). The
+                    // col-of-col/assoc `dyn_stream_operand` branch above
+                    // does not reach a bare `q[$]` / `d[]`, which live in
+                    // the arrays table, not coll_shapes.
+                    let after: usize = exprs[i + 1..]
+                        .iter()
+                        .map(|x| self.infer_lhs_width(x) as usize)
+                        .sum();
+                    let avail = msb.saturating_sub(after);
+                    let ewu = (ew as usize).max(1);
+                    let n_elems = avail / ewu;
+                    self.set_queue_size(&name, n_elems as u64);
+                    let mut nb = String::with_capacity(name.len() + 16);
+                    let taken = n_elems.saturating_mul(ewu);
+                    for k in 0..n_elems {
+                        nb.clear();
+                        use std::fmt::Write;
+                        let _ = write!(&mut nb, "{name}[{k}]");
+                        let hi = msb - k * ewu - 1;
+                        let lo = msb - (k + 1) * ewu;
+                        let piece = if hi >= lo {
+                            ordered.range_select(hi, lo)
+                        } else {
+                            Value::zero(ew)
+                        };
+                        self.set_signal_value_by_name(&nb, piece.resize(ew));
+                    }
+                    msb = msb.saturating_sub(taken);
                 } else {
                     let w = self.infer_lhs_width(e) as usize;
                     if w == 0 {
