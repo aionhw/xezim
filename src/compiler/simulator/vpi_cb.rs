@@ -206,6 +206,16 @@ pub(super) struct VpiCbState {
     stmt_reported: usize,
 }
 
+impl Drop for VpiCbState {
+    fn drop(&mut self) {
+        for entry in self.entries.values() {
+            if entry.handle != 0 {
+                VpiHandle::take_raw(std::ptr::without_provenance_mut(entry.handle));
+            }
+        }
+    }
+}
+
 impl VpiCbState {
     fn set(&mut self, s: TimedSet) -> &mut BTreeSet<(u64, u64)> {
         match s {
@@ -569,6 +579,9 @@ impl Simulator {
         let Some(e) = self.vpi_cb.entries.remove(&id) else {
             return false;
         };
+        if e.handle != 0 {
+            VpiHandle::take_raw(std::ptr::without_provenance_mut(e.handle));
+        }
         if let Some(set) = timed_set_of(e.reason) {
             self.vpi_cb.set(set).remove(&(e.due, id));
         } else if let Some(l) = self.vpi_cb.lists.get_mut(&e.reason) {
@@ -1795,11 +1808,12 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
         let id = sim.vpi_cb_insert(e);
         let mut h = VpiHandle::signal(id as usize, VPI_CALLBACK, "", "");
         h.kind = VpiKind::Callback;
-        if !one_shot {
-            return Ok(h.into_raw());
+        let raw = if one_shot { h.into_raw_one_shot() } else { h.into_raw() };
+        if raw.is_null() {
+            sim.vpi_cb_delete(id);
+            return Err("could not allocate a callback handle".into());
         }
-        let raw = h.into_raw_one_shot();
-        if let Some(e) = sim.vpi_cb.entries.get_mut(&id) {
+        if one_shot && let Some(e) = sim.vpi_cb.entries.get_mut(&id) {
             e.handle = raw.addr();
         }
         Ok(raw)
