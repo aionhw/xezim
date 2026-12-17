@@ -148,7 +148,7 @@ impl Drop for OwnedVpiHandle {
     fn drop(&mut self) {
         // SAFETY: `self.0` was created by `VpiHandle::into_raw`; `take_raw`
         // checks `LIVE_VPI_HANDLES` before reclaiming.
-        let _ = unsafe { VpiHandle::take_raw(self.0) };
+        let _ = VpiHandle::take_raw(self.0);
     }
 }
 
@@ -693,9 +693,10 @@ pub unsafe extern "C" fn vpi_register_assertion_cb(
     if !known_reason(reason) {
         return fail("not an assertion callback reason");
     }
-    let Some(h) = (unsafe { vpi_clone(assertion) }) else {
+    let Some(h) = vpi_lookup(assertion) else {
         return fail("NULL assertion handle");
     };
+    let h = h.as_ref();
     let id = try_active_sim("vpi_register_assertion_cb", |sim| {
         let (obj, aref) = vpi_model::assert_ref(sim, &h)?;
         let st = &mut *sim.vpi_assert;
@@ -778,7 +779,7 @@ pub unsafe extern "C" fn xezim_vpi_control_assertion(
         let (aref, def_name) = if sys {
             (None, None)
         } else {
-            match unsafe { vpi_deref(handle) }.and_then(|h| vpi_model::assert_ref(sim, h)) {
+            match vpi_lookup(handle).and_then(|h| vpi_model::assert_ref(sim, &h)) {
                 Some((obj, r)) => {
                     let def = if time
                         .as_ref()

@@ -5054,7 +5054,7 @@ fn select_by_name(
     if bh.is_null() {
         return None;
     }
-    let Some(b) = (unsafe { VpiHandle::take_raw(bh) }) else {
+    let Some(b) = VpiHandle::take_raw(bh) else {
         return None;
     };
     let r = select(sim, &b, idx);

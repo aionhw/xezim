@@ -2487,11 +2487,8 @@ impl Simulator {
         if blocks.is_empty() {
             return;
         }
-        let prev_active = ACTIVE_SIMULATOR.with(|cell| cell.get());
         let self_ptr = self as *mut Simulator;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
-        let prev_global =
-            GLOBAL_ACTIVE_SIMULATOR.swap(self_ptr, std::sync::atomic::Ordering::AcqRel);
+        let active_sim = ActiveSimGuard::enter(self_ptr);
         self.vpi_self_ptr = self_ptr;
 
         let saved_pid = self.current_pid;
@@ -2542,8 +2539,7 @@ impl Simulator {
         self.m_block_scope = saved_block_scope;
         self.m_block_scope_id = saved_block_scope_id;
         self.m_block_active = saved_block_active;
-        ACTIVE_SIMULATOR.with(|cell| cell.set(prev_active));
-        GLOBAL_ACTIVE_SIMULATOR.store(prev_global, std::sync::atomic::Ordering::Release);
+        drop(active_sim);
 
         if refresh_edge_snap {
             for &id in &self.dirty_list {

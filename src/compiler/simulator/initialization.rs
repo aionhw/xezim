@@ -6708,14 +6708,11 @@ impl Simulator {
         let vpi_paths = configured_vpi_libs();
         if !vpi_paths.is_empty() {
             let self_ptr = &mut sim as *mut Simulator;
-            ACTIVE_SIMULATOR.with(|cell| cell.set(self_ptr));
-            let prev_global =
-                GLOBAL_ACTIVE_SIMULATOR.swap(self_ptr, std::sync::atomic::Ordering::AcqRel);
+            let active_sim = ActiveSimGuard::enter(self_ptr);
             let mut libs = std::mem::take(&mut sim.dpi_libraries);
             vpi_run_startup_routines(&mut libs, &vpi_paths);
             sim.dpi_libraries = libs;
-            ACTIVE_SIMULATOR.with(|cell| cell.set(std::ptr::null_mut()));
-            GLOBAL_ACTIVE_SIMULATOR.store(prev_global, std::sync::atomic::Ordering::Release);
+            drop(active_sim);
         }
         sim
     }
