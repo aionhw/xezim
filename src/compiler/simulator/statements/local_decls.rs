@@ -377,7 +377,7 @@ impl Simulator {
             // constructor form once; consumed by both the
             // class and covergroup branches below.
             let is_new = match &init_expr.kind {
-                ExprKind::Call { func, args } => {
+                ExprKind::Call(__b0) => {let (func, args) = (&__b0.func, &__b0.args); 
                     if let ExprKind::Ident(h) = &func.kind {
                         if h.path.last().is_some_and(|s| s.name.name == "new") {
                             Some(args.clone())
@@ -686,7 +686,7 @@ impl Simulator {
                 };
             if via_assign {
                 let lvalue = crate::ast::expr::Expression::new(
-                    crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
@@ -697,7 +697,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     d.name.span,
                 );
                 let assign = crate::ast::stmt::Statement::new(
@@ -2699,13 +2699,13 @@ impl Simulator {
         use crate::ast::types::UnpackedDimension as UD;
         fn lit(n: i64, span: crate::ast::Span) -> Box<Expression> {
             Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: None,
                     signed: true,
                     base: NumberBase::Decimal,
                     value: n.to_string(),
                     cached_val: Default::default(),
-                }),
+                })),
                 span,
             ))
         }
@@ -2754,7 +2754,7 @@ impl Simulator {
                             && self.resolve_type_param_binding(&name.name.name).is_none() =>
                     {
                         let id = Expression::new(
-                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
                                 module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
@@ -2765,7 +2765,7 @@ impl Simulator {
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                                 bound: crate::ast::binding::Bound::UNSET,
-                            }),
+                            })),
                             name.span,
                         );
                         let v = self.eval_expr(&id);
@@ -2803,7 +2803,7 @@ impl Simulator {
     ) {
         let init_expr = init_expr.clone();
         let lv = crate::ast::expr::Expression::new(
-            crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -2817,7 +2817,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             d.name.span,
         );
         if self

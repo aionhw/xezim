@@ -318,12 +318,7 @@ fn bit_at(
                 bit_at(module, base, k, scope)
             }
         }
-        ExprKind::RangeSelect {
-            expr: base,
-            kind,
-            left,
-            right,
-        } => {
+        ExprKind::RangeSelect(__b0) => {let (base, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); 
             let l = const_index(left, params, scope)?;
             let r = const_index(right, params, scope)?;
             if matches!(base.kind, ExprKind::Ident(_)) {
@@ -374,9 +369,7 @@ fn value_width(module: &ElaboratedModule, e: &Expression, scope: &str) -> Option
             const_index(index, params, scope)?;
             Some(1)
         }
-        ExprKind::RangeSelect {
-            kind, left, right, ..
-        } => {
+        ExprKind::RangeSelect(__b1) => {let (kind, left, right) = (&__b1.kind, &__b1.left, &__b1.right); 
             let l = const_index(left, params, scope)?;
             let r = const_index(right, params, scope)?;
             Some(part_select_labels((i64::MAX, 0), *kind, l, r)?.1)
@@ -392,13 +385,13 @@ fn value_width(module: &ElaboratedModule, e: &Expression, scope: &str) -> Option
 fn int_literal(v: i64, span: crate::ast::Span) -> Expression {
     let (neg, mag) = (v < 0, v.unsigned_abs());
     let lit = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: false,
             base: NumberBase::Decimal,
             value: mag.to_string(),
             cached_val: crate::ast::cache::LiteralCache::new(None),
-        }),
+        })),
         span,
     );
     if neg {
@@ -416,7 +409,7 @@ fn int_literal(v: i64, span: crate::ast::Span) -> Expression {
 
 fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: Some(crate::ast::expr::HierRoot::Root),
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -430,7 +423,7 @@ fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         span,
     )
 }
@@ -455,7 +448,7 @@ fn fold_event_expr(
     // for an edge, the bit mask otherwise), and so does a level `v[7:4]`.
     let handled = match &e.kind {
         ExprKind::Index { expr, .. } => matches!(expr.kind, ExprKind::Ident(_)),
-        ExprKind::RangeSelect { expr, .. } => !edge && matches!(expr.kind, ExprKind::Ident(_)),
+        ExprKind::RangeSelect(__b2) => { let expr = &__b2.expr; !edge && matches!(expr.kind, ExprKind::Ident(_)) },
         ExprKind::Concatenation(_) => false,
         _ => return None,
     };
@@ -489,12 +482,12 @@ fn fold_event_expr(
         )
     } else {
         Expression::new(
-            ExprKind::RangeSelect {
+            ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(net),
                 kind: RangeKind::Constant,
                 left: Box::new(int_literal(phys_to_label(dim, p0 + w - 1), span)),
                 right: Box::new(int_literal(phys_to_label(dim, p0), span)),
-            },
+            })),
             span,
         )
     })
@@ -519,7 +512,7 @@ pub(super) fn fold_event_term(
                     Simulator::try_const_u64(index)
                 )
             }
-            ExprKind::RangeSelect { expr, .. } => format!("{:?}[..]", ident_name(expr)),
+            ExprKind::RangeSelect(__b3) => { let expr = &__b3.expr; format!("{:?}[..]", ident_name(expr)) },
             _ => String::new(),
         };
         eprintln!("[EVFOLD] scope='{}' -> {}", scope, net);

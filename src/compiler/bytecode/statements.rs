@@ -373,8 +373,8 @@ impl<'a> BytecodeCompiler<'a> {
         // multi-output `struct_sra`) and scatter its output registers across
         // the destination leaf signals.
         if (nb_delay.is_none() || simple_nba)
-            && let ExprKind::Call { func, args } = &rvalue.kind
-        {
+            && let ExprKind::Call(__b0) = &rvalue.kind
+        {let (func, args) = (&__b0.func, &__b0.args); 
             let leaves: Option<Vec<_>> = dst
                 .iter()
                 .map(|(member, leaf)| {
@@ -497,7 +497,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let leaf = |name: &str, span| {
             Expression::new(
-                ExprKind::Ident(HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
                     path: vec![HierPathSegment {
@@ -511,7 +511,7 @@ impl<'a> BytecodeCompiler<'a> {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 span,
             )
         };
@@ -575,13 +575,13 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         let one = Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,
                 signed: true,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: "1".to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             span,
         );
         let rvalue = Expression::new(
@@ -631,13 +631,11 @@ impl<'a> BytecodeCompiler<'a> {
                 .all(|seg| seg.selects.iter().all(Self::incdec_operand_pure)),
             ExprKind::Number(_) => true,
             ExprKind::Paren(inner) => Self::incdec_operand_pure(inner),
-            ExprKind::MemberAccess { expr, .. } => Self::incdec_operand_pure(expr),
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; Self::incdec_operand_pure(expr) },
             ExprKind::Index { expr, index } => {
                 Self::incdec_operand_pure(expr) && Self::incdec_operand_pure(index)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b2) => {let (expr, left, right) = (&__b2.expr, &__b2.left, &__b2.right); 
                 Self::incdec_operand_pure(expr)
                     && Self::incdec_operand_pure(left)
                     && Self::incdec_operand_pure(right)
@@ -683,8 +681,9 @@ impl<'a> BytecodeCompiler<'a> {
                         // §3.14.3: `1step` is one global tick, not a value the
                         // wait rounds to the scope's precision; the
                         // interpreter's delay path handles it (#615).
-                        if matches!(&d.kind, ExprKind::SystemCall { name, .. }
-                            if name == crate::compiler::elaborate::ONE_STEP_DELAY)
+                        if matches!(&d.kind, ExprKind::SystemCall(__z)
+                            if matches!(&**__z, SystemCallData { name, .. }
+                                if name == crate::compiler::elaborate::ONE_STEP_DELAY))
                         {
                             return false;
                         }
@@ -1052,11 +1051,11 @@ impl<'a> BytecodeCompiler<'a> {
                     // is a plain element store. Keep both shapes AST.
                     && !match &rvalue.kind {
                         ExprKind::AssignmentPattern(..) | ExprKind::TypedPattern { .. } => true,
-                        ExprKind::Call { func, .. } => matches!(
+                        ExprKind::Call(__b3) => { let func = &__b3.func; matches!(
                             &func.kind,
                             ExprKind::Ident(h)
                                 if h.path.len() == 1 && h.path[0].name.name == "new"
-                        ),
+                        ) },
                         ExprKind::Ident(h) => {
                             h.path.len() == 1 && h.path[0].name.name == "new"
                         }
@@ -1527,12 +1526,13 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // Bail out on anything else (timing controls, loops, system tasks, etc.)
             StatementKind::Expr(e)
-                if matches!(&e.kind, ExprKind::SystemCall { name, .. }
-                    if name == crate::compiler::simulator::COV_HIT_TASK) =>
+                if matches!(&e.kind, ExprKind::SystemCall(__z)
+                    if matches!(&**__z, SystemCallData { name, .. }
+                        if name == crate::compiler::simulator::COV_HIT_TASK)) =>
             {
-                let ExprKind::SystemCall { args, .. } = &e.kind else {
+                let ExprKind::SystemCall(__b4) = &e.kind else {
                     return false;
-                };
+                };let args = &__b4.args; 
                 match args
                     .first()
                     .and_then(crate::compiler::simulator::cov_marker_id)
@@ -1735,7 +1735,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // table); a void function call compiles through the
                     // ordinary expression path below, discarding its (empty)
                     // result register.
-                    ExprKind::Call { func, args } => {
+                    ExprKind::Call(__b5) => {let (func, args) = (&__b5.func, &__b5.args); 
                         // §6.16.4/§6.16.10 in-place string mutators as
                         // statements: compute the modified text natively,
                         // store it back to the receiver.
@@ -1825,7 +1825,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // position — the §8.16 task form (failure prints a
                     // runtime error, unlike the silent function form). Same
                     // insn as the expression form, `stmt_form` set.
-                    ExprKind::SystemCall { name, args } if name == "$cast" && self.method_mode => {
+                    ExprKind::SystemCall(__b6) if __b6.name == "$cast" && self.method_mode => {let (_name, args) = (&__b6.name, &__b6.args); 
                         if self.compile_cast_call(args, 0, true).is_some() {
                             return true;
                         }
@@ -1842,12 +1842,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // these are leaf statements with no control-flow effect);
                 // module code keeps `emit_fallback` below.
                 if self.method_mode
-                    && let ExprKind::SystemCall { name, .. } = &e.kind
+                    && let ExprKind::SystemCall(__b7) = &e.kind
                     && matches!(
-                        name.as_str(),
+                        __b7.name.as_str(),
                         "$display" | "$write" | "$strobe" | "$monitor" | "$finish" | "$stop"
                     )
-                {
+                {let _name = &__b7.name; 
                     let locals = if self.fb_live() {
                         match self.fb_stmt_locals(stmt) {
                             Ok(l) => l,
@@ -1863,7 +1863,7 @@ impl<'a> BytecodeCompiler<'a> {
                     return true;
                 }
                 let n: &'static str = match &e.kind {
-                    ExprKind::SystemCall { name, .. } => match name.as_str() {
+                    ExprKind::SystemCall(__b8) => { let name = &__b8.name; match name.as_str() {
                         "$display" => "Expr_display",
                         "$write" => "Expr_write",
                         "$strobe" => "Expr_strobe",
@@ -1871,16 +1871,16 @@ impl<'a> BytecodeCompiler<'a> {
                         "$finish" => "Expr_finish",
                         "$stop" => "Expr_stop",
                         _ => "Expr_syscall_other",
-                    },
-                    ExprKind::Call { .. } => "Expr_Call",
+                    } },
+                    ExprKind::Call(__b9) => { "Expr_Call" },
                     ExprKind::Binary { .. } => "Expr_Binary",
                     ExprKind::Concatenation(_) => "Expr_Concat",
-                    ExprKind::Replication { .. } => "Expr_Replication",
-                    ExprKind::MemberAccess { .. } => "Expr_MemberAccess",
+                    ExprKind::Replication(__b10) => { "Expr_Replication" },
+                    ExprKind::MemberAccess(__b11) => { "Expr_MemberAccess" },
                     ExprKind::AssignmentPattern(_) => "Expr_AsgnPat",
                     ExprKind::TypedPattern { .. } => "Expr_TypedPat",
                     ExprKind::Index { .. } => "Expr_Index",
-                    ExprKind::RangeSelect { .. } => "Expr_RangeSelect",
+                    ExprKind::RangeSelect(__b12) => { "Expr_RangeSelect" },
                     ExprKind::Conditional { .. } => "Expr_Conditional",
                     _ => "Expr_other",
                 };
@@ -2807,10 +2807,10 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Unary {
                 op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
                 ..
-            }
-            | ExprKind::AssignExpr { .. }
-            | ExprKind::Call { .. }
-            | ExprKind::RandomizeWith { .. } => true,
+            } => true,
+            ExprKind::AssignExpr { .. } => true,
+            ExprKind::Call(__b13) => true,
+            ExprKind::RandomizeWith(__b14) => true,
             ExprKind::Unary { operand, .. } => Self::expr_has_write(operand),
             ExprKind::Binary { left, right, .. } => {
                 Self::expr_has_write(left) || Self::expr_has_write(right)
@@ -2825,7 +2825,7 @@ impl<'a> BytecodeCompiler<'a> {
                     || Self::expr_has_write(else_expr)
             }
             ExprKind::Concatenation(exprs) => exprs.iter().any(Self::expr_has_write),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b15) => {let (count, exprs) = (&__b15.count, &__b15.exprs); 
                 Self::expr_has_write(count) || exprs.iter().any(Self::expr_has_write)
             }
             ExprKind::AssignmentPattern(items) => items.iter().any(|i| match i {
@@ -2835,23 +2835,27 @@ impl<'a> BytecodeCompiler<'a> {
                 | AssignmentPatternItem::Default(e)
                 | AssignmentPatternItem::Keyed(_, e) => Self::expr_has_write(e),
             }),
-            ExprKind::SystemCall { args, .. } => args.iter().any(Self::expr_has_write),
-            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_some_and(Self::expr_has_write),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::SystemCall(__b16) => { let args = &__b16.args; args.iter().any(Self::expr_has_write) },
+            ExprKind::NamedArg(__b17) => { let expr = &__b17.expr; expr.as_deref().is_some_and(Self::expr_has_write) },
+            ExprKind::Inside(__b18) => {let (expr, ranges) = (&__b18.expr, &__b18.ranges); 
                 Self::expr_has_write(expr) || ranges.iter().any(Self::expr_has_write)
             }
-            ExprKind::Matches { expr, .. } | ExprKind::SvaClocked { body: expr, .. } => {
+            ExprKind::Matches { expr, .. } => {
                 Self::expr_has_write(expr)
-            }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Specialization { base: expr, .. } => {
+             },
+            ExprKind::SvaClocked(__b19) => {let expr = &__b19.body; 
                 Self::expr_has_write(expr)
-            }
+             }
+            ExprKind::MemberAccess(__b20) => {let expr = &__b20.expr; 
+                Self::expr_has_write(expr)
+             },
+            ExprKind::Specialization(__b21) => {let expr = &__b21.base; 
+                Self::expr_has_write(expr)
+             }
             ExprKind::Index { expr, index } => {
                 Self::expr_has_write(expr) || Self::expr_has_write(index)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b22) => {let (expr, left, right) = (&__b22.expr, &__b22.left, &__b22.right); 
                 Self::expr_has_write(expr)
                     || Self::expr_has_write(left)
                     || Self::expr_has_write(right)
@@ -2861,13 +2865,11 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::WithClause { expr, filter } => {
                 Self::expr_has_write(expr) || Self::expr_has_write(filter)
             }
-            ExprKind::StreamOp {
-                slice_size, exprs, ..
-            } => {
+            ExprKind::StreamOp(__b23) => {let (slice_size, exprs) = (&__b23.slice_size, &__b23.exprs); 
                 slice_size.as_ref().is_some_and(|b| Self::expr_has_write(b))
                     || exprs.iter().any(Self::expr_has_write)
             }
-            ExprKind::Tagged { inner, .. } => {
+            ExprKind::Tagged(__b24) => {let inner = &__b24.inner; 
                 inner.as_ref().is_some_and(|b| Self::expr_has_write(b))
             }
             ExprKind::TypedPattern { pattern, .. } | ExprKind::ShallowCopy { source: pattern } => {
@@ -2883,8 +2885,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// label (§9.3.1).
     fn is_cov_marker_stmt(s: &Statement) -> bool {
         matches!(&s.kind, StatementKind::Expr(e)
-            if matches!(&e.kind, ExprKind::SystemCall { name, .. }
-                if name == crate::compiler::simulator::COV_HIT_TASK))
+            if matches!(&e.kind, ExprKind::SystemCall(__z)
+                if matches!(&**__z, SystemCallData { name, .. }
+                    if name == crate::compiler::simulator::COV_HIT_TASK)))
     }
 
     /// Compile an expression, returning the register holding the result.
@@ -2901,11 +2904,13 @@ impl<'a> BytecodeCompiler<'a> {
         // its root names the array. A class member array hides a same-named
         // module array, whose flattened element the selects would resolve to.
         let mut root = expr;
-        while let ExprKind::Index { expr: base, .. }
-        | ExprKind::RangeSelect { expr: base, .. }
-        | ExprKind::Paren(base) = &root.kind
-        {
-            root = base;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr: base, .. } => root = base,
+                ExprKind::RangeSelect(__z) => root = &__z.expr,
+                ExprKind::Paren(base) => root = base,
+                _ => break,
+            }
         }
         let ExprKind::Ident(h) = &root.kind else {
             return false;
@@ -2926,13 +2931,13 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Ident(h) => {
                 h.root.is_none() && h.path.len() == 1 && h.path[0].name.name == "new"
             }
-            ExprKind::Call { func, .. } => matches!(
+            ExprKind::Call(__b25) => { let func = &__b25.func; matches!(
                 &func.kind,
                 ExprKind::Ident(h)
                     if h.root.is_none()
                         && h.path.len() == 1
                         && h.path[0].name.name == "new"
-            ),
+            ) },
             _ => false,
         }
     }
@@ -2962,7 +2967,7 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<RegId> {
         let args: Vec<&Expression> = match &expr.kind {
             ExprKind::Ident(..) => Vec::new(),
-            ExprKind::Call { args, .. } => args.iter().collect(),
+            ExprKind::Call(__b26) => { let args = &__b26.args; args.iter().collect() },
             _ => return None,
         };
         // §8.7, §13.5.1: an unpacked-array formal of the constructor.

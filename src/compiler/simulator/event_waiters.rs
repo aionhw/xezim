@@ -583,9 +583,7 @@ impl Simulator {
             ExprKind::Index { expr, index } => {
                 Self::plain_event_expr(expr) && Self::plain_event_expr(index)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b0) => {let (expr, left, right) = (&__b0.expr, &__b0.left, &__b0.right); 
                 Self::plain_event_expr(expr)
                     && Self::plain_event_expr(left)
                     && Self::plain_event_expr(right)

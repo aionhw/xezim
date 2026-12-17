@@ -695,10 +695,10 @@ impl Simulator {
                 let b = self.try_resolve_bit_ref(e, None)?;
                 (b.sig_id as usize, Some(b.bit))
             }
-            ExprKind::RangeSelect { expr: base, .. } => match &base.kind {
+            ExprKind::RangeSelect(__b0) => { let base = &__b0.expr; match &base.kind {
                 ExprKind::Ident(h) => (self.resolve_ident_id(h, None)?, None),
                 _ => return None,
-            },
+            } },
             _ => return None,
         };
         Some(TcTerm {
@@ -1643,9 +1643,12 @@ fn scalar_cond(e: &Expression, bit: u8) -> (&Expression, u8) {
 
 /// §31.7 `scalar_constant`: 1'b0, 1'b1, 'b0, 'b1, 0, 1.
 fn scalar_constant(e: &Expression) -> Option<u8> {
-    let ExprKind::Number(NumberLiteral::Integer {
+    let ExprKind::Number(__n) = &strip_parens(e).kind else {
+        return None;
+    };
+    let NumberLiteral::Integer {
         size, base, value, ..
-    }) = &strip_parens(e).kind
+    } = &**__n
     else {
         return None;
     };

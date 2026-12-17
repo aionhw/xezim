@@ -96,7 +96,7 @@ impl Simulator {
             {
                 continue;
             }
-            if let ExprKind::RangeSelect { expr: base, .. } = &expr.kind {
+            if let ExprKind::RangeSelect(__b0) = &expr.kind {let base = &__b0.expr; 
                 // A computed object receiver must be resolved only once.
                 let computed = Self::recv_chain_call(base).is_some();
                 if !computed && self.append_fixed_slice_concat_values(expr, &mut all_vals) {
@@ -143,10 +143,10 @@ impl Simulator {
                     false => Some(Self::unparen(else_expr)),
                 }
             }
-            ExprKind::SystemCall { name, args }
-                if name == "$__xz_named_cast"
-                    && args.len() == 2
-                    && matches!(&args[0].kind, ExprKind::Ident(h)
+            ExprKind::SystemCall(__b1)
+                if __b1.name == "$__xz_named_cast"
+                    && __b1.args.len() == 2
+                    && matches!(&__b1.args[0].kind, ExprKind::Ident(h)
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
                         && {
                             let class = self
@@ -157,8 +157,8 @@ impl Simulator {
                             Self::typedef_dims_via_tables(&self.module, class, &h.path[0].name.name)
                                 .is_some()
                         })
-                    && self.concat_array_operand_like(&args[1]) =>
-            {
+                    && self.concat_array_operand_like(&__b1.args[1]) =>
+            {let (_name, args) = (&__b1.name, &__b1.args); 
                 Some(Self::unparen(&args[1]))
             }
             _ => None,
@@ -201,16 +201,13 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new")
         };
         match &rvalue.kind {
-            ExprKind::Call { func, args } if is_new(func) && !args.is_empty() => {
+            ExprKind::Call(__b2) if is_new(&__b2.func) && !__b2.args.is_empty() => {let (_func, args) = (&__b2.func, &__b2.args); 
                 Some((&args[0], None))
             }
-            ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::Call {
-                    func: inner,
-                    args: iargs,
-                } if is_new(inner) && !iargs.is_empty() => Some((&iargs[0], args.first())),
+            ExprKind::Call(__b3) => { let (func, args) = (&__b3.func, &__b3.args); match &func.kind {
+                ExprKind::Call(__b4) if is_new(&__b4.func) && !__b4.args.is_empty() => { let (_inner, iargs) = (&__b4.func, &__b4.args); Some((&iargs[0], args.first())) },
                 _ => None,
-            },
+            } },
             _ => None,
         }
     }
@@ -627,7 +624,7 @@ impl Simulator {
                         pre_vals = Some(vals);
                     }
                 }
-                ExprKind::RangeSelect { .. } => {
+                ExprKind::RangeSelect(__b5) => {
                     evaluated_src = true;
                     let mut vals = Vec::new();
                     if self.append_fixed_slice_concat_values(pat_se, &mut vals) {
@@ -636,7 +633,7 @@ impl Simulator {
                         pre_vals = Some(svals);
                     }
                 }
-                ExprKind::Call { .. } => {
+                ExprKind::Call(__b6) => {
                     evaluated_src = true;
                     if let Some(Some(ret_src)) = self.ret_collection_operand(pat_se) {
                         if !self.is_associative_array(&ret_src) {
@@ -753,7 +750,7 @@ impl Simulator {
                         resolved_dyn_src = self.expr_assoc_name(pat_se);
                     }
                 }
-                ExprKind::MemberAccess { .. } => {
+                ExprKind::MemberAccess(__b7) => {
                     resolved_dyn_src = self.expr_assoc_name(pat_se);
                 }
                 _ => {}

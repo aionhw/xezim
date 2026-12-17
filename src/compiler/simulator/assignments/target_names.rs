@@ -304,10 +304,10 @@ impl Simulator {
                 let base = match &expr.kind {
                     // `this.q[i]`: name the receiver like `obj.q[i]`; the
                     // storage resolvers map `this.q` through the handle.
-                    ExprKind::MemberAccess { expr: recv, member }
-                        if matches!(recv.kind, ExprKind::This)
+                    ExprKind::MemberAccess(__b2)
+                        if matches!(__b2.expr.kind, ExprKind::This)
                             && self.this_stack.last().copied().flatten().is_some() =>
-                    {
+                    {let (_recv, member) = (&__b2.expr, &__b2.member); 
                         format!("this.{}", member.name)
                     }
                     _ => match self.class_scoped_elem_store(expr) {
@@ -381,9 +381,9 @@ impl Simulator {
             // `C#(int)::q[0].f` reaches the element members the class wrote.
             // A static FIXED array keeps one store per declaring class
             // (`C::m`), the one its methods use.
-            ExprKind::MemberAccess { expr, member }
-                if matches!(expr.kind, ExprKind::Specialization { .. }) =>
-            {
+            ExprKind::MemberAccess(__b0)
+                if matches!(__b0.expr.kind, ExprKind::Specialization { .. }) =>
+            {let (expr, member) = (&__b0.expr, &__b0.member); 
                 let spec = self
                     .resolve_call_spec_params(Self::extract_call_spec(expr), &self.current_spec)?;
                 self.ensure_spec_statics(&spec.0, &spec.1);
@@ -396,7 +396,7 @@ impl Simulator {
                 self.current_spec = saved;
                 key
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
                 let mut base = self.flat_member_name(expr)?;
                 base.reserve(member.name.len() + 1);
                 base.push('.');

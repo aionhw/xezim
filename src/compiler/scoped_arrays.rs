@@ -14,9 +14,9 @@ pub(crate) fn query_operands(dt: &DataType) -> Vec<(&str, &Expression)> {
             if let PackedDimension::Range { left, right, .. } = d {
                 for e in [left, right] {
                     crate::type_lint::visit_expr(e, &mut |e| {
-                        if let ExprKind::SystemCall { name, args } = &e.kind
+                        if let ExprKind::SystemCall(__b0) = &e.kind
                             && matches!(
-                                name.as_str(),
+                                __b0.name.as_str(),
                                 "$size"
                                     | "$left"
                                     | "$right"
@@ -27,8 +27,8 @@ pub(crate) fn query_operands(dt: &DataType) -> Vec<(&str, &Expression)> {
                                     | "$unpacked_dimensions"
                                     | "$bits"
                             )
-                            && let Some(arg) = args.first()
-                        {
+                            && let Some(arg) = __b0.args.first()
+                        {let (name, _args) = (&__b0.name, &__b0.args); 
                             out.push((name.as_str(), arg));
                         }
                     });
@@ -64,7 +64,7 @@ pub(crate) fn query_operands(dt: &DataType) -> Vec<(&str, &Expression)> {
 pub(crate) fn operand_name(expr: &Expression) -> Option<String> {
     match &expr.kind {
         ExprKind::Paren(e) => operand_name(e),
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
             Some(format!("{}.{}", operand_name(expr)?, member.name))
         }
         ExprKind::Ident(h) if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) => {

@@ -113,10 +113,10 @@ impl Simulator {
         let mut skip: HashSet<usize> = HashSet::default();
         let mut out: Vec<String> = Vec::new();
         crate::type_lint::visit_expr(e, &mut |x| match &x.kind {
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(__b0) => {let func = &__b0.func; 
                 skip.insert(&**func as *const Expression as usize);
             }
-            ExprKind::SystemCall { name, args } if TYPE_QUERIES.contains(&name.as_str()) => {
+            ExprKind::SystemCall(__b1) if TYPE_QUERIES.contains(&__b1.name.as_str()) => {let (_name, args) = (&__b1.name, &__b1.args); 
                 skip.extend(args.iter().map(|a| a as *const Expression as usize));
             }
             ExprKind::Ident(h) if !skip.contains(&(x as *const Expression as usize)) => {

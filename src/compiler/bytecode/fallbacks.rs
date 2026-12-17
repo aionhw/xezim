@@ -50,7 +50,8 @@ impl<'a> BytecodeCompiler<'a> {
         // A math expression in a stepped process can use the existing
         // frame-aware evaluator, including formals of an inlined function.
         let stepped_math = self.allow_waits && matches!(&e.kind,
-            ExprKind::SystemCall { name, .. } if stepped_math_function(name));
+            ExprKind::SystemCall(__z)
+                if matches!(&**__z, SystemCallData { name, .. } if stepped_math_function(name)));
         if !stepped_math && (!self.allow_ast_fallback || !self.allow_expr_fallback) {
             return None;
         }
@@ -193,11 +194,11 @@ impl<'a> BytecodeCompiler<'a> {
     fn expr_names_scope(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::StringLiteral(s) => s.contains("%m") || s.contains("%M"),
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(__b0) => {let (name, args) = (&__b0.name, &__b0.args); 
                 matches!(name.as_str(), "$info" | "$warning" | "$error" | "$fatal")
                     || args.iter().any(Self::expr_names_scope)
             }
-            ExprKind::Call { args, .. } => args.iter().any(Self::expr_names_scope),
+            ExprKind::Call(__b1) => { let args = &__b1.args; args.iter().any(Self::expr_names_scope) },
             ExprKind::Unary { operand, .. } => Self::expr_names_scope(operand),
             ExprKind::Binary { left, right, .. } => {
                 Self::expr_names_scope(left) || Self::expr_names_scope(right)
@@ -265,11 +266,15 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn is_intra_timing_marker(rvalue: &Expression) -> bool {
         matches!(
             &rvalue.kind,
-            ExprKind::SystemCall { name, .. }
-                if name == crate::intra_delay::INTRA_DELAY_MARKER
-                    || name == crate::intra_delay::INTRA_EVENT_MARKER
-                    || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
-                    || name == crate::intra_delay::INTRA_CYCLE_MARKER
+            ExprKind::SystemCall(__z)
+                if matches!(
+                    &**__z,
+                    SystemCallData { name, .. }
+                        if name == crate::intra_delay::INTRA_DELAY_MARKER
+                            || name == crate::intra_delay::INTRA_EVENT_MARKER
+                            || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
+                            || name == crate::intra_delay::INTRA_CYCLE_MARKER
+                )
         )
     }
 }

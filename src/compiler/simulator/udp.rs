@@ -1051,7 +1051,7 @@ impl Simulator {
 
     pub(super) fn cont_assign_lhs_is_noop(&self, lhs: &Expression) -> bool {
         match &lhs.kind {
-            ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::RangeSelect(__b0) => {let expr = &__b0.expr; 
                 let ExprKind::Index { expr: base, .. } = &expr.kind else {
                     return false;
                 };

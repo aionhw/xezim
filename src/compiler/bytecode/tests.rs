@@ -171,7 +171,7 @@ fn concrete_typedef_kinds_keep_scopes_and_runtime_type_parameters() {
             dimensions: vec![crate::ast::types::PackedDimension::Range {
                 left: Box::new(ident_expr("W")),
                 right: Box::new(Expression::new(
-                    ExprKind::Number(NumberLiteral::UnbasedUnsized('0')),
+                    ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('0'))),
                     span,
                 )),
                 span,
@@ -670,13 +670,13 @@ fn case_jump_admits_short_dense_tables() {
         let items: Vec<_> = (0..count)
             .map(|index| crate::ast::stmt::CaseItem {
                 patterns: vec![Expression::new(
-                    ExprKind::Number(NumberLiteral::Integer {
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
                         size: Some(16),
                         signed: false,
                         base: NumberBase::Decimal,
                         value: (index * stride).to_string(),
                         cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }),
+                    })),
                     span,
                 )],
                 is_default: false,
@@ -764,7 +764,7 @@ fn reg_readers_match_a_full_scan() {
 fn ident_expr(name: &str) -> Expression {
     let span = crate::ast::Span::dummy();
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -778,7 +778,7 @@ fn ident_expr(name: &str) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         span,
     )
 }
@@ -789,7 +789,7 @@ fn indexed_expr(name: &str, index: char) -> Expression {
         ExprKind::Index {
             expr: Box::new(ident_expr(name)),
             index: Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized(index)),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized(index))),
                 span,
             )),
         },
@@ -803,7 +803,7 @@ fn nested_indexed_expr(name: &str, outer: char, inner: char) -> Expression {
         ExprKind::Index {
             expr: Box::new(indexed_expr(name, outer)),
             index: Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized(inner)),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized(inner))),
                 span,
             )),
         },
@@ -895,16 +895,16 @@ fn root_expr_result_survives_constant_folding() {
     let widths: HashMap<String, u32> = HashMap::default();
     let sp = crate::ast::Span::dummy();
     let one = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: true,
             base: crate::ast::expr::NumberBase::Decimal,
             value: "1".into(),
             cached_val: crate::ast::cache::LiteralCache::new(None),
-        }),
+        })),
         sp,
     );
-    let two = Expression::new(ExprKind::Number(NumberLiteral::Real(2.0)), sp);
+    let two = Expression::new(ExprKind::Number(Box::new(NumberLiteral::Real(2.0))), sp);
     let expr = Expression::new(
         ExprKind::Binary {
             op: crate::ast::expr::BinaryOp::Mul,
@@ -955,7 +955,7 @@ fn register_ids_do_not_wrap_at_u16_limit() {
         compiler.alloc_reg();
     }
     let expr = Expression::new(
-        ExprKind::Number(NumberLiteral::UnbasedUnsized('0')),
+        ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('0'))),
         crate::ast::Span::dummy(),
     );
     assert_eq!(compiler.compile_root_expr(&expr), None);
@@ -1385,25 +1385,25 @@ fn method_body_this_member_lowers() {
     }
     fn this_member(member: &str) -> Expression {
         Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(Expression::new(ExprKind::This, span())),
                 member: crate::ast::Identifier {
                     name: member.to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         )
     }
     fn num(n: u64) -> Expression {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: None,
                 signed: false,
                 base: NumberBase::Decimal,
                 value: n.to_string(),
                 cached_val: Default::default(),
-            }),
+            })),
             span(),
         )
     }
@@ -1501,25 +1501,25 @@ fn method_body_with_call_lowers_to_callmethod() {
     }
     fn this_member(member: &str) -> Expression {
         Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(Expression::new(ExprKind::This, span())),
                 member: crate::ast::Identifier {
                     name: member.to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         )
     }
     // return this.compute(1);   (a virtual method call)
     let call = Expression::new(
-        ExprKind::Call {
+        ExprKind::Call(Box::new(CallData {
             func: Box::new(this_member("compute")),
             args: vec![Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized('1')),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('1'))),
                 span(),
             )],
-        },
+        })),
         span(),
     );
     let stmt_ret = Statement::new(StatementKind::Return(Some(call)), span());
@@ -1669,13 +1669,13 @@ fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
     );
     let stmt_ret = Statement::new(
         StatementKind::Return(Some(Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(ident_expr("p2")),
                 member: crate::ast::Identifier {
                     name: "x".to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         ))),
         span(),

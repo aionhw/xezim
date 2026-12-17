@@ -54,10 +54,10 @@ impl<'a> BytecodeCompiler<'a> {
 
         fn may_target(expr: &Expression, name: &str) -> bool {
             match &expr.kind {
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. }
-                | ExprKind::Paren(expr) => may_target(expr, name),
+                ExprKind::Index { expr, .. } => { may_target(expr, name) },
+            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; may_target(expr, name) },
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; may_target(expr, name) },
+            ExprKind::Paren(expr) => { may_target(expr, name) },
                 ExprKind::Concatenation(parts) => parts.iter().any(|e| may_target(e, name)),
                 _ => BytecodeCompiler::plain_loop_ident(expr) == Some(name),
             }
@@ -73,11 +73,11 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
                         operand,
                     } => !may_target(operand, name),
-                    ExprKind::Call { .. } => false,
-                    ExprKind::SystemCall { name, .. } => matches!(
+                    ExprKind::Call(__b2) => { false },
+                    ExprKind::SystemCall(__b3) => { let name = &__b3.name; matches!(
                         name.as_str(),
                         "$__xz_size_cast" | "$__xz_type_cast" | "$__xz_named_cast" | "$signed" | "$unsigned"
-                    ),
+                    ) },
                     _ => true,
                 };
             });
@@ -112,15 +112,16 @@ impl<'a> BytecodeCompiler<'a> {
                         || expr_hits(else_expr, banks)
                 }
                 ExprKind::Concatenation(xs) => xs.iter().any(|x| expr_hits(x, banks)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
                     expr_hits(count, banks) || exprs.iter().any(|x| expr_hits(x, banks))
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => expr_hits(expr, banks) || expr_hits(left, banks) || expr_hits(right, banks),
-                ExprKind::Call { args, .. } | ExprKind::SystemCall { args, .. } => {
+                ExprKind::RangeSelect(__b5) => { let (expr, left, right) = (&__b5.expr, &__b5.left, &__b5.right); expr_hits(expr, banks) || expr_hits(left, banks) || expr_hits(right, banks) },
+                ExprKind::Call(__b6) => {let args = &__b6.args; 
                     args.iter().any(|a| expr_hits(a, banks))
-                }
+                 },
+            ExprKind::SystemCall(__b7) => {let args = &__b7.args; 
+                    args.iter().any(|a| expr_hits(a, banks))
+                 }
                 _ => false,
             }
         }
@@ -522,9 +523,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::Index { expr, index } => {
                     scan(expr, k_leaf, acc_leaf, names) && scan(index, k_leaf, acc_leaf, names)
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(__b8) => {let (expr, left, right) = (&__b8.expr, &__b8.left, &__b8.right); 
                     scan(expr, k_leaf, acc_leaf, names)
                         && scan(left, k_leaf, acc_leaf, names)
                         && scan(right, k_leaf, acc_leaf, names)
@@ -548,7 +547,7 @@ impl<'a> BytecodeCompiler<'a> {
                         && scan(else_expr, k_leaf, acc_leaf, names)
                 }
                 ExprKind::Concatenation(v) => v.iter().all(|x| scan(x, k_leaf, acc_leaf, names)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b9) => {let (count, exprs) = (&__b9.count, &__b9.exprs); 
                     scan(count, k_leaf, acc_leaf, names)
                         && exprs.iter().all(|x| scan(x, k_leaf, acc_leaf, names))
                 }

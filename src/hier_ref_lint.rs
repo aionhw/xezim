@@ -485,7 +485,7 @@ fn literal(e: &Expression) -> Option<u64> {
     use xezim_core::ast::expr::{NumberBase, NumberLiteral};
     match &e.kind {
         ExprKind::Paren(x) => literal(x),
-        ExprKind::Number(NumberLiteral::Integer { value, base, .. }) => {
+        ExprKind::Number(__b0) if matches!(&**__b0, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, base, ..  } = &**__b0 else { unreachable!() }; 
             let radix = match base {
                 NumberBase::Binary => 2,
                 NumberBase::Octal => 8,
@@ -538,7 +538,7 @@ fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
             }
             Some(out)
         }
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
             let mut out = segments(expr, port_actual)?;
             out.push(seg(&member.name));
             Some(out)
@@ -556,7 +556,8 @@ fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
 fn start(e: &Expression) -> u32 {
     match &e.kind {
         ExprKind::Ident(h) => h.path.first().map_or(e.span.start, |s| s.name.span.start),
-        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => start(expr),
+        ExprKind::MemberAccess(__b2) => { let expr = &__b2.expr; start(expr) },
+            ExprKind::Index { expr, .. } => { start(expr) },
         _ => e.span.start,
     }
 }
@@ -565,7 +566,7 @@ fn start(e: &Expression) -> u32 {
 fn selects(e: &Expression, f: &mut dyn FnMut(&Expression)) {
     match &e.kind {
         ExprKind::Ident(h) => h.path.iter().flat_map(|s| &s.selects).for_each(f),
-        ExprKind::MemberAccess { expr, .. } => selects(expr, f),
+        ExprKind::MemberAccess(__b3) => { let expr = &__b3.expr; selects(expr, f) },
         ExprKind::Index { expr, index } => {
             selects(expr, f);
             f(index);
@@ -641,7 +642,7 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(else_expr);
         }
         ExprKind::Concatenation(xs) => xs.iter().for_each(each),
-        ExprKind::Replication { count, exprs } => {
+        ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
             each(count);
             exprs.iter().for_each(each);
         }
@@ -659,20 +660,20 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
                 }
             }
         }
-        ExprKind::Call { func, args } => {
+        ExprKind::Call(__b5) => {let (func, args) = (&__b5.func, &__b5.args); 
             each(func);
             args.iter().for_each(each);
         }
-        ExprKind::SystemCall { name, args } if !scope_args(name) => args.iter().for_each(each),
-        ExprKind::NamedArg { expr: Some(x), .. }
-        | ExprKind::Paren(x)
-        | ExprKind::Matches { expr: x, .. }
-        | ExprKind::MemberAccess { expr: x, .. }
-        | ExprKind::RandomizeWith { call: x, .. }
-        | ExprKind::Tagged { inner: Some(x), .. }
-        | ExprKind::ShallowCopy { source: x }
-        | ExprKind::TypedPattern { pattern: x, .. } => each(x),
-        ExprKind::Inside { expr, ranges } => {
+        ExprKind::SystemCall(__b6) if !scope_args(&__b6.name) => { let (_name, args) = (&__b6.name, &__b6.args); args.iter().for_each(each) },
+        ExprKind::NamedArg(__b7) if __b7.expr.is_some() => { let Some(x) = __b7.expr.as_ref() else { unreachable!() }; each(x) },
+            ExprKind::Paren(x) => { each(x) },
+            ExprKind::Matches { expr: x, .. } => { each(x) },
+            ExprKind::MemberAccess(__b8) => { let x = &__b8.expr; each(x) },
+            ExprKind::RandomizeWith(__b9) => { let x = &__b9.call; each(x) },
+            ExprKind::Tagged(__b10) if __b10.inner.is_some() => { let Some(x) = __b10.inner.as_ref() else { unreachable!() }; each(x) },
+            ExprKind::ShallowCopy { source: x } => { each(x) },
+            ExprKind::TypedPattern { pattern: x, .. } => { each(x) },
+        ExprKind::Inside(__b11) => {let (expr, ranges) = (&__b11.expr, &__b11.ranges); 
             each(expr);
             ranges.iter().for_each(each);
         }
@@ -680,9 +681,7 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(expr);
             each(index);
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
+        ExprKind::RangeSelect(__b12) => {let (expr, left, right) = (&__b12.expr, &__b12.left, &__b12.right); 
             each(expr);
             each(left);
             each(right);
@@ -695,13 +694,11 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(lvalue);
             each(rvalue);
         }
-        ExprKind::StreamOp {
-            slice_size, exprs, ..
-        } => {
+        ExprKind::StreamOp(__b13) => {let (slice_size, exprs) = (&__b13.slice_size, &__b13.exprs); 
             slice_size.iter().for_each(|x| each(x));
             exprs.iter().for_each(each);
         }
-        ExprKind::SvaClocked { events, body } => {
+        ExprKind::SvaClocked(__b14) => {let (events, body) = (&__b14.events, &__b14.body); 
             for event in events {
                 each(&event.expr);
                 event.iff.iter().for_each(&mut each);

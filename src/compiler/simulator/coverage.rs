@@ -526,7 +526,7 @@ impl Simulator {
             return false;
         };
         let args: &[Expression] = match &rvalue.kind {
-            ExprKind::Call { args, .. } => args,
+            ExprKind::Call(__b0) => { let args = &__b0.args; args },
             _ => &[],
         };
         let handle = self.instantiate_covergroup(&cg_def, args);
@@ -825,12 +825,12 @@ impl Simulator {
                     Some(h.path[1].name.name.clone()),
                 )
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess(__b1) => { let (expr, member) = (&__b1.expr, &__b1.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.as_str(), Some(member.name.clone()))
                 }
                 _ => return None,
-            },
+            } },
             _ => return None,
         };
         // A variable (or a class's own covergroup variable) is an instance.
@@ -2205,13 +2205,13 @@ impl Simulator {
         };
         let mut e = f.clone();
         let lit = Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,
                 signed: true,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: v.to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             f.span,
         );
         Self::subst_ident_expr(&mut e, "item", &lit);
@@ -2270,7 +2270,7 @@ impl Simulator {
                     _ => false,
                 }
             }
-            ExprKind::Inside { expr, ranges } if Self::cg_is_item(expr) => {
+            ExprKind::Inside(__b2) if Self::cg_is_item(&__b2.expr) => {let (_expr, ranges) = (&__b2.expr, &__b2.ranges); 
                 ranges.iter().all(|r| match &r.kind {
                     ExprKind::Range(lo, hi) => {
                         match (sim.cg_const_i64(lo, ctor), sim.cg_const_i64(hi, ctor)) {
@@ -2332,7 +2332,7 @@ impl Simulator {
             } => [condition, then_expr, else_expr]
                 .iter()
                 .any(|x| Self::cg_mentions_item(x)),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(__b3) => {let (expr, ranges) = (&__b3.expr, &__b3.ranges); 
                 Self::cg_mentions_item(expr) || ranges.iter().any(Self::cg_mentions_item)
             }
             ExprKind::Concatenation(xs) => xs.iter().any(Self::cg_mentions_item),
@@ -2427,7 +2427,7 @@ impl Simulator {
                 left,
                 right,
             } => Some(self.cg_const_bool(left, ctor)? || self.cg_const_bool(right, ctor)?),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(__b4) => {let (expr, ranges) = (&__b4.expr, &__b4.ranges); 
                 let v = num(expr)?;
                 for r in ranges {
                     let hit = match &r.kind {

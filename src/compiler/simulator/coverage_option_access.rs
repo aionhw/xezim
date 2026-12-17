@@ -27,13 +27,10 @@ impl Simulator {
         base: &Expression,
         member: &crate::ast::Identifier,
     ) -> Option<(usize, String)> {
-        let ExprKind::MemberAccess {
-            expr: recv,
-            member: opt,
-        } = &base.kind
+        let ExprKind::MemberAccess(__b0) = &base.kind
         else {
             return None;
-        };
+        };let (recv, opt) = (&__b0.expr, &__b0.member); 
         if opt.name != "option" || !Self::cg_plain_path(recv) {
             return None;
         }
@@ -59,7 +56,7 @@ impl Simulator {
         let item = hier.path[n - 3].name.name.as_str();
         let field = hier.path[n - 1].name.name.as_str();
         let head = Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: hier.root.clone(),
                 module_scoped: hier.module_scoped,
                 path: hier.path[..n - 3].to_vec(),
@@ -67,7 +64,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             hier.span,
         );
         let h = self.eval_expr(&head).to_u64()? as usize;
@@ -100,7 +97,7 @@ impl Simulator {
         match &e.kind {
             ExprKind::This => true,
             ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.is_empty()),
-            ExprKind::MemberAccess { expr, .. } => Self::cg_plain_path(expr),
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; Self::cg_plain_path(expr) },
             _ => false,
         }
     }

@@ -324,7 +324,7 @@ impl Simulator {
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
         };
-        let e = std::rc::Rc::new(Expression::new(ExprKind::Ident(base), hier.span));
+        let e = std::rc::Rc::new(Expression::new(ExprKind::Ident(Box::new(base)), hier.span));
         if cacheable {
             self.method_receiver_cache.insert(key, e.clone());
         }
@@ -388,7 +388,7 @@ impl Simulator {
             return None;
         }
         let head = Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: hier.root.clone(),
                 module_scoped: hier.module_scoped,
                 path: hier.path[..hier.path.len() - 2].to_vec(),
@@ -396,7 +396,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             hier.span,
         );
         let h = self.eval_expr(&head).to_u64()? as usize;

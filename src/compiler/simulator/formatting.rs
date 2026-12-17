@@ -1286,10 +1286,7 @@ impl Simulator {
     /// and assignment paths of `this.<member>` reach that declaration.
     pub(super) fn class_qualified_canon(&self, expr: &Expression) -> Option<Expression> {
         let rebuilt = match &expr.kind {
-            ExprKind::MemberAccess {
-                expr: inner,
-                member,
-            } => {
+            ExprKind::MemberAccess(__b0) => {let (inner, member) = (&__b0.expr, &__b0.member); 
                 if let ExprKind::Ident(h) = &inner.kind {
                     if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
                         return None;
@@ -1301,18 +1298,18 @@ impl Simulator {
                         return None;
                     }
                     let (_, key) = self.class_qualified_instance_key(scope, &member.name)?;
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(Expression::new(ExprKind::This, inner.span)),
                         member: crate::ast::Identifier {
                             name: key,
                             span: member.span,
                         },
-                    }
+                    }))
                 } else {
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(self.class_qualified_canon(inner)?),
                         member: member.clone(),
-                    }
+                    }))
                 }
             }
             ExprKind::Index { expr: inner, index } => ExprKind::Index {

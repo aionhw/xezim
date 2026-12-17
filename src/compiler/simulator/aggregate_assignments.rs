@@ -162,7 +162,7 @@ impl Simulator {
                     .iter()
                     .filter_map(|item| match item {
                         AssignmentPatternItem::Ordered(e) => match &e.kind {
-                            ExprKind::Replication { exprs, .. } => Some(exprs),
+                            ExprKind::Replication(__b0) => { let exprs = &__b0.exprs; Some(exprs) },
                             _ => None,
                         },
                         _ => None,
@@ -280,7 +280,7 @@ impl Simulator {
             bare.cached_resolved_name = crate::ast::cache::NameCache::new();
             let mut all = lsel;
             all.extend(sels);
-            return (Expression::new(ExprKind::Ident(bare), cur.span), all);
+            return (Expression::new(ExprKind::Ident(Box::new(*bare)), cur.span), all);
         }
         (cur.clone(), sels)
     }
@@ -316,7 +316,7 @@ impl Simulator {
         // segment `c.q` (flattened Ident). Resolve the object handle + member
         // from both forms.
         let (handle, member) = match &lvalue.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(__b1) => {let (base, member) = (&__b1.expr, &__b1.member); 
                 let h = match &base.kind {
                     ExprKind::This => self.this_stack.last().copied().flatten().unwrap_or(0),
                     ExprKind::Ident(b) if b.path.len() == 1 && b.path[0].selects.is_empty() => {
@@ -742,13 +742,13 @@ impl Simulator {
                 self.assign_pattern_or_leaf(target, dt, chosen);
                 true
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b2) => {let (func, args) = (&__b2.func, &__b2.args); 
                 // Case 1: `q.pop_front()` / `q.pop_back()` on a struct queue.
                 if args.is_empty() {
                     let pop_pair: Option<(Expression, &str)> = match &func.kind {
-                        ExprKind::MemberAccess { expr: qexpr, member }
-                            if matches!(member.name.as_str(), "pop_front" | "pop_back") =>
-                        {
+                        ExprKind::MemberAccess(__b4)
+                            if matches!(__b4.member.name.as_str(), "pop_front" | "pop_back") =>
+                        {let (qexpr, member) = (&__b4.expr, &__b4.member); 
                             Some(((**qexpr).clone(), member.name.as_str()))
                         }
                         ExprKind::Ident(h)
@@ -836,7 +836,7 @@ impl Simulator {
                 self.copy_ret_struct_colls(target, su);
                 true
             }
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {
+            ExprKind::Ident(_) => {
                 if self.no_class_objects() {
                     return false;
                 }
@@ -857,7 +857,51 @@ impl Simulator {
                     self.write_pattern_leaf(&k, v);
                 }
                 true
-            }
+             },
+            ExprKind::MemberAccess(__b3) => {
+                if self.no_class_objects() {
+                    return false;
+                }
+                let capture = self.pattern_nba_leaves.take();
+                let packed = self.try_read_whole_struct_class_prop(e).or_else(|| {
+                    let path = self.class_struct_element_path(e)?;
+                    let coll = path.split('[').next()?;
+                    self.queue_elem_struct(coll)?;
+                    Some(self.pack_struct_elem_ref(e, su))
+                });
+                let Some(packed) = packed else {
+                    self.pattern_nba_leaves = capture;
+                    return false;
+                };
+                let leaves = self.split_packed_struct(target, su, &packed);
+                self.pattern_nba_leaves = capture;
+                for (k, v) in leaves {
+                    self.write_pattern_leaf(&k, v);
+                }
+                true
+             },
+            ExprKind::Index { .. } => {
+                if self.no_class_objects() {
+                    return false;
+                }
+                let capture = self.pattern_nba_leaves.take();
+                let packed = self.try_read_whole_struct_class_prop(e).or_else(|| {
+                    let path = self.class_struct_element_path(e)?;
+                    let coll = path.split('[').next()?;
+                    self.queue_elem_struct(coll)?;
+                    Some(self.pack_struct_elem_ref(e, su))
+                });
+                let Some(packed) = packed else {
+                    self.pattern_nba_leaves = capture;
+                    return false;
+                };
+                let leaves = self.split_packed_struct(target, su, &packed);
+                self.pattern_nba_leaves = capture;
+                for (k, v) in leaves {
+                    self.write_pattern_leaf(&k, v);
+                }
+                true
+             }
             _ => false,
         }
     }
@@ -870,10 +914,10 @@ impl Simulator {
         let e = Self::unparen(e);
         match &e.kind {
             ExprKind::AssignmentPattern(_) => true,
-            ExprKind::Call { func, .. } => self
+            ExprKind::Call(__b5) => { let func = &__b5.func; self
                 .call_return_type(func)
                 .or_else(|| self.call_return_datatype(e))
-                .is_some_and(|rdt| self.unpacked_struct_of(&rdt).is_some()),
+                .is_some_and(|rdt| self.unpacked_struct_of(&rdt).is_some()) },
             ExprKind::Conditional {
                 then_expr,
                 else_expr,
@@ -882,13 +926,27 @@ impl Simulator {
                 self.expr_is_struct_pattern_item(then_expr, su)
                     || self.expr_is_struct_pattern_item(else_expr, su)
             }
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {
+            ExprKind::Ident(_) => {
                 self.flat_member_name(e)
                     .is_some_and(|f| self.struct_storage_exists(&f, su))
                     || (!self.no_class_objects()
                         && (self.class_prop_receiver(e).is_some()
                             || self.class_struct_element_path(e).is_some()))
-            }
+             },
+            ExprKind::MemberAccess(__b6) => {
+                self.flat_member_name(e)
+                    .is_some_and(|f| self.struct_storage_exists(&f, su))
+                    || (!self.no_class_objects()
+                        && (self.class_prop_receiver(e).is_some()
+                            || self.class_struct_element_path(e).is_some()))
+             },
+            ExprKind::Index { .. } => {
+                self.flat_member_name(e)
+                    .is_some_and(|f| self.struct_storage_exists(&f, su))
+                    || (!self.no_class_objects()
+                        && (self.class_prop_receiver(e).is_some()
+                            || self.class_struct_element_path(e).is_some()))
+             }
             _ => false,
         }
     }
@@ -1205,8 +1263,8 @@ impl Simulator {
             // the dynamic-array constructor, which the caller's sized-new
             // store runs; evaluating them here would call the enclosing
             // class's constructor on `this` (and the size expression twice).
-            ExprKind::Call { .. } if Self::sized_new_parts(e).is_some() => false,
-            ExprKind::Call { .. } => {
+            ExprKind::Call(__b7) if Self::sized_new_parts(e).is_some() => { false },
+            ExprKind::Call(__b8) => {
                 self.pending_ret_collection = None;
                 let _ = self.eval_expr(e);
                 match self.pending_ret_collection.take() {
@@ -1310,15 +1368,15 @@ impl Simulator {
         // §7.10.2.5 / §7.10.2.6: `got = q.pop_back()` on a queue of
         // associative arrays hands the popped element's entries to an
         // associative target (the element has no single value to return).
-        if let ExprKind::Call { func, args } = &rvalue.kind
-            && args.is_empty()
-            && self.callee_method_name_is(func, |m| matches!(m, "pop_front" | "pop_back"))
+        if let ExprKind::Call(__b9) = &rvalue.kind
+            && __b9.args.is_empty()
+            && self.callee_method_name_is(&__b9.func, |m| matches!(m, "pop_front" | "pop_back"))
             && let Some(dst) = l_assoc
                 .clone()
                 .or_else(|| self.plain_assoc_operand(lvalue))
                 .filter(|n| self.is_associative_array(n))
-            && let Some((qn, m)) = self.collection_method_of(func)
-        {
+            && let Some((qn, m)) = self.collection_method_of(&__b9.func)
+        {let (_func, _args) = (&__b9.func, &__b9.args); 
             let sz = self.get_queue_size(&qn);
             let elem = format!(
                 "{}[{}]",
@@ -1679,7 +1737,7 @@ impl Simulator {
     #[inline]
     pub(super) fn lvalue_may_name_struct_coll(&self, lvalue: &Expression) -> bool {
         let m = match &lvalue.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b10) => { let member = &__b10.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() >= 2 => match h.path.last() {
                 Some(seg) => seg.name.name.as_str(),
                 None => return false,
@@ -1702,7 +1760,7 @@ impl Simulator {
         rvalue: &Expression,
     ) -> bool {
         let trailing_member = match &lvalue.kind {
-            ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+            ExprKind::MemberAccess(__b11) => { let member = &__b11.member; Some(member.name.as_str()) },
             ExprKind::Ident(h) if h.path.len() >= 2 => h.path.last().map(|s| s.name.name.as_str()),
             _ => None,
         };
@@ -2908,8 +2966,12 @@ impl Simulator {
         val: &Value,
     ) -> Option<Value> {
         let mut cur = lhs;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &cur.kind {
-            cur = expr;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => cur = expr,
+                ExprKind::RangeSelect(__z) => cur = &__z.expr,
+                _ => break,
+            }
         }
         let (root, field) = match &cur.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -2919,7 +2981,7 @@ impl Simulator {
                     .map(|k| (names[..k].join("."), names[k..].join(".")))
                     .find(|(r, _)| self.resolve_mixed_root(r).is_some())?
             }
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b12) => {
                 let flat = self.flat_member_name(cur)?;
                 let (r, f) = flat.split_once('.')?;
                 (r.to_string(), f.to_string())
@@ -3461,7 +3523,8 @@ impl Simulator {
         let rvalue = Self::unparen(rvalue);
         match &lvalue.kind {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {}
-            ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {}
+            ExprKind::MemberAccess(__b13) => { },
+            ExprKind::Index { .. } => { }
             _ => return None,
         }
         // §10.4.2, §10.9.2 (#1808): nonblocking assignment of an assignment
@@ -3623,7 +3686,7 @@ impl Simulator {
         // Only check plain struct-typed class properties when the leaf name can
         // actually be a struct property (so per-leaf scalar `arr[k].a` exits in O(1)).
         let leaf = match &expr.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b14) => { let member = &__b14.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.selects.is_empty()) => {
                 h.path.last()?.name.name.as_str()
             }
@@ -3666,7 +3729,7 @@ impl Simulator {
                     steps.push(TailStep::Index);
                     cur = base;
                 }
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess(__b15) => {let (base, member) = (&__b15.expr, &__b15.member); 
                     steps.push(TailStep::Member(member.name.clone()));
                     cur = base;
                     if let Some(su) = self
@@ -4551,14 +4614,16 @@ impl Simulator {
             return self.infer_lhs_width(lvalue);
         }
         match &lvalue.kind {
-            ExprKind::RangeSelect {
-                expr,
-                right,
-                kind: RangeKind::IndexedUp | RangeKind::IndexedDown,
-                ..
-            } if self.no_class_objects()
-                && !Self::lvalue_has_incdec_index(expr)
-                && Self::cond_expr_is_effect_free(right, false) =>
+            ExprKind::RangeSelect(__z)
+                if matches!(
+                    &**__z,
+                    RangeSelectData {
+                        kind: RangeKind::IndexedUp | RangeKind::IndexedDown,
+                        ..
+                    },
+                ) && self.no_class_objects()
+                    && !Self::lvalue_has_incdec_index(&__z.expr)
+                    && Self::cond_expr_is_effect_free(&__z.right, false) =>
             {
                 self.infer_lhs_width(lvalue)
             }
@@ -4674,7 +4739,7 @@ impl Simulator {
         }
         match &e.kind {
             ExprKind::Number(n) => matches!(
-                n,
+                &**n,
                 crate::ast::expr::NumberLiteral::Real(_) | crate::ast::expr::NumberLiteral::Time(_)
             ),
             ExprKind::Ident(h) => {
@@ -4705,7 +4770,7 @@ impl Simulator {
                 else_expr,
                 ..
             } => self.expr_is_real_static(then_expr) || self.expr_is_real_static(else_expr),
-            ExprKind::SystemCall { name, args } => match name.as_str() {
+            ExprKind::SystemCall(__b16) => { let (name, args) = (&__b16.name, &__b16.args); match name.as_str() {
                 "$__xz_type_cast" => matches!(
                     args.first().map(|a| &a.kind),
                     Some(ExprKind::TypeLiteral(dt))
@@ -4718,16 +4783,16 @@ impl Simulator {
                     .and_then(|k| self.module.typedef_types.get(&k))
                     .is_some_and(|dt| self.dt_is_real(dt)),
                 n => super::bytecode::system_function_is_real(n),
-            },
+            } },
             _ => false,
         }
     }
 
     /// §13.4.1: `e` calls a free function declared to return a real type.
     pub(super) fn call_returns_real(&self, e: &Expression) -> bool {
-        let ExprKind::Call { func, .. } = &e.kind else {
+        let ExprKind::Call(__b17) = &e.kind else {
             return false;
-        };
+        };let func = &__b17.func; 
         let ExprKind::Ident(h) = &func.kind else {
             return false;
         };
@@ -4770,7 +4835,7 @@ impl Simulator {
                     && self.expr_is_constant(then_expr)
                     && self.expr_is_constant(else_expr)
             }
-            ExprKind::SystemCall { name, args } => match name.as_str() {
+            ExprKind::SystemCall(__b18) => { let (name, args) = (&__b18.name, &__b18.args); match name.as_str() {
                 "$__xz_type_cast" => args.get(1).is_some_and(|a| self.expr_is_constant(a)),
                 n if n != "$realtime"
                     && n != "$__xz_realtime_at"
@@ -4779,7 +4844,7 @@ impl Simulator {
                     args.iter().all(|a| self.expr_is_constant(a))
                 }
                 _ => false,
-            },
+            } },
             _ => false,
         }
     }
@@ -5187,7 +5252,7 @@ impl Simulator {
                 for it in items {
                     match it {
                         AssignmentPatternItem::Ordered(e) => match &e.kind {
-                            ExprKind::Replication { count, exprs } => {
+                            ExprKind::Replication(__b19) => {let (count, exprs) = (&__b19.count, &__b19.exprs); 
                                 let n = self.eval_expr(count).to_u64().unwrap_or(0) as usize;
                                 let once: Vec<Value> =
                                     exprs.iter().map(|x| self.eval_expr(x)).collect();
@@ -5206,8 +5271,8 @@ impl Simulator {
                 let mut vals = Vec::with_capacity(items.len());
                 for item in items {
                     if let AssignmentPatternItem::Ordered(e) = item
-                        && let ExprKind::Replication { count, exprs } = &e.kind
-                    {
+                        && let ExprKind::Replication(__b20) = &e.kind
+                    {let (count, exprs) = (&__b20.count, &__b20.exprs); 
                         let n = self.eval_expr(count).to_u64().unwrap_or(0);
                         let once: Vec<_> = exprs
                             .iter()
@@ -5711,7 +5776,7 @@ impl Simulator {
     /// lookup — never evaluates the receiver.
     pub(super) fn collection_method_of(&mut self, func: &Expression) -> Option<(String, String)> {
         let (obj, mname) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b21) => {let (expr, member) = (&__b21.expr, &__b21.member); 
                 (self.flat_member_name(expr)?, member.name.clone())
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -5812,12 +5877,16 @@ impl Simulator {
         // may change what an index reads (`m[m[0][0]] = q.pop_front()`).
         let lvalue = &self.freeze_index_chain(lvalue);
         let targets: Vec<Expression> = match &lvalue.kind {
-            ExprKind::RangeSelect {
-                expr,
-                kind: crate::ast::expr::RangeKind::Constant,
-                left,
-                right,
-            } if self.fixed_array_operand(expr).is_some() => {
+            ExprKind::RangeSelect(__z)
+                if matches!(
+                    &**__z,
+                    crate::ast::expr::RangeSelectData {
+                        kind: crate::ast::expr::RangeKind::Constant,
+                        ..
+                    }
+                ) && self.fixed_array_operand(&__z.expr).is_some() =>
+            {
+                let (left, right, expr) = (&__z.left, &__z.right, &__z.expr);
                 let (l, r) = (self.eval_expr(left), self.eval_expr(right));
                 let (Some(l), Some(r)) = (
                     l.to_i64().filter(|_| !l.has_xz()),
@@ -5875,17 +5944,12 @@ impl Simulator {
                 expr: Box::new(self.freeze_index_chain(expr)),
                 index: Box::new(self.capture_index_literal(index, expr)),
             },
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => ExprKind::RangeSelect {
+            ExprKind::RangeSelect(__b22) => { let (expr, kind, left, right) = (&__b22.expr, &__b22.kind, &__b22.left, &__b22.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(self.freeze_index_chain(expr)),
                 kind: *kind,
                 left: left.clone(),
                 right: right.clone(),
-            },
+            })) },
             _ => return e.clone(),
         };
         Expression::new(kind, e.span)
@@ -5905,14 +5969,14 @@ impl Simulator {
         if let Some(found) = self.queue_pop_call(e) {
             return Some(found);
         }
-        let ExprKind::Call { func, args } = &e.kind else {
+        let ExprKind::Call(__b23) = &e.kind else {
             return None;
-        };
+        };let (func, args) = (&__b23.func, &__b23.args); 
         if !args.is_empty() {
             return None;
         }
         let mname = match &func.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b24) => { let member = &__b24.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() >= 2 => h.path.last()?.name.name.as_str(),
             _ => return None,
         };
@@ -5921,14 +5985,14 @@ impl Simulator {
         }
         let mname = mname.to_string();
         let recv = match &func.kind {
-            ExprKind::MemberAccess { expr, .. } => (**expr).clone(),
+            ExprKind::MemberAccess(__b25) => { let expr = &__b25.expr; (**expr).clone() },
             ExprKind::Ident(h) => {
                 let mut recv = h.clone();
                 recv.path.pop();
                 recv.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 recv.cached_resolved_name = crate::ast::cache::NameCache::new();
                 recv.bound = crate::ast::binding::Bound::UNSET;
-                Expression::new(ExprKind::Ident(recv), func.span)
+                Expression::new(ExprKind::Ident(Box::new(*recv)), func.span)
             }
             _ => return None,
         };
@@ -5950,13 +6014,13 @@ impl Simulator {
 
     /// `q.pop_front()` / `q.pop_back()` — the queue name and which end.
     pub(super) fn queue_pop_call(&mut self, e: &Expression) -> Option<(String, String)> {
-        let ExprKind::Call { func, .. } = &e.kind else {
+        let ExprKind::Call(__b26) = &e.kind else {
             return None;
-        };
+        };let func = &__b26.func; 
         // `q.pop_front()` parses either as MemberAccess or — for a plain
         // variable receiver — as a 2-segment hierarchical identifier.
         let (obj, mname) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b27) => {let (expr, member) = (&__b27.expr, &__b27.member); 
                 (self.flat_member_name(expr)?, member.name.clone())
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -6867,19 +6931,13 @@ impl Simulator {
 
         let (leaf, mut tail, spec_hit): (&str, Vec<&str>, Option<(String, String)>) =
             match &expr.kind {
-                ExprKind::MemberAccess {
-                    expr: parent,
-                    member: leaf_id,
-                } => {
+                ExprKind::MemberAccess(__b28) => {let (parent, leaf_id) = (&__b28.expr, &__b28.member); 
                     let mut tail: Vec<&str> = Vec::new();
                     let mut cur = parent.as_ref();
                     let mut spec_hit: Option<(String, String)> = None;
                     for _ in 0..16 {
                         match &cur.kind {
-                            ExprKind::Specialization {
-                                base,
-                                type_args_text,
-                            } => {
+                            ExprKind::Specialization(__b29) => {let (base, type_args_text) = (&__b29.base, &__b29.type_args_text); 
                                 let base_name = match &base.kind {
                                     ExprKind::Ident(h)
                                         if h.root.is_none()
@@ -6895,7 +6953,7 @@ impl Simulator {
                                 spec_hit = Some((base_name, type_args_text.clone()));
                                 break;
                             }
-                            ExprKind::MemberAccess { expr: inner, member } => {
+                            ExprKind::MemberAccess(__b30) => {let (inner, member) = (&__b30.expr, &__b30.member); 
                                 tail.push(member.name.as_str());
                                 cur = inner.as_ref();
                             }
@@ -7172,13 +7230,13 @@ impl Simulator {
                         let l = super::elaborate::const_eval_i64_with_params(left, Some(params))
                             .map(|v| {
                                 Box::new(Expression::new(
-                                    ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                                    ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                                         size: None,
                                         signed: true,
                                         base: crate::ast::expr::NumberBase::Decimal,
                                         value: v.to_string(),
                                         cached_val: Default::default(),
-                                    }),
+                                    })),
                                     left.span,
                                 ))
                             })
@@ -7186,13 +7244,13 @@ impl Simulator {
                         let r = super::elaborate::const_eval_i64_with_params(right, Some(params))
                             .map(|v| {
                                 Box::new(Expression::new(
-                                    ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                                    ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                                         size: None,
                                         signed: true,
                                         base: crate::ast::expr::NumberBase::Decimal,
                                         value: v.to_string(),
                                         cached_val: Default::default(),
-                                    }),
+                                    })),
                                     right.span,
                                 ))
                             })
@@ -7326,7 +7384,7 @@ impl Simulator {
             match item {
                 AssignmentPatternItem::Default(e) => default = Some(e),
                 AssignmentPatternItem::Ordered(e) => {
-                    if let ExprKind::Replication { count, exprs } = &e.kind {
+                    if let ExprKind::Replication(__b31) = &e.kind {let (count, exprs) = (&__b31.count, &__b31.exprs); 
                         let c = self.eval_expr(count).to_u64().unwrap_or(0) as usize;
                         for _ in 0..c {
                             for sub in exprs {
@@ -7452,7 +7510,7 @@ impl Simulator {
         let mut out: Vec<&Expression> = Vec::new();
         for item in items {
             if let AssignmentPatternItem::Ordered(e) = item {
-                if let ExprKind::Replication { count, exprs } = &e.kind {
+                if let ExprKind::Replication(__b32) = &e.kind {let (count, exprs) = (&__b32.count, &__b32.exprs); 
                     let c = self.eval_expr(count).to_u64().unwrap_or(0) as usize;
                     for _ in 0..c {
                         out.extend(exprs.iter());
@@ -8023,7 +8081,7 @@ impl Simulator {
                 }
                 None => false,
             },
-            ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess { .. } => {
+            ExprKind::Ident(_) => {
                 // §7.2: an unpacked-struct element is its member leaves; the
                 // struct copy paths own it.
                 if self.unpacked_struct_of(dt).is_some() {
@@ -8049,7 +8107,61 @@ impl Simulator {
                     self.write_pattern_leaf(&format!("{base}{d}"), v);
                 }
                 true
-            }
+             },
+            ExprKind::Index { .. } => {
+                // §7.2: an unpacked-struct element is its member leaves; the
+                // struct copy paths own it.
+                if self.unpacked_struct_of(dt).is_some() {
+                    return false;
+                }
+                let Some((src, sfx, _)) = self.nd_array_operand(e) else {
+                    return false;
+                };
+                let dst = Self::fixed_row_suffixes(dims, descending);
+                if dst.len() != sfx.len()
+                    || format!("{src}{}", sfx[0]) == format!("{base}{}", dst[0])
+                {
+                    return false;
+                }
+                let vals: Vec<Value> = sfx
+                    .iter()
+                    .map(|s| {
+                        self.get_signal_value_by_name(&format!("{src}{s}"))
+                            .unwrap_or_else(|| Value::zero(32))
+                    })
+                    .collect();
+                for (d, v) in dst.iter().zip(vals) {
+                    self.write_pattern_leaf(&format!("{base}{d}"), v);
+                }
+                true
+             },
+            ExprKind::MemberAccess(__b33) => {
+                // §7.2: an unpacked-struct element is its member leaves; the
+                // struct copy paths own it.
+                if self.unpacked_struct_of(dt).is_some() {
+                    return false;
+                }
+                let Some((src, sfx, _)) = self.nd_array_operand(e) else {
+                    return false;
+                };
+                let dst = Self::fixed_row_suffixes(dims, descending);
+                if dst.len() != sfx.len()
+                    || format!("{src}{}", sfx[0]) == format!("{base}{}", dst[0])
+                {
+                    return false;
+                }
+                let vals: Vec<Value> = sfx
+                    .iter()
+                    .map(|s| {
+                        self.get_signal_value_by_name(&format!("{src}{s}"))
+                            .unwrap_or_else(|| Value::zero(32))
+                    })
+                    .collect();
+                for (d, v) in dst.iter().zip(vals) {
+                    self.write_pattern_leaf(&format!("{base}{d}"), v);
+                }
+                true
+             }
             _ => false,
         }
     }

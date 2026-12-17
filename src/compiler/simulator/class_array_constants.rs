@@ -50,16 +50,17 @@ impl Simulator {
                         let value = self.class_array_arg_fragment(item.expr())?;
                         Some(match item {
                             AssignmentPatternItem::Ordered(Expression {
-                                kind: ExprKind::Replication { count, exprs },
+                                kind: ExprKind::Replication(data),
                                 ..
                             }) => {
-                                let parts: Option<Vec<_>> = exprs
+                                let parts: Option<Vec<_>> = data
+                                    .exprs
                                     .iter()
                                     .map(|e| self.class_array_arg_fragment(e))
                                     .collect();
                                 format!(
                                     "{}{{{}}}",
-                                    self.class_array_arg_fragment(count)?,
+                                    self.class_array_arg_fragment(&data.count)?,
                                     parts?.join(",")
                                 )
                             }
@@ -81,31 +82,34 @@ impl Simulator {
                     .collect();
                 Some(format!("'{{{}}}", parts?.join(",")))
             }
-            ExprKind::Number(NumberLiteral::Integer {
-                size,
-                signed,
-                base,
-                value,
-                ..
-            }) => {
-                if size.is_none() && matches!(base, NumberBase::Decimal) {
-                    return Some(value.clone());
+            ExprKind::Number(__b0) => match &**__b0 {
+                NumberLiteral::Integer {
+                    size,
+                    signed,
+                    base,
+                    value,
+                    ..
+                } => {
+                    if size.is_none() && matches!(base, NumberBase::Decimal) {
+                        return Some(value.clone());
+                    }
+                    let radix = match base {
+                        NumberBase::Binary => 'b',
+                        NumberBase::Octal => 'o',
+                        NumberBase::Decimal => 'd',
+                        NumberBase::Hex => 'h',
+                    };
+                    Some(format!(
+                        "{}'{}{}{}",
+                        size.map(|s| s.to_string()).unwrap_or_default(),
+                        if *signed { "s" } else { "" },
+                        radix,
+                        value
+                    ))
                 }
-                let radix = match base {
-                    NumberBase::Binary => 'b',
-                    NumberBase::Octal => 'o',
-                    NumberBase::Decimal => 'd',
-                    NumberBase::Hex => 'h',
-                };
-                Some(format!(
-                    "{}'{}{}{}",
-                    size.map(|s| s.to_string()).unwrap_or_default(),
-                    if *signed { "s" } else { "" },
-                    radix,
-                    value
-                ))
-            }
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(bit)) => Some(format!("'{}", bit)),
+                NumberLiteral::UnbasedUnsized(bit) => Some(format!("'{}", bit)),
+                _ => None,
+            },
             ExprKind::Paren(inner) => Some(format!("({})", self.class_array_arg_fragment(inner)?)),
             ExprKind::Unary { op, operand } => {
                 let op = match op {
@@ -181,7 +185,7 @@ impl Simulator {
                     .collect();
                 Some(format!("{{{}}}", parts?.join(",")))
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b1) => {let (count, exprs) = (&__b1.count, &__b1.exprs); 
                 let parts: Option<Vec<_>> = exprs
                     .iter()
                     .map(|e| self.class_array_arg_fragment(e))

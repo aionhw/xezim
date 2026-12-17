@@ -1,6 +1,7 @@
 //! Assignment targets: packed paths, nonblocking, blocking and continuous assignments.
 
 use super::*;
+use super::instructions::RangeSelectData;
 
 impl<'a> BytecodeCompiler<'a> {
     /// Resolve `arr[i].m` into the operands an array-range store needs:
@@ -78,16 +79,11 @@ impl<'a> BytecodeCompiler<'a> {
         let mut tail_range: Option<(&Expression, &Expression, &RangeKind)> = None;
         let mut cur = lhs;
         match &cur.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
                 tail_member = Some(member.name.as_str());
                 cur = expr;
             }
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(__b1) => {let (expr, left, right, kind) = (&__b1.expr, &__b1.left, &__b1.right, &__b1.kind); 
                 tail_range = Some((left, right, kind));
                 cur = expr;
             }
@@ -668,10 +664,14 @@ impl<'a> BytecodeCompiler<'a> {
         let mut selected = false;
         loop {
             match &root.kind {
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                ExprKind::Index { expr, .. } => {
                     root = expr;
                     selected = true;
-                }
+                 },
+            ExprKind::RangeSelect(__b2) => {let expr = &__b2.expr; 
+                    root = expr;
+                    selected = true;
+                 }
                 ExprKind::Paren(inner) => root = inner,
                 _ => break,
             }
@@ -706,12 +706,14 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub(super) fn frame_bound_target(&self, lhs: &Expression) -> bool {
         let mut base = lhs;
-        while let ExprKind::Index { expr, .. }
-        | ExprKind::RangeSelect { expr, .. }
-        | ExprKind::MemberAccess { expr, .. }
-        | ExprKind::Paren(expr) = &base.kind
-        {
-            base = expr;
+        loop {
+            match &base.kind {
+                ExprKind::Index { expr, .. } => base = expr,
+                ExprKind::RangeSelect(__z) => base = &__z.expr,
+                ExprKind::MemberAccess(__z) => base = &__z.expr,
+                ExprKind::Paren(expr) => base = expr,
+                _ => break,
+            }
         }
         let ExprKind::Ident(h) = &base.kind else {
             return false;
@@ -874,12 +876,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("nba_index_other");
                 false
             }
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(__b3) => {let (expr, left, right, kind) = (&__b3.expr, &__b3.left, &__b3.right, &__b3.kind); 
                 // §7.4.1/§11.5.1: ascending or element-of-collection bases
                 // need label mapping the stores below do not emit — AST only.
                 // So does a multidimensional packed base, whose select names
@@ -1201,7 +1198,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b4) => {let (expr, member) = (&__b4.expr, &__b4.member); 
                 // `arr[i].m <= v`: splice the member's static bit range into
                 // the selected ELEMENT, via the same NbaAssignArrayRange the
                 // `arr[i][hi:lo]` form uses.
@@ -1278,12 +1275,12 @@ impl<'a> BytecodeCompiler<'a> {
         // Like the dotted string READ (Step 9a), a string member's heap slot
         // holds the text verbatim under its bare key, so `this.name = name`
         // (a formal shadowing the member) stores faithfully too.
-        if let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
+        if let ExprKind::MemberAccess(__b5) = &lhs.kind
             && self.method_mode
-            && self.method_handle_chain_ok(base)
-            && self.method_instance_field_ok(base, &member.name)
-            && self.string_member_names.contains(member.name.as_str())
-        {
+            && self.method_handle_chain_ok(&__b5.expr)
+            && self.method_instance_field_ok(&__b5.expr, &__b5.member.name)
+            && self.string_member_names.contains(__b5.member.name.as_str())
+        {let (base, member) = (&__b5.expr, &__b5.member); 
             let handle_reg = match self.method_member_handle_reg(base) {
                 Some(r) => r,
                 None => match self.compile_expr(base, 0) {
@@ -1413,15 +1410,10 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::Ident(h) => (h, Sel::Bit(index)),
                 _ => return None,
             },
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => match &expr.kind {
+            ExprKind::RangeSelect(__b6) => { let (expr, kind, left, right) = (&__b6.expr, &__b6.kind, &__b6.left, &__b6.right); match &expr.kind {
                 ExprKind::Ident(h) => (h, Sel::Range(*kind, left, right)),
                 _ => return None,
-            },
+            } },
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.len() == 1 => {
                 (h, Sel::Bit(&h.path[0].selects[0]))
             }
@@ -1608,9 +1600,9 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let (elem_expr, member) = match &lhs.kind {
             ExprKind::Index { .. } => (lhs, None),
-            ExprKind::MemberAccess { expr, member }
-                if matches!(expr.kind, ExprKind::Index { .. }) =>
-            {
+            ExprKind::MemberAccess(__b7)
+                if matches!(__b7.expr.kind, ExprKind::Index { .. }) =>
+            {let (expr, member) = (&__b7.expr, &__b7.member); 
                 (expr.as_ref(), Some(member.name.as_str()))
             }
             _ => return None,
@@ -1679,10 +1671,10 @@ impl<'a> BytecodeCompiler<'a> {
             return Some(false);
         };
         let marker = Expression::new(
-            ExprKind::SystemCall {
+            ExprKind::SystemCall(Box::new(SystemCallData {
                 name: crate::compiler::simulator::VM_INDEX_MARKER.to_string(),
                 args: Vec::new(),
-            },
+            })),
             index.span,
         );
         let elem_lvalue = Expression::new(
@@ -1695,13 +1687,13 @@ impl<'a> BytecodeCompiler<'a> {
         let member = match (field, member) {
             (Some((offset, width)), Some(m)) => Some(Box::new(DynMemberStore {
                 lvalue: Arc::new(Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(elem_lvalue.clone()),
                         member: crate::ast::Identifier {
                             name: m.to_string(),
                             span: lhs.span,
                         },
-                    },
+                    })),
                     lhs.span,
                 )),
                 elem: DynElemOp {
@@ -1841,12 +1833,12 @@ impl<'a> BytecodeCompiler<'a> {
         // (`fit_member_cell` = `resize_for_assign(w)`), not `fit_class_prop`
         // (no is_signed overwrite / real conversion).
         if self.method_mode
-            && let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
-            && let ExprKind::Ident(h) = &base.kind
+            && let ExprKind::MemberAccess(__b8) = &lhs.kind
+            && let ExprKind::Ident(h) = &__b8.expr.kind
             && h.root.is_none()
             && h.path.len() == 1
             && h.path[0].selects.is_empty()
-        {
+        {let (_base, member) = (&__b8.expr, &__b8.member); 
             let p = h.path[0].name.name.as_str();
             let key = format!("{}.{}", p, member.name);
             if let Some(this_reg) = self.method_this_reg
@@ -1870,9 +1862,9 @@ impl<'a> BytecodeCompiler<'a> {
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode
-            && let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
-            && self.method_handle_chain_ok(base)
-        {
+            && let ExprKind::MemberAccess(__b9) = &lhs.kind
+            && self.method_handle_chain_ok(&__b9.expr)
+        {let (base, member) = (&__b9.expr, &__b9.member); 
             if !self.method_instance_field_ok(base, &member.name) {
                 self.bail("method_receiver_field");
                 return false;
@@ -1950,11 +1942,20 @@ impl<'a> BytecodeCompiler<'a> {
         }
         // §7.4.1/§11.5.1: ascending or element-of-collection select bases
         // need label mapping the stores below do not emit — AST only.
-        if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &lhs.kind {
-            if self.sel_base_needs_ast(expr) {
-                self.bail("blocking_sel_base_maps");
-                return false;
+        match &lhs.kind {
+            ExprKind::Index { expr, .. } => {
+                if self.sel_base_needs_ast(expr) {
+                    self.bail("blocking_sel_base_maps");
+                    return false;
+                }
             }
+            ExprKind::RangeSelect(__z) => {
+                if self.sel_base_needs_ast(&__z.expr) {
+                    self.bail("blocking_sel_base_maps");
+                    return false;
+                }
+            }
+            _ => {}
         }
         if let ExprKind::Index { expr, index } = &lhs.kind {
             if let ExprKind::Ident(h) = &expr.kind {
@@ -2107,7 +2108,7 @@ impl<'a> BytecodeCompiler<'a> {
                 return true;
             }
         }
-        if let ExprKind::MemberAccess { expr, member } = &lhs.kind {
+        if let ExprKind::MemberAccess(__b10) = &lhs.kind {let (expr, member) = (&__b10.expr, &__b10.member); 
             // §13.4.1 `fname.member = …`: a write to a member of the
             // function's own RETURN VARIABLE, which an inlined body holds
             // in a register rather than a signal — so neither the signal
@@ -2167,7 +2168,7 @@ impl<'a> BytecodeCompiler<'a> {
         match &lhs.kind {
             // Handle `base.field` for unpacked struct member signals.
             // e.g. `a.field1 = Tsum(...).field1;` where `a.field1` is a separate signal.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b11) => {let (expr, member) = (&__b11.expr, &__b11.member); 
                 if let ExprKind::Ident(hier) = &expr.kind {
                     if hier.path.len() == 1 {
                         let base_name = hier.path[0].name.name.as_str();
@@ -2443,12 +2444,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("blocking_target");
                 false
             }
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(__b12) => {let (expr, left, right, kind) = (&__b12.expr, &__b12.left, &__b12.right, &__b12.kind); 
                 if let ExprKind::Ident(hier) = &expr.kind {
                     // §7.4.1: a range select on a multi-D PACKED vector
                     // (`logic [1:16][7:0] s; s[1:8] = …`) selects ELEMENTS,

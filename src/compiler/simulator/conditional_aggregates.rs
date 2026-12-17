@@ -164,12 +164,7 @@ impl Simulator {
         }
         let frozen = self.freeze_conditional_path(item, true);
         let (source, slice) = match &frozen.kind {
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(__b0) => {let (expr, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); 
                 let base = self.freeze_conditional_path(expr, true);
                 let source = self.queue_actual_storage(&base);
                 let upper = source.as_deref().map_or(-1, |n| {
@@ -249,12 +244,14 @@ impl Simulator {
                 return self.is_unpacked_aggregate_operand(then_expr)
                     && self.is_unpacked_aggregate_operand(else_expr);
             }
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(__b1) => {let func = &__b1.func; 
                 return self.call_return_type(func).is_some_and(|dt| {
                     self.type_is_unpacked_collection(&dt) || self.unpacked_struct_of(&dt).is_some()
                 });
             }
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {}
+            ExprKind::Ident(_) => { },
+            ExprKind::MemberAccess(__b2) => { },
+            ExprKind::Index { .. } => { }
             _ => return false,
         }
         // Frame-local scalar/class names hide unrelated collection metadata.
@@ -309,8 +306,8 @@ impl Simulator {
         // structure; its members live in the object (`<handle>#q[2].<m>`),
         // not under its spelling.
         if (matches!(e.kind, ExprKind::Index { .. })
-            || matches!(&e.kind, ExprKind::MemberAccess { member, .. }
-                if self.struct_member_name_possible(&member.name)))
+            || matches!(&e.kind, ExprKind::MemberAccess(__z)
+                if self.struct_member_name_possible(&__z.member.name)))
             && !self.no_class_objects()
             && self.chain_may_name_struct_prop(e)
             && self.struct_elem_type(e).is_some()
@@ -331,9 +328,9 @@ impl Simulator {
                 self.aggregate_query_needs_value(then_expr)
                     || self.aggregate_query_needs_value(else_expr)
             }
-            ExprKind::Call { func, .. } => self
+            ExprKind::Call(__b3) => { let func = &__b3.func; self
                 .call_return_type(func)
-                .is_some_and(|dt| self.type_is_unpacked_collection(&dt)),
+                .is_some_and(|dt| self.type_is_unpacked_collection(&dt)) },
             _ => {
                 let probe = self.freeze_conditional_path(e, false);
                 self.queue_actual_storage(&probe)
@@ -435,7 +432,7 @@ impl Simulator {
     pub(super) fn freeze_conditional_path(&mut self, e: &Expression, evaluate: bool) -> Expression {
         let literal = |value: Value, span| {
             Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: Some(value.width.max(1)),
                     signed: value.is_signed,
                     base: NumberBase::Binary,
@@ -449,7 +446,7 @@ impl Simulator {
                         })
                         .collect(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
+                })),
                 span,
             )
         };
@@ -472,7 +469,7 @@ impl Simulator {
                             let mut prefix = h.clone();
                             prefix.path.truncate(k + 1);
                             prefix.path[k].selects.clear();
-                            self.flat_member_name(&Expression::new(ExprKind::Ident(prefix), e.span))
+                            self.flat_member_name(&Expression::new(ExprKind::Ident(Box::new(*prefix)), e.span))
                         })
                         .flatten();
                         let sel = h.path[k].selects[j].clone();
@@ -484,7 +481,7 @@ impl Simulator {
                         h.path[k].selects[j] = literal(value, sel.span);
                     }
                 }
-                ExprKind::Ident(h)
+                ExprKind::Ident(Box::new(*h))
             }
             ExprKind::Index { expr, index } => {
                 let expr = self.freeze_conditional_path(expr, evaluate);
@@ -505,19 +502,19 @@ impl Simulator {
                     index: Box::new(literal(value, index.span)),
                 }
             }
-            ExprKind::RangeSelect { expr, kind, left, right } => ExprKind::RangeSelect {
+            ExprKind::RangeSelect(__b4) => { let (expr, kind, left, right) = (&__b4.expr, &__b4.kind, &__b4.left, &__b4.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(self.freeze_conditional_path(expr, evaluate)),
                 kind: *kind,
                 // A collection slice evaluates its bounds with `$` bound
                 // to the selected object's live final index.
                 left: left.clone(),
                 right: right.clone(),
-            },
-            ExprKind::MemberAccess { expr, member } => {
+            })) },
+            ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
                 let struct_call = match &expr.kind {
-                    ExprKind::Call { func, .. } if evaluate => self
+                    ExprKind::Call(__b6) if evaluate => { let func = &__b6.func; self
                         .call_return_type(func)
-                        .and_then(|dt| self.unpacked_struct_of(&dt).map(|su| (dt, su))),
+                        .and_then(|dt| self.unpacked_struct_of(&dt).map(|su| (dt, su))) },
                     _ => None,
                 };
                 let memo = (struct_call.is_none() && matches!(expr.kind, ExprKind::Call { .. }))
@@ -552,10 +549,10 @@ impl Simulator {
                 } else {
                     self.freeze_conditional_path(expr, evaluate)
                 };
-                ExprKind::MemberAccess {
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(base),
                     member: member.clone(),
-                }
+                }))
             }
             _ => return e.clone(),
         };
@@ -603,7 +600,7 @@ impl Simulator {
         e: &Expression,
         context: Option<AggregateContext<'_>>,
     ) -> Option<AggregateValue> {
-        if let ExprKind::Call { func, .. } = &e.kind {
+        if let ExprKind::Call(__b7) = &e.kind {let func = &__b7.func; 
             let dt = self.call_return_type(func)?;
             self.pending_ret_collection = None;
             self.vm_ret_vals = None;
@@ -986,12 +983,12 @@ impl Simulator {
             // operand (`T'('{a: 9, b: 10})`) is an equivalent-typed pattern,
             // not a packed value — peel to the pattern so the struct-assign
             // paths below place it memberwise.
-            ExprKind::SystemCall { name, args }
-                if args.len() == 2
-                    && (name == "$__xz_type_cast"
-                        || name == "$__xz_named_cast")
-                    && crate::compiler::packed_assignment_pattern_plan::has_pattern(&args[1]) =>
-            {
+            ExprKind::SystemCall(__b8)
+                if __b8.args.len() == 2
+                    && (__b8.name == "$__xz_type_cast"
+                        || __b8.name == "$__xz_named_cast")
+                    && crate::compiler::packed_assignment_pattern_plan::has_pattern(&__b8.args[1]) =>
+            {let (_name, args) = (&__b8.name, &__b8.args); 
                 let dt = self.cast_target_data_type(&args[0]);
                 if dt.as_ref().is_some_and(|d| {
                     !crate::compiler::packed_assignment_pattern_plan::is_packed(d, self)

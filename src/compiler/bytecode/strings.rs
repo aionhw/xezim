@@ -14,7 +14,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Concatenation(parts) => {
                 parts.iter().any(|e| self.expr_has_string_type_static(e))
             }
-            ExprKind::Replication { exprs, .. } => {
+            ExprKind::Replication(__b0) => {let exprs = &__b0.exprs; 
                 exprs.iter().any(|e| self.expr_has_string_type_static(e))
             }
             ExprKind::Conditional {
@@ -45,13 +45,13 @@ impl<'a> BytecodeCompiler<'a> {
                 self.foreign_string_coll_member(base).is_some()
             }
             ExprKind::Paren(inner) => self.expr_is_string_static(inner),
-            ExprKind::SystemCall { name, args } => match name.as_str() {
+            ExprKind::SystemCall(__b1) => { let (name, args) = (&__b1.name, &__b1.args); match name.as_str() {
                 "$sformatf" | "$psprintf" => true,
                 // §6.24.3: `string'(x)` compiles to a string value (ToStr).
                 "$__xz_type_cast" | "$__xz_named_cast" => self.cast_arg_targets_string(args),
                 _ => false,
-            },
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            } },
+            ExprKind::MemberAccess(__b2) if self.method_mode => {let (base, member) = (&__b2.expr, &__b2.member); 
                 self.dotted_string_member(base, &member.name)
             }
             ExprKind::Ident(h) => {
@@ -86,7 +86,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Concatenation(parts) => {
                 !parts.is_empty() && parts.iter().all(|p| self.expr_is_string_static(p))
             }
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(__b3) => {let func = &__b3.func; 
                 // class-perf P2: a CLASS-METHOD call whose method name
                 // unanimously returns string (`obj.get_full_name()`,
                 // bare `get_name()`, `this.get_name()`) is a string
@@ -101,7 +101,7 @@ impl<'a> BytecodeCompiler<'a> {
                         ExprKind::Ident(h) if h.path.len() == 1 => {
                             Some(h.path[0].name.name.as_str())
                         }
-                        ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                        ExprKind::MemberAccess(__b4) => { let member = &__b4.member; Some(member.name.as_str()) },
                         _ => None,
                     };
                     if let Some(m) = mname
@@ -111,7 +111,7 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 }
                 // `recv.substr(..)` on a member-access receiver.
-                if let ExprKind::MemberAccess { expr: recv, member } = &func.kind {
+                if let ExprKind::MemberAccess(__b5) = &func.kind {let (recv, member) = (&__b5.expr, &__b5.member); 
                     return matches!(member.name.as_str(), "substr" | "toupper" | "tolower")
                         && self.expr_is_string_static(recv);
                 }
@@ -124,7 +124,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if matches!(m, "substr" | "toupper" | "tolower") {
                         let mut recv = h.clone();
                         recv.path.pop();
-                        let recv_expr = Expression::new(ExprKind::Ident(recv), func.span);
+                        let recv_expr = Expression::new(ExprKind::Ident(Box::new(*recv)), func.span);
                         if self.expr_is_string_static(&recv_expr) {
                             return true;
                         }
@@ -200,9 +200,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// member: q }` and the dotted two-segment Ident `a1.q`.
     fn foreign_string_coll_member(&self, expr: &Expression) -> Option<String> {
         match &expr.kind {
-            ExprKind::MemberAccess { expr: base, member } => self
+            ExprKind::MemberAccess(__b6) => { let (base, member) = (&__b6.expr, &__b6.member); self
                 .dotted_string_coll(base, member.name.as_str())
-                .then(|| member.name.clone()),
+                .then(|| member.name.clone()) },
             ExprKind::Ident(h)
                 if self.method_mode
                     && h.root.is_none()
@@ -243,21 +243,18 @@ impl<'a> BytecodeCompiler<'a> {
                 let method = h.path.last().unwrap().name.name.as_str();
                 let mut recv = h.clone();
                 recv.path.pop();
-                let recv_expr = Expression::new(ExprKind::Ident(recv), span);
+                let recv_expr = Expression::new(ExprKind::Ident(Box::new(*recv)), span);
                 if !self.expr_is_string_static(&recv_expr) {
                     return None;
                 }
                 Some((recv_expr, method))
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess(__b7) => {let (recv, member) = (&__b7.expr, &__b7.member); 
                 let recv_expr = (**recv).clone();
                 // A string field read through a handle (`d.name`,
                 // `p.q[i].name`) is a string receiver too.
-                if let ExprKind::MemberAccess {
-                    expr: base,
-                    member: field,
-                } = &recv_expr.kind
-                {
+                if let ExprKind::MemberAccess(__b8) = &recv_expr.kind
+                {let (base, field) = (&__b8.expr, &__b8.member); 
                     if !self.dotted_string_member(base, &field.name) {
                         return None;
                     }
@@ -469,7 +466,8 @@ impl<'a> BytecodeCompiler<'a> {
             // (`get_report_verbosity_level(sev, id) < verbosity`). A
             // string-returning callee (`get_name()`) in a non-eq operator
             // stays unsafe.
-            ExprKind::Call { .. } | ExprKind::SystemCall { .. } => self.expr_is_string_static(e),
+            ExprKind::Call(__b9) => self.expr_is_string_static(e),
+            ExprKind::SystemCall(__b10) => self.expr_is_string_static(e),
             _ => self.touches_string_formal(e),
         }
     }
@@ -480,14 +478,14 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn string_formal_len_only(&self, e: &Expression) -> bool {
         use crate::ast::expr::ExprKind;
         match &e.kind {
-            ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                ExprKind::MemberAccess { expr, member } if member.name == "len" => {
+            ExprKind::Call(__b11) if __b11.args.is_empty() => { let (func, _args) = (&__b11.func, &__b11.args); match &func.kind {
+                ExprKind::MemberAccess(__b12) if __b12.member.name == "len" => {let (expr, _member) = (&__b12.expr, &__b12.member); 
                     matches!(&expr.kind, ExprKind::Ident(h)
                         if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty())
                         || !self.touches_string_formal(e)
                 }
                 _ => !self.touches_string_formal(e),
-            },
+            } },
             ExprKind::Binary { left, right, .. } => {
                 self.string_formal_len_only(left) && self.string_formal_len_only(right)
             }
@@ -512,11 +510,11 @@ impl<'a> BytecodeCompiler<'a> {
                         .string_formal_names
                         .contains(h.path[0].name.name.as_str())
             }
-            ExprKind::Paren(inner)
-            | ExprKind::Unary { operand: inner, .. }
-            | ExprKind::MemberAccess { expr: inner, .. }
-            | ExprKind::Index { expr: inner, .. }
-            | ExprKind::RangeSelect { expr: inner, .. } => self.touches_string_formal(inner),
+            ExprKind::Paren(inner) => { self.touches_string_formal(inner) },
+            ExprKind::Unary { operand: inner, .. } => { self.touches_string_formal(inner) },
+            ExprKind::MemberAccess(__b13) => { let inner = &__b13.expr; self.touches_string_formal(inner) },
+            ExprKind::Index { expr: inner, .. } => { self.touches_string_formal(inner) },
+            ExprKind::RangeSelect(__b14) => { let inner = &__b14.expr; self.touches_string_formal(inner) },
             ExprKind::Binary { left, right, .. } => {
                 self.touches_string_formal(left) || self.touches_string_formal(right)
             }
@@ -548,11 +546,11 @@ impl<'a> BytecodeCompiler<'a> {
                     self.touches_string_formal(k) || self.touches_string_formal(v)
                 }
             }),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b15) => {let (count, exprs) = (&__b15.count, &__b15.exprs); 
                 self.touches_string_formal(count)
                     || exprs.iter().any(|p| self.touches_string_formal(p))
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b16) => {let (func, args) = (&__b16.func, &__b16.args); 
                 self.touches_string_formal(func)
                     || args.iter().any(|a| self.touches_string_formal(a))
             }
@@ -752,7 +750,7 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         match &base.kind {
-            ExprKind::MemberAccess { .. } => self.expr_is_string_static(base),
+            ExprKind::MemberAccess(__b17) => { self.expr_is_string_static(base) },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
@@ -805,7 +803,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path.last().is_some_and(|s| s.selects.is_empty())
                     && self.lookup_array_name(h).is_none()
             }
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            ExprKind::MemberAccess(__b18) if self.method_mode => {let (base, member) = (&__b18.expr, &__b18.member); 
                 self.dotted_string_member(base, &member.name)
             }
             _ => false,
@@ -834,7 +832,7 @@ impl<'a> BytecodeCompiler<'a> {
         // excludes `method_class`, so check `member_coll_strings` and
         // `instance_string_colls` directly for any admitted handle chain.
         let (recv, member) = match &coll.kind {
-            ExprKind::MemberAccess { expr: b, member } => {
+            ExprKind::MemberAccess(__b19) => {let (b, member) = (&__b19.expr, &__b19.member); 
                 (std::borrow::Cow::Borrowed(b.as_ref()), member.name.as_str())
             }
             ExprKind::Ident(h)

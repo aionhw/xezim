@@ -82,7 +82,7 @@ impl Simulator {
             v.to_index()
         };
         let (name, root) = match &base.kind {
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b0) => {
                 let mut path = Vec::new();
                 if !Self::fold_hier_path_segments(base, &mut path)
                     || !path.iter().any(|seg| !seg.selects.is_empty())
@@ -586,13 +586,11 @@ impl Simulator {
                 | crate::ast::expr::AssignmentPatternItem::Default(x) => pure(x),
                 crate::ast::expr::AssignmentPatternItem::Keyed(k, x) => pure(k) && pure(x),
             }),
-            ExprKind::Replication { count, exprs } => pure(count) && exprs.iter().all(pure),
+            ExprKind::Replication(__b1) => { let (count, exprs) = (&__b1.count, &__b1.exprs); pure(count) && exprs.iter().all(pure) },
             ExprKind::Index { expr, index } => pure(expr) && pure(index),
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => pure(expr) && pure(left) && pure(right),
-            ExprKind::MemberAccess { expr, .. } => pure(expr),
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::RangeSelect(__b2) => { let (expr, left, right) = (&__b2.expr, &__b2.left, &__b2.right); pure(expr) && pure(left) && pure(right) },
+            ExprKind::MemberAccess(__b3) => { let expr = &__b3.expr; pure(expr) },
+            ExprKind::SystemCall(__b4) => {let (name, args) = (&__b4.name, &__b4.args); 
                 matches!(
                     name.as_str(),
                     "$signed"
@@ -604,12 +602,12 @@ impl Simulator {
                         | SVA_SIG_MARKER
                 ) && args.iter().all(pure)
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b5) => {let (func, args) = (&__b5.func, &__b5.args); 
                 // §7.9/§7.10: a built-in collection QUERY (`q.size()`,
                 // `aa.num()`, `aa.exists(k)`, `s.len()`) only reads, so it
                 // stays probe-safe. `slices[slices.size()-1] = s` must keep
                 // its aggregate-shape probes or the struct copy is lost.
-                if let ExprKind::MemberAccess { expr, member } = &func.kind {
+                if let ExprKind::MemberAccess(__b6) = &func.kind {let (expr, member) = (&__b6.expr, &__b6.member); 
                     if matches!(member.name.as_str(), "size" | "num" | "len" | "exists")
                         && pure(expr)
                         && args.iter().all(pure)

@@ -138,7 +138,7 @@ impl Simulator {
             return false;
         }
         let leaf = match &base.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b0) => { let member = &__b0.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() >= 2 => match h.path.last() {
                 Some(s) if s.selects.is_empty() => s.name.name.as_str(),
                 _ => return false,
@@ -168,7 +168,7 @@ impl Simulator {
             return false;
         }
         let member = match &lv.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b1) => { let member = &__b1.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() >= 2 => match h.path.last() {
                 Some(seg) if seg.selects.is_empty() => seg.name.name.as_str(),
                 _ => return false,

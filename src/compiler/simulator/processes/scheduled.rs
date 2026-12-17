@@ -10,12 +10,12 @@ impl Simulator {
     pub(in crate::compiler::simulator) fn fallback_system_task(stmt: &Statement) -> Option<&str> {
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
-                ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                ExprKind::SystemCall(__b0) => { let name = &__b0.name; Some(name.as_str()) },
                 // `void'($value$plusargs(...))` parses with a Paren around
                 // the call; the wrapper is semantically transparent, and the
                 // fallback runs the same statement the AST path would.
                 ExprKind::Paren(inner) => match &inner.kind {
-                    ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                    ExprKind::SystemCall(__b1) => { let name = &__b1.name; Some(name.as_str()) },
                     _ => None,
                 },
                 _ => None,

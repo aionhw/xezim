@@ -33,8 +33,8 @@ impl Simulator {
     ) -> u64 {
         // §3.14.3: `1step` is one tick of the global precision, whatever
         // the running scope's precision (#615).
-        if matches!(&d.kind, ExprKind::SystemCall { name, .. }
-            if name == super::elaborate::ONE_STEP_DELAY)
+        if matches!(&d.kind, ExprKind::SystemCall(__z)
+            if matches!(&**__z, SystemCallData { name, .. } if name == super::elaborate::ONE_STEP_DELAY))
         {
             return 1;
         }
@@ -133,9 +133,9 @@ impl Simulator {
         rvalue: &Expression,
     ) -> Option<(&Expression, &Expression)> {
         match &rvalue.kind {
-            ExprKind::SystemCall { name, args }
-                if name == crate::intra_delay::INTRA_CYCLE_MARKER && args.len() == 2 =>
-            {
+            ExprKind::SystemCall(__b0)
+                if __b0.name == crate::intra_delay::INTRA_CYCLE_MARKER && __b0.args.len() == 2 =>
+            {let (_name, args) = (&__b0.name, &__b0.args); 
                 Some((&args[0], &args[1]))
             }
             _ => None,
@@ -159,9 +159,9 @@ impl Simulator {
     pub(in crate::compiler::simulator) fn intra_event_shape(
         rvalue: &Expression,
     ) -> Option<(usize, Vec<(usize, Expression, Option<Expression>)>)> {
-        let ExprKind::SystemCall { name, args } = &rvalue.kind else {
+        let ExprKind::SystemCall(__b1) = &rvalue.kind else {
             return None;
-        };
+        };let (name, args) = (&__b1.name, &__b1.args); 
         let n = Self::read_int_lit(args.get(2));
         let len = match name.as_str() {
             crate::intra_delay::INTRA_EVENT_MARKER => 4,
@@ -189,7 +189,8 @@ impl Simulator {
     /// always emits as plain integer literals).
     fn read_int_lit(arg: Option<&Expression>) -> usize {
         match arg.map(|e| &e.kind) {
-            Some(ExprKind::Number(NumberLiteral::Integer { value, .. })) => {
+            Some(ExprKind::Number(n)) if matches!(&**n, NumberLiteral::Integer { .. }) => {
+                let NumberLiteral::Integer { value, .. } = &**n else { unreachable!() };
                 value.parse::<usize>().unwrap_or(0)
             }
             _ => 0,
@@ -200,9 +201,9 @@ impl Simulator {
         rvalue: &Expression,
     ) -> Option<(&Expression, &Expression)> {
         match &rvalue.kind {
-            ExprKind::SystemCall { name, args }
-                if name == crate::intra_delay::INTRA_DELAY_MARKER && args.len() == 2 =>
-            {
+            ExprKind::SystemCall(__b2)
+                if __b2.name == crate::intra_delay::INTRA_DELAY_MARKER && __b2.args.len() == 2 =>
+            {let (_name, args) = (&__b2.name, &__b2.args); 
                 Some((&args[0], &args[1]))
             }
             _ => None,
@@ -234,7 +235,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => self
                 .expr_assoc_name(base)
                 .unwrap_or_else(|| self.resolve_hier_name(h).into_owned()),
-            ExprKind::MemberAccess { .. } if Self::operand_chain_effect_free(base) => {
+            ExprKind::MemberAccess(__b3) if Self::operand_chain_effect_free(base) => {
                 self.expr_assoc_name(base)?
             }
             _ => return None,
@@ -301,7 +302,7 @@ impl Simulator {
                 match &x.expr().kind {
                     // §10.9.1 `'{n{a, b}}`: the items, read once, repeated
                     // n times.
-                    ExprKind::Replication { count, exprs } => {
+                    ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
                         let n = self.eval_expr(count).to_u64().unwrap_or(0) as usize;
                         let once: Vec<Value> = exprs
                             .iter()
@@ -545,8 +546,8 @@ impl Simulator {
                     );
                     if let Some(release) = release
                         && let StatementKind::Expr(e) = &release.kind
-                        && let ExprKind::SystemCall { name, args } = &e.kind
-                    {
+                        && let ExprKind::SystemCall(__b5) = &e.kind
+                    {let (name, args) = (&__b5.name, &__b5.args); 
                         self.exec_system_task(name, args);
                     }
                 }
@@ -590,8 +591,8 @@ impl Simulator {
                 self.exec_stmt_blocking_assign_body(&dummy, &intra.target, expr);
                 if let Some(release) = release
                     && let StatementKind::Expr(e) = &release.kind
-                    && let ExprKind::SystemCall { name, args } = &e.kind
-                {
+                    && let ExprKind::SystemCall(__b6) = &e.kind
+                {let (name, args) = (&__b6.name, &__b6.args); 
                     self.exec_system_task(name, args);
                 }
             }
@@ -652,9 +653,9 @@ impl Simulator {
         span: crate::ast::Span,
     ) -> Option<(u64, crate::ast::stmt::EventControl, &'e Expression)> {
         let (rhs_arg, terms) = Self::intra_event_shape(rvalue)?;
-        let ExprKind::SystemCall { args, .. } = &rvalue.kind else {
+        let ExprKind::SystemCall(__b7) = &rvalue.kind else {
             return None;
-        };
+        };let args = &__b7.args; 
         // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as if there is
         // no repeat construct (signed i64, never zero-extending negative
         // 32-bit values to ~4.29B).
@@ -982,10 +983,10 @@ impl Simulator {
             .collect();
         Statement::new(
             StatementKind::Expr(Expression::new(
-                ExprKind::SystemCall {
+                ExprKind::SystemCall(Box::new(SystemCallData {
                     name: INTRA_RELEASE_MARKER.to_string(),
                     args,
-                },
+                })),
                 span,
             )),
             span,
@@ -1085,16 +1086,16 @@ impl Simulator {
             }
             // `'{n{a, b}}`: the count stays, the items are captured, each
             // matched to an element as the replication is.
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b8) => {let (count, exprs) = (&__b8.count, &__b8.exprs); 
                 let mut out = Vec::with_capacity(exprs.len());
                 for x in exprs {
                     out.push(self.capture_intra_pattern(x, slots, shape));
                 }
                 Expression::new(
-                    ExprKind::Replication {
+                    ExprKind::Replication(Box::new(ReplicationData {
                         count: count.clone(),
                         exprs: out,
-                    },
+                    })),
                     e.span,
                 )
             }
@@ -1175,10 +1176,10 @@ impl Simulator {
         self.intra_saved.insert(idx, val);
         slots.push(idx);
         Expression::new(
-            ExprKind::SystemCall {
+            ExprKind::SystemCall(Box::new(SystemCallData {
                 name: INTRA_KEPT_MARKER.to_string(),
                 args: vec![Self::intra_slot_literal(idx, span)],
-            },
+            })),
             span,
         )
     }
@@ -1221,13 +1222,13 @@ impl Simulator {
         span: crate::ast::Span,
     ) -> Expression {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: None,
                 signed: false,
                 base: NumberBase::Decimal,
                 value: String::new(),
                 cached_val: crate::ast::cache::LiteralCache::new(Some((idx, 0u64, 64u32))),
-            }),
+            })),
             span,
         )
     }
@@ -1245,10 +1246,10 @@ impl Simulator {
         self.intra_saved_next += 1;
         self.intra_saved.insert(idx, val);
         Expression::new(
-            ExprKind::SystemCall {
+            ExprKind::SystemCall(Box::new(SystemCallData {
                 name: INTRA_SAVED_MARKER.to_string(),
                 args: vec![Self::intra_slot_literal(idx, span)],
-            },
+            })),
             span,
         )
     }

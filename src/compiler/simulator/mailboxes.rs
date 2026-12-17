@@ -458,7 +458,7 @@ impl Simulator {
                 cached_val: crate::ast::cache::LiteralCache::new(None),
             }
         };
-        Expression::new(ExprKind::Number(lit), span)
+        Expression::new(ExprKind::Number(Box::new(lit)), span)
     }
 
     /// Deliver a pattern message (see `mbx_message`) as `lvalue = '{...}`, so

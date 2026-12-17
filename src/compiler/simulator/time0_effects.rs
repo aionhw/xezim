@@ -55,9 +55,9 @@ fn sys_call_has_effect(name: &str) -> bool {
 fn lvalue_root(e: &Expression) -> Option<&str> {
     match &e.kind {
         ExprKind::Ident(h) if h.root.is_none() => h.path.first().map(|s| s.name.name.as_str()),
-        ExprKind::Index { expr, .. }
-        | ExprKind::RangeSelect { expr, .. }
-        | ExprKind::MemberAccess { expr, .. } => lvalue_root(expr),
+        ExprKind::Index { expr, .. } => { lvalue_root(expr) },
+            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; lvalue_root(expr) },
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; lvalue_root(expr) },
         ExprKind::Paren(e) => lvalue_root(e),
         _ => None,
     }
@@ -226,7 +226,7 @@ impl Simulator {
                 return self.t0_names_class_handle(expr, scope);
             }
             // `a.b.m()`: a property of an object, or a member of a struct.
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(__b2) => {let expr = &__b2.expr; 
                 return self.t0_names_class_handle(expr, scope);
             }
             ExprKind::This => return true,
@@ -357,8 +357,8 @@ impl Simulator {
                 return;
             }
             found = match &x.kind {
-                ExprKind::SystemCall { name, .. } => sys_call_has_effect(name),
-                ExprKind::Call { func, .. } => {
+                ExprKind::SystemCall(__b3) => { let name = &__b3.name; sys_call_has_effect(name) },
+                ExprKind::Call(__b4) => {let func = &__b4.func; 
                     if let Some((key, is_fn)) = self.t0_routine_key(func, scope) {
                         self.t0_routine_has_effects(&key, is_fn, st)
                     } else {
@@ -380,7 +380,7 @@ impl Simulator {
                                     .contains_key(h.path[0].name.name.as_str())
                                     || self.t0_path_through_handle(h, scope)
                             }
-                            ExprKind::MemberAccess { expr, .. } => {
+                            ExprKind::MemberAccess(__b6) => {let expr = &__b6.expr; 
                                 self.t0_names_class_handle(expr, scope)
                             }
                             _ => false,
@@ -389,7 +389,7 @@ impl Simulator {
                 }
                 // §8.4: a property read through a handle that is still null
                 // at time 0 is an error.
-                ExprKind::MemberAccess { expr, .. } => self.t0_names_class_handle(expr, scope),
+                ExprKind::MemberAccess(__b5) => { let expr = &__b5.expr; self.t0_names_class_handle(expr, scope) },
                 ExprKind::Ident(h) if h.path.len() > 1 => self.t0_path_through_handle(h, scope),
                 ExprKind::AssignExpr { lvalue, .. } => Self::t0_not_owned(lvalue, frame),
                 ExprKind::Unary { op, operand }

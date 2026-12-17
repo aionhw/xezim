@@ -292,11 +292,13 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn own_pkg_qualified(&self, e: &Expression) -> Option<Expression> {
         self.method_pkg.as_ref()?;
         let mut root = e;
-        while let ExprKind::Index { expr, .. }
-        | ExprKind::RangeSelect { expr, .. }
-        | ExprKind::MemberAccess { expr, .. } = &root.kind
-        {
-            root = &**expr;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } => root = expr,
+                ExprKind::RangeSelect(__z) => root = &__z.expr,
+                ExprKind::MemberAccess(__z) => root = &__z.expr,
+                _ => break,
+            }
         }
         let ExprKind::Ident(h) = &root.kind else {
             return None;
@@ -306,9 +308,9 @@ impl<'a> BytecodeCompiler<'a> {
         let mut root = &mut q;
         loop {
             root = match &mut root.kind {
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => &mut **expr,
+                ExprKind::Index { expr, .. } => { &mut **expr },
+            ExprKind::RangeSelect(__b0) => { let expr = &mut __b0.expr; &mut **expr },
+            ExprKind::MemberAccess(__b1) => { let expr = &mut __b1.expr; &mut **expr },
                 ExprKind::Ident(h) => {
                     h.path[0].name.name = key;
                     h.cached_signal_id = crate::ast::cache::SignalCache::new(None);

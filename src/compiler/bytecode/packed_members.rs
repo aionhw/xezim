@@ -1,6 +1,7 @@
 //! Packed struct members, formal members and packed shapes.
 
 use super::*;
+use super::instructions::RangeSelectData;
 
 impl<'a> BytecodeCompiler<'a> {
     /// If `hier` names a packed-struct member (`base.member`, where the base
@@ -79,7 +80,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut cur = lhs;
         let hier = loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
                     tail.push(format!(".{}", member.name));
                     cur = expr;
                 }
@@ -281,7 +282,7 @@ impl<'a> BytecodeCompiler<'a> {
         let hier = hier.clone();
         let (key, layout) = self.packed_struct_layout_for_hier(&hier)?;
         let value = self.compile_expr(unwrapped, 0)?;
-        Some((value, key, hier, layout))
+        Some((value, key, *hier, layout))
     }
 
     /// The flattened member layout of a packed-struct formal, computed as the
@@ -404,7 +405,7 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 Some(Self::hier_raw_name(hier))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
                 Some(cat_dot(&Self::member_chain_name(expr)?, &member.name))
             }
             _ => None,
@@ -634,9 +635,9 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         idx_exprs.reverse();
-        let ExprKind::MemberAccess { expr: root, member } = &cur.kind else {
+        let ExprKind::MemberAccess(__b2) = &cur.kind else {
             return None;
-        };
+        };let (root, member) = (&__b2.expr, &__b2.member); 
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
         let f = layout.get(&member.name)?;
         let (field_offset, field_w) = (f.offset, f.width);
@@ -746,9 +747,9 @@ impl<'a> BytecodeCompiler<'a> {
         base: &Expression,
         index: &Expression,
     ) -> Option<RegId> {
-        let ExprKind::MemberAccess { expr: root, member } = &base.kind else {
+        let ExprKind::MemberAccess(__b3) = &base.kind else {
             return None;
-        };
+        };let (root, member) = (&__b3.expr, &__b3.member); 
         // `a.m1[i].m2[j]`: the container is itself an element of an
         // array-of-struct member. Slice that element out first, then the
         // member lane within it (offsets inside the element are relative to
@@ -758,11 +759,8 @@ impl<'a> BytecodeCompiler<'a> {
             expr: mid,
             index: idx1,
         } = &root.kind
-            && let ExprKind::MemberAccess {
-                expr: r2,
-                member: m1,
-            } = &mid.kind
-        {
+            && let ExprKind::MemberAccess(__b4) = &mid.kind
+        {let (r2, m1) = (&__b4.expr, &__b4.member); 
             let (v, key, hier, layout) = self.compile_packed_struct_value(r2)?;
             let m1_off = layout.get(&m1.name)?.offset;
             let (stride1, dim1) = self.packed_member_array_shape(&key, &hier, &m1.name)?;
@@ -804,9 +802,9 @@ impl<'a> BytecodeCompiler<'a> {
             let member = root_hier.path.pop()?.name.name;
             return self.compile_indexed_folded_member(&root_hier, &member, index, leaf);
         }
-        let ExprKind::MemberAccess { expr: root, member } = &base.kind else {
+        let ExprKind::MemberAccess(__b5) = &base.kind else {
             return None;
-        };
+        };let (root, member) = (&__b5.expr, &__b5.member); 
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
         let (elem_w, dim) = self.packed_member_array_shape(&root_key, &hier, &member.name)?;
         let (_, field_offset, field_width) =
@@ -873,7 +871,7 @@ impl<'a> BytecodeCompiler<'a> {
         let (elem_w, dim) = self.packed_member_array_shape(&root_key, &bare, member)?;
         let (_, field_offset, field_width) = Self::elem_zero_field(&layout, member, leaf, elem_w)?;
         let root = if root_hier.path.iter().any(|s| !s.selects.is_empty()) {
-            let e = Expression::new(ExprKind::Ident(root_hier.clone()), root_hier.span);
+            let e = Expression::new(ExprKind::Ident(Box::new(root_hier.clone())), root_hier.span);
             self.compile_expr(&e, 0)?
         } else {
             let base_id = self.lookup_signal_id_by_name(&root_key)?;
@@ -1330,11 +1328,11 @@ impl<'a> BytecodeCompiler<'a> {
         }
         // A member of an indexed packed struct keeps the member declaration.
         // Its container index does not consume a dimension of the member.
-        if let ExprKind::MemberAccess { expr: container, member } = &root.kind
-            && let ExprKind::Index { expr: base, .. } = &container.kind
+        if let ExprKind::MemberAccess(__b6) = &root.kind
+            && let ExprKind::Index { expr: base, .. } = &__b6.expr.kind
             && let ExprKind::Ident(h) = &base.kind
             && self.local_var_reg_of(h).is_none()
-        {
+        {let (_container, member) = (&__b6.expr, &__b6.member); 
             let raw = Self::hier_raw_name(h);
             let dt = self.scope_hint.as_ref()
                 .and_then(|scope| decls.get(&format!("{scope}.{raw}")))

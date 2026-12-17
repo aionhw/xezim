@@ -623,10 +623,10 @@ impl Simulator {
                     (None, false)
                 }
                 ExprKind::Ident(h) => (Some(self.resolve_hier_name(h)), true),
-                ExprKind::MemberAccess { .. } => (
+                ExprKind::MemberAccess(__b0) => { (
                     self.flat_member_name(expr).map(std::borrow::Cow::Owned),
                     false,
-                ),
+                ) },
                 _ => (None, false),
             };
             // A member of a PACKED struct is a bit-slice of the
@@ -1547,11 +1547,8 @@ impl Simulator {
         // form, causing all bit-select writes to vif-bound signals to be
         // silently lost.  Detect and redirect here before the generic
         // flat-name path, which has no knowledge of vif bindings.
-        if let ExprKind::MemberAccess {
-            expr: ma_base,
-            member: ma_member,
-        } = &expr.kind
-        {
+        if let ExprKind::MemberAccess(__b1) = &expr.kind
+        {let (ma_base, ma_member) = (&__b1.expr, &__b1.member); 
             if let ExprKind::Ident(ma_hier) = &ma_base.kind {
                 if ma_hier.path.len() == 1 {
                     let vif_prop = ma_hier.path[0].name.name.as_str();
@@ -1638,10 +1635,10 @@ impl Simulator {
             Option<&crate::ast::expr::HierarchicalIdentifier>,
         ) = match &expr.kind {
             ExprKind::Ident(hier) => (Some(self.resolve_hier_name(hier)), Some(hier)),
-            ExprKind::MemberAccess { .. } => (
+            ExprKind::MemberAccess(__b2) => { (
                 self.flat_member_name(expr).map(std::borrow::Cow::Owned),
                 None,
-            ),
+            ) },
             _ => (None, None),
         };
         if let Some(mut name) = base_name {
@@ -2159,12 +2156,7 @@ impl Simulator {
                     steps.push(PendingSel::Index(index));
                     cur = base;
                 }
-                ExprKind::RangeSelect {
-                    expr: base,
-                    kind,
-                    left,
-                    right,
-                } => {
+                ExprKind::RangeSelect(__b3) => {let (base, kind, left, right) = (&__b3.expr, &__b3.kind, &__b3.left, &__b3.right); 
                     steps.push(PendingSel::Range {
                         kind: *kind,
                         left,
@@ -2172,7 +2164,7 @@ impl Simulator {
                     });
                     cur = base;
                 }
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess(__b4) => {let (base, member) = (&__b4.expr, &__b4.member); 
                     saw_member = true;
                     steps.push(PendingSel::Member(&member.name));
                     cur = base;
@@ -2245,7 +2237,7 @@ impl Simulator {
                 && !self.module.classes.contains_key(name)
         };
         match &lhs.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -2270,7 +2262,7 @@ impl Simulator {
                         // element read returns all-x. Reset the cache so the
                         // new name resolves from scratch.
                         ident.cached_resolved_name = crate::ast::cache::NameCache::new();
-                        return Some(Expression::new(ExprKind::Ident(ident), lhs.span));
+                        return Some(Expression::new(ExprKind::Ident(Box::new(*ident)), lhs.span));
                     }
                 }
                 None
@@ -2290,7 +2282,7 @@ impl Simulator {
                 // `cached_resolved_name` from the `<pkg>::<member>` reference;
                 // reset it so the bare `<member>` resolves fresh.
                 ident.cached_resolved_name = crate::ast::cache::NameCache::new();
-                Some(Expression::new(ExprKind::Ident(ident), lhs.span))
+                Some(Expression::new(ExprKind::Ident(Box::new(*ident)), lhs.span))
             }
             ExprKind::Index { expr, index } => {
                 let base = self.strip_package_lvalue(expr)?;
@@ -2302,20 +2294,15 @@ impl Simulator {
                     lhs.span,
                 ))
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(__b6) => {let (expr, kind, left, right) = (&__b6.expr, &__b6.kind, &__b6.left, &__b6.right); 
                 let base = self.strip_package_lvalue(expr)?;
                 Some(Expression::new(
-                    ExprKind::RangeSelect {
+                    ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(base),
                         kind: *kind,
                         left: left.clone(),
                         right: right.clone(),
-                    },
+                    })),
                     lhs.span,
                 ))
             }
@@ -2344,26 +2331,21 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(__b7) => {let (expr, kind, left, right) = (&__b7.expr, &__b7.kind, &__b7.left, &__b7.right); 
                 let inner = self.top_rooted_member_lvalue(expr)?;
                 Some(Expression::new(
-                    ExprKind::RangeSelect {
+                    ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(inner),
                         kind: kind.clone(),
                         left: left.clone(),
                         right: right.clone(),
-                    },
+                    })),
                     e.span,
                 ))
             }
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b8) => {
                 let mut root = e;
-                while let ExprKind::MemberAccess { expr, .. } = &root.kind {
+                while let ExprKind::MemberAccess(__b9) = &root.kind {let expr = &__b9.expr; 
                     root = expr;
                 }
                 let ExprKind::Ident(h) = &root.kind else {
@@ -2388,7 +2370,7 @@ impl Simulator {
                     })
                     .collect();
                 Some(Expression::new(
-                    ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path,
@@ -2396,7 +2378,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     e.span,
                 ))
             }

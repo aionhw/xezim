@@ -395,7 +395,7 @@ impl Simulator {
                         _ => array,
                     };
                     let recv_handle = match &recv.kind {
-                        ExprKind::MemberAccess { expr: inner, .. } => self.eval_handle_expr(inner),
+                        ExprKind::MemberAccess(__b0) => { let inner = &__b0.expr; self.eval_handle_expr(inner) },
                         ExprKind::Ident(h) if h.path.len() >= 2 => {
                             self.eval_ident_handle(&h.path[0].name.name)
                         }
@@ -1706,7 +1706,7 @@ impl Simulator {
                             }
                             if let Some(dt) = &struct_dt {
                                 let var_lval = Expression::new(
-                                    ExprKind::Ident(HierarchicalIdentifier {
+                                    ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                         root: None,
                                         module_scoped: false,
                                         path: vec![HierPathSegment {
@@ -1717,7 +1717,7 @@ impl Simulator {
                                         cached_signal_id: Default::default(),
                                         cached_resolved_name: Default::default(),
                                         bound: crate::ast::binding::Bound::UNSET,
-                                    }),
+                                    })),
                                     var.span,
                                 );
                                 self.write_assoc_key_var(
@@ -1967,7 +1967,7 @@ impl Simulator {
             array = expr;
         }
         match &array.kind {
-            ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+            ExprKind::MemberAccess(__b1) => { let member = &__b1.member; Some(member.name.as_str()) },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 Some(h.path.last().unwrap().name.name.as_str())
             }
@@ -1995,7 +1995,7 @@ impl Simulator {
                     h0.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                     h0.cached_resolved_name = crate::ast::cache::NameCache::new();
                     h0.bound = crate::ast::binding::Bound::UNSET;
-                    Expression::new(ExprKind::Ident(h0), span)
+                    Expression::new(ExprKind::Ident(Box::new(*h0)), span)
                 };
                 for ix in sel0 {
                     cur = Expression::new(
@@ -2008,10 +2008,10 @@ impl Simulator {
                 }
                 for seg in &h.path[1..] {
                     cur = Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(cur),
                             member: seg.name.clone(),
-                        },
+                        })),
                         span,
                     );
                     for ix in &seg.selects {
@@ -2026,13 +2026,13 @@ impl Simulator {
                 }
                 cur
             }
-            ExprKind::MemberAccess { expr, member } => Expression::new(
-                ExprKind::MemberAccess {
+            ExprKind::MemberAccess(__b2) => { let (expr, member) = (&__b2.expr, &__b2.member); Expression::new(
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(self.foreach_array_value_expr(expr)),
                     member: member.clone(),
-                },
+                })),
                 array.span,
-            ),
+            ) },
             ExprKind::Index { expr, index } => Expression::new(
                 ExprKind::Index {
                     expr: Box::new(self.foreach_array_value_expr(expr)),
@@ -2056,13 +2056,13 @@ impl Simulator {
                 let n = k.parse::<i64>().unwrap_or(0);
                 let lit = |u: u128| {
                     Expression::new(
-                        ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                        ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                             size: None,
                             signed: true,
                             base: crate::ast::expr::NumberBase::Decimal,
                             value: u.to_string(),
                             cached_val: Default::default(),
-                        }),
+                        })),
                         span,
                     )
                 };
@@ -2178,7 +2178,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
                     steps.push(Step::Field(member.name.clone()));
                     cur = expr;
                 }
@@ -2740,7 +2740,7 @@ impl Simulator {
         array: &Expression,
     ) -> bool {
         let leaf: &str = match &array.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b4) => { let member = &__b4.member; member.name.as_str() },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
             {

@@ -618,7 +618,7 @@ impl Simulator {
                     left,
                     right,
                 } => (scalar(left) && free(right)) || (free(left) && scalar(right)),
-                ExprKind::Inside { expr, ranges } => scalar(expr) && ranges.iter().all(free),
+                ExprKind::Inside(__b0) => { let (expr, ranges) = (&__b0.expr, &__b0.ranges); scalar(expr) && ranges.iter().all(free) },
                 _ => false,
             },
             ConstraintItem::Inside {

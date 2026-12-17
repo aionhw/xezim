@@ -6536,8 +6536,12 @@ impl Simulator {
             mut e: &'a Expression,
             module: &ElaboratedModule,
         ) -> Option<std::borrow::Cow<'a, str>> {
-            while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &e.kind {
-                e = expr;
+            loop {
+                match &e.kind {
+                    ExprKind::Index { expr, .. } => e = expr,
+                    ExprKind::RangeSelect(__z) => e = &__z.expr,
+                    _ => break,
+                }
             }
             match &e.kind {
                 ExprKind::Ident(h) => Some(Simulator::flat_ident_name(h, module)),
@@ -6795,13 +6799,13 @@ impl Simulator {
 
     pub(super) fn expr_has_sampled_call(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(__b0) => {let (name, args) = (&__b0.name, &__b0.args); 
                 matches!(
                     name.as_str(),
                     "$rose" | "$fell" | "$stable" | "$changed" | "$past"
                 ) || args.iter().any(Self::expr_has_sampled_call)
             }
-            ExprKind::Call { args, .. } => args.iter().any(Self::expr_has_sampled_call),
+            ExprKind::Call(__b1) => { let args = &__b1.args; args.iter().any(Self::expr_has_sampled_call) },
             ExprKind::Binary { left, right, .. } => {
                 Self::expr_has_sampled_call(left) || Self::expr_has_sampled_call(right)
             }

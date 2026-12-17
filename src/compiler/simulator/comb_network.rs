@@ -434,7 +434,8 @@ pub(super) mod edgesel_writers {
     pub(in crate::compiler::simulator) fn base_ident(e: &Expression) -> Option<String> {
         match &e.kind {
             ExprKind::Paren(inner) => base_ident(inner),
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => base_ident(expr),
+            ExprKind::Index { expr, .. } => { base_ident(expr) },
+            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; base_ident(expr) },
             ExprKind::Ident(h) => Some(
                 h.path
                     .iter()

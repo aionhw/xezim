@@ -911,9 +911,9 @@ impl Simulator {
                 // their operands ARE target-scoped (submodule pattern CAs).
                 fn lhs_is_hier(e: &Expression) -> bool {
                     match &e.kind {
-                        ExprKind::MemberAccess { expr, .. }
-                        | ExprKind::Index { expr, .. }
-                        | ExprKind::RangeSelect { expr, .. } => lhs_is_hier(expr),
+                        ExprKind::MemberAccess(__b0) => { let expr = &__b0.expr; lhs_is_hier(expr) },
+            ExprKind::Index { expr, .. } => { lhs_is_hier(expr) },
+            ExprKind::RangeSelect(__b1) => { let expr = &__b1.expr; lhs_is_hier(expr) },
                         ExprKind::Ident(h) => {
                             h.path.len() > 1
                                 || h.path.first().is_some_and(|s| s.name.name.contains('.'))
@@ -1527,29 +1527,27 @@ impl Simulator {
                     expr_names(else_expr, module, out);
                 }
                 ExprKind::Concatenation(v) => v.iter().for_each(|x| expr_names(x, module, out)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b2) => {let (count, exprs) = (&__b2.count, &__b2.exprs); 
                     expr_names(count, module, out);
                     exprs.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::Call { func, args } => {
+                ExprKind::Call(__b3) => {let (func, args) = (&__b3.func, &__b3.args); 
                     expr_names(func, module, out);
                     args.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::SystemCall { args, .. } => {
+                ExprKind::SystemCall(__b4) => {let args = &__b4.args; 
                     args.iter().for_each(|x| expr_names(x, module, out))
                 }
-                ExprKind::Inside { expr, ranges } => {
+                ExprKind::Inside(__b5) => {let (expr, ranges) = (&__b5.expr, &__b5.ranges); 
                     expr_names(expr, module, out);
                     ranges.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::MemberAccess { expr, .. } => expr_names(expr, module, out),
+                ExprKind::MemberAccess(__b6) => { let expr = &__b6.expr; expr_names(expr, module, out) },
                 ExprKind::Index { expr, index } => {
                     expr_names(expr, module, out);
                     expr_names(index, module, out);
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(__b7) => {let (expr, left, right) = (&__b7.expr, &__b7.left, &__b7.right); 
                     expr_names(expr, module, out);
                     expr_names(left, module, out);
                     expr_names(right, module, out);

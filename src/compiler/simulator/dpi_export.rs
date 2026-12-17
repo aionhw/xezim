@@ -935,7 +935,7 @@ impl Simulator {
         let mut arg_exprs: Vec<Expression> = Vec::with_capacity(raw.len());
         let ident = |n: String| {
             Expression::new(
-                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
@@ -949,7 +949,7 @@ impl Simulator {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 crate::ast::Span::dummy(),
             )
         };
@@ -962,16 +962,16 @@ impl Simulator {
                 Some(DpiExpArg::Val(s)) => {
                     let e = match s {
                         DpiCScalar::F32 | DpiCScalar::F64 => {
-                            ExprKind::Number(NumberLiteral::Real(f64::from_bits(slot as u64)))
+                            ExprKind::Number(Box::new(NumberLiteral::Real(f64::from_bits(slot as u64))))
                         }
                         DpiCScalar::Str => ExprKind::StringLiteral(unsafe { c_string_at(slot as usize) }),
-                        _ => ExprKind::Number(NumberLiteral::Integer {
+                        _ => ExprKind::Number(Box::new(NumberLiteral::Integer {
                             size: Some(64),
                             signed: true,
                             base: NumberBase::Decimal,
                             value: slot.to_string(),
                             cached_val: crate::ast::cache::LiteralCache::new(Some((slot as u64, 0u64, 64u32))),
-                        }),
+                        })),
                     };
                     arg_exprs.push(Expression::new(e, crate::ast::Span::dummy()));
                 }

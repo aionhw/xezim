@@ -926,9 +926,9 @@ impl Simulator {
     /// associative-array handling, so every paren-less `size` read 0.
     pub(super) fn assoc_size_member(&self, expr: &Expression) -> Option<Value> {
         let name = match &expr.kind {
-            ExprKind::MemberAccess { expr: b, member }
-                if matches!(member.name.as_str(), "size" | "num") =>
-            {
+            ExprKind::MemberAccess(__b0)
+                if matches!(__b0.member.name.as_str(), "size" | "num") =>
+            {let (b, _member) = (&__b0.expr, &__b0.member); 
                 let ExprKind::Ident(h) = &b.kind else {
                     return None;
                 };
@@ -1745,17 +1745,17 @@ impl Simulator {
             for (i, arg) in args.iter().enumerate() {
                 match &arg.kind {
                     ExprKind::Empty => {}
-                    ExprKind::NamedArg { .. } => out.push(arg.clone()),
+                    ExprKind::NamedArg(__b1) => { out.push(arg.clone()) },
                     _ => {
                         let param = params.get(i)?;
                         out.push(Expression::new(
-                            ExprKind::NamedArg {
+                            ExprKind::NamedArg(Box::new(NamedArgData {
                                 name: crate::ast::Identifier {
                                     name: param.clone(),
                                     span: arg.span,
                                 },
                                 expr: Some(Box::new(arg.clone())),
-                            },
+                            })),
                             arg.span,
                         ));
                     }
@@ -2079,14 +2079,11 @@ impl Simulator {
             ExprKind::StringLiteral(s) => Some(format!("\"{}\"", s)),
             // A named assignment keeps its name (`.W(5)`); the class's
             // `canonicalize_spec_sig` moves it to that parameter's slot.
-            ExprKind::NamedArg {
-                name,
-                expr: Some(x),
-            } => Some(format!(
+            ExprKind::NamedArg(__b2) if __b2.expr.is_some() => { let Some(x) = __b2.expr.as_ref() else { unreachable!() }; let name = &__b2.name; Some(format!(
                 ".{}({})",
                 name.name,
                 self.expr_to_spec_fragment(x)?
-            )),
+            )) },
             ExprKind::AssignmentPattern(_) | ExprKind::TypedPattern { .. } => {
                 self.class_array_arg_fragment(e)
             }
@@ -2096,32 +2093,32 @@ impl Simulator {
             // rendered as "1011" read back as one-thousand-eleven, and `4'hA`
             // read back as the name `A` (x). Decimal keeps its old spelling:
             // the digits already carry the value.
-            ExprKind::Number(NumberLiteral::Integer {
-                size,
-                signed,
-                base,
-                value,
-                ..
-            }) => match base {
-                NumberBase::Decimal if size.is_none() && *signed => Some(value.clone()),
-                _ => {
-                    let b = match base {
-                        NumberBase::Binary => 'b',
-                        NumberBase::Octal => 'o',
-                        NumberBase::Hex => 'h',
-                        NumberBase::Decimal => 'd',
-                    };
-                    let sz = size.map(|s| s.to_string()).unwrap_or_default();
-                    let sgn = if *signed { "s" } else { "" };
-                    Some(format!("{sz}'{sgn}{b}{value}"))
-                }
+            ExprKind::Number(__b3) => match &**__b3 {
+                NumberLiteral::Integer {
+                    size,
+                    signed,
+                    base,
+                    value,
+                    ..
+                } => match base {
+                    NumberBase::Decimal if size.is_none() && *signed => Some(value.clone()),
+                    _ => {
+                        let b = match base {
+                            NumberBase::Binary => 'b',
+                            NumberBase::Octal => 'o',
+                            NumberBase::Hex => 'h',
+                            NumberBase::Decimal => 'd',
+                        };
+                        let sz = size.map(|s| s.to_string()).unwrap_or_default();
+                        let sgn = if *signed { "s" } else { "" };
+                        Some(format!("{sz}'{sgn}{b}{value}"))
+                    }
+                },
+                NumberLiteral::Real(r) => Some(format!("{}", r)),
+                NumberLiteral::UnbasedUnsized(c) => Some(c.to_string()),
+                _ => None,
             },
-            ExprKind::Number(NumberLiteral::Real(r)) => Some(format!("{}", r)),
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(c)) => Some(c.to_string()),
-            ExprKind::Specialization {
-                base,
-                type_args_text,
-            } => {
+            ExprKind::Specialization(__b4) => {let (base, type_args_text) = (&__b4.base, &__b4.type_args_text); 
                 let (b_name, b_sig) = self
                     .resolve_call_spec_params(Self::extract_call_spec(e), &self.current_spec)
                     .unwrap_or_else(|| {
@@ -2131,7 +2128,7 @@ impl Simulator {
                                 .last()
                                 .map(|s| s.name.name.clone())
                                 .unwrap_or_default(),
-                            ExprKind::MemberAccess { member, .. } => member.name.clone(),
+                            ExprKind::MemberAccess(__b8) => { let member = &__b8.member; member.name.clone() },
                             _ => String::new(),
                         };
                         (name, type_args_text.clone())
@@ -2146,21 +2143,21 @@ impl Simulator {
             // §8.25.1 (#1771): a type named through a class specialization
             // (`box#(PX)::item_t`) folds its specialization arguments so
             // `box#(PX)::item_t` and `box#(5)::item_t` key one specialization.
-            ExprKind::MemberAccess { expr, member }
-                if matches!(&expr.kind, ExprKind::Specialization { .. }) =>
-            {
+            ExprKind::MemberAccess(__b5)
+                if matches!(&__b5.expr.kind, ExprKind::Specialization { .. }) =>
+            {let (expr, member) = (&__b5.expr, &__b5.member); 
                 let scope = self.expr_to_spec_fragment(expr)?;
                 Some(format!("{}::{}", scope, member.name))
             }
             // §8.25: a value argument matches by value. A constant expression
             // of literals and package parameters (`pkg::N + pkg::K`) is
             // keyed by the number it folds to, like the literal itself.
-            ExprKind::Binary { .. }
-            | ExprKind::Unary { .. }
-            | ExprKind::Paren(_)
-            | ExprKind::Conditional { .. }
-            | ExprKind::SystemCall { .. }
-            | ExprKind::MemberAccess { .. } => self.fold_package_const_expr(e),
+            ExprKind::Binary { .. } => self.fold_package_const_expr(e),
+            ExprKind::Unary { .. } => self.fold_package_const_expr(e),
+            ExprKind::Paren(_) => self.fold_package_const_expr(e),
+            ExprKind::Conditional { .. } => self.fold_package_const_expr(e),
+            ExprKind::SystemCall(__b6) => self.fold_package_const_expr(e),
+            ExprKind::MemberAccess(__b7) => self.fold_package_const_expr(e),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self
@@ -2599,10 +2596,7 @@ impl Simulator {
             let frags: Vec<String> = type_args
                 .iter()
                 .filter_map(|e| match &e.kind {
-                    ExprKind::NamedArg {
-                        name,
-                        expr: Some(x),
-                    } => Some(format!(".{}({})", name.name, frag_of(x)?)),
+                    ExprKind::NamedArg(__b9) if __b9.expr.is_some() => { let Some(x) = __b9.expr.as_ref() else { unreachable!() }; let name = &__b9.name; Some(format!(".{}({})", name.name, frag_of(x)?)) },
                     _ => frag_of(e),
                 })
                 .collect();
@@ -3225,16 +3219,17 @@ impl Simulator {
             ExprKind::Index { expr, index } => {
                 !Self::cond_expr_is_effect_free(index, false) || Self::lvalue_has_incdec_index(expr)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b10) => {let (expr, left, right) = (&__b10.expr, &__b10.left, &__b10.right); 
                 !Self::cond_expr_is_effect_free(left, false)
                     || !Self::cond_expr_is_effect_free(right, false)
                     || Self::lvalue_has_incdec_index(expr)
             }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
+            ExprKind::MemberAccess(__b11) => {let expr = &__b11.expr; 
                 Self::lvalue_has_incdec_index(expr)
-            }
+             },
+            ExprKind::Paren(expr) => {
+                Self::lvalue_has_incdec_index(expr)
+             }
             ExprKind::Concatenation(parts) => {
                 parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
             }
@@ -3271,12 +3266,7 @@ impl Simulator {
                     lhs.span,
                 ))
             }
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(__b12) => {let (expr, left, right, kind) = (&__b12.expr, &__b12.left, &__b12.right, &__b12.kind); 
                 let inner = self.rewrite_lvalue_index_side_effects(expr);
                 let l_needs = !Self::cond_expr_is_effect_free(left, false);
                 let r_needs = !Self::cond_expr_is_effect_free(right, false);
@@ -3294,22 +3284,22 @@ impl Simulator {
                 let new_left = fold(left, l_needs);
                 let new_right = fold(right, r_needs);
                 Some(Expression::new(
-                    ExprKind::RangeSelect {
+                    ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(new_base),
                         left: Box::new(new_left),
                         right: Box::new(new_right),
                         kind: *kind,
-                    },
+                    })),
                     lhs.span,
                 ))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b13) => {let (expr, member) = (&__b13.expr, &__b13.member); 
                 let base = self.rewrite_lvalue_index_side_effects(expr)?;
                 Some(Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(base),
                         member: member.clone(),
-                    },
+                    })),
                     lhs.span,
                 ))
             }
@@ -3364,15 +3354,15 @@ impl Simulator {
         let kind = if is_string {
             ExprKind::StringLiteral(v.to_sv_string())
         } else if v.is_real {
-            ExprKind::Number(NumberLiteral::Real(v.to_f64()))
+            ExprKind::Number(Box::new(NumberLiteral::Real(v.to_f64())))
         } else {
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(v.width.max(1)),
                 signed: v.is_signed,
                 base: NumberBase::Binary,
                 value: v.to_bin(),
                 cached_val: crate::ast::cache::LiteralCache::new(v.inline_bits().map(|(vbits, xz)| (vbits, xz, v.width))),
-            })
+            }))
         };
         Expression::new(kind, expr.span)
     }
@@ -3436,7 +3426,7 @@ impl Simulator {
                     n.into_owned()
                 }
             }
-            ExprKind::MemberAccess { expr: e, member } => {
+            ExprKind::MemberAccess(__b14) => {let (e, member) = (&__b14.expr, &__b14.member); 
                 if let ExprKind::Ident(h) = &e.kind {
                     format!("{}.{}", self.resolve_hier_name(h), member.name)
                 } else {
@@ -4453,7 +4443,7 @@ impl Simulator {
             ExprKind::Ident(h) if !self.ident_shadowed_by_non_collection(h) => {
                 self.resolve_hier_name(h)
             }
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b15) => {
                 // A class-static array also has a qualified storage name.
                 // Preserve its declared bounds without calling the getter again.
                 self.package_collection_storage(expr).or(scoped)?.into()
@@ -4680,10 +4670,10 @@ impl Simulator {
     /// hierarchy roots are excluded; member writes keep their local root.
     pub(super) fn lvalue_bare_root(e: &Expression) -> Option<&str> {
         match &e.kind {
-            ExprKind::Index { expr, .. }
-            | ExprKind::RangeSelect { expr, .. }
-            | ExprKind::MemberAccess { expr, .. }
-            | ExprKind::Paren(expr) => Self::lvalue_bare_root(expr),
+            ExprKind::Index { expr, .. } => { Self::lvalue_bare_root(expr) },
+            ExprKind::RangeSelect(__b16) => { let expr = &__b16.expr; Self::lvalue_bare_root(expr) },
+            ExprKind::MemberAccess(__b17) => { let expr = &__b17.expr; Self::lvalue_bare_root(expr) },
+            ExprKind::Paren(expr) => { Self::lvalue_bare_root(expr) },
             ExprKind::Ident(h) if !h.path.is_empty() && h.root.is_none() => {
                 Some(h.path[0].name.name.as_str())
             }
@@ -5995,7 +5985,7 @@ impl Simulator {
         span: crate::ast::Span,
     ) {
         let lvalue = crate::ast::expr::Expression::new(
-            crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -6009,7 +5999,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             span,
         );
         let assign = crate::ast::stmt::Statement::new(
@@ -6317,15 +6307,15 @@ impl Simulator {
         // through to eval_expr executes randomize but discards its with block.
         if !matches!(call.kind, ExprKind::Call { .. }) {
             let call = Expression::new(
-                ExprKind::Call {
+                ExprKind::Call(Box::new(CallData {
                     func: Box::new(call.clone()),
                     args: Vec::new(),
-                },
+                })),
                 call.span,
             );
             return self.eval_randomize_with(&call, constraints);
         }
-        if let ExprKind::Call { func, args } = &call.kind {
+        if let ExprKind::Call(__b18) = &call.kind {let (func, args) = (&__b18.func, &__b18.args); 
             // §18.12: outside a class the `std::` prefix of the scope
             // randomize function may be omitted. Read a bare
             // `randomize(…) with {…}` as `std::randomize(…) with {…}`; it fell
@@ -6343,21 +6333,21 @@ impl Simulator {
                     sh.path[0].name.name = "std".to_string();
                 }
                 let std_call = Expression::new(
-                    ExprKind::Call {
+                    ExprKind::Call(Box::new(CallData {
                         func: Box::new(Expression::new(
-                            ExprKind::MemberAccess {
+                            ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(std_expr),
                                 member,
-                            },
+                            })),
                             func.span,
                         )),
                         args: args.clone(),
-                    },
+                    })),
                     call.span,
                 );
                 return self.eval_randomize_with(&std_call, constraints);
             }
-            if let ExprKind::MemberAccess { expr, member } = &func.kind {
+            if let ExprKind::MemberAccess(__b19) = &func.kind {let (expr, member) = (&__b19.expr, &__b19.member); 
                 if member.name == "randomize" {
                     // std::randomize(vars) with {...}
                     if let ExprKind::Ident(h) = &expr.kind {

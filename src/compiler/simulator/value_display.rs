@@ -182,9 +182,9 @@ impl Simulator {
     /// an unpacked struct of plain members, member by member. `None` for any
     /// other argument.
     pub(super) fn render_p_struct_call(&mut self, arg: &Expression) -> Option<String> {
-        let ExprKind::Call { func, .. } = &arg.kind else {
+        let ExprKind::Call(__b0) = &arg.kind else {
             return None;
-        };
+        };let func = &__b0.func; 
         let ExprKind::Ident(h) = &func.kind else {
             return None;
         };
@@ -279,13 +279,13 @@ impl Simulator {
     ) -> Vec<crate::ast::types::PackedDimension> {
         let num = |v: i64, span: crate::ast::Span| {
             let lit = Expression::new(
-                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                     size: None,
                     signed: false,
                     base: crate::ast::expr::NumberBase::Decimal,
                     value: v.unsigned_abs().to_string(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
+                })),
                 span,
             );
             if v < 0 {
@@ -508,7 +508,7 @@ impl Simulator {
                     out.push(("this", Vec::new()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
                     links(expr, out) && {
                         out.push((member.name.as_str(), Vec::new()));
                         true
@@ -562,13 +562,13 @@ impl Simulator {
                     let mut e = super::vpi_model::ident_expr(names[0]);
                     for n in &names[1..] {
                         e = Expression::new(
-                            ExprKind::MemberAccess {
+                            ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(e),
                                 member: crate::ast::Identifier {
                                     name: n.to_string(),
                                     span: arg.span,
                                 },
-                            },
+                            })),
                             arg.span,
                         );
                     }
@@ -695,9 +695,9 @@ impl Simulator {
     /// named one for a static call. The call runs once; `None` (nothing
     /// evaluated) when the operand is not such a call.
     pub(super) fn render_p_class_call_sized_struct(&mut self, arg: &Expression) -> Option<String> {
-        let ExprKind::Call { func, .. } = &arg.kind else {
+        let ExprKind::Call(__b2) = &arg.kind else {
             return None;
-        };
+        };let func = &__b2.func; 
         if self.module.classes.is_empty() {
             return None;
         }
@@ -710,7 +710,7 @@ impl Simulator {
                 && !sim.signal_name_to_id.contains_key(n)
         };
         let (recv, method): (Expression, String) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => ((**expr).clone(), member.name.clone()),
+            ExprKind::MemberAccess(__b3) => { let (expr, member) = (&__b3.expr, &__b3.member); ((**expr).clone(), member.name.clone()) },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
@@ -719,14 +719,14 @@ impl Simulator {
                 base.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 base.cached_resolved_name = crate::ast::cache::NameCache::new();
                 (
-                    Expression::new(ExprKind::Ident(base), func.span),
+                    Expression::new(ExprKind::Ident(Box::new(*base)), func.span),
                     last.name.name,
                 )
             }
             _ => return None,
         };
         let (cls, spec, handle) = match &recv.kind {
-            ExprKind::Specialization { .. } => {
+            ExprKind::Specialization(__b4) => {
                 let spec = self
                     .resolve_call_spec_params(Self::extract_call_spec(&recv), &self.current_spec)?;
                 (spec.0.clone(), Some(spec), None)
@@ -1075,12 +1075,15 @@ impl Simulator {
     pub(super) fn p_decl_type(&mut self, arg: &Expression) -> Option<DataType> {
         match &arg.kind {
             ExprKind::Paren(e) => self.p_decl_type(e),
-            ExprKind::Call { func, .. } => self.call_return_type(func),
+            ExprKind::Call(__b5) => { let func = &__b5.func; self.call_return_type(func) },
             // An element of an unpacked collection keeps the declared
             // element type (the unpacked dimensions sit on the declarator).
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 self.p_decl_type(expr)
-            }
+             },
+            ExprKind::RangeSelect(__b6) => {let expr = &__b6.expr; 
+                self.p_decl_type(expr)
+             }
             _ => {
                 if !self.no_class_objects()
                     && let Some((handle, prop)) = self.class_prop_receiver(arg)
@@ -1114,7 +1117,7 @@ impl Simulator {
                 // A member reached through a virtual interface variable.
                 if let Some((head, rest)) = base.split_once('.') {
                     let head_expr = Expression::new(
-                        ExprKind::Ident(HierarchicalIdentifier {
+                        ExprKind::Ident(Box::new(HierarchicalIdentifier {
                             root: None,
                             module_scoped: false,
                             path: vec![HierPathSegment {
@@ -1128,7 +1131,7 @@ impl Simulator {
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
                             cached_resolved_name: crate::ast::cache::NameCache::new(),
                             bound: crate::ast::binding::Bound::UNSET,
-                        }),
+                        })),
                         arg.span,
                     );
                     if let Some(Some(inst)) = self.vif_operand(&head_expr)
@@ -1215,9 +1218,9 @@ impl Simulator {
             {
                 Some((h.path[0].name.name.clone(), h.path[1].name.name.clone()))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b7) => {let (expr, member) = (&__b7.expr, &__b7.member); 
                 let base = match &expr.kind {
-                    ExprKind::Specialization { base, .. } => base.as_ref(),
+                    ExprKind::Specialization(__b8) => { let base = &__b8.base; base.as_ref() },
                     _ => expr.as_ref(),
                 };
                 let ExprKind::Ident(h) = &base.kind else {
@@ -1244,10 +1247,10 @@ impl Simulator {
         }
         let idx = cd.param_order.iter().position(|p| *p == tn)?;
         let text = match &arg.kind {
-            ExprKind::MemberAccess { expr, .. } => match &expr.kind {
-                ExprKind::Specialization { type_args_text, .. } => type_args_text.clone(),
+            ExprKind::MemberAccess(__b9) => { let expr = &__b9.expr; match &expr.kind {
+                ExprKind::Specialization(__b10) => { let type_args_text = &__b10.type_args_text; type_args_text.clone() },
                 _ => return None,
-            },
+            } },
             _ => return None,
         };
         let args = Self::split_spec_args(&text);
@@ -1343,10 +1346,7 @@ impl Simulator {
         };
         // (class, its specialization, member)
         let (cls, spec, member) = match &base.kind {
-            ExprKind::MemberAccess {
-                expr: scope,
-                member,
-            } => match &scope.kind {
+            ExprKind::MemberAccess(__b11) => { let (scope, member) = (&__b11.expr, &__b11.member); match &scope.kind {
                 ExprKind::Ident(h)
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -1354,7 +1354,7 @@ impl Simulator {
                 {
                     (h.path[0].name.name.clone(), None, member.name.clone())
                 }
-                ExprKind::Specialization { .. } => {
+                ExprKind::Specialization(__b12) => {
                     let spec = self.resolve_call_spec_params(
                         Self::extract_call_spec(scope),
                         &self.current_spec,
@@ -1362,7 +1362,7 @@ impl Simulator {
                     (spec.0.clone(), Some(spec), member.name.clone())
                 }
                 _ => return None,
-            },
+            } },
             // The elaborated spelling of `Cls::S`: one two-segment name.
             ExprKind::Ident(h)
                 if index.is_some()
@@ -1987,7 +1987,7 @@ impl Simulator {
             out.push((
                 fname.clone(),
                 Expression {
-                    kind: ExprKind::Ident(fh),
+                    kind: ExprKind::Ident(Box::new(*fh)),
                     span: a.span,
                     cached_width: crate::ast::cache::WidthCache::new(None),
                 },
@@ -2099,7 +2099,7 @@ impl Simulator {
             fh.cached_resolved_name = crate::ast::cache::NameCache::new();
             let name = self.resolve_hier_name(&fh).into_owned();
             let fexpr = Expression {
-                kind: ExprKind::Ident(fh),
+                kind: ExprKind::Ident(Box::new(*fh)),
                 span: a.span,
                 cached_width: crate::ast::cache::WidthCache::new(None),
             };

@@ -2190,19 +2190,19 @@ impl<'a> Builder<'a> {
         // `assert property (p)` or `assert property (p(actuals))`, with
         // optional leading clocking event(s).
         let mut expr = &a.expr;
-        while let ExprKind::SvaClocked { body, .. } = &expr.kind {
+        while let ExprKind::SvaClocked(__b0) = &expr.kind {let body = &__b0.body; 
             expr = body;
         }
         let prop = match &expr.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 Some(h.path[0].name.name.clone())
             }
-            ExprKind::Call { func, .. } => match &func.kind {
+            ExprKind::Call(__b1) => { let func = &__b1.func; match &func.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     Some(h.path[0].name.name.clone())
                 }
                 _ => None,
-            },
+            } },
             _ => None,
         };
         if let Some(p) = prop.filter(|p| ctx.props.contains(p) || self.pkg_props.contains(p)) {
@@ -3013,17 +3013,20 @@ impl<'a> Builder<'a> {
             TKind::Time => c::TIME_CONST,
             TKind::Int | TKind::ShortInt | TKind::LongInt | TKind::Byte => c::INT_CONST,
             _ => match a.init.as_ref().map(|e| &e.kind) {
-                Some(ExprKind::Number(NumberLiteral::Integer { base, size, .. }))
-                    if size.is_some() || *base != NumberBase::Decimal =>
-                {
-                    match base {
-                        NumberBase::Binary => c::BINARY_CONST,
-                        NumberBase::Octal => c::OCT_CONST,
-                        NumberBase::Hex => c::HEX_CONST,
-                        NumberBase::Decimal => c::DEC_CONST,
+                Some(ExprKind::Number(__n)) => match &**__n {
+                    NumberLiteral::Integer { base, size, .. }
+                        if size.is_some() || *base != NumberBase::Decimal =>
+                    {
+                        match base {
+                            NumberBase::Binary => c::BINARY_CONST,
+                            NumberBase::Octal => c::OCT_CONST,
+                            NumberBase::Hex => c::HEX_CONST,
+                            NumberBase::Decimal => c::DEC_CONST,
+                        }
                     }
-                }
-                Some(ExprKind::Number(NumberLiteral::Real(_))) => c::REAL_CONST,
+                    NumberLiteral::Real(_) => c::REAL_CONST,
+                    _ => c::DEC_CONST,
+                },
                 Some(ExprKind::StringLiteral(_)) => c::STRING_CONST,
                 _ => c::DEC_CONST,
             },
@@ -3060,7 +3063,7 @@ impl<'a> Builder<'a> {
             ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
             ExprKind::Ident(_) => c::REF_OBJ,
             ExprKind::Index { .. } => c::BIT_SELECT,
-            ExprKind::RangeSelect { .. } => c::PART_SELECT,
+            ExprKind::RangeSelect(__b2) => { c::PART_SELECT },
             _ => c::OPERATION,
         };
         self.m.add_obj(
@@ -3086,7 +3089,7 @@ impl<'a> Builder<'a> {
     fn var_expr(&mut self, o: u32) -> u32 {
         let ob = &self.m.objs[o as usize];
         let e = Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![HierPathSegment {
@@ -3100,7 +3103,7 @@ impl<'a> Builder<'a> {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             Span::dummy(),
         );
         let scope = ob.scope;
@@ -4487,7 +4490,7 @@ fn edge_code(mask: u16) -> c_int {
 /// A bare identifier expression.
 pub(super) fn ident_expr(name: &str) -> Expression {
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -4501,7 +4504,7 @@ pub(super) fn ident_expr(name: &str) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         Span::dummy(),
     )
 }
@@ -4687,16 +4690,18 @@ fn ref_handle(m: &mut VpiModel, sim: &mut Simulator, r: MRef) -> VpiHandle {
 /// `vpiConstType` of a literal.
 fn literal_const_type(e: &Expression) -> Option<c_int> {
     Some(match &e.kind {
-        ExprKind::Number(NumberLiteral::Integer { base, size, .. }) => match base {
-            NumberBase::Binary => c::BINARY_CONST,
-            NumberBase::Octal => c::OCT_CONST,
-            NumberBase::Hex => c::HEX_CONST,
-            NumberBase::Decimal if size.is_some() => c::DEC_CONST,
-            NumberBase::Decimal => c::DEC_CONST,
+        ExprKind::Number(__b3) => match &**__b3 {
+            NumberLiteral::Integer { base, size, .. } => match base {
+                NumberBase::Binary => c::BINARY_CONST,
+                NumberBase::Octal => c::OCT_CONST,
+                NumberBase::Hex => c::HEX_CONST,
+                NumberBase::Decimal if size.is_some() => c::DEC_CONST,
+                NumberBase::Decimal => c::DEC_CONST,
+            },
+            NumberLiteral::Real(_) => c::REAL_CONST,
+            NumberLiteral::UnbasedUnsized(_) => c::BINARY_CONST,
+            NumberLiteral::Time(_) => c::TIME_CONST,
         },
-        ExprKind::Number(NumberLiteral::Real(_)) => c::REAL_CONST,
-        ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => c::BINARY_CONST,
-        ExprKind::Number(NumberLiteral::Time(_)) => c::TIME_CONST,
         ExprKind::StringLiteral(_) => c::STRING_CONST,
         _ => return None,
     })
@@ -4759,13 +4764,13 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
     if let ExprKind::Ident(h) = &e.kind {
         if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
             if let Some(v) = m.genvar_value(scope, &h.path[0].name.name) {
-                e.kind = ExprKind::Number(NumberLiteral::Integer {
+                e.kind = ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: None,
                     signed: true,
                     base: NumberBase::Decimal,
                     value: v.to_string(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                });
+                }));
                 e.cached_width.set(None);
                 return;
             }
@@ -4838,7 +4843,7 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
                 flatten_in_place(m, scope, x);
             }
         }
-        ExprKind::Replication { count, exprs } => {
+        ExprKind::Replication(__b4) => {let (count, exprs) = (&mut __b4.count, &mut __b4.exprs); 
             flatten_in_place(m, scope, count);
             for x in exprs.iter_mut() {
                 flatten_in_place(m, scope, x);
@@ -4848,26 +4853,29 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
             flatten_in_place(m, scope, expr);
             flatten_in_place(m, scope, index);
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
+        ExprKind::RangeSelect(__b5) => {let (expr, left, right) = (&mut __b5.expr, &mut __b5.left, &mut __b5.right); 
             flatten_in_place(m, scope, expr);
             flatten_in_place(m, scope, left);
             flatten_in_place(m, scope, right);
         }
-        ExprKind::MemberAccess { expr, .. } => flatten_in_place(m, scope, expr),
+        ExprKind::MemberAccess(__b6) => { let expr = &mut __b6.expr; flatten_in_place(m, scope, expr) },
         ExprKind::Paren(x) => flatten_in_place(m, scope, x),
-        ExprKind::Inside { expr, ranges } => {
+        ExprKind::Inside(__b7) => {let (expr, ranges) = (&mut __b7.expr, &mut __b7.ranges); 
             flatten_in_place(m, scope, expr);
             for x in ranges.iter_mut() {
                 flatten_in_place(m, scope, x);
             }
         }
-        ExprKind::SystemCall { args, .. } | ExprKind::Call { args, .. } => {
+        ExprKind::SystemCall(__b8) => {let args = &mut __b8.args; 
             for x in args.iter_mut() {
                 flatten_in_place(m, scope, x);
             }
-        }
+         },
+            ExprKind::Call(__b9) => {let args = &mut __b9.args; 
+            for x in args.iter_mut() {
+                flatten_in_place(m, scope, x);
+            }
+         }
         _ => {}
     }
     e.cached_width.set(None);
@@ -5525,7 +5533,12 @@ fn obj_rel(
             v.to_i64().map(int_const)
         };
         match (rel, &e.kind) {
-            (c::PARENT, ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. }) => {
+            (c::PARENT, e2) if matches!(e2, ExprKind::Index { .. } | ExprKind::RangeSelect { .. }) => {
+                let expr = match e2 {
+                    ExprKind::Index { expr, .. } => expr,
+                    ExprKind::RangeSelect(__z) => &__z.expr,
+                    _ => unreachable!(),
+                };
                 if let ExprKind::Ident(hi) = &expr.kind {
                     if hi.path.len() == 1 && hi.path[0].selects.is_empty() {
                         if let Some(r) = m.resolve_name(scope, &hi.path[0].name.name) {
@@ -5538,13 +5551,9 @@ fn obj_rel(
             (c::INDEX, ExprKind::Index { index, .. }) => return out(eval_int(m, sim, index)),
             (
                 c::LEFT_RANGE | c::RIGHT_RANGE,
-                ExprKind::RangeSelect {
-                    kind: RangeKind::Constant,
-                    left,
-                    right,
-                    ..
-                },
-            ) => {
+                ExprKind::RangeSelect(__z),
+            ) if matches!(&**__z, RangeSelectData { kind: RangeKind::Constant, .. }) => {
+                let (left, right) = (&__z.left, &__z.right);
                 let x = if rel == c::LEFT_RANGE { left } else { right };
                 return out(eval_int(m, sim, x));
             }
@@ -6046,7 +6055,7 @@ fn obj_iter(
                     (**else_expr).clone(),
                 ],
                 ExprKind::Concatenation(x) => x.clone(),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b10) => {let (count, exprs) = (&__b10.count, &__b10.exprs); 
                     let mut x = vec![(**count).clone()];
                     x.extend(exprs.iter().cloned());
                     x
@@ -6060,7 +6069,7 @@ fn obj_iter(
                     ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
                     ExprKind::Ident(_) => c::REF_OBJ,
                     ExprKind::Index { .. } => c::BIT_SELECT,
-                    ExprKind::RangeSelect { .. } => c::PART_SELECT,
+                    ExprKind::RangeSelect(__b11) => { c::PART_SELECT },
                     _ => c::OPERATION,
                 };
                 let x = m.memo_obj((8, o, i as u32), |_| MObj {
@@ -6152,10 +6161,11 @@ fn expr_names(e: &Expression, name: &str) -> bool {
                 || expr_names(else_expr, name)
         }
         ExprKind::Concatenation(v) => v.iter().any(|x| expr_names(x, name)),
-        ExprKind::Replication { exprs, .. } => exprs.iter().any(|x| expr_names(x, name)),
-        ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => expr_names(expr, name),
+        ExprKind::Replication(__b12) => { let exprs = &__b12.exprs; exprs.iter().any(|x| expr_names(x, name)) },
+        ExprKind::Index { expr, .. } => { expr_names(expr, name) },
+            ExprKind::RangeSelect(__b13) => { let expr = &__b13.expr; expr_names(expr, name) },
         ExprKind::Paren(x) => expr_names(x, name),
-        ExprKind::MemberAccess { expr, .. } => expr_names(expr, name),
+        ExprKind::MemberAccess(__b14) => { let expr = &__b14.expr; expr_names(expr, name) },
         _ => false,
     }
 }
@@ -6215,10 +6225,10 @@ fn op_type(e: &Expression) -> c_int {
         },
         ExprKind::Conditional { .. } => 32,
         ExprKind::Concatenation(_) => 33,
-        ExprKind::Replication { .. } => 34,
-        ExprKind::Inside { .. } => 95,
+        ExprKind::Replication(__b15) => { 34 },
+        ExprKind::Inside(__b16) => { 95 },
         ExprKind::AssignmentPattern(_) | ExprKind::TypedPattern { .. } => 75,
-        ExprKind::StreamOp { left_to_right, .. } => {
+        ExprKind::StreamOp(__b17) => {let left_to_right = &__b17.left_to_right; 
             if *left_to_right {
                 71
             } else {

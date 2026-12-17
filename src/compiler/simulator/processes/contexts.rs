@@ -250,7 +250,7 @@ impl Simulator {
                 hb.path.last_mut()?.selects.clear();
                 hb.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 hb.cached_resolved_name = crate::ast::cache::NameCache::new();
-                return Some((Expression::new(ExprKind::Ident(hb), cur.span), k));
+                return Some((Expression::new(ExprKind::Ident(Box::new(*hb)), cur.span), k));
             }
         }
         (k > 0).then(|| (cur.clone(), k))
@@ -261,13 +261,13 @@ impl Simulator {
         span: crate::ast::Span,
     ) -> Expression {
         Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,
                 signed: true,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: n.to_string(),
                 cached_val: Default::default(),
-            }),
+            })),
             span,
         )
     }

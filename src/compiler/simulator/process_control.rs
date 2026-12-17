@@ -83,21 +83,19 @@ impl Simulator {
             cur = inner;
         }
         let callee = match &cur.kind {
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b0) => {let (func, args) = (&__b0.func, &__b0.args); 
                 if !args.is_empty() {
                     return None;
                 }
                 func.as_ref()
             }
-            ExprKind::MemberAccess { .. } | ExprKind::Ident(_) => cur,
+            ExprKind::MemberAccess(__b1) => cur,
+            ExprKind::Ident(_) => cur,
             _ => return None,
         };
         // MemberAccess form: `<recv>.await()`
-        if let ExprKind::MemberAccess {
-            expr: receiver,
-            member,
-        } = &callee.kind
-        {
+        if let ExprKind::MemberAccess(__b2) = &callee.kind
+        {let (receiver, member) = (&__b2.expr, &__b2.member); 
             if member.name.as_str() == "await" {
                 let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
                 return Self::proc_handle_to_pid(h);
@@ -112,7 +110,7 @@ impl Simulator {
                     .is_some_and(|seg| seg.name.name == "await" && seg.selects.is_empty())
             {
                 let recv_hier = hier_prefix(hier);
-                let receiver = Expression::new(ExprKind::Ident(recv_hier), callee.span);
+                let receiver = Expression::new(ExprKind::Ident(Box::new(recv_hier)), callee.span);
                 let h = self.eval_expr(&receiver).to_u64().unwrap_or(0);
                 return Self::proc_handle_to_pid(h);
             }

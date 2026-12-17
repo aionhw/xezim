@@ -117,7 +117,7 @@ impl DualFp {
             }
             ExprKind::Number(n) => {
                 self.disc(n);
-                match n {
+                match &**n {
                     NumberLiteral::Integer {
                         size,
                         signed,
@@ -151,21 +151,21 @@ impl DualFp {
                     self.expr(x);
                 }
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b0) => {let (count, exprs) = (&__b0.count, &__b0.exprs); 
                 self.expr(count);
                 self.u64(exprs.len() as u64);
                 for x in exprs {
                     self.expr(x);
                 }
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b1) => {let (func, args) = (&__b1.func, &__b1.args); 
                 self.expr(func);
                 self.u64(args.len() as u64);
                 for a in args {
                     self.expr(a);
                 }
             }
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(__b2) => {let (name, args) = (&__b2.name, &__b2.args); 
                 self.str(name);
                 self.u64(args.len() as u64);
                 for a in args {
@@ -176,32 +176,27 @@ impl DualFp {
                 self.expr(expr);
                 self.expr(index);
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(__b3) => {let (expr, kind, left, right) = (&__b3.expr, &__b3.kind, &__b3.left, &__b3.right); 
                 self.disc(kind);
                 self.expr(expr);
                 self.expr(left);
                 self.expr(right);
             }
-            ExprKind::NamedArg { name, expr } => {
+            ExprKind::NamedArg(__b4) => {let (name, expr) = (&__b4.name, &__b4.expr); 
                 self.str(&name.name);
                 self.u64(expr.is_some() as u64);
                 if let Some(x) = expr {
                     self.expr(x);
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
                 self.expr(expr);
                 self.str(&member.name);
             }
             // Hash the AST shape of any remaining expression kinds that carry
             // sub-expressions, so two different expressions cannot share a
             // plan-cache fingerprint where the span alone is ambiguous.
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(__b6) => {let (expr, ranges) = (&__b6.expr, &__b6.ranges); 
                 self.expr(expr);
                 self.u64(ranges.len() as u64);
                 for r in ranges {
@@ -386,9 +381,12 @@ impl PatternTypeResolver for Simulator {
         }
         match &e.kind {
             ExprKind::Paren(inner) => self.expr_type(inner),
-            ExprKind::Call { func, .. } => self.call_return_type(func),
+            ExprKind::Call(__b7) => { let func = &__b7.func; self.call_return_type(func) },
             // A parameter's declared type first (§6.20.2), then a variable's.
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self
+            ExprKind::Ident(_) => self
+                .param_decl_type(e)
+                .or_else(|| self.lvalue_pattern_type(e)),
+            ExprKind::MemberAccess(__b8) => self
                 .param_decl_type(e)
                 .or_else(|| self.lvalue_pattern_type(e)),
             ExprKind::Index { .. } => self.lvalue_pattern_type(e),

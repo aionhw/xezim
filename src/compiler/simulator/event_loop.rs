@@ -87,8 +87,12 @@ impl Simulator {
     /// `ref` to another variable.
     fn lvalue_is_frame_private(&self, lhs: &Expression) -> bool {
         let mut base = lhs;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &base.kind {
-            base = expr;
+        loop {
+            match &base.kind {
+                ExprKind::Index { expr, .. } => base = expr,
+                ExprKind::RangeSelect(__z) => base = &__z.expr,
+                _ => break,
+            }
         }
         let ExprKind::Ident(h) = &base.kind else {
             return false;

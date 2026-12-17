@@ -22,13 +22,13 @@ endmodule
     let second = sim.get_signal_value_by_name("second").unwrap();
     let number = |value: &Value| {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(value.width),
                 signed: false,
                 base: NumberBase::Binary,
                 value: value.to_bin(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             crate::ast::Span::dummy(),
         )
     };

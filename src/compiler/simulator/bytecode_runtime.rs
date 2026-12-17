@@ -2219,7 +2219,7 @@ impl Simulator {
                     if is_output {
                         let nm = format!("__xz_dpi_out_{i}");
                         args.push(Expression::new(
-                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
                                 module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
@@ -2233,7 +2233,7 @@ impl Simulator {
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                                 bound: crate::ast::binding::Bound::UNSET,
-                            }),
+                            })),
                             crate::ast::Span::dummy(),
                         ));
                         out_slots.push((base + i, nm));
@@ -2591,7 +2591,7 @@ impl Simulator {
                             self.touch_queue(&an);
                             if !self.condition_waiters.is_empty() {
                                 let lhs = Expression::new(
-                                    ExprKind::Ident(HierarchicalIdentifier {
+                                    ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                         root: None,
                                         module_scoped: false,
                                         path: vec![HierPathSegment {
@@ -2605,7 +2605,7 @@ impl Simulator {
                                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                                         bound: crate::ast::binding::Bound::UNSET,
-                                    }),
+                                    })),
                                     crate::ast::Span::dummy(),
                                 );
                                 self.check_condition_waiters_for_write(&lhs);
@@ -2646,7 +2646,7 @@ impl Simulator {
                             self.touch_queue(&an);
                             if !self.condition_waiters.is_empty() {
                                 let lhs = Expression::new(
-                                    ExprKind::Ident(HierarchicalIdentifier {
+                                    ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                         root: None,
                                         module_scoped: false,
                                         path: vec![HierPathSegment {
@@ -2660,7 +2660,7 @@ impl Simulator {
                                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                                         bound: crate::ast::binding::Bound::UNSET,
-                                    }),
+                                    })),
                                     crate::ast::Span::dummy(),
                                 );
                                 self.check_condition_waiters_for_write(&lhs);
@@ -2696,7 +2696,7 @@ impl Simulator {
                         // the target-name collectors ignore indexes.
                         if !self.condition_waiters.is_empty() {
                             let lhs = Expression::new(
-                                ExprKind::Ident(HierarchicalIdentifier {
+                                ExprKind::Ident(Box::new(HierarchicalIdentifier {
                                     root: None,
                                     module_scoped: false,
                                     path: vec![HierPathSegment {
@@ -2710,7 +2710,7 @@ impl Simulator {
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                                     bound: crate::ast::binding::Bound::UNSET,
-                                }),
+                                })),
                                 crate::ast::Span::dummy(),
                             );
                             self.check_condition_waiters_for_write(&lhs);

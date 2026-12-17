@@ -2149,9 +2149,12 @@ fn real_math_function(name: &str) -> bool {
 /// Whether a member/select chain is rooted at a call (`mk().f0[1]`).
 fn chain_has_call_base(e: &Expression) -> bool {
     match &e.kind {
-        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
+        ExprKind::MemberAccess(__b0) => {let expr = &__b0.expr; 
             matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
-        }
+         },
+            ExprKind::Index { expr, .. } => {
+            matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
+         }
         _ => false,
     }
 }

@@ -21,8 +21,8 @@ impl Simulator {
         // declared element type. A selected generate scope likewise names
         // independently stored signals.
         let physical = match &root.kind {
-            ExprKind::MemberAccess { .. } => self.vif_rebase_expr(root)
-                .or_else(|| self.fold_indexed_hier_path(root)),
+            ExprKind::MemberAccess(__b0) => { self.vif_rebase_expr(root)
+                .or_else(|| self.fold_indexed_hier_path(root)) },
             ExprKind::Ident(h) if h.path.len() > 1 || h.path.iter().any(|s| !s.selects.is_empty()) =>
                 self.vif_rebase_expr(root).or_else(|| {
                     h.path.iter().any(|s| !s.selects.is_empty())
@@ -37,7 +37,7 @@ impl Simulator {
         // declared type is its class's.
         if !self.packed_named_signed_props.is_empty() {
             let prop = match &root.kind {
-                ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                ExprKind::MemberAccess(__b1) => { let member = &__b1.member; Some(member.name.as_str()) },
                 ExprKind::Ident(h) if h.root.is_none() => h
                     .path
                     .last()
@@ -55,16 +55,16 @@ impl Simulator {
             // Rebasing intentionally leaves an identity-bound interface
             // unchanged. Its source node can still be a member access while
             // its physical signal declaration uses the flat instance path.
-            if let ExprKind::MemberAccess { expr: receiver, member } = &root.kind
-                && let Some((bound, _)) = self.vif_recv_target(receiver)
-            {
+            if let ExprKind::MemberAccess(__b2) = &root.kind
+                && let Some((bound, _)) = self.vif_recv_target(&__b2.expr)
+            {let (_receiver, member) = (&__b2.expr, &__b2.member); 
                 let name = format!("{bound}.{}", member.name);
                 return self.declared_signed_select_depth(&name) == Some(selects);
             }
             // §7.2, §7.4.1: a member written as a member access
             // (`sa[1].m[1]`, `f().m[1]`, `h.st.m[1]`).
-            return matches!(&root.kind, ExprKind::MemberAccess { member, .. }
-                if self.packed_named_signed_members.contains(member.name.as_str()))
+            return matches!(&root.kind, ExprKind::MemberAccess(__z)
+                if self.packed_named_signed_members.contains(__z.member.name.as_str()))
                 && self.lvalue_static_type(root).is_some_and(|dt| {
                     super::bytecode::signed_named_packed_elem_depth(&dt, &self.module.typedef_types)
                         == Some(selects)
@@ -291,10 +291,10 @@ impl super::elaborate::TypeEnv for Simulator {
                 }
                 hint
             }
-            ExprKind::MemberAccess { .. } => self.member_signed_hint(expr).or_else(|| {
+            ExprKind::MemberAccess(__b3) => { self.member_signed_hint(expr).or_else(|| {
                 self.get_expr_type_name(expr)
                     .and_then(|name| self.concrete_type_signed(&name))
-            }),
+            }) },
             ExprKind::Index { .. } => {
                 let mut root = expr;
                 let mut indices = 0;
@@ -350,9 +350,9 @@ impl super::elaborate::TypeEnv for Simulator {
                     super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                 })
             }
-            ExprKind::Call { func, .. } => self.call_return_type(func).map(|dt| {
+            ExprKind::Call(__b4) => { let func = &__b4.func; self.call_return_type(func).map(|dt| {
                 super::elaborate::is_type_signed_resolved(&dt, &self.module.typedef_types)
-            }),
+            }) },
             _ => self
                 .get_expr_type_name(expr)
                 .and_then(|name| self.concrete_type_signed(&name)),

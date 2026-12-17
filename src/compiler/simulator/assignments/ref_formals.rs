@@ -173,7 +173,7 @@ impl Simulator {
             EventControl::HierIdentifier(e) => redirect(e).map(EventControl::HierIdentifier),
             EventControl::Identifier(id) => {
                 let e = Expression::new(
-                    ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
@@ -184,7 +184,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     id.span,
                 );
                 redirect(&e).map(EventControl::HierIdentifier)
@@ -226,7 +226,7 @@ impl Simulator {
         match &e.kind {
             ExprKind::Ident(h) => self
                 .ref_formal_redirect_hier(h, selected)
-                .map(|nh| Expression::new(ExprKind::Ident(nh), e.span)),
+                .map(|nh| Expression::new(ExprKind::Ident(Box::new(nh)), e.span)),
             ExprKind::Index { expr, index } => {
                 self.ref_formal_redirect_inner(expr, true).map(|ne| {
                     Expression::new(
@@ -238,22 +238,17 @@ impl Simulator {
                     )
                 })
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => self.ref_formal_redirect_inner(expr, true).map(|ne| {
+            ExprKind::RangeSelect(__b0) => { let (expr, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); self.ref_formal_redirect_inner(expr, true).map(|ne| {
                 Expression::new(
-                    ExprKind::RangeSelect {
+                    ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(ne),
                         kind: kind.clone(),
                         left: left.clone(),
                         right: right.clone(),
-                    },
+                    })),
                     e.span,
                 )
-            }),
+            }) },
             // §13.5.2: `r.f = v` on a `ref` formal — the MemberAccess shape
             // (how a member write parses inside a subroutine body) missed
             // the redirect, so the write fell to the member-write
@@ -265,7 +260,7 @@ impl Simulator {
             // copy-back delivers the frame copy to the caller's actual —
             // redirecting here would bypass that copy and let the stale
             // call-time value clobber the write at return.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
                 if let ExprKind::Ident(rh) = &expr.kind {
                     if rh.path.len() == 1 && rh.path[0].selects.is_empty() {
                         let key = format!("{}.{}", rh.path[0].name.name, member.name);
@@ -290,10 +285,10 @@ impl Simulator {
                 }
                 self.ref_formal_redirect_inner(expr, true).map(|ne| {
                     Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(ne),
                             member: member.clone(),
-                        },
+                        })),
                         e.span,
                     )
                 })

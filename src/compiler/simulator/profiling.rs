@@ -2726,8 +2726,12 @@ impl Simulator {
             return;
         }
         let mut root = target;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &root.kind {
-            root = expr;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } => root = expr,
+                ExprKind::RangeSelect(__z) => root = &__z.expr,
+                _ => break,
+            }
         }
         match self.get_lhs_signal_id(root) {
             Some(id) => self.ctl_note_external_write(id),

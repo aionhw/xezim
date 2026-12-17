@@ -129,6 +129,7 @@ impl ser::Error for Stop {
 #[derive(Default)]
 struct Walk {
     call_name: bool,
+    syscall: bool,
     tasks: StartupSystemTasks,
     seen: super::HashSet<(u8, usize, usize)>,
 }
@@ -204,11 +205,17 @@ impl ser::SerializeStruct for &mut Walk {
     type Error = Stop;
     fn serialize_field<T: Serialize + ?Sized>(
         &mut self,
-        _: &'static str,
+        key: &'static str,
         v: &T,
     ) -> Result<(), Stop> {
-        self.visit(v)?;
-        Ok(())
+        if self.syscall && key == "name" {
+            self.call_name = true;
+            let result = self.visit(v);
+            self.call_name = false;
+            result
+        } else {
+            self.visit(v)
+        }
     }
     fn end(self) -> Result<(), Stop> {
         Ok(())
@@ -298,11 +305,17 @@ impl<'a> ser::Serializer for &'a mut Walk {
         self,
         _: &'static str,
         _: u32,
-        _: &'static str,
+        variant: &'static str,
         v: &T,
     ) -> Result<(), Stop> {
-        self.visit(v)?;
-        Ok(())
+        if variant == "SystemCall" {
+            self.syscall = true;
+            let result = self.visit(v);
+            self.syscall = false;
+            result
+        } else {
+            self.visit(v)
+        }
     }
     fn serialize_seq(self, _: Option<usize>) -> Result<Self, Stop> {
         Ok(self)

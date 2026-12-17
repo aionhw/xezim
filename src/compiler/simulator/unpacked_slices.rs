@@ -58,7 +58,7 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::RangeSelect { .. } => return true,
+                ExprKind::RangeSelect(__b0) => { return true },
                 ExprKind::Index { expr, .. } => cur = expr,
                 _ => return false,
             }
@@ -325,12 +325,7 @@ impl Simulator {
                     }
                     cur = expr;
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } if !FIXED_ROW => {
+                ExprKind::RangeSelect(__b1) if !FIXED_ROW => {let (expr, kind, left, right) = (&__b1.expr, &__b1.kind, &__b1.left, &__b1.right); 
                     steps.push(Step::Range(*kind, left, right));
                     cur = expr;
                 }
@@ -341,9 +336,9 @@ impl Simulator {
         if FIXED_ROW {
             match &cur.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|seg| seg.selects.is_empty()) => {}
-                ExprKind::MemberAccess { expr, .. }
-                    if matches!(expr.kind, ExprKind::This)
-                        || Self::cond_expr_is_effect_free(cur, false) => {}
+                ExprKind::MemberAccess(__b2)
+                    if matches!(__b2.expr.kind, ExprKind::This)
+                        || Self::cond_expr_is_effect_free(cur, false) => {let _expr = &__b2.expr; }
                 _ => return None,
             }
         }
@@ -729,8 +724,8 @@ impl Simulator {
     /// neither side has an explicit range select (§7.6, §13.4).
     fn selected_array_call(&self, lhs: &Expression, rhs: &Expression) -> bool {
         matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })
-            && matches!(&Self::unparen(rhs).kind, ExprKind::Call { func, .. }
-                if self.call_returns_collection(func))
+            && matches!(&Self::unparen(rhs).kind, ExprKind::Call(__c)
+                if self.call_returns_collection(&__c.func))
     }
 
     /// §7.6: `lhs = rhs` when either side is a slice of an unpacked array:
@@ -842,9 +837,9 @@ impl Simulator {
         };
         // A row needs a multidimensional array; a member, a structure or an
         // object.
-        match lvalue.kind {
+        match &lvalue.kind {
             ExprKind::Index { .. } if self.has_any_arrays_2d_or_nd() => {}
-            ExprKind::MemberAccess { .. } => {}
+            ExprKind::MemberAccess(_) => {}
             _ => return false,
         }
         let Some(layout) = self
@@ -1064,15 +1059,10 @@ impl Simulator {
     /// §20.7: declared `(left, right)` bounds of a slice of an unpacked array
     /// (`a[2:4]`, `a[b +: w]`, `a[b -: w]`), or `None` when `e` is no such slice.
     pub(super) fn unpacked_slice_bounds(&mut self, e: &Expression) -> Option<(i64, i64)> {
-        let ExprKind::RangeSelect {
-            kind,
-            left,
-            right,
-            ..
-        } = &e.kind
+        let ExprKind::RangeSelect(__b4) = &e.kind
         else {
             return None;
-        };
+        };let (kind, left, right) = (&__b4.kind, &__b4.left, &__b4.right); 
         let layout = self.unpacked_operand_layout::<false>(e)?;
         if !matches!(layout.steps.last(), Some(Step::Range(..)))
             || layout.steps.len() != layout.dims.len()

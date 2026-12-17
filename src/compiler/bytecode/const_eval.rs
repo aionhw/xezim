@@ -121,12 +121,12 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
                 self.const_param_member(expr, &member.name)?
             }
             // §20.8.1: as the interpreter computes it, a 32-bit result, signed
             // as `system_function_result` types it (`$clog2(1) - 1 < 0`).
-            ExprKind::SystemCall { name, args } if name == "$clog2" && args.len() == 1 => {
+            ExprKind::SystemCall(__b1) if __b1.name == "$clog2" && __b1.args.len() == 1 => {let (_name, args) = (&__b1.name, &__b1.args); 
                 let log = self.fold_clog2(&args[0])?;
                 let mut r = Value::from_u64(u64::from(log), 32);
                 r.is_signed = true;
@@ -154,10 +154,10 @@ impl<'a> BytecodeCompiler<'a> {
         fn simple(e: &Expression) -> bool {
             match &e.kind {
                 ExprKind::Paren(inner) => simple(inner),
-                ExprKind::Number(_)
-                | ExprKind::Ident(_)
-                | ExprKind::MemberAccess { .. }
-                | ExprKind::SystemCall { .. } => true,
+                ExprKind::Number(_) => true,
+            ExprKind::Ident(_) => true,
+            ExprKind::MemberAccess(__b2) => true,
+            ExprKind::SystemCall(__b3) => true,
                 ExprKind::Unary {
                     op: UnaryOp::Minus | UnaryOp::Plus,
                     operand,
@@ -305,7 +305,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             // §20.8.1: `$clog2` of a constant is a constant (`a[$clog2(N)-1:3]`).
-            ExprKind::SystemCall { name, args } if name == "$clog2" && args.len() == 1 => {
+            ExprKind::SystemCall(__b4) if __b4.name == "$clog2" && __b4.args.len() == 1 => {let (_name, args) = (&__b4.name, &__b4.args); 
                 Some(i64::from(self.fold_clog2(&args[0])?))
             }
             _ => self.eval_const_expr(e).map(|v| v as i64),
@@ -361,10 +361,10 @@ impl<'a> BytecodeCompiler<'a> {
                     .to_u64()
                     .map(|u| u as u32)
             }
-            ExprKind::MemberAccess { expr, member } => self
+            ExprKind::MemberAccess(__b5) => { let (expr, member) = (&__b5.expr, &__b5.member); self
                 .const_param_member(expr, &member.name)?
                 .to_u64()
-                .map(|u| u as u32),
+                .map(|u| u as u32) },
             // Fold simple parameter arithmetic so slice bounds like
             // `[ENTRY_NUM-1:0]` resolve. Without this, expr_max_width on a
             // sliced range returned 1 (unwrap_or(0)), which then clobbered

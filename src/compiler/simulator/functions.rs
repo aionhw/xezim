@@ -24,7 +24,7 @@ impl Simulator {
     ) -> Value {
         if is_string
             && !val.is_real
-            && !matches!(&expr.kind, ExprKind::SystemCall { name, .. } if name == INTRA_SAVED_MARKER)
+            && !matches!(&expr.kind, ExprKind::SystemCall(__z) if matches!(&**__z, SystemCallData { name, .. } if name == INTRA_SAVED_MARKER))
             && !self.operand_has_string_type(expr)
         {
             val.sv_string_strip_nul()
@@ -1647,16 +1647,16 @@ impl Simulator {
                 r.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 (
                     Some(std::borrow::Cow::Owned(Expression::new(
-                        ExprKind::Ident(r),
+                        ExprKind::Ident(Box::new(*r)),
                         func.span,
                     ))),
                     mname,
                 )
             }
-            ExprKind::MemberAccess { expr, member } => (
+            ExprKind::MemberAccess(__b0) => { let (expr, member) = (&__b0.expr, &__b0.member); (
                 Some(std::borrow::Cow::Borrowed(&**expr)),
                 member.name.as_str(),
-            ),
+            ) },
             _ => (None, ""),
         };
         if let Some(recv) = recv {
@@ -2648,7 +2648,7 @@ impl Simulator {
                 };
                 let lit = Self::int_literal_expr(n, val_expr.span);
                 match &mut arg.kind {
-                    ExprKind::NamedArg { expr: Some(inner), .. } => {
+                    ExprKind::NamedArg(__b1) if __b1.expr.is_some() => {let Some(inner) = __b1.expr.as_mut() else { unreachable!() }; 
                         **inner = lit;
                     }
                     _ => {
@@ -2672,10 +2672,7 @@ impl Simulator {
         arg: &'a Expression,
     ) -> Option<&'a Expression> {
         match &arg.kind {
-            ExprKind::NamedArg {
-                name: pn,
-                expr: Some(inner),
-            } => {
+            ExprKind::NamedArg(__b2) if __b2.expr.is_some() => {let Some(inner) = __b2.expr.as_ref() else { unreachable!() }; let pn = &__b2.name; 
                 if target_cls.type_param_names.iter().any(|t| t == &pn.name)
                     || matches!(inner.kind, ExprKind::TypeLiteral(_))
                 {
@@ -2684,7 +2681,8 @@ impl Simulator {
                     Some(inner.as_ref())
                 }
             }
-            ExprKind::NamedArg { .. } | ExprKind::TypeLiteral(_) => None,
+            ExprKind::NamedArg(__b3) => None,
+            ExprKind::TypeLiteral(_) => None,
             _ => {
                 if target_cls
                     .param_order
@@ -2738,13 +2736,13 @@ impl Simulator {
 
     fn int_literal_expr(v: i64, span: crate::ast::Span) -> Expression {
         let lit = Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,
                 signed: false,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: v.unsigned_abs().to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             span,
         );
         if v < 0 {
@@ -2830,33 +2828,31 @@ impl Simulator {
             ExprKind::Concatenation(parts) => parts
                 .iter()
                 .any(|p| self.expr_reads_class_param_or_const(ctx, p)),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
                 self.expr_reads_class_param_or_const(ctx, count)
                     || exprs
                         .iter()
                         .any(|p| self.expr_reads_class_param_or_const(ctx, p))
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b5) => {let (func, args) = (&__b5.func, &__b5.args); 
                 self.expr_reads_class_param_or_const(ctx, func)
                     || args
                         .iter()
                         .any(|a| self.expr_reads_class_param_or_const(ctx, a))
             }
-            ExprKind::SystemCall { args, .. } => args
+            ExprKind::SystemCall(__b6) => { let args = &__b6.args; args
                 .iter()
-                .any(|a| self.expr_reads_class_param_or_const(ctx, a)),
+                .any(|a| self.expr_reads_class_param_or_const(ctx, a)) },
             ExprKind::Index { expr, index } => {
                 self.expr_reads_class_param_or_const(ctx, expr)
                     || self.expr_reads_class_param_or_const(ctx, index)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b7) => {let (expr, left, right) = (&__b7.expr, &__b7.left, &__b7.right); 
                 self.expr_reads_class_param_or_const(ctx, expr)
                     || self.expr_reads_class_param_or_const(ctx, left)
                     || self.expr_reads_class_param_or_const(ctx, right)
             }
-            ExprKind::MemberAccess { expr, .. } => self.expr_reads_class_param_or_const(ctx, expr),
+            ExprKind::MemberAccess(__b8) => { let expr = &__b8.expr; self.expr_reads_class_param_or_const(ctx, expr) },
             _ => false,
         }
     }
@@ -3214,13 +3210,10 @@ impl Simulator {
                 let mut overridden: HashSet<String> = HashSet::default();
                 for (i, arg) in scope.type_args.iter().enumerate() {
                     let (pn, e) = match &arg.kind {
-                        ExprKind::NamedArg {
-                            name: pn,
-                            expr: Some(e),
-                        } if !cls.type_param_names.iter().any(|t| t == &pn.name) => {
+                        ExprKind::NamedArg(__b9) if __b9.expr.is_some() && (!cls.type_param_names.iter().any(|t| t == &__b9.name.name)) => {let Some(e) = __b9.expr.as_ref() else { unreachable!() }; let pn = &__b9.name; 
                             (pn.name.clone(), e.as_ref())
                         }
-                        ExprKind::NamedArg { .. } => continue,
+                        ExprKind::NamedArg(__b10) => { continue },
                         _ => match cls.param_order.get(i) {
                             Some(pn) if !cls.type_param_names.iter().any(|t| t == pn) => {
                                 (pn.clone(), arg)

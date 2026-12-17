@@ -551,9 +551,9 @@ impl Simulator {
         }
         match &e.kind {
             ExprKind::Paren(inner) => self.receiver_decl_type(inner, depth + 1),
-            ExprKind::SystemCall { name, args }
-                if (name == "$__xz_named_cast" || name == "$__xz_type_cast") && args.len() == 2 =>
-            {
+            ExprKind::SystemCall(__b0)
+                if (__b0.name == "$__xz_named_cast" || __b0.name == "$__xz_type_cast") && __b0.args.len() == 2 =>
+            {let (_name, args) = (&__b0.name, &__b0.args); 
                 let tn = self.named_cast_key(&args[0])?;
                 if !self.module.enum_members.contains_key(&tn)
                     && self.lookup_typedef_target(&tn).is_none()
@@ -570,18 +570,18 @@ impl Simulator {
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 Some((dt, rank.select()?))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 if !rank.is_element() {
                     return None;
                 }
                 self.member_decl(&dt, &member.name)
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b2) => {let (func, args) = (&__b2.func, &__b2.args); 
                 // §6.19.5: `first`, `last`, `next` and `prev` return a value
                 // of the receiver's own type.
                 let chained = match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
                         Some(((**expr).clone(), member.name.clone()))
                     }
                     ExprKind::Ident(h)

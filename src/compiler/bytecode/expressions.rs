@@ -1,6 +1,7 @@
 //! Expression compilation.
 
 use super::*;
+use super::instructions::RangeSelectData;
 
 impl<'a> BytecodeCompiler<'a> {
     /// Compile whole unpacked-struct `==`, `!=`, `===`, `!==` leaf-by-leaf.
@@ -144,10 +145,10 @@ impl<'a> BytecodeCompiler<'a> {
             && self.scope_static_receivers.contains(prefix)
         {
             let call = Expression::new(
-                ExprKind::Call {
+                ExprKind::Call(Box::new(CallData {
                     func: Box::new(expr.clone()),
                     args: Vec::new(),
-                },
+                })),
                 expr.span,
             );
             return self.compile_expr_typed(&call, ctx_width, false);
@@ -1351,11 +1352,11 @@ impl<'a> BytecodeCompiler<'a> {
                 // unpacked row. The generic second-index path assumes a
                 // packed selection and can read the wrong member cell.
                 if let ExprKind::Index { expr: root, .. } = &expr.kind
-                    && let ExprKind::MemberAccess { expr: receiver, .. } = &root.kind
-                    && matches!(&receiver.kind, ExprKind::Ident(h)
+                    && let ExprKind::MemberAccess(__b8) = &root.kind
+                    && matches!(&__b8.expr.kind, ExprKind::Ident(h)
                         if h.path.len() == 1 && h.path[0].selects.is_empty()
                             && self.names_local(&h.path[0].name.name))
-                {
+                {let _receiver = &__b8.expr; 
                     self.bail("local_member_array_rank");
                     return None;
                 }
@@ -1589,7 +1590,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // connections; the bit-select compilation below would read
                 // bit i of a bit-slice. Bail to the AST interpreter, which
                 // normalizes it to a plain element select.
-                if let ExprKind::RangeSelect { expr: rs_base, .. } = &expr.kind {
+                if let ExprKind::RangeSelect(__b9) = &expr.kind {let rs_base = &__b9.expr; 
                     if let ExprKind::Ident(h) = &rs_base.kind {
                         let nm = Self::hier_raw_name(h);
                         let elemish = self
@@ -1993,17 +1994,11 @@ impl<'a> BytecodeCompiler<'a> {
             // §7.4.1: a part-select of a packed-array member of a struct
             // formal above its last dimension selects elements; only the
             // bits of a last-dimension element are compiled.
-            ExprKind::RangeSelect { expr, .. } if self.formal_member_elem_range(expr) => {
+            ExprKind::RangeSelect(__b0) if self.formal_member_elem_range(&__b0.expr) => {let _expr = &__b0.expr; 
                 self.bail("formal_member_elem_range");
                 None
             }
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-                ..
-            } => match kind {
+            ExprKind::RangeSelect(__b1) => { let (expr, left, right, kind) = (&__b1.expr, &__b1.left, &__b1.right, &__b1.kind); match kind {
                 RangeKind::Constant => {
                     if self.sel_base_needs_ast(expr) && self.sel_base_dim(expr).is_none() {
                         self.bail("range_sel_base_maps");
@@ -2260,8 +2255,8 @@ impl<'a> BytecodeCompiler<'a> {
                     self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, base, idx, width, up)));
                     Some(dest)
                 }
-            },
-            ExprKind::Replication { count, exprs } => {
+            } },
+            ExprKind::Replication(__b2) => {let (count, exprs) = (&__b2.count, &__b2.exprs); 
                 if exprs.iter().any(|e| self.expr_has_string_type_static(e)) {
                     self.bail("Repl_string");
                     return None;
@@ -2369,11 +2364,7 @@ impl<'a> BytecodeCompiler<'a> {
             // measured at ~0.45us per evaluation (a byte-swap written as
             // `{<<8{x}}` ran ~32% slower than the same swap written out by
             // hand).
-            ExprKind::StreamOp {
-                left_to_right,
-                slice_size,
-                exprs,
-            } => {
+            ExprKind::StreamOp(__b3) => {let (left_to_right, slice_size, exprs) = (&__b3.left_to_right, &__b3.slice_size, &__b3.exprs); 
                 // Widths must be known to place the slices; a part whose width
                 // the compiler cannot size keeps the AST path.
                 // The LRM self-determined width, cross-checked against
@@ -2426,21 +2417,27 @@ impl<'a> BytecodeCompiler<'a> {
                         // ELEMENTS of `x`'s outer packed dimension, each as
                         // wide as one element (§7.4.3, §11.4.14): a slice of
                         // `lane_t [-9:9] x` is eleven bits per element.
-                        ExprKind::RangeSelect {
-                            expr: base,
-                            left,
-                            right,
-                            kind: RangeKind::Constant,
-                        } => match (
-                            self.eval_const_bound(left),
-                            self.eval_const_bound(right),
-                            self.packed_part_select_elem_width(base),
-                        ) {
-                            (Some(hi), Some(lo), Some(ew)) => {
-                                ((hi - lo).unsigned_abs() as u32 + 1).saturating_mul(ew)
+                        ExprKind::RangeSelect(__z)
+                            if matches!(
+                                &**__z,
+                                crate::ast::expr::RangeSelectData {
+                                    kind: RangeKind::Constant,
+                                    ..
+                                }
+                            ) =>
+                        {
+                            let (left, right, base) = (&__z.left, &__z.right, &__z.expr);
+                            match (
+                                self.eval_const_bound(left),
+                                self.eval_const_bound(right),
+                                self.packed_part_select_elem_width(base),
+                            ) {
+                                (Some(hi), Some(lo), Some(ew)) => {
+                                    ((hi - lo).unsigned_abs() as u32 + 1).saturating_mul(ew)
+                                }
+                                _ => 0,
                             }
-                            _ => 0,
-                        },
+                        }
                         _ => 0,
                     };
                     if w == 0 {
@@ -2506,7 +2503,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::Concat(dst, Box::new(parts)));
                 Some(dst)
             }
-            ExprKind::SystemCall { name, args } => match name.as_str() {
+            ExprKind::SystemCall(__b4) => { let (name, args) = (&__b4.name, &__b4.args); match name.as_str() {
                 // §6.24.3: a cast whose operand is an UNPACKED array/queue
                 // packs the operand's elements (`int'(barr)`); the register
                 // path would read the container signal. Interpreted.
@@ -2761,7 +2758,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let inner = args.get(1)?;
                     fn is_stream(e: &Expression) -> bool {
                         match &e.kind {
-                            ExprKind::StreamOp { .. } => true,
+                            ExprKind::StreamOp(__b10) => { true },
                             ExprKind::Paren(i) => is_stream(i),
                             _ => false,
                         }
@@ -2850,7 +2847,7 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                         }
                         ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
-                        ExprKind::MemberAccess { expr, member } => match &expr.kind {
+                        ExprKind::MemberAccess(__b11) => { let (expr, member) = (&__b11.expr, &__b11.member); match &expr.kind {
                             ExprKind::Ident(h) => {
                                 let prefix = h.path.last()?.name.name.as_str();
                                 let key = format!("{}::{}", prefix, member.name);
@@ -2869,7 +2866,7 @@ impl<'a> BytecodeCompiler<'a> {
                                 }
                             }
                             _ => None,
-                        },
+                        } },
                         _ => None,
                     });
                     // `8'(x)` — the size is a literal, no name lookup.
@@ -2893,7 +2890,7 @@ impl<'a> BytecodeCompiler<'a> {
                     {
                         fn is_stream(e: &Expression) -> bool {
                             match &e.kind {
-                                ExprKind::StreamOp { .. } => true,
+                                ExprKind::StreamOp(__b12) => { true },
                                 ExprKind::Paren(i) => is_stream(i),
                                 _ => false,
                             }
@@ -3006,14 +3003,14 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("SystemCall_other");
                     None
                 }
-            },
-            ExprKind::MemberAccess { expr: base, member } => {
+            } },
+            ExprKind::MemberAccess(__b5) => {let (base, member) = (&__b5.expr, &__b5.member); 
                 // §6.6.7/§7.2: a member of a pure function's unpacked-struct
                 // result (`res('{...}).V`, every struct nettype's resolved
                 // value) inlines over scalars.
-                if let ExprKind::Call { func, args } = &base.kind
-                    && let Some(r) = self.compile_struct_member_call(func, args, &member.name)
-                {
+                if let ExprKind::Call(__b13) = &base.kind
+                    && let Some(r) = self.compile_struct_member_call(&__b13.func, &__b13.args, &member.name)
+                {let (_func, _args) = (&__b13.func, &__b13.args); 
                     return Some(r);
                 }
                 if let Some(dest) = self.compile_formal_struct_member(expr) {
@@ -3238,7 +3235,7 @@ impl<'a> BytecodeCompiler<'a> {
             // An x in the OPERAND still propagates exactly per LRM: Eq/Geq/Leq
             // yield x, and x|1 = 1, x|0 = x. Wildcard/dynamic/empty-range
             // members keep the interpreter.
-            ExprKind::Inside { expr: e, ranges } => {
+            ExprKind::Inside(__b6) => {let (e, ranges) = (&__b6.expr, &__b6.ranges); 
                 // Step 8 (string formals): `inside` on a string formal takes
                 // the packed wildcard match; interpreter string semantics
                 // (leading-NUL trim) differ — bail.
@@ -3429,7 +3426,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("Expr_AssignExpr");
                 None
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b7) => {let (func, args) = (&__b7.func, &__b7.args); 
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
                 }
@@ -3439,7 +3436,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // the builtin dispatcher. Preserve that expression and the
                 // register-backed locals needed to evaluate it.
                 let mode_builtin = match &func.kind {
-                    ExprKind::MemberAccess { member, .. } => {
+                    ExprKind::MemberAccess(__b14) => {let member = &__b14.member; 
                         matches!(member.name.as_str(), "rand_mode" | "constraint_mode")
                     }
                     ExprKind::Ident(h) if h.path.len() > 1 => h.path.last().is_some_and(|s| {
@@ -3475,7 +3472,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // registry at runtime — unlowerable here. Bail on a receiver
                 // that mentions a string formal. (ARGS are pass-through and
                 // stay allowed — `m.exists(key)` is the whole point.)
-                if let ExprKind::MemberAccess { expr: base, .. } = &func.kind {
+                if let ExprKind::MemberAccess(__b15) = &func.kind {let base = &__b15.expr; 
                     // A PURE string method (.len/.getc/.substr/...) lowers
                     // below this call path to a StrOp, so the string-formal
                     // receiver is NOT passed to the interpreter's dispatcher —
@@ -3502,13 +3499,13 @@ impl<'a> BytecodeCompiler<'a> {
                 // has none — method_this_reg is None there, so statics with
                 // super calls decline here).
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: base, member } = &func.kind
-                    && matches!(&base.kind, ExprKind::Ident(h)
+                    && let ExprKind::MemberAccess(__b16) = &func.kind
+                    && matches!(&__b16.expr.kind, ExprKind::Ident(h)
                         if h.path.len() == 1
                             && h.path[0].selects.is_empty()
                             && h.path[0].name.name == "super")
-                    && self.super_method_names.contains(member.name.as_str())
-                {
+                    && self.super_method_names.contains(__b16.member.name.as_str())
+                {let (_base, member) = (&__b16.expr, &__b16.member); 
                     let Some(this_reg) = self.method_this_reg else {
                         self.bail("super_no_this");
                         return None;
@@ -3598,11 +3595,11 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(r);
                 }
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: base, member } = &func.kind
+                    && let ExprKind::MemberAccess(__b17) = &func.kind
                     // TYPED chain (Step 9e): a foreign-class collection
-                    // member must never become a dispatch "handle".
-                    && self.method_handle_chain_class(base).is_some()
-                {
+                    // __b17.member must never become a dispatch "handle".
+                    && self.method_handle_chain_class(&__b17.expr).is_some()
+                {let (base, member) = (&__b17.expr, &__b17.member); 
                     // Step 6: the receiver may be a chain (`sched.m_parent.get_
                     // phase_type()`) or a bare member (`m.f()` dispatches on
                     // `this.m`, loaded here) — lower the base to its handle
@@ -4052,13 +4049,14 @@ impl<'a> BytecodeCompiler<'a> {
                         // A member train or element select is assignable in
                         // principle (this.m, arr[i]); a nested call result,
                         // literal, or operator expression is not.
-                        ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => true,
+                        ExprKind::MemberAccess(__b18) => true,
+            ExprKind::Index { .. } => true,
                         _ => false,
                     }
                 };
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: rx, member } = &func.kind
-                    && let ExprKind::Ident(h) = &rx.kind
+                    && let ExprKind::MemberAccess(__b19) = &func.kind
+                    && let ExprKind::Ident(h) = &__b19.expr.kind
                     && h.root.is_none()
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
@@ -4086,7 +4084,7 @@ impl<'a> BytecodeCompiler<'a> {
                         .scope_static_receivers
                         .contains(h.path[0].name.name.as_str())
                     && !args.iter().any(arg_could_be_ref_bound)
-                {
+                {let (_rx, member) = (&__b19.expr, &__b19.member); 
                     let call_start = self.insns.len();
                     let call_next = self.next_reg;
                     let mut ok = true;
@@ -4168,18 +4166,18 @@ impl<'a> BytecodeCompiler<'a> {
             other => {
                 let n: &'static str = match other {
                     ExprKind::StringLiteral(_) => "Expr_StringLiteral",
-                    ExprKind::Replication { .. } => "Expr_Replication",
+                    ExprKind::Replication(__b20) => { "Expr_Replication" },
                     ExprKind::AssignmentPattern(_) => "Expr_AssignmentPattern",
                     ExprKind::TypedPattern { .. } => "Expr_TypedPattern",
-                    ExprKind::Call { .. } => "Expr_Call",
-                    ExprKind::Inside { .. } => "Expr_Inside",
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::Call(__b21) => { "Expr_Call" },
+                    ExprKind::Inside(__b22) => { "Expr_Inside" },
+                    ExprKind::MemberAccess(__b23) => {let (expr, member) = (&__b23.expr, &__b23.member); 
                         let _ = expr;
                         let _ = member;
                         "Expr_MemberAccess"
                     }
                     ExprKind::Range(..) => "Expr_Range",
-                    ExprKind::NamedArg { .. } => "Expr_NamedArg",
+                    ExprKind::NamedArg(__b24) => { "Expr_NamedArg" },
                     _ => "Expr_other",
                 };
                 // Assignment patterns (and named args inside them) spread
@@ -4243,10 +4241,7 @@ impl<'a> BytecodeCompiler<'a> {
         loop {
             match &arg.kind {
                 ExprKind::Paren(inner) => arg = inner,
-                ExprKind::SystemCall {
-                    name: sn,
-                    args: sargs,
-                } if sn == "$__xz_type_op" && sargs.len() == 1 => {
+                ExprKind::SystemCall(__b25) if __b25.name == "$__xz_type_op" && __b25.args.len() == 1 => {let (_sn, sargs) = (&__b25.name, &__b25.args); 
                     arg = &sargs[0];
                 }
                 _ => break,

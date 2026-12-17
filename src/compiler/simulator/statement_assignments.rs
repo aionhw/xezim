@@ -687,7 +687,7 @@ impl Simulator {
             ExprKind::Concatenation(parts) => parts
                 .iter()
                 .all(|e| Self::packed_fill_expr_is_pure(e, loop_name)),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b0) => {let (count, exprs) = (&__b0.count, &__b0.exprs); 
                 Self::packed_fill_expr_is_pure(count, loop_name)
                     && exprs
                         .iter()
@@ -697,9 +697,7 @@ impl Simulator {
                 Self::packed_fill_expr_is_pure(expr, loop_name)
                     && Self::packed_fill_expr_is_pure(index, loop_name)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b1) => {let (expr, left, right) = (&__b1.expr, &__b1.left, &__b1.right); 
                 Self::packed_fill_expr_is_pure(expr, loop_name)
                     && Self::packed_fill_expr_is_pure(left, loop_name)
                     && Self::packed_fill_expr_is_pure(right, loop_name)
@@ -910,9 +908,9 @@ impl Simulator {
     /// (nothing evaluated) when `arg` is no such call.
     pub(super) fn ret_collection_operand(&mut self, arg: &Expression) -> Option<Option<String>> {
         let arg = Self::unparen(arg);
-        let ExprKind::Call { func, .. } = &arg.kind else {
+        let ExprKind::Call(__b2) = &arg.kind else {
             return None;
-        };
+        };let func = &__b2.func; 
         // §7.10.2.4, §7.10.2.5: a pop of a queue of fixed-size rows.
         if let Some(src) = self.pop_row_operand(arg) {
             return Some(Some(src));
@@ -1204,7 +1202,7 @@ impl Simulator {
     /// answers is one.
     pub(super) fn flat_name_pure(&self, e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(__b3) => {let expr = &__b3.expr; 
                 matches!(expr.kind, ExprKind::This) || self.flat_name_pure(expr)
             }
             ExprKind::Index { expr, index } => {
@@ -1335,9 +1333,9 @@ impl Simulator {
     pub(super) fn frame_handle_path_read(&self, expr: &Expression) -> Option<Value> {
         let root = match &expr.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => h.path[0].name.name.as_str(),
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b4) => {
                 let mut e = expr;
-                while let ExprKind::MemberAccess { expr: inner, .. } = &e.kind {
+                while let ExprKind::MemberAccess(__b5) = &e.kind {let inner = &__b5.expr; 
                     e = inner;
                 }
                 match &e.kind {
@@ -1378,7 +1376,7 @@ impl Simulator {
                     }
                     Some(())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(__b6) => {let (expr, member) = (&__b6.expr, &__b6.member); 
                     collect_names(expr, out, len)?;
                     if *len >= 8 { return None; }
                     out[*len] = member.name.as_str();
@@ -1501,10 +1499,10 @@ impl Simulator {
         // A call RHS: the full path's call forms are `new`, a queue pop and
         // an array locator, each named by the callee's last segment.
         let rhs_call = match &rvalue.kind {
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(__b7) => {let func = &__b7.func; 
                 let callee = match &func.kind {
                     ExprKind::Ident(fh) => fh.path.last().map(|s| s.name.name.as_str()),
-                    ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                    ExprKind::MemberAccess(__b8) => { let member = &__b8.member; Some(member.name.as_str()) },
                     _ => None,
                 };
                 match callee {
@@ -1521,7 +1519,7 @@ impl Simulator {
         };
         let rhs_ident = match &rvalue.kind {
             ExprKind::Number(_) | ExprKind::Binary { .. } | ExprKind::Unary { .. } => None,
-            ExprKind::Call { .. } => None,
+            ExprKind::Call(__b9) => { None },
             ExprKind::Ident(rh)
                 if rh.path.len() == 1 && rh.root.is_none() && rh.path[0].selects.is_empty() =>
             {
@@ -1592,7 +1590,7 @@ impl Simulator {
     /// index and calls nothing.
     pub(super) fn member_chain_is_plain(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::MemberAccess { expr, .. } => Self::member_chain_is_plain(expr),
+            ExprKind::MemberAccess(__b10) => { let expr = &__b10.expr; Self::member_chain_is_plain(expr) },
             ExprKind::This => true,
             ExprKind::Ident(h) => h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()),
             _ => false,
@@ -1603,7 +1601,7 @@ impl Simulator {
     /// parenless call when evaluated)?
     pub(super) fn chain_names_method(&self, e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b11) => {let (expr, member) = (&__b11.expr, &__b11.member); 
                 self.class_member_names()
                     .methods
                     .contains(member.name.as_str())
@@ -1625,9 +1623,9 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> bool {
-        let ExprKind::MemberAccess { expr: base, member } = &lvalue.kind else {
+        let ExprKind::MemberAccess(__b12) = &lvalue.kind else {
             return false;
-        };
+        };let (base, member) = (&__b12.expr, &__b12.member); 
         let recv: Option<&str> = match &base.kind {
             ExprKind::This => None,
             ExprKind::Ident(h)
@@ -1662,10 +1660,7 @@ impl Simulator {
                 }
                 false
             }
-            ExprKind::MemberAccess {
-                expr: rb,
-                member: rm,
-            } => {
+            ExprKind::MemberAccess(__b13) => {let (rb, rm) = (&__b13.expr, &__b13.member); 
                 // A deeper chain's receiver is evaluated by the collection
                 // probes too; it must be a plain read (no parenless call).
                 if Self::is_locator_method(&rm.name)
@@ -1676,10 +1671,10 @@ impl Simulator {
                 }
                 false
             }
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(__b14) => {let func = &__b14.func; 
                 let callee = match &func.kind {
                     ExprKind::Ident(fh) => fh.path.last().map(|s| s.name.name.as_str()),
-                    ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                    ExprKind::MemberAccess(__b15) => { let member = &__b15.member; Some(member.name.as_str()) },
                     _ => None,
                 };
                 match callee {
@@ -1692,7 +1687,7 @@ impl Simulator {
                 }
                 // The pop probe names a member callee's receiver; an index in
                 // it would be evaluated there as well.
-                if let ExprKind::MemberAccess { expr: fr, .. } = &func.kind {
+                if let ExprKind::MemberAccess(__b16) = &func.kind {let fr = &__b16.expr; 
                     if !Self::member_chain_is_plain(fr) {
                         return false;
                     }
@@ -1828,10 +1823,10 @@ impl Simulator {
             self.recv_call_memo.truncate(base);
             return;
         }
-        if let ExprKind::SystemCall { name, args } = &rvalue.kind
-            && name == "$__xz_named_cast"
-            && self.unpacked_bitstream_cast_assign(stmt, lvalue, args)
-        {
+        if let ExprKind::SystemCall(__b17) = &rvalue.kind
+            && __b17.name == "$__xz_named_cast"
+            && self.unpacked_bitstream_cast_assign(stmt, lvalue, &__b17.args)
+        {let (_name, _args) = (&__b17.name, &__b17.args); 
             return;
         }
         self.exec_stmt_blocking_assign_body(stmt, lvalue, rvalue)
@@ -1909,11 +1904,11 @@ impl Simulator {
             return None;
         }
         Some(Expression::new(
-            ExprKind::StreamOp {
+            ExprKind::StreamOp(Box::new(StreamOpData {
                 left_to_right: false,
                 slice_size: None,
                 exprs: vec![inner.clone()],
-            },
+            })),
             inner.span,
         ))
     }
@@ -1983,12 +1978,14 @@ impl Simulator {
     fn pattern_reads_target(lvalue: &Expression, rvalue: &Expression) -> bool {
         use crate::ast::expr::AssignmentPatternItem as Item;
         let mut root = lvalue;
-        while let ExprKind::Index { expr, .. }
-        | ExprKind::RangeSelect { expr, .. }
-        | ExprKind::MemberAccess { expr, .. }
-        | ExprKind::Paren(expr) = &root.kind
-        {
-            root = expr;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } => root = expr,
+                ExprKind::RangeSelect(__z) => root = &__z.expr,
+                ExprKind::MemberAccess(__z) => root = &__z.expr,
+                ExprKind::Paren(expr) => root = expr,
+                _ => break,
+            }
         }
         // `this.arr = '{this.arr[1], ...}`: any `this` in an item may read it.
         let var = match &root.kind {
@@ -2008,7 +2005,7 @@ impl Simulator {
                     | Item::Default(x)
                     | Item::Keyed(_, x) => reads(x, var),
                 }),
-                ExprKind::Replication { exprs, .. } => exprs.iter().any(|x| reads(x, var)),
+                ExprKind::Replication(__b18) => { let exprs = &__b18.exprs; exprs.iter().any(|x| reads(x, var)) },
                 ExprKind::Paren(x) => reads(x, var),
                 _ => {
                     let mut hit = false;
@@ -2017,7 +2014,7 @@ impl Simulator {
                             ExprKind::Ident(h) => h.path.iter().any(|s| s.name.name == var),
                             ExprKind::This => var == "this",
                             // `arr = '{this.arr[1], ...}`
-                            ExprKind::MemberAccess { expr, member } => {
+                            ExprKind::MemberAccess(__b19) => {let (expr, member) = (&__b19.expr, &__b19.member); 
                                 matches!(expr.kind, ExprKind::This) && member.name == var
                             }
                             _ => false,
@@ -2041,7 +2038,7 @@ impl Simulator {
         items.iter().any(|item| {
             let x = Self::unparen(item.expr());
             match &x.kind {
-                ExprKind::Replication { exprs, .. } => {
+                ExprKind::Replication(__b20) => {let exprs = &__b20.exprs; 
                     exprs.iter().any(Self::pattern_item_has_effect)
                 }
                 ExprKind::AssignmentPattern(_) => Self::pattern_replicates_effect(x),
@@ -2055,9 +2052,9 @@ impl Simulator {
     fn pattern_item_has_effect(e: &Expression) -> bool {
         use crate::ast::expr::AssignmentPatternItem as Item;
         match &Self::unparen(e).kind {
-            ExprKind::SystemCall { name, .. }
-                if name == INTRA_KEPT_MARKER || name == INTRA_SAVED_MARKER =>
-            {
+            ExprKind::SystemCall(__b21)
+                if __b21.name == INTRA_KEPT_MARKER || __b21.name == INTRA_SAVED_MARKER =>
+            {let _name = &__b21.name; 
                 false
             }
             ExprKind::AssignmentPattern(items) => items.iter().any(|item| match item {
@@ -2067,7 +2064,7 @@ impl Simulator {
                 | Item::Default(x)
                 | Item::Keyed(_, x) => Self::pattern_item_has_effect(x),
             }),
-            ExprKind::Replication { exprs, .. } => exprs.iter().any(Self::pattern_item_has_effect),
+            ExprKind::Replication(__b22) => { let exprs = &__b22.exprs; exprs.iter().any(Self::pattern_item_has_effect) },
             _ => !Self::cond_expr_is_effect_free(e, false),
         }
     }
@@ -2211,8 +2208,8 @@ impl Simulator {
             self.exec_stmt_blocking_assign_body(stmt, lvalue, &saved);
             if let Some(release) = release
                 && let StatementKind::Expr(e) = &release.kind
-                && let ExprKind::SystemCall { name, args } = &e.kind
-            {
+                && let ExprKind::SystemCall(__b23) = &e.kind
+            {let (name, args) = (&__b23.name, &__b23.args); 
                 self.exec_system_task(name, args);
             }
             return;
@@ -2907,8 +2904,8 @@ impl Simulator {
             )
             && Self::cond_expr_is_effect_free(rvalue, false)
             && let Some(su) = [lvalue, rvalue].into_iter().find_map(|e| {
-                (matches!(&e.kind, ExprKind::MemberAccess { member, .. }
-                    if self.struct_member_name_possible(&member.name))
+                (matches!(&e.kind, ExprKind::MemberAccess(__z)
+                    if self.struct_member_name_possible(&__z.member.name))
                     && Self::is_struct_elem_ref(e)
                     && self.chain_may_name_struct_prop(e))
                 .then(|| self.struct_elem_type(e))
@@ -3106,8 +3103,8 @@ impl Simulator {
         // remains X/null.
         if let ExprKind::Index { expr: base, .. } = &lvalue.kind {
             let is_new = match &rvalue.kind {
-                ExprKind::Call { func, .. } => matches!(&func.kind,
-                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new"),
+                ExprKind::Call(__b24) => { let func = &__b24.func; matches!(&func.kind,
+                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new") },
                 ExprKind::Ident(h) => h.path.len() == 1 && h.path[0].name.name == "new",
                 _ => false,
             };
@@ -3121,7 +3118,7 @@ impl Simulator {
                 // Allocate here, before the class walk.
                 if let Some(kind) = self.lvalue_container_kind(lvalue) {
                     let cargs: &[Expression] = match &rvalue.kind {
-                        ExprKind::Call { args, .. } => args,
+                        ExprKind::Call(__b25) => { let args = &__b25.args; args },
                         _ => &[],
                     };
                     let handle = self.alloc_builtin_container(kind, cargs);
@@ -3147,14 +3144,14 @@ impl Simulator {
                 // `this` class (which would run a component ctor and
                 // trip the UVM ILLCRT guard deep inside the library).
                 let recv_member: Option<(Expression, String)> = match &root.kind {
-                    ExprKind::MemberAccess { expr: recv, member } => {
+                    ExprKind::MemberAccess(__b26) => {let (recv, member) = (&__b26.expr, &__b26.member); 
                         Some(((**recv).clone(), member.name.clone()))
                     }
                     ExprKind::Ident(ih) if ih.path.len() >= 3 => {
                         let mut p = ih.clone();
                         let member = p.path.pop().unwrap().name.name.clone();
                         p.cached_signal_id = crate::ast::cache::SignalCache::new(None);
-                        Some((Expression::new(ExprKind::Ident(p), lvalue.span), member))
+                        Some((Expression::new(ExprKind::Ident(Box::new(*p)), lvalue.span), member))
                     }
                     _ => None,
                 };
@@ -3226,7 +3223,7 @@ impl Simulator {
                                 })
                         }) {
                             let ctor_args: &[Expression] = match &rvalue.kind {
-                                ExprKind::Call { args, .. } => args,
+                                ExprKind::Call(__b27) => { let args = &__b27.args; args },
                                 _ => &[],
                             };
                             let (cn, spec) = mcls;
@@ -3543,7 +3540,7 @@ impl Simulator {
                     };
                     if let Some((cn, spec)) = elem_cls {
                         let ctor_args: &[Expression] = match &rvalue.kind {
-                            ExprKind::Call { args, .. } => args,
+                            ExprKind::Call(__b28) => { let args = &__b28.args; args },
                             _ => &[],
                         };
                         // `arr[i] = new src` is the §8.12 SHALLOW COPY
@@ -3646,7 +3643,7 @@ impl Simulator {
         // parses as `Call{ Ident(new), [size] }`. When the lvalue is a
         // dynamic array (not a class handle — that would be a `new obj`
         // copy), register `size` zero-initialised elements.
-        if let ExprKind::Call { func, args } = &rvalue.kind {
+        if let ExprKind::Call(__b29) = &rvalue.kind {let (func, args) = (&__b29.func, &__b29.args); 
             let is_new = matches!(&func.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].name.name == "new");
             if is_new && args.len() == 1 {
@@ -3671,7 +3668,7 @@ impl Simulator {
                                 // `a.mid.base` → receiver `a.mid`.
                                 let recv: Option<Expression> = if lh.path.len() >= 2 {
                                     let p = hier_prefix(lh);
-                                    Some(Expression::new(ExprKind::Ident(p), lvalue.span))
+                                    Some(Expression::new(ExprKind::Ident(Box::new(p)), lvalue.span))
                                 } else {
                                     None
                                 };
@@ -3770,7 +3767,7 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
-        if let ExprKind::Tagged { tag, inner } = &rvalue.kind {
+        if let ExprKind::Tagged(__b30) = &rvalue.kind {let (tag, inner) = (&__b30.tag, &__b30.inner); 
             if let ExprKind::Ident(lh) = &lvalue.kind {
                 let lname = self.resolve_hier_name(lh);
                 let (tag_name, inner_expr) = Self::extract_tag_and_inner(tag, inner);
@@ -3940,9 +3937,9 @@ impl Simulator {
                 && matches!(&rvalue.kind, ExprKind::Ident(_)))
             || matches!(
                 &rvalue.kind,
-                ExprKind::Call { func, args }
-                    if args.is_empty()
-                        && self.callee_method_name_is(func, |m| matches!(m, "pop_front" | "pop_back"))
+                ExprKind::Call(__c)
+                    if __c.args.is_empty()
+                        && self.callee_method_name_is(&__c.func, |m| matches!(m, "pop_front" | "pop_back"))
             ))
             && self.assoc_copy_with_plain_side(lvalue, rvalue, lf, rf, &l_assoc, &r_assoc)
         {
@@ -4109,7 +4106,7 @@ impl Simulator {
         // Handle RHS streaming concat to a dynamic array/queue target:
         //   queue_of_packed = {<<slice {a, b, c, ...}};
         // Distribute the streamed bits element-by-element (MSB first).
-        if let ExprKind::StreamOp { .. } = &rvalue.kind {
+        if let ExprKind::StreamOp(__b31) = &rvalue.kind {
             if let ExprKind::Ident(lh) = &lvalue.kind {
                 let lname = self.resolve_hier_name(lh).to_string();
                 // §11.4.14.3: a FIXED-size target fills its elements in
@@ -4176,12 +4173,8 @@ impl Simulator {
                 }
             }
         }
-        if let ExprKind::StreamOp {
-            left_to_right,
-            slice_size,
-            exprs,
-        } = &lvalue.kind
-        {
+        if let ExprKind::StreamOp(__b32) = &lvalue.kind
+        {let (left_to_right, slice_size, exprs) = (&__b32.left_to_right, &__b32.slice_size, &__b32.exprs); 
             // §11.4.14.1, §11.4.14.3: a class handle target unpacks into its
             // object's members; a null one takes nothing.
             let expanded = self.expand_class_stream_operands(exprs);
@@ -4543,10 +4536,10 @@ impl Simulator {
         // class to construct and stored a handle to nothing.
         let rv_is_new = match &rvalue.kind {
             ExprKind::Ident(h) => h.path.len() == 1 && h.path[0].name.name == "new",
-            ExprKind::Call { func, .. } => matches!(
+            ExprKind::Call(__b33) => { let func = &__b33.func; matches!(
                 &func.kind,
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new"
-            ),
+            ) },
             _ => false,
         };
         let struct_member_cls = if rv_is_new {
@@ -4556,12 +4549,12 @@ impl Simulator {
         };
         let (is_new_call, ctor_args): (bool, &[Expression]) = match &rvalue.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => (true, &[]),
-            ExprKind::Call { func, args }
+            ExprKind::Call(__b34)
                 if matches!(
-                    &func.kind,
+                    &__b34.func.kind,
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new"
-                ) && (args.is_empty() || {
-                    // Non-empty args: only treat as class instantiation when
+                ) && (__b34.args.is_empty() || {
+                    // Non-empty __b34.args: only treat as class instantiation when
                     // the lvalue's type is a class AND it's NOT a single-arg
                     // class-handle (shallow copy).
                     let is_class = struct_member_cls
@@ -4581,9 +4574,9 @@ impl Simulator {
                                     {
                                         return true;
                                     }
-                                    // §8.25: a type parameter may bind to
-                                    // a SPECIALIZED class name `Base#(args)`
-                                    // (e.g. `T obj` where T = `pkg#(int)` —
+                                    // Â§8.25: a type parameter may bind to
+                                    // a SPECIALIZED class name `Base#(__b34.args)`
+                                    // (e.g. `T obj` where T = `pkg#(int)` â
                                     // factory registry create_object).
                                     // The specialized name isn't a key in
                                     // module.classes, but its base is.
@@ -4598,7 +4591,7 @@ impl Simulator {
                         .unwrap_or(false);
                     if !is_class { false } else { true }
                 }) =>
-            {
+            {let (_func, args) = (&__b34.func, &__b34.args); 
                 (true, args.as_slice())
             }
             _ => (false, &[]),
@@ -4936,7 +4929,7 @@ impl Simulator {
             Value::zero(w)
         } else if let Some(v) = typed_ctor {
             v
-        } else if let ExprKind::Call { func, args } = &rvalue.kind {
+        } else if let ExprKind::Call(__b35) = &rvalue.kind {let (func, args) = (&__b35.func, &__b35.args); 
             if let ExprKind::Ident(hier) = &func.kind {
                 let method_name = hier.path.last().unwrap().name.name.as_str();
                 if method_name == "new" {
@@ -5456,13 +5449,8 @@ impl Simulator {
             };
             if self.has_array_entry(&*lname) {
                 // Queue/array slice assignment: lq = rq[a:b]
-                if let ExprKind::RangeSelect {
-                    expr: rbase,
-                    left,
-                    right,
-                    ..
-                } = &rvalue.kind
-                {
+                if let ExprKind::RangeSelect(__b36) = &rvalue.kind
+                {let (rbase, left, right) = (&__b36.expr, &__b36.left, &__b36.right); 
                     if let ExprKind::Ident(rhier) = &rbase.kind {
                         let mut rname = self.resolve_hier_name(rhier);
                         // Same instance scoping as the LHS: a member queue
@@ -5575,7 +5563,7 @@ impl Simulator {
             if self.has_dynamic_array(&*lname)
                 && self.has_array_entry(&*lname)
             {
-                if let ExprKind::MemberAccess { member, .. } = &rvalue.kind {
+                if let ExprKind::MemberAccess(__b37) = &rvalue.kind {let member = &__b37.member; 
                     let mname = member.name.as_str();
                     if matches!(
                         mname,

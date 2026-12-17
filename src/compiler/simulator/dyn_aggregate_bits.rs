@@ -21,7 +21,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.selects.is_empty()) => {
                 (arg, None)
             }
-            ExprKind::MemberAccess { .. } => (arg, None),
+            ExprKind::MemberAccess(__b0) => { (arg, None) },
             _ => return None,
         };
         let mut name = self.dyn_aggregate_store(base)?;
@@ -69,7 +69,7 @@ impl Simulator {
             base = expr;
         }
         let trailing = match &base.kind {
-            ExprKind::MemberAccess { member, .. } => member.name.as_str(),
+            ExprKind::MemberAccess(__b1) => { let member = &__b1.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() > 1 => {
                 h.path.last().map_or("", |s| s.name.name.as_str())
             }
@@ -101,7 +101,8 @@ impl Simulator {
                     _ => None,
                 }
             }
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self.class_prop_receiver(e),
+            ExprKind::Ident(_) => self.class_prop_receiver(e),
+            ExprKind::MemberAccess(__b2) => self.class_prop_receiver(e),
             _ => None,
         };
         if let Some((h, p)) = prop {
@@ -166,7 +167,7 @@ impl Simulator {
         };
         match &e.kind {
             ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.selects.is_empty()) => {}
-            ExprKind::MemberAccess { .. } => {}
+            ExprKind::MemberAccess(__b3) => {}
             _ => return None,
         }
         let name = self.dyn_aggregate_store(e)?;

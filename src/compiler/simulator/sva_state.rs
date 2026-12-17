@@ -574,13 +574,13 @@ impl SvaNfaBuilder {
 
     pub(super) fn true_lit(span: crate::ast::Span) -> Expression {
         Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,
                 signed: false,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: "1".to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             span,
         )
     }
@@ -861,7 +861,9 @@ impl SvaNfaBuilder {
 
     fn false_lit(span: crate::ast::Span) -> Expression {
         let mut e = Self::true_lit(span);
-        if let ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { value, .. }) = &mut e.kind {
+        if let ExprKind::Number(__n) = &mut e.kind
+            && let crate::ast::expr::NumberLiteral::Integer { value, .. } = &mut **__n
+        {
             *value = "0".to_string();
         }
         e

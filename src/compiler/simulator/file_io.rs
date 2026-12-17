@@ -1394,7 +1394,7 @@ impl Simulator {
                     out.extend(h.path.iter().cloned());
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
                     if !collect(expr, out) {
                         return false;
                     }
@@ -1424,13 +1424,16 @@ impl Simulator {
             return None;
         }
         let root = match &e.kind {
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(__b1) => {
                 let mut head = e;
                 loop {
                     match &head.kind {
-                        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
+                        ExprKind::MemberAccess(__b2) => {let expr = &__b2.expr; 
                             head = expr
-                        }
+                         },
+            ExprKind::Index { expr, .. } => {
+                            head = expr
+                         }
                         _ => break,
                     }
                 }
@@ -1442,7 +1445,7 @@ impl Simulator {
             _ => None,
         };
         Some(Expression::new(
-            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root,
                 module_scoped: false,
                 path,
@@ -1450,7 +1453,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             e.span,
         ))
     }
@@ -1889,9 +1892,12 @@ impl Simulator {
                     .collect::<Vec<_>>()
                     .join("."),
             ),
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 Self::base_ident_name(expr)
-            }
+             },
+            ExprKind::RangeSelect(__b3) => {let expr = &__b3.expr; 
+                Self::base_ident_name(expr)
+             }
             ExprKind::Paren(inner) => Self::base_ident_name(inner),
             _ => None,
         }
@@ -1923,7 +1929,7 @@ impl Simulator {
             let mut path = h.path.clone();
             let outer = std::mem::take(&mut path.last_mut()?.selects);
             let stripped = Expression::new(
-                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: h.root.clone(),
                     module_scoped: h.module_scoped,
                     path,
@@ -1931,7 +1937,7 @@ impl Simulator {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 cur.span,
             );
             let all: Vec<&Expression> = outer.iter().chain(selects).collect();

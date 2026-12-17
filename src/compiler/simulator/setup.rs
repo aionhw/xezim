@@ -878,9 +878,9 @@ impl Simulator {
         fn base_of(e: &Expression) -> Option<&str> {
             match &e.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => base_of(expr),
+                ExprKind::Index { expr, .. } => { base_of(expr) },
+            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; base_of(expr) },
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; base_of(expr) },
                 _ => None,
             }
         }
@@ -905,20 +905,18 @@ impl Simulator {
                 ExprKind::Index { expr, index } => {
                     reads_name(expr, target) || reads_name(index, target)
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(__b2) => {let (expr, left, right) = (&__b2.expr, &__b2.left, &__b2.right); 
                     reads_name(expr, target)
                         || reads_name(left, target)
                         || reads_name(right, target)
                 }
-                ExprKind::MemberAccess { expr, .. } => reads_name(expr, target),
+                ExprKind::MemberAccess(__b3) => { let expr = &__b3.expr; reads_name(expr, target) },
                 ExprKind::Concatenation(parts) => parts.iter().any(|p| reads_name(p, target)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
                     reads_name(count, target) || exprs.iter().any(|p| reads_name(p, target))
                 }
-                ExprKind::Call { args, .. } => args.iter().any(|a| reads_name(a, target)),
-                ExprKind::SystemCall { args, .. } => args.iter().any(|a| reads_name(a, target)),
+                ExprKind::Call(__b5) => { let args = &__b5.args; args.iter().any(|a| reads_name(a, target)) },
+                ExprKind::SystemCall(__b6) => { let args = &__b6.args; args.iter().any(|a| reads_name(a, target)) },
                 _ => false,
             }
         }
@@ -1021,8 +1019,8 @@ impl Simulator {
             e = inner;
         }
         match &e.kind {
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. }
-                if matches!(expr.kind, ExprKind::Ident(_)) => {}
+            ExprKind::Index { expr, .. } if matches!(expr.kind, ExprKind::Ident(_)) => {}
+            ExprKind::RangeSelect(__z) if matches!(__z.expr.kind, ExprKind::Ident(_)) => {}
             _ => return None,
         }
         Some(event_bits::EventMask::from_bits(
@@ -1047,17 +1045,12 @@ impl Simulator {
                 let k = self.event_const_index(index, scope)?;
                 (expr, RangeKind::Constant, k, k)
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => (
+            ExprKind::RangeSelect(__b7) => { let (expr, kind, left, right) = (&__b7.expr, &__b7.kind, &__b7.left, &__b7.right); (
                 expr,
                 *kind,
                 self.event_const_index(left, scope)?,
                 self.event_const_index(right, scope)?,
-            ),
+            ) },
             _ => return None,
         };
         let mut b = &**base;
@@ -1171,18 +1164,17 @@ impl Simulator {
                     else_expr,
                 } => ok(condition) && ok(then_expr) && ok(else_expr),
                 ExprKind::Concatenation(parts) => parts.iter().all(ok),
-                ExprKind::Replication { count, exprs } => ok(count) && exprs.iter().all(ok),
-                ExprKind::Inside { expr, ranges } => ok(expr) && ranges.iter().all(ok),
+                ExprKind::Replication(__b8) => { let (count, exprs) = (&__b8.count, &__b8.exprs); ok(count) && exprs.iter().all(ok) },
+                ExprKind::Inside(__b9) => { let (expr, ranges) = (&__b9.expr, &__b9.ranges); ok(expr) && ranges.iter().all(ok) },
                 ExprKind::Range(l, r) => ok(l) && ok(r),
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. } => {
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) => {
                     // A select chain rooted at a listed signal may read only
                     // listed bits; any other select is an ordinary read.
                     let mut root = e;
                     loop {
                         match &root.kind {
-                            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
-                                root = expr
-                            }
+                            ExprKind::Index { expr, .. } => root = expr,
+                            ExprKind::RangeSelect(__z) => root = &__z.expr,
                             ExprKind::Paren(x) => root = x,
                             _ => break,
                         }
@@ -1197,14 +1189,16 @@ impl Simulator {
                         }
                         _ => match &e.kind {
                             ExprKind::Index { expr, index } => ok(expr) && ok(index),
-                            ExprKind::RangeSelect {
-                                expr, left, right, ..
-                            } => ok(expr) && ok(left) && ok(right),
+                            ExprKind::RangeSelect(__bR) => {
+                                let (expr, left, right) =
+                                    (&__bR.expr, &__bR.left, &__bR.right);
+                                ok(expr) && ok(left) && ok(right)
+                            }
                             _ => false,
                         },
                     }
                 }
-                ExprKind::SystemCall { name, args } => {
+                ExprKind::SystemCall(__b11) => {let (name, args) = (&__b11.name, &__b11.args); 
                     matches!(
                         name.as_str(),
                         "$signed"
@@ -1243,9 +1237,7 @@ impl Simulator {
                             idx.push(index);
                             base_and_indices(expr, idx)
                         }
-                        ExprKind::RangeSelect {
-                            expr, left, right, ..
-                        } => {
+                        ExprKind::RangeSelect(__b14) => {let (expr, left, right) = (&__b14.expr, &__b14.left, &__b14.right); 
                             idx.push(left);
                             idx.push(right);
                             base_and_indices(expr, idx)
@@ -1378,9 +1370,13 @@ impl Simulator {
             // A multi-term `or`/`iff` control is the same (`#1717`).
             StatementKind::BlockingAssign { rvalue, .. } => matches!(
                 &rvalue.kind,
-                ExprKind::SystemCall { name, .. }
-                    if name == crate::intra_delay::INTRA_EVENT_MARKER
-                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
+                ExprKind::SystemCall(__z)
+                    if matches!(
+                        &**__z,
+                        SystemCallData { name, .. }
+                            if name == crate::intra_delay::INTRA_EVENT_MARKER
+                                || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
+                    )
             ),
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 stmts.iter().any(Self::stmt_contains_event_control)
@@ -1433,7 +1429,7 @@ impl Simulator {
                 // Postponed-region observers keep the AST path: its
                 // per-statement propagation is what their pinned traces
                 // (UDP edge tables with two inputs changing) rely on.
-                if let ExprKind::SystemCall { name, .. } = &e.kind {
+                if let ExprKind::SystemCall(__b15) = &e.kind {let name = &__b15.name; 
                     if matches!(
                         name.as_str(),
                         "$monitor" | "$strobe" | "$monitoron" | "$monitoroff"
@@ -1528,10 +1524,10 @@ impl Simulator {
     fn collect_task_enable_names(stmt: &Statement, out: &mut Vec<String>) {
         match &stmt.kind {
             StatementKind::Expr(e) => {
-                if let ExprKind::Call { func, .. } = &e.kind
-                    && let ExprKind::Ident(h) = &func.kind
+                if let ExprKind::Call(__b16) = &e.kind
+                    && let ExprKind::Ident(h) = &__b16.func.kind
                     && h.path.len() == 1
-                {
+                {let _func = &__b16.func; 
                     out.push(h.path[0].name.name.clone());
                 }
             }
@@ -1868,7 +1864,7 @@ impl Simulator {
         };
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
-                ExprKind::Call { func, .. } => match &func.kind {
+                ExprKind::Call(__b17) => { let func = &__b17.func; match &func.kind {
                     ExprKind::Ident(h) => {
                         let raw: String = h
                             .path
@@ -1896,9 +1892,9 @@ impl Simulator {
                     // sibling block's $time/NBA commit on that edge (the
                     // class-method variant of the cv8s blocking-task skew;
                     // audit case c).
-                    ExprKind::MemberAccess { .. } => self.callee_transitively_blocks(e),
+                    ExprKind::MemberAccess(__b18) => { self.callee_transitively_blocks(e) },
                     _ => false,
-                },
+                } },
                 _ => false,
             },
             StatementKind::TimingControl { stmt: inner, .. } => {

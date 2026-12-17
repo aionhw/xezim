@@ -144,7 +144,7 @@ impl Simulator {
             return None;
         }
         let (handle, name) = match &base.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
                 (self.eval_expr(expr).to_u64()? as usize, member.name.clone())
             }
             ExprKind::Ident(h) if h.path.len() == 1 => (
@@ -157,7 +157,7 @@ impl Simulator {
                 let prop = owner.path.pop()?.name.name;
                 owner.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 owner.cached_resolved_name = crate::ast::cache::NameCache::new();
-                let owner = Expression::new(ExprKind::Ident(owner), base.span);
+                let owner = Expression::new(ExprKind::Ident(Box::new(*owner)), base.span);
                 (self.eval_expr(&owner).to_u64()? as usize, prop)
             }
             _ => return None,
@@ -189,13 +189,13 @@ impl Simulator {
             let mut elem = super::vpi_model::ident_expr(name);
             for i in rest.trim_matches(|c| c == '[' || c == ']').split("][") {
                 let index = Expression::new(
-                    ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                    ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                         size: None,
                         signed: true,
                         base: crate::ast::expr::NumberBase::Decimal,
                         value: i.to_string(),
                         cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }),
+                    })),
                     crate::ast::Span::dummy(),
                 );
                 elem = Expression::new(
@@ -213,13 +213,13 @@ impl Simulator {
                 continue;
             }
             let value = Expression::new(
-                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                     size: Some(v.width),
                     signed: false,
                     base: crate::ast::expr::NumberBase::Binary,
                     value: v.to_bin_string(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
+                })),
                 crate::ast::Span::dummy(),
             );
             pins.push(ConstraintItem::Expr(Expression::new(
@@ -1042,27 +1042,26 @@ impl Simulator {
                 sub(else_expr);
             }
             ExprKind::Concatenation(parts) => parts.iter().for_each(&mut sub),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b1) => {let (count, exprs) = (&__b1.count, &__b1.exprs); 
                 sub(count);
                 exprs.iter().for_each(&mut sub);
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b2) => {let (func, args) = (&__b2.func, &__b2.args); 
                 sub(func);
                 args.iter().for_each(&mut sub);
             }
-            ExprKind::SystemCall { args, .. } => args.iter().for_each(&mut sub),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::SystemCall(__b3) => { let args = &__b3.args; args.iter().for_each(&mut sub) },
+            ExprKind::Inside(__b4) => {let (expr, ranges) = (&__b4.expr, &__b4.ranges); 
                 sub(expr);
                 ranges.iter().for_each(&mut sub);
             }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => sub(expr),
+            ExprKind::MemberAccess(__b5) => { let expr = &__b5.expr; sub(expr) },
+            ExprKind::Paren(expr) => { sub(expr) },
             ExprKind::Index { expr, index } => {
                 sub(expr);
                 sub(index);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b6) => {let (expr, left, right) = (&__b6.expr, &__b6.left, &__b6.right); 
                 sub(expr);
                 sub(left);
                 sub(right);
@@ -1262,12 +1261,13 @@ impl Simulator {
                 Some(own || sel)
             }
             ExprKind::Index { expr, index } => all(&[expr.as_ref(), index.as_ref()]),
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => all(&[expr.as_ref(), left.as_ref(), right.as_ref()]),
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
+            ExprKind::RangeSelect(__b7) => { let (expr, left, right) = (&__b7.expr, &__b7.left, &__b7.right); all(&[expr.as_ref(), left.as_ref(), right.as_ref()]) },
+            ExprKind::MemberAccess(__b8) => {let expr = &__b8.expr; 
                 self.operand_bind(expr, cx, bound)
-            }
+             },
+            ExprKind::Paren(expr) => {
+                self.operand_bind(expr, cx, bound)
+             }
             ExprKind::Unary { operand, .. } => self.operand_bind(operand, cx, bound),
             ExprKind::Binary { left, right, .. } => all(&[left.as_ref(), right.as_ref()]),
             ExprKind::Conditional {
@@ -1276,12 +1276,12 @@ impl Simulator {
                 else_expr,
             } => all(&[condition.as_ref(), then_expr.as_ref(), else_expr.as_ref()]),
             ExprKind::Concatenation(parts) => all(&parts.iter().collect::<Vec<_>>()),
-            ExprKind::SystemCall { args, .. } => all(&args.iter().collect::<Vec<_>>()),
+            ExprKind::SystemCall(__b9) => { let args = &__b9.args; all(&args.iter().collect::<Vec<_>>()) },
             // A method of a caller-scope object (`q.size()`, `cfg.get()`);
             // a bare call binds in the object's class first, so it stays.
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b10) => {let (func, args) = (&__b10.func, &__b10.args); 
                 let recv = match &func.kind {
-                    ExprKind::MemberAccess { expr, .. } => self.operand_bind(expr, cx, bound)?,
+                    ExprKind::MemberAccess(__b11) => { let expr = &__b11.expr; self.operand_bind(expr, cx, bound)? },
                     ExprKind::Ident(h) if h.path.len() > 1 => match self.bind_of(h, cx, bound) {
                         Bind::Object => return None,
                         Bind::Caller => true,
@@ -1354,26 +1354,26 @@ impl Simulator {
                     self.freeze_expr(p, cx, bound);
                 }
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b12) => {let (count, exprs) = (&mut __b12.count, &mut __b12.exprs); 
                 self.freeze_expr(count, cx, bound);
                 for x in exprs {
                     self.freeze_expr(x, cx, bound);
                 }
             }
-            ExprKind::Call { func, args } => {
-                if let ExprKind::MemberAccess { expr, .. } = &mut func.kind {
+            ExprKind::Call(__b13) => {let (func, args) = (&mut __b13.func, &mut __b13.args); 
+                if let ExprKind::MemberAccess(__b18) = &mut func.kind {let expr = &mut __b18.expr; 
                     self.freeze_expr(expr, cx, bound);
                 }
                 for a in args {
                     self.freeze_expr(a, cx, bound);
                 }
             }
-            ExprKind::SystemCall { args, .. } => {
+            ExprKind::SystemCall(__b14) => {let args = &mut __b14.args; 
                 for a in args {
                     self.freeze_expr(a, cx, bound);
                 }
             }
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(__b15) => {let (expr, ranges) = (&mut __b15.expr, &mut __b15.ranges); 
                 self.freeze_expr(expr, cx, bound);
                 let mut out: Vec<Expression> = Vec::with_capacity(ranges.len());
                 for mut r in std::mem::take(ranges) {
@@ -1386,16 +1386,17 @@ impl Simulator {
                 }
                 *ranges = out;
             }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => {
+            ExprKind::MemberAccess(__b16) => {let expr = &mut __b16.expr; 
                 self.freeze_expr(expr, cx, bound)
-            }
+             },
+            ExprKind::Paren(expr) => {
+                self.freeze_expr(expr, cx, bound)
+             }
             ExprKind::Index { expr, index } => {
                 self.freeze_expr(expr, cx, bound);
                 self.freeze_expr(index, cx, bound);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b17) => {let (expr, left, right) = (&mut __b17.expr, &mut __b17.left, &mut __b17.right); 
                 self.freeze_expr(expr, cx, bound);
                 self.freeze_expr(left, cx, bound);
                 self.freeze_expr(right, cx, bound);
@@ -1436,7 +1437,7 @@ impl Simulator {
     /// every x/z bit included).
     pub(super) fn literal_of(v: &Value, span: crate::ast::Span) -> Expression {
         if v.is_real {
-            return Expression::new(ExprKind::Number(NumberLiteral::Real(v.to_f64())), span);
+            return Expression::new(ExprKind::Number(Box::new(NumberLiteral::Real(v.to_f64()))), span);
         }
         let w = v.width.max(1);
         let mut digits = String::with_capacity(w as usize);
@@ -1454,13 +1455,13 @@ impl Simulator {
             None
         };
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(w),
                 signed: v.is_signed,
                 base: NumberBase::Binary,
                 value: digits,
                 cached_val: crate::ast::cache::LiteralCache::new(cached),
-            }),
+            })),
             span,
         )
     }
@@ -1688,9 +1689,7 @@ impl Simulator {
                     && Self::rebase_expr(then_expr, t, hit)
                     && Self::rebase_expr(else_expr, t, hit)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b19) => {let (expr, left, right) = (&mut __b19.expr, &mut __b19.left, &mut __b19.right); 
                 Self::rebase_expr(expr, t, hit)
                     && Self::rebase_expr(left, t, hit)
                     && Self::rebase_expr(right, t, hit)
@@ -1698,17 +1697,17 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 parts.iter_mut().all(|p| Self::rebase_expr(p, t, hit))
             }
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(__b20) => {let (expr, ranges) = (&mut __b20.expr, &mut __b20.ranges); 
                 Self::rebase_expr(expr, t, hit)
                     && ranges.iter_mut().all(|r| Self::rebase_expr(r, t, hit))
             }
             // A method of a member below `prop` (`prop.r.sum()`): the receiver
             // is rebased and the call kept, so the sub-object's own solve
             // reads `r.sum()` of its array.
-            ExprKind::Call { func, args } => {
-                let ExprKind::MemberAccess { expr, .. } = &mut func.kind else {
+            ExprKind::Call(__b21) => {let (func, args) = (&mut __b21.func, &mut __b21.args); 
+                let ExprKind::MemberAccess(__b22) = &mut func.kind else {
                     return false;
-                };
+                };let expr = &mut __b22.expr; 
                 Self::rebase_expr(expr, t, hit)
                     && args.iter_mut().all(|a| Self::rebase_expr(a, t, hit))
             }
@@ -1753,7 +1752,7 @@ impl Simulator {
             }
             // `prop.g.item[1].key` parsed as a member access over an index:
             // the index operand is rebased (a constant stays as it is).
-            ExprKind::MemberAccess { expr, .. } => Self::rebase_expr(expr, t, hit),
+            ExprKind::MemberAccess(__b23) => { let expr = &mut __b23.expr; Self::rebase_expr(expr, t, hit) },
             _ => false,
         }
     }
@@ -1795,7 +1794,7 @@ impl Simulator {
         // `prop[idx].a.b` as a member-access chain over an index expression.
         let mut names = Vec::new();
         let mut cur = e;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess(__b24) = &cur.kind {let (expr, member) = (&__b24.expr, &__b24.member); 
             names.push(member.name.clone());
             cur = expr;
         }
@@ -1829,7 +1828,7 @@ impl Simulator {
                 }
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b25) => {let (expr, member) = (&__b25.expr, &__b25.member); 
                 let mut v = Self::member_chain(expr)?;
                 v.push(member.name.clone());
                 Some(v)
@@ -1846,7 +1845,7 @@ impl Simulator {
             span,
         };
         let mut e = Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -1857,15 +1856,15 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             span,
         );
         for n in &names[1..] {
             e = Expression::new(
-                ExprKind::MemberAccess {
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(e),
                     member: ident(n),
-                },
+                })),
                 span,
             );
         }
@@ -1942,7 +1941,7 @@ impl Simulator {
             let count = last.selects.len();
             let mut h = h.clone();
             h.path.last_mut()?.selects.clear();
-            let base = Expression::new(ExprKind::Ident(h), array.span);
+            let base = Expression::new(ExprKind::Ident(Box::new(*h)), array.span);
             let dims = self.fixed_constraint_foreach_dims(&base)?;
             return Some(dims.get(count..)?.to_vec());
         }
@@ -1999,7 +1998,7 @@ impl Simulator {
                     && h.path.iter().all(|s| s.selects.is_empty())
                     && (h.path.len() == 1 || (h.path.len() == 2 && h.path[0].name.name == "this"))
             }
-            ExprKind::MemberAccess { expr, .. } => matches!(expr.kind, ExprKind::This),
+            ExprKind::MemberAccess(__b26) => { let expr = &__b26.expr; matches!(expr.kind, ExprKind::This) },
             _ => false,
         };
         plain
@@ -2170,10 +2169,10 @@ impl Simulator {
                 args.push(Self::literal_of(&Value::from_u64(d as u64, 32), array.span));
             }
             Expression::new(
-                ExprKind::SystemCall {
+                ExprKind::SystemCall(Box::new(SystemCallData {
                     name: name.to_string(),
                     args,
-                },
+                })),
                 array.span,
             )
         };
@@ -2344,27 +2343,26 @@ impl Simulator {
                 sub(else_expr);
             }
             ExprKind::Concatenation(parts) => parts.iter_mut().for_each(&mut sub),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b27) => {let (count, exprs) = (&mut __b27.count, &mut __b27.exprs); 
                 sub(count);
                 exprs.iter_mut().for_each(&mut sub);
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b28) => {let (func, args) = (&mut __b28.func, &mut __b28.args); 
                 sub(func);
                 args.iter_mut().for_each(&mut sub);
             }
-            ExprKind::SystemCall { args, .. } => args.iter_mut().for_each(&mut sub),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::SystemCall(__b29) => { let args = &mut __b29.args; args.iter_mut().for_each(&mut sub) },
+            ExprKind::Inside(__b30) => {let (expr, ranges) = (&mut __b30.expr, &mut __b30.ranges); 
                 sub(expr);
                 ranges.iter_mut().for_each(&mut sub);
             }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => sub(expr),
+            ExprKind::MemberAccess(__b31) => { let expr = &mut __b31.expr; sub(expr) },
+            ExprKind::Paren(expr) => { sub(expr) },
             ExprKind::Index { expr, index } => {
                 sub(expr);
                 sub(index);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b32) => {let (expr, left, right) = (&mut __b32.expr, &mut __b32.left, &mut __b32.right); 
                 sub(expr);
                 sub(left);
                 sub(right);
@@ -2795,27 +2793,26 @@ impl Simulator {
                 sub(else_expr);
             }
             ExprKind::Concatenation(parts) => parts.iter_mut().for_each(sub),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(__b33) => {let (count, exprs) = (&mut __b33.count, &mut __b33.exprs); 
                 sub(count);
                 exprs.iter_mut().for_each(sub);
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(__b34) => {let (func, args) = (&mut __b34.func, &mut __b34.args); 
                 sub(func);
                 args.iter_mut().for_each(sub);
             }
-            ExprKind::SystemCall { args, .. } => args.iter_mut().for_each(sub),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::SystemCall(__b35) => { let args = &mut __b35.args; args.iter_mut().for_each(sub) },
+            ExprKind::Inside(__b36) => {let (expr, ranges) = (&mut __b36.expr, &mut __b36.ranges); 
                 sub(expr);
                 ranges.iter_mut().for_each(sub);
             }
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Paren(expr) => sub(expr),
+            ExprKind::MemberAccess(__b37) => { let expr = &mut __b37.expr; sub(expr) },
+            ExprKind::Paren(expr) => { sub(expr) },
             ExprKind::Index { expr, index } => {
                 sub(expr);
                 sub(index);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(__b38) => {let (expr, left, right) = (&mut __b38.expr, &mut __b38.left, &mut __b38.right); 
                 sub(expr);
                 sub(left);
                 sub(right);
@@ -2914,10 +2911,10 @@ impl Simulator {
                 let base = match &owner_access {
                     None => Self::chain_expr(std::slice::from_ref(&prop), span),
                     Some(oa) => Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(oa.clone()),
                             member: crate::ast::Identifier { name: prop.clone(), span },
-                        },
+                        })),
                         span,
                     ),
                 };
@@ -3287,10 +3284,10 @@ impl Simulator {
                             cur = self.wrap_selects(cur, rest[0].selects.clone(), e.span);
                             for seg in &rest[1..] {
                                 cur = Expression::new(
-                                    ExprKind::MemberAccess {
+                                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                                         expr: Box::new(cur),
                                         member: seg.name.clone(),
-                                    },
+                                    })),
                                     e.span,
                                 );
                                 cur = self.wrap_selects(cur, seg.selects.clone(), e.span);
@@ -3309,19 +3306,19 @@ impl Simulator {
                             bound,
                         );
                         let mut cur = Expression::new(
-                            ExprKind::MemberAccess {
+                            ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(sub_access.clone()),
                                 member: segs[0].name.clone(),
-                            },
+                            })),
                             e.span,
                         );
                         cur = self.wrap_selects(cur, segs[0].selects.clone(), e.span);
                         for seg in &segs[1..] {
                             cur = Expression::new(
-                                ExprKind::MemberAccess {
+                                ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(cur),
                                     member: seg.name.clone(),
-                                },
+                                })),
                                 e.span,
                             );
                             cur = self.wrap_selects(cur, seg.selects.clone(), e.span);
@@ -3333,9 +3330,9 @@ impl Simulator {
                 h.path = self.rewrite_hier_selects(sub, target, sub_access, &hier.path, bound);
                 h.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 h.cached_resolved_name = crate::ast::cache::NameCache::new();
-                Expression::new(ExprKind::Ident(h), e.span)
+                Expression::new(ExprKind::Ident(Box::new(*h)), e.span)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(__b39) => {let (expr, member) = (&__b39.expr, &__b39.member); 
                 match self.rewrite_back_ref_expr_inner(sub, target, sub_access, expr, bound) {
                     Some(BackRefTarget::TargetThis) => {
                         Self::chain_expr(std::slice::from_ref(&member.name), e.span)
@@ -3346,27 +3343,27 @@ impl Simulator {
                         }
                         if self.class_has_property(sub, &member.name) {
                             Expression::new(
-                                ExprKind::MemberAccess {
+                                ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(sub_access.clone()),
                                     member: member.clone(),
-                                },
+                                })),
                                 e.span,
                             )
                         } else {
                             Expression::new(
-                                ExprKind::MemberAccess {
+                                ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(expr.as_ref().clone()),
                                     member: member.clone(),
-                                },
+                                })),
                                 e.span,
                             )
                         }
                     }
                     Some(BackRefTarget::Expr(inner)) => Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(inner),
                             member: member.clone(),
-                        },
+                        })),
                         e.span,
                     ),
                     None => e.clone(),
@@ -3410,34 +3407,34 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 Expression::new(ExprKind::Concatenation(parts.iter().map(rw).collect()), e.span)
             }
-            ExprKind::Replication { count, exprs } => Expression::new(
-                ExprKind::Replication {
+            ExprKind::Replication(__b40) => { let (count, exprs) = (&__b40.count, &__b40.exprs); Expression::new(
+                ExprKind::Replication(Box::new(ReplicationData {
                     count: Box::new(rw(count)),
                     exprs: exprs.iter().map(rw).collect(),
-                },
+                })),
                 e.span,
-            ),
-            ExprKind::Call { func, args } => Expression::new(
-                ExprKind::Call {
+            ) },
+            ExprKind::Call(__b41) => { let (func, args) = (&__b41.func, &__b41.args); Expression::new(
+                ExprKind::Call(Box::new(CallData {
                     func: Box::new(rw(func)),
                     args: args.iter().map(rw).collect(),
-                },
+                })),
                 e.span,
-            ),
-            ExprKind::SystemCall { name, args } => Expression::new(
-                ExprKind::SystemCall {
+            ) },
+            ExprKind::SystemCall(__b42) => { let (name, args) = (&__b42.name, &__b42.args); Expression::new(
+                ExprKind::SystemCall(Box::new(SystemCallData {
                     name: name.clone(),
                     args: args.iter().map(rw).collect(),
-                },
+                })),
                 e.span,
-            ),
-            ExprKind::Inside { expr, ranges } => Expression::new(
-                ExprKind::Inside {
+            ) },
+            ExprKind::Inside(__b43) => { let (expr, ranges) = (&__b43.expr, &__b43.ranges); Expression::new(
+                ExprKind::Inside(Box::new(InsideData {
                     expr: Box::new(rw(expr)),
                     ranges: ranges.iter().map(rw).collect(),
-                },
+                })),
                 e.span,
-            ),
+            ) },
             ExprKind::Index { expr, index } => Expression::new(
                 ExprKind::Index {
                     expr: Box::new(rw(expr)),
@@ -3445,20 +3442,15 @@ impl Simulator {
                 },
                 e.span,
             ),
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => Expression::new(
-                ExprKind::RangeSelect {
+            ExprKind::RangeSelect(__b44) => { let (expr, kind, left, right) = (&__b44.expr, &__b44.kind, &__b44.left, &__b44.right); Expression::new(
+                ExprKind::RangeSelect(Box::new(RangeSelectData {
                     expr: Box::new(rw(expr)),
                     kind: *kind,
                     left: Box::new(rw(left)),
                     right: Box::new(rw(right)),
-                },
+                })),
                 e.span,
-            ),
+            ) },
             ExprKind::Range(a, b) => {
                 Expression::new(ExprKind::Range(Box::new(rw(a)), Box::new(rw(b))), e.span)
             }

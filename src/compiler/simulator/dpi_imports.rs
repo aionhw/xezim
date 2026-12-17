@@ -972,10 +972,10 @@ impl Simulator {
     fn dpi_open_array_fallback_is_scalar(&mut self, e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Ident(h) => self.cmp_name_scalar(h),
-            ExprKind::MemberAccess { .. }
-            | ExprKind::Range(..)
-            | ExprKind::RangeSelect { .. }
-            | ExprKind::AssignmentPattern(_) => false,
+            ExprKind::MemberAccess(__b0) => false,
+            ExprKind::Range(..) => false,
+            ExprKind::RangeSelect(__b1) => false,
+            ExprKind::AssignmentPattern(_) => false,
             ExprKind::Index { index, .. } => {
                 !matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeSelect { .. })
             }
@@ -1485,7 +1485,8 @@ impl Simulator {
         fn storage(e: &Expression) -> bool {
             match &e.kind {
                 ExprKind::Ident(_) | ExprKind::This => true,
-                ExprKind::Index { expr, .. } | ExprKind::MemberAccess { expr, .. } => storage(expr),
+                ExprKind::Index { expr, .. } => { storage(expr) },
+            ExprKind::MemberAccess(__b2) => { let expr = &__b2.expr; storage(expr) },
                 ExprKind::Paren(inner) => storage(inner),
                 _ => false,
             }

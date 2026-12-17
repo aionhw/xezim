@@ -188,16 +188,14 @@ impl BytecodeCompiler<'_> {
                         && expr_ok(else_expr, bound, me, ext)
                 }
                 ExprKind::Concatenation(parts) => parts.iter().all(|p| expr_ok(p, bound, me, ext)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(__b0) => {let (count, exprs) = (&__b0.count, &__b0.exprs); 
                     expr_ok(count, bound, me, ext)
                         && exprs.iter().all(|p| expr_ok(p, bound, me, ext))
                 }
                 ExprKind::Index { expr, index } => {
                     expr_ok(expr, bound, me, ext) && expr_ok(index, bound, me, ext)
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(__b1) => {let (expr, left, right) = (&__b1.expr, &__b1.left, &__b1.right); 
                     expr_ok(expr, bound, me, ext)
                         && expr_ok(left, bound, me, ext)
                         && expr_ok(right, bound, me, ext)
@@ -211,7 +209,7 @@ impl BytecodeCompiler<'_> {
                 // only on the (checked) arguments. `$sformatf` here is what
                 // lets the string decode helpers (get_csr_name-style: a big
                 // case of returns with a formatted default) inline at all.
-                ExprKind::SystemCall { name, args } => {
+                ExprKind::SystemCall(__b2) => {let (name, args) = (&__b2.name, &__b2.args); 
                     // Casts desugar to these; the FIRST argument is the
                     // target type/size NAME (not a data read), so only the
                     // operand arguments gate purity — `u8v_t'(128'(x))` kept
@@ -226,7 +224,7 @@ impl BytecodeCompiler<'_> {
                         || (me.allow_waits && stepped_math_function(name)))
                         && args.iter().all(|a| expr_ok(a, bound, me, ext))
                 }
-                ExprKind::Call { func, args } => {
+                ExprKind::Call(__b3) => {let (func, args) = (&__b3.func, &__b3.args); 
                     let ExprKind::Ident(h) = &func.kind else {
                         return false;
                     };
@@ -329,7 +327,7 @@ impl BytecodeCompiler<'_> {
                 // is the function's own return variable or a formal -- both
                 // bound, so this stays function-local. Inside a function body
                 // the member access is NOT collapsed to a dotted Ident.
-                ExprKind::MemberAccess { expr, .. } => expr_ok(expr, bound, me, ext),
+                ExprKind::MemberAccess(__b4) => { let expr = &__b4.expr; expr_ok(expr, bound, me, ext) },
                 ExprKind::AssignmentPattern(items) => {
                     use crate::ast::expr::AssignmentPatternItem as It;
                     items.iter().all(|it| match it {

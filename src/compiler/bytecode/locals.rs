@@ -560,9 +560,9 @@ impl<'a> BytecodeCompiler<'a> {
                         out.push(seg.name.name.clone());
                     }
                 }
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => root(expr, out),
+                ExprKind::Index { expr, .. } => { root(expr, out) },
+            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; root(expr, out) },
+            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; root(expr, out) },
                 ExprKind::Concatenation(parts) => parts.iter().for_each(|p| root(p, out)),
                 _ => {}
             }
@@ -693,9 +693,9 @@ impl<'a> BytecodeCompiler<'a> {
         else {
             return Some(false);
         };
-        let ExprKind::Call { func, args } = &call.kind else {
+        let ExprKind::Call(__b2) = &call.kind else {
             return Some(false);
-        };
+        };let (func, args) = (&__b2.func, &__b2.args); 
         let ExprKind::Ident(h) = &func.kind else {
             return Some(false);
         };
@@ -869,12 +869,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let i = k(index)?;
                     (expr, i, i)
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } => {
+                ExprKind::RangeSelect(__b3) => {let (expr, kind, left, right) = (&__b3.expr, &__b3.kind, &__b3.left, &__b3.right); 
                     let (a, n) = (k(left)?, k(right)?);
                     match kind {
                         RangeKind::Constant => (expr, a, n),

@@ -55,7 +55,7 @@ impl Simulator {
                 .is_some_and(|h| self.class_prop_declarer(h, &name).is_some())
             || self
                 .get_expr_type_name(&Expression::new(
-                    ExprKind::Ident(hier.clone()),
+                    ExprKind::Ident(Box::new(hier.clone())),
                     crate::ast::Span::dummy(),
                 ))
                 .is_some()
@@ -165,10 +165,7 @@ impl Simulator {
             {
                 Some(hier.path[0].name.name.clone())
             }
-            ExprKind::Specialization {
-                base,
-                type_args_text,
-            } => {
+            ExprKind::Specialization(__b0) => {let (base, type_args_text) = (&__b0.base, &__b0.type_args_text); 
                 let b = self.expr_type_leaf_name(base);
                 return self
                     .module
@@ -271,7 +268,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 self.class_prop_receiver(arg)
             }
-            ExprKind::MemberAccess { .. } => self.class_prop_receiver(arg),
+            ExprKind::MemberAccess(__b1) => { self.class_prop_receiver(arg) },
             _ => return false,
         };
         if let Some((h, p)) = prop {
@@ -468,13 +465,13 @@ impl Simulator {
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
             };
-            return Expression::new(ExprKind::Ident(hier), expr.span);
+            return Expression::new(ExprKind::Ident(Box::new(hier)), expr.span);
         }
         Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(expr.clone()),
                 member: id,
-            },
+            })),
             expr.span,
         )
     }
@@ -520,10 +517,10 @@ impl Simulator {
                     0
                 } else {
                     let call = Expression::new(
-                        ExprKind::SystemCall {
+                        ExprKind::SystemCall(Box::new(SystemCallData {
                             name: "$bits".to_string(),
                             args: vec![member],
-                        },
+                        })),
                         expr.span,
                     );
                     self.eval_expr(&call).to_u64().unwrap_or(0)
@@ -596,7 +593,8 @@ impl Simulator {
                 }
                 false
             }
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self.operand_is_class_handle(e),
+            ExprKind::Ident(_) => self.operand_is_class_handle(e),
+            ExprKind::MemberAccess(__b2) => self.operand_is_class_handle(e),
             _ => false,
         }
     }
@@ -610,7 +608,8 @@ impl Simulator {
     ) {
         let handle_typed = match &e.kind {
             ExprKind::This => true,
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => self.operand_is_class_handle(e),
+            ExprKind::Ident(_) => self.operand_is_class_handle(e),
+            ExprKind::MemberAccess(__b3) => self.operand_is_class_handle(e),
             _ => false,
         };
         if !handle_typed {
