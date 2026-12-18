@@ -2979,6 +2979,17 @@ impl Simulator {
                     {
                         return Value::from_string("");
                     }
+                    // §11.4.11: with an X/z condition a CLASS-HANDLE conditional
+                    // is indeterminate; the reference resolves it to the
+                    // default (null) handle, and `merge_unknown` below would
+                    // bit-wise XOR two distinct 32-bit handle ids into an
+                    // X-bit bogus handle (making `x == null` read `x` instead
+                    // of `1`). A null is a 32-bit all-zero handle (§8.6).
+                    if self.expr_is_class_handle(then_expr)
+                        || self.expr_is_class_handle(else_expr)
+                    {
+                        return Value::zero(32);
+                    }
                     // IEEE 1800 §11.4.11 Table 11-21: per-bit merge — bit is known
                     // only where both branches agree; otherwise X.
                     let mut t = self.eval_expr_typed(then_expr, arm_ctx, arms_unsigned);
