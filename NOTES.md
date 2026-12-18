@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Wake a static event control on either name of an event merged by a
+  declaration initializer (`event done = ack;`) when the other name is
+  triggered (§6.17, §15.5.5).
+
 - Evaluate the right-hand side of a sequence match item's local variable
   assignment with sampled values (§16.10, §16.5.1).
 

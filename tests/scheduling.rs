@@ -731,3 +731,6 @@ mod armed_shadow_wide_read;
 
 #[path = "scheduling/sva_local_var_sampled_rhs.rs"]
 mod sva_local_var_sampled_rhs;
+
+#[path = "scheduling/event_alias_decl_init.rs"]
+mod event_alias_decl_init;
