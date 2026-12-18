@@ -1569,6 +1569,35 @@ impl Simulator {
         }
     }
 
+    /// `--sva-or-settle-early`: is the evaluation `st` of `node`, still
+    /// running, already known to be nonvacuous (§16.14.8)? A sequence's
+    /// always is; an implication's once an antecedent match has queued a
+    /// consequent whose evaluation is. Unlike `sva_attempt_nonvacuous`, a
+    /// consequent still waiting for its first tick counts, and so does any
+    /// other operator.
+    fn sva_known_nonvacuous(node: &SvaNode, st: &SvaState) -> bool {
+        match (node, st) {
+            (SvaNode::Not(n), SvaState::Not(s)) => Self::sva_known_nonvacuous(n, s),
+            (
+                SvaNode::Impl { cons: cn, .. },
+                SvaState::Impl {
+                    nonvacuous, cons, ..
+                },
+            ) => {
+                *nonvacuous
+                    || cons
+                        .iter()
+                        .any(|(_, cs)| Self::sva_known_nonvacuous(cn, cs))
+            }
+            (SvaNode::And(na, nb), SvaState::And { a, b, ra, rb })
+            | (SvaNode::Or(na, nb), SvaState::Or { a, b, ra, rb }) => {
+                ra.map_or_else(|| Self::sva_known_nonvacuous(na, a), |r| r.nonvacuous())
+                    || rb.map_or_else(|| Self::sva_known_nonvacuous(nb, b), |r| r.nonvacuous())
+            }
+            _ => true,
+        }
+    }
+
     /// End of simulation (§16.12.2–3): settle pending failures before final
     /// procedures inspect the assertion actions' results.
     pub(super) fn sva_end_of_sim(&mut self) {
@@ -2479,6 +2508,16 @@ impl Simulator {
                         } else {
                             SvaOutcome::Vacuous
                         })
+                    }
+                    // `--sva-or-settle-early`: an operand that held vacuously
+                    // settles the `or` at once beside one still pending,
+                    // nonvacuous only if the pending operand's evaluation is
+                    // already known to be.
+                    (Some(SvaOutcome::Vacuous), None) if sva_or_settle_early() => {
+                        Some(SvaOutcome::held(Self::sva_known_nonvacuous(nb, b)))
+                    }
+                    (None, Some(SvaOutcome::Vacuous)) if sva_or_settle_early() => {
+                        Some(SvaOutcome::held(Self::sva_known_nonvacuous(na, a)))
                     }
                     _ => None,
                 }

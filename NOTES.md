@@ -16,6 +16,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a value a VPI routine writes from `cbStartOfSimulation`, such as cocotb's
   `Immediate` write, the default sampled value of the bits it wrote, so an
   assertion attempt at a time-0 clock edge reads it (§16.5.1, #2109). Off by default.
+- `--sva-or-settle-early` (`XEZIM_SVA_OR_SETTLE_EARLY=1`) settles a property
+  `or` as soon as one operand holds vacuously while the other is pending: a
+  nonvacuous success if the pending operand is already known to be
+  nonvacuous, else a vacuous one. By default the attempt waits for the
+  pending operand, whose result decides the vacuity (§16.12.4, §16.14.8).
 
 **Performance**
 

@@ -59,6 +59,21 @@ pub(super) fn vpi_start_sampled_defaults() -> bool {
         })
 }
 
+/// `--sva-or-settle-early`: an operand that held vacuously settles a
+/// property `or` at once beside a pending one (§16.12.4, §16.14.8).
+static SVA_OR_SETTLE_EARLY: AtomicBool = AtomicBool::new(false);
+
+pub fn set_sva_or_settle_early(enabled: bool) {
+    SVA_OR_SETTLE_EARLY.store(enabled, Ordering::Relaxed);
+}
+
+/// `--sva-or-settle-early` or `XEZIM_SVA_OR_SETTLE_EARLY=1`.
+pub(super) fn sva_or_settle_early() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    SVA_OR_SETTLE_EARLY.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("XEZIM_SVA_OR_SETTLE_EARLY").is_ok_and(|v| v == "1"))
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

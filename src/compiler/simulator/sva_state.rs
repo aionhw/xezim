@@ -451,6 +451,22 @@ pub(super) enum SvaOutcome {
     Fail,
 }
 
+impl SvaOutcome {
+    /// A nonvacuous success or a failure.
+    pub(super) fn nonvacuous(self) -> bool {
+        self != SvaOutcome::Vacuous
+    }
+
+    /// A success, nonvacuous or not.
+    pub(super) fn held(nonvacuous: bool) -> Self {
+        if nonvacuous {
+            SvaOutcome::Pass
+        } else {
+            SvaOutcome::Vacuous
+        }
+    }
+}
+
 /// Per-attempt evaluation state mirroring `SvaNode`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) enum SvaState {

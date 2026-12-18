@@ -944,6 +944,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Stuck-clock detector: wall-clock window (seconds)",
     ),
     (
+        "XEZIM_SVA_OR_SETTLE_EARLY",
+        "Same as --sva-or-settle-early: a vacuous `or` operand settles the `or` beside a pending one (§16.14.8; 1 enables)",
+    ),
+    (
         "XEZIM_TEMPLATE_CENSUS",
         "Profiling: group compiled blocks by canonical shape; report repeated-template dynamic coverage (wants COMB_PATHS + EDGE_BLOCK_STATS)",
     ),
