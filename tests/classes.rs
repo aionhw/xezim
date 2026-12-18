@@ -1684,3 +1684,6 @@ mod class_scope_const_spec_arg;
 
 #[path = "classes/constraint_function_call_state_value.rs"]
 mod constraint_function_call_state_value;
+
+#[path = "classes/soft_dropped_with_conditional_bound.rs"]
+mod soft_dropped_with_conditional_bound;

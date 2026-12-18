@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Split a constraint relation over the arms of a conditional operator whose
+  condition reads random variables, so a soft constraint that conflicts with
+  `m0 >= ((lo >= 0) ? lo : 0)` is dropped instead of failing randomize()
+  (§11.4.11, §18.5.14.1).
+
 - Treat a function call in a constraint as a state value that depends only on
   its arguments, so a bound like `m1 <= f(hi)` no longer makes a satisfiable
   constraint set fail to randomize (§18.5.12).
