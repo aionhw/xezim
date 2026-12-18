@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `qq.push_back(f())` into a queue of queues, where `f` returns a queue, appends a copy of the returned queue; it appended an empty queue (§7.10.2.4, §13.4.1).
+
 - When two packages export a subroutine under the same C name, a call from C reaches the export of the current scope: the package of the context import that called C, or the package `svSetScope` selected; it always reached the first package (§35.5.3).
 
 - Resume a `wait (cond)` that a write made true before the process a
