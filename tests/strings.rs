@@ -233,3 +233,6 @@ mod vpi_handle_safety;
 mod simulation_stack;
 #[path = "strings/display_null_argument.rs"]
 mod display_null_argument;
+
+#[path = "strings/percent_p_string_property.rs"]
+mod percent_p_string_property;

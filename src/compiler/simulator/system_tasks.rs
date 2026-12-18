@@ -3689,8 +3689,9 @@ impl Simulator {
                                 // string.
                                 if !self.no_class_objects()
                                     && let Some((handle, prop)) = self.class_prop_receiver(arg)
-                                    && self.class_prop_type_name(handle, &prop).as_deref()
+                                    && (self.class_prop_type_name(handle, &prop).as_deref()
                                         == Some("string")
+                                        || self.class_prop_declared_string(handle, &prop))
                                 {
                                     if let Some(v) = self
                                         .heap

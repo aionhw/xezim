@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print a class property declared `string`, by the keyword or a typedef,
+  selected through a handle (`$display("%p", o.s)`) as a quoted string, not
+  as the integer of its bytes (§21.2.1.7).
+
 - Fold a specialization argument that names a constant of a non-parameterized
   class (`db #(P::w)`) to its value, so `db #(P::w)` and `db #(16)` are one
   specialization with one set of static members (§8.23, §8.25).
