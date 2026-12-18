@@ -95,3 +95,70 @@ fn side_effect_index_evaluated_once() {
     let want = ["T|g|20 sp=1", "T|h|100 sp=1"];
     assert_eq!(t_lines(POP_ONCE), want);
 }
+
+/// §7.4.2, §8.25, §20.7: fixed bounds, row storage, and traversal use the
+/// specialization even when the range reverses direction or a module shadows
+/// the parameters.
+#[test]
+fn specialized_unpacked_range_order() {
+    let source = r#"
+class Sized #(int LEFT = 1, int RIGHT = 0);
+  int plain[LEFT:RIGHT];
+  int rows[LEFT:RIGHT][$];
+  int grid[LEFT:RIGHT][4:3][$];
+  int matrix[LEFT:RIGHT][4:3];
+endclass
+
+module range_top #(parameter int LEFT = 9, RIGHT = 9);
+  Sized #(4, 1) down;
+  Sized #(-1, 1) up;
+  Sized defaults;
+  initial begin
+    down = new;
+    up = new;
+    defaults = new;
+    down.plain = '{10, 20, 30, 40};
+    up.plain = '{11, 21, 31};
+    down.rows[4].push_back(70);
+    up.rows[-1].push_back(90);
+    down.matrix[4][4] = 33;
+    up.matrix[-1][3] = 44;
+    $display("T|down %0d %0d %0d %0d %0d %0d %0d %0d", $left(down.plain),
+      $right(down.plain), $size(down.plain), down.plain[4], down.plain[1],
+      $size(down.rows), down.rows[4][0], down.matrix[4][4]);
+    $display("T|up %0d %0d %0d %0d %0d %0d %0d %0d", $left(up.plain),
+      $right(up.plain), $size(up.plain), up.plain[-1], up.plain[1],
+      $size(up.rows), up.rows[-1][0], up.matrix[-1][3]);
+    $display("T|default %0d %0d %0d %0d %0d", $left(defaults.plain),
+      $right(defaults.plain), $size(defaults.plain), $size(defaults.rows),
+      $size(defaults.matrix));
+    $display("T|row bounds %0d %0d %0d %0d %0d %0d",
+      $left(down.rows), $right(down.rows), $left(up.rows), $right(up.rows),
+      $left(down.grid[4]), $right(down.grid[4]));
+    foreach (down.rows[i,j]) $display("T|down row %0d %0d", $signed(i), $signed(j));
+    foreach (up.rows[i,j]) $display("T|up row %0d %0d", $signed(i), $signed(j));
+    foreach (down.plain[i]) $display("T|descending %0d", $signed(i));
+    foreach (up.plain[i]) $display("T|ascending %0d", $signed(i));
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        t_lines(source),
+        [
+            "T|down 4 1 4 10 40 4 70 33",
+            "T|up -1 1 3 11 31 3 90 44",
+            "T|default 1 0 2 2 2",
+            "T|row bounds 4 1 -1 1 4 3",
+            "T|down row 4 0",
+            "T|up row -1 0",
+            "T|descending 4",
+            "T|descending 3",
+            "T|descending 2",
+            "T|descending 1",
+            "T|ascending -1",
+            "T|ascending 0",
+            "T|ascending 1",
+        ],
+    );
+}

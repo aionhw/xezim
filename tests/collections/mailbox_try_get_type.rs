@@ -213,7 +213,8 @@ endmodule
     assert_eq!(out, ["R nominal PASS"]);
 }
 
-/// §15.4.1: typed mailbox arguments are converted to the formal type.
+/// Compatibility with the reference simulator for assignment-compatible
+/// input arguments. §15.4.9 specifies equivalent argument types.
 #[test]
 fn typed_mailbox_accepts_an_assignment_compatible_argument() {
     let out = lines(
@@ -234,10 +235,9 @@ endmodule
     assert_eq!(out, ["R typed PASS"]);
 }
 
-/// §15.4.9: `put` converts its argument to a parameterized mailbox's type,
-/// so `try_get` and `try_peek` deliver an integer put to `mailbox #(real)`,
-/// a real or enum put to `mailbox #(int)` and a string literal put to a
-/// packed mailbox. They returned -1 and left the message in the box.
+/// The simulator accepts assignment-compatible inputs to a parameterized
+/// mailbox. The nonblocking reads see the value after input conversion.
+/// §15.4.9 defines the equivalent-type case.
 #[test]
 fn typed_mailbox_delivers_a_converted_message() {
     let out = lines(

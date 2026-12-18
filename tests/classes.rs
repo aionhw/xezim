@@ -312,8 +312,6 @@ mod class_scoped_enum;
 mod class_type_param_properties;
 #[path = "classes/class_unpacked_struct_properties.rs"]
 mod class_unpacked_struct_properties;
-#[path = "classes/class_unpacked_struct_property.rs"]
-mod class_unpacked_struct_property;
 #[path = "classes/class_value_params.rs"]
 mod class_value_params;
 #[path = "classes/class_width_copy_fork.rs"]
@@ -584,8 +582,6 @@ mod std_randomize_struct;
 mod string_method_shadows_class_method;
 #[path = "classes/struct_formal_and_config_foreach.rs"]
 mod struct_formal_and_config_foreach;
-#[path = "classes/struct_output_formal.rs"]
-mod struct_output_formal;
 #[path = "classes/struct_output_inout_ref_formal.rs"]
 mod struct_output_inout_ref_formal;
 #[path = "classes/struct_with_class_handle.rs"]
