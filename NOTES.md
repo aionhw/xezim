@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep the forced value of a released variable that only procedural
+  blocks (`always_comb`, `always @*`) write until the next procedural
+  assignment, instead of recomputing it at the release (§10.6.2).
+
 - With a top chosen by `-s`, the conditional generate branches of a module the
   top does not reach are not checked against the module's parameter defaults; a
   branch legal only under an instantiation's overrides stopped the run with
