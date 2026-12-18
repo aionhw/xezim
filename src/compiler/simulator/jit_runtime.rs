@@ -692,9 +692,13 @@ impl Simulator {
     /// method an extra time (the queue came out empty, $urandom sequences
     /// shifted, assoc-array cursors advanced twice). Callers fall back to
     /// their historical behavior on None.
-    pub(super) fn lrm_self_width(&mut self, expr: &Expression) -> Option<u32> {
+    /// Leaf-only self-determined width (`None` when it cannot be sized without
+    /// RUNNING the expression — never executes a call). The operator shapes
+    /// (paren, number literal, unary, binary, `inside`, conditional) are owned
+    /// by `elaborate::expression_self_width_opt`; [`lrm_self_width`] routes
+    /// through that oracle and reaches this only via `TypeEnv::leaf_width_opt`.
+    pub(super) fn leaf_lrm_self_width(&mut self, expr: &Expression) -> Option<u32> {
         match &expr.kind {
-            ExprKind::Paren(i) => self.lrm_self_width(i),
             ExprKind::SystemCall(bx_system_call)
                 if super::bytecode::system_function_carries_arg(&bx_system_call.name) && !bx_system_call.args.is_empty() =>
             {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
@@ -705,21 +709,8 @@ impl Simulator {
             {let name = &bx_system_call1.name; 
                 super::bytecode::system_function_result(name).map(|(w, _)| w)
             }
-            ExprKind::Number(bx_number) => match &**bx_number {
-                NumberLiteral::Integer {
-                    size: Some(sz), ..
-                } => Some(*sz),
-                n @ NumberLiteral::Integer {
-                    size: None,
-                    cached_val,
-                    ..
-                } => Some(cached_val.get().map_or_else(
-                    || super::elaborate::number_literal_width(n),
-                    |(_, _, width)| width,
-                )),
-                NumberLiteral::UnbasedUnsized(_) => Some(1),
-                _ => None,
-            },
+            // The oracle (`expression_self_width_opt`) owns number-literal
+            // sizing, so there is no `ExprKind::Number` arm here.
             ExprKind::Ident(h) => {
                 // §23.6: sized as the select chain it reads as.
                 if h.path.len() >= 3 && h.path[0].name.name == "$root" {
@@ -831,46 +822,11 @@ impl Simulator {
                 }
                 None
             }
-            ExprKind::Unary { op, operand } => match op {
-                UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot => self.lrm_self_width(operand),
-                UnaryOp::LogNot
-                | UnaryOp::BitAnd
-                | UnaryOp::BitOr
-                | UnaryOp::BitXor
-                | UnaryOp::BitNand
-                | UnaryOp::BitNor
-                | UnaryOp::BitXnor => Some(1),
-                _ => None,
-            },
-            ExprKind::Binary { op, left, right } => match op {
-                BinaryOp::Add
-                | BinaryOp::Sub
-                | BinaryOp::Mul
-                | BinaryOp::Div
-                | BinaryOp::Mod
-                | BinaryOp::BitAnd
-                | BinaryOp::BitOr
-                | BinaryOp::BitXor
-                | BinaryOp::BitXnor => {
-                    Some(self.lrm_self_width(left)?.max(self.lrm_self_width(right)?))
-                }
-                BinaryOp::ShiftLeft
-                | BinaryOp::ShiftRight
-                | BinaryOp::ArithShiftLeft
-                | BinaryOp::ArithShiftRight
-                | BinaryOp::Power => self.lrm_self_width(left),
-                op if Self::binary_yields_one_bit(*op) => Some(1),
-                _ => None,
-            },
-            ExprKind::Inside(_bx_inside) => { Some(1) },
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => Some(
-                self.lrm_self_width(then_expr)?
-                    .max(self.lrm_self_width(else_expr)?),
-            ),
+            // Unary, Binary, `inside`, and Conditional operator shapes are
+            // owned by the oracle (`expression_self_width_opt`), so this leaf
+            // function has no arms for them; the recursion those shapes need is
+            // done upstream and leaves that recurse reach us through
+            // `TypeEnv::leaf_width_opt`.
             // A signal read in a concurrent assertion (`sva_resolve_signals`):
             // the signal's width, kept on the node, or a local variable's
             // (§16.10).
@@ -1066,6 +1022,21 @@ impl Simulator {
             }
             _ => None,
         }
+    }
+
+    /// §11.8.2 SELF-DETERMINED operand width, with `None` for "cannot size
+    /// without evaluating". The OPERATOR shapes (paren, number literal,
+    /// unary, binary, `inside`, conditional) are owned by the single
+    /// [`elaborate::expression_self_width_opt`] oracle (shared by the
+    /// bytecode compiler); the engine-specific LEAF shapes (signals, locals,
+    /// class members, calls, concatenations, replications, system-result
+    /// widths) stay here and are reached back through
+    /// [`TypeEnv::leaf_width_opt`].
+    ///
+    /// This function must NEVER run a called method (§13.4): the leaf hooks
+    /// it depends on are all side-effect free by construction.
+    pub(super) fn lrm_self_width(&mut self, expr: &Expression) -> Option<u32> {
+        super::elaborate::expression_self_width_opt(expr, self)
     }
 
     /// Declaration-table width of a class-member / handle-member / select

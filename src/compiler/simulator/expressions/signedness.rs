@@ -358,4 +358,12 @@ impl super::elaborate::TypeEnv for Simulator {
                 .and_then(|name| self.concrete_type_signed(&name)),
         }
     }
+
+    /// Engine-specific §11.8.2 leaf self-determined width. Reaches the
+    /// simulator's leaf-width logic (`leaf_lrm_self_width`) directly — NOT
+    /// `lrm_self_width`, which would re-enter the oracle and loop forever on
+    /// this very hook.
+    fn leaf_width_opt(&mut self, expr: &Expression) -> Option<u32> {
+        self.leaf_lrm_self_width(expr)
+    }
 }
