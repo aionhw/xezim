@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A static method called through a null class property (`own.get_type()`) runs the static of the property's declared class when the design has more than one top module; it ran the enclosing class's same-named static, or returned an empty value (§8.10, §8.23).
+
 - A fixed-size array member of an unpacked-struct formal assigned to a dynamic array (`loc = i.sd;`, `o.d = i.sd;`) copies every element and sizes the target; it gave one element or none (§7.6, §13.5.1).
 
 - In a class method, an unpacked-struct formal hides a property of the same name: `s.n = 8` with a formal `s` writes the formal, not `this.s`, for `input`, `output` and `inout` formals (§13.3, §23.9).

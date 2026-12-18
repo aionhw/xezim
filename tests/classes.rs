@@ -1690,3 +1690,6 @@ mod soft_dropped_with_conditional_bound;
 
 #[path = "classes/struct_formal_hides_same_named_property.rs"]
 mod struct_formal_hides_same_named_property;
+
+#[path = "classes/static_call_null_property_two_tops.rs"]
+mod static_call_null_property_two_tops;
