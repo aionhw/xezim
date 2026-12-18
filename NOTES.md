@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate the right-hand side of a sequence match item's local variable
+  assignment with sampled values (§16.10, §16.5.1).
+
 - A named connection to a port the module does not have is reported for an
   instance inside a generate loop or generate `if` too; the connection was
   dropped and the design ran (§23.3.2.2).
