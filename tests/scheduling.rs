@@ -725,3 +725,6 @@ mod vif_operator_event_expr;
 
 #[path = "scheduling/semaphore_put_after_wait_wakeup.rs"]
 mod semaphore_put_after_wait_wakeup;
+
+#[path = "scheduling/armed_shadow_wide_read.rs"]
+mod armed_shadow_wide_read;

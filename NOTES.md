@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Skip the armed-edge shadow check of a flop whose read snapshot is not
+  valid (a read wider than 64 bits), so `XEZIM_ARMED_EDGE_SHADOW=1` no
+  longer stops a correct run with a false miss (§9.4.2).
+
 - A task or function local named like an input port that was left out as
   unobserved (`for (int i = ...)` next to an elided port `i`) no longer prints
   the warning that results depending on the port may be wrong (§13.3, §23.3.3).
