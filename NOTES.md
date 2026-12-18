@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep an input port's declared packed shape when its actual is a
+  multi-dimensional packed element select; the formal keeps its own net
+  driven by the connection assign instead of substituting the actual
+  (§7.4.1, §23.3.3, core #461).
+
 - Run a program's `#0` continuations and event wakeups before the program's
   nonblocking updates, as the Re-Inactive region requires (§4.5, §24.3.1).
 
