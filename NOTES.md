@@ -20,7 +20,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `or` as soon as one operand holds vacuously while the other is pending: a
   nonvacuous success if the pending operand is already known to be
   nonvacuous, else a vacuous one. By default the attempt waits for the
-  pending operand, whose result decides the vacuity (§16.12.4, §16.14.8).
+  pending operand, whose result decides the vacuity (§16.12.4, §16.14.8, #2232).
 
 **Performance**
 
