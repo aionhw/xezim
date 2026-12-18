@@ -52,7 +52,7 @@ static PLI_INT32 on_removed(p_cb_data cb) {
 
 static PLI_INT32 on_late(p_cb_data cb) {
     (void)cb;
-    vpi_printf("T|late t=%u b=%d removed_ran=%d\n", now(), get(b), removed_ran);
+    vpi_printf("T|late t=%u b=%d changed=%d removed_ran=%d\n", now(), get(b), changes > 0, removed_ran);
     return 0;
 }
 
@@ -155,9 +155,9 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|other t=25 a=90",
         "T|other b=7",
         "T|other remove=1",
-        "T|simulator b=7 changed=1",
+        "T|simulator b=7 changed=0",
         "T|together bad=0",
-        "T|late t=30 b=7 removed_ran=0",
+        "T|late t=30 b=7 changed=1 removed_ran=0",
         "T|design b=7",
     ];
     assert_eq!(got, want, "{text}");
