@@ -458,3 +458,4 @@ mod coverage_db_load;
 mod pla_tasks;
 mod coverage_ignored_transitions;
 mod session_files;
+mod printtimescale_hierarchical_scope;
