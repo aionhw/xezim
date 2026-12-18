@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `$high(d)`, `$left(d)` and the other array queries of a parameter-sized
+  variable in a module below the top fold in a continuous assignment or an
+  always_comb; a bit select `d[$high(d)]` there read x (§20.7, §23.10).
+
 - An enum label in a case item of a module below the top names that module's
   constant again; with another module declaring a label of the same name, the
   compiled case compared against the other module's value (§6.19, §12.5).
