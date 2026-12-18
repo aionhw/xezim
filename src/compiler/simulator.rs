@@ -714,7 +714,8 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB102";
+// §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB103";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

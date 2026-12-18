@@ -35,6 +35,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven by the connection assign instead of substituting the actual
   (§7.4.1, §23.3.3, core #461).
 
+- Preserve continuous assignments to array elements of nested unpacked
+  structs, including packed selects and module-qualified targets
+  (§7.4.2, §10.3.2, §23.8).
+
 - Run a program's `#0` continuations and event wakeups before the program's
   nonblocking updates, as the Re-Inactive region requires (§4.5, §24.3.1).
 

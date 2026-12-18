@@ -584,9 +584,14 @@ impl Simulator {
             self.signal_name_to_id.get(short)?;
             short
         };
-        // Ordinary arrays need their selectors for packed bounds and element
-        // types. An indexed scope or an unpacked struct member instead names
-        // a separately stored leaf, which a delayed write needs to address.
+        let (owner, _) = stored.rsplit_once('.')?;
+        // An unpacked struct member's selected leaf has its own storage,
+        // including when the member is itself an array.
+        if self.module.struct_members.contains_key(owner) {
+            return Some(stored.to_string());
+        }
+        // Arrays declared inside indexed scopes still need their selectors
+        // for packed bounds and element types.
         if stored.ends_with(']') {
             let mut base = stored;
             while let Some(open) = base.rfind('[') {
@@ -603,9 +608,7 @@ impl Simulator {
                 }
             }
         }
-        let (owner, _) = stored.rsplit_once('.')?;
-        (owner.contains(']') || self.module.struct_members.contains_key(owner))
-            .then(|| stored.to_string())
+        owner.contains(']').then(|| stored.to_string())
     }
 
     fn fold_indexed_scope_reads(&self, expr: &mut Expression) {
