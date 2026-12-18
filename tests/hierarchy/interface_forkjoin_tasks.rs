@@ -26,7 +26,7 @@ interface bus;
   int data;
   extern forkjoin task count();
   extern forkjoin task rd(input int addr);
-  modport tgt(inout n, inout data, export count, rd);
+  modport tgt(ref n, ref data, export count, rd);
 endinterface
 module mem #(int lo = 0, int hi = 0, int d = 1) (bus.tgt a);
   task a.count(); a.n++; endtask

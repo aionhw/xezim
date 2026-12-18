@@ -23,7 +23,7 @@ fn a_call_through_the_interface_runs_the_task_the_connected_module_defines() {
 interface ifc;
   int r;
   extern task t(input int a);
-  modport mp(inout r, export task t(input int a));
+  modport mp(ref r, export task t(input int a));
 endinterface
 module m1(ifc.mp i);
   int calls;
