@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep an automatic task local's declared type while another process waits
+  in a task whose formal has the same name (§6.21, §13.3).
+
 - Narrow a constraint disjunction to its feasible branches, so `randomize()`
   no longer fails when a class also has an unrelated constraint block (§18.5).
 
