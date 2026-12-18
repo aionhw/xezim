@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Construct the element in `arr[i] = new(...)` when the array's element type
+  is a typedef or type parameter of a module instance (`typedef P#(W) lp;
+  lp d[2];`); the element stayed null (§8.7, §6.18, §23.10).
+
 - Bind a virtual-interface variable assigned through a hierarchical name
   (`top.vif = a;`) and resolve members reached through one (`hb.v.d`)
   (§23.6, §25.9).

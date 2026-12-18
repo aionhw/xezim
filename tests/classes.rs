@@ -1693,3 +1693,6 @@ mod struct_formal_hides_same_named_property;
 
 #[path = "classes/static_call_null_property_two_tops.rs"]
 mod static_call_null_property_two_tops;
+
+#[path = "classes/new_into_array_of_instance_typedef.rs"]
+mod new_into_array_of_instance_typedef;
