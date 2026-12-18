@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep every bit of a member written into a packed-struct local in a
+  compiled process or inlined function (`T ret; ret.data = x.data;` with a
+  64-bit `data`); the value was cut to 32 bits (§7.2.1, §6.20.3, §13.4).
+
 - Drive the nets of a concatenation connected to an inout port from bit- and
   part-selects of the port; those drivers were lost (§11.5.1, §23.3.3.3).
 
