@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A row of a subroutine-local queue of queues passed by value (`show(lq[0])`) now reaches the callee as that row; the callee saw an empty queue while `foreach` ran over the bits of its element type (§13.5.1, §7.10).
+
 - `qq.push_back(f())` into a queue of queues, where `f` returns a queue, appends a copy of the returned queue; it appended an empty queue (§7.10.2.4, §13.4.1).
 
 - When two packages export a subroutine under the same C name, a call from C reaches the export of the current scope: the package of the context import that called C, or the package `svSetScope` selected; it always reached the first package (§35.5.3).

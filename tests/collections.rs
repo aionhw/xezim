@@ -469,3 +469,6 @@ mod stream_unpack_range_past_stream;
 mod unpacked_concat_neighbours;
 #[path = "collections/push_back_function_queue_into_queue_of_queues.rs"]
 mod push_back_function_queue_into_queue_of_queues;
+
+#[path = "collections/local_queue_of_queues_row_argument.rs"]
+mod local_queue_of_queues_row_argument;
