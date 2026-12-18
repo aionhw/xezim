@@ -657,7 +657,8 @@ fn open_checkpoint_output_under(
                 directory.as_raw_fd(),
                 name.as_ptr(),
                 flags | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-                0o666 as libc::mode_t,
+                // Variadic arguments use C promotions, including Darwin's u16 mode_t.
+                0o666 as libc::c_int,
             )
         };
         if fd == -1 {
