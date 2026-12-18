@@ -1686,7 +1686,11 @@ pub extern "C" fn vpi_get_value_array(
                 ));
             }
             let per = array_elem_bytes(format, w);
-            let mut out = vec![0u8; per * ids.len()];
+            let total = per
+                .checked_mul(ids.len())
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| "value array buffer size overflow".to_string())?;
+            let mut out = vec![0u8; total];
             for (k, &id) in ids.iter().enumerate() {
                 let v = cell_value(sim, id).unwrap_or_else(|| Value::new(w));
                 let dst = &mut out[k * per..(k + 1) * per];
@@ -1776,8 +1780,13 @@ fn decode_array_elem(src: &[u8], format: c_int, w: u32, is_signed: bool, two_sta
             Value::from_f64(f32::from_ne_bytes([src[0], src[1], src[2], src[3]]) as f64)
         }
         vpi::TIME_VAL => {
-            let t = unsafe { std::ptr::read_unaligned(src.as_ptr() as *const s_vpi_time) };
-            int_value((((t.high as u64) << 32) | t.low as u64) as i64)
+            let t_ptr = src.as_ptr() as *const s_vpi_time;
+            // SAFETY: `src` is `size_of::<s_vpi_time>()` bytes; read only `high`
+            // and `low` because callers passing `vpiSimTime` may leave
+            // `type_`, `real`, and padding uninitialized.
+            let high = unsafe { std::ptr::addr_of!((*t_ptr).high).read_unaligned() };
+            let low = unsafe { std::ptr::addr_of!((*t_ptr).low).read_unaligned() };
+            int_value((((high as u64) << 32) | low as u64) as i64)
         }
         vpi::VECTOR_VAL => {
             let words: Vec<s_vpi_vecval> = (0..src.len() / 8)
@@ -1837,7 +1846,13 @@ pub extern "C" fn vpi_put_value_array(
             }
             let per = array_elem_bytes(format, w);
             let n_src = if one_value { 1 } else { ids.len() };
-            let src = unsafe { std::slice::from_raw_parts(av.value as *const u8, per * n_src) };
+            let total = per
+                .checked_mul(n_src)
+                .filter(|&n| n <= isize::MAX as usize)
+                .ok_or_else(|| "value array buffer size overflow".to_string())?;
+            // Copy out of `av.value` before `deposit()` can fire synchronous
+            // C `cbValueChange` callbacks that may mutate the caller's buffer.
+            let src = unsafe { std::slice::from_raw_parts(av.value as *const u8, total) }.to_vec();
             let real = matches!(kind, ElemKind::Real | ElemKind::ShortReal);
             for (k, &id) in ids.iter().enumerate() {
                 let slot = if one_value { 0 } else { k };
@@ -2518,5 +2533,17 @@ mod tests {
         assert!(!array_format_ok(vpi::STRING_VAL, Integral, false));
         assert_eq!(array_elem_bytes(vc::RAW_FOUR_STATE_VAL, 42), 12);
         assert_eq!(array_elem_bytes(vpi::VECTOR_VAL, 42), 16);
+    }
+
+    #[test]
+    fn decode_array_elem_time_val_reads_only_high_and_low() {
+        let mut raw = [0xAAu8; std::mem::size_of::<s_vpi_time>()];
+        let base = raw.as_mut_ptr() as *mut s_vpi_time;
+        unsafe {
+            std::ptr::addr_of_mut!((*base).high).write_unaligned(0x1234_5678);
+            std::ptr::addr_of_mut!((*base).low).write_unaligned(0x9abc_def0);
+        }
+        let v = decode_array_elem(&raw, vpi::TIME_VAL, 64, false, true);
+        assert_eq!(v.to_u64(), Some(0x1234_5678_9abc_def0));
     }
 }
