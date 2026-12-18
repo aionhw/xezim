@@ -2615,11 +2615,13 @@ impl Simulator {
         // interface (`cfg.vif.data`, `d.a.cfg.vif.cb.data`) targets
         // the bound instance. Resolved NOW, while the owner handles
         // and `this` are live: the commit runs later in a context
-        // where neither is.
+        // where neither is. §23.6, §7.10.1: `$root.top.a[i][k]`
+        // takes its select chain (`name_select_chain`).
         let lvalue_vif;
         let lvalue: &Expression = match self
             .vif_rebase_expr(lvalue)
             .or_else(|| self.inst_array_member_canon(lvalue))
+            .or_else(|| Self::name_select_chain(lvalue))
         {
             Some(r) => {
                 lvalue_vif = r;
