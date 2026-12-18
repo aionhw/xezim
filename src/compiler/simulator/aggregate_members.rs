@@ -173,8 +173,13 @@ impl Simulator {
         // queue / dynamic / associative array (kept under its own storage
         // key, not in the frame) included.
         let nm = &h.path[0].name.name;
-        if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
-            || self.dyn_name_lookup(nm).is_some()
+        if self.local_stack.last().is_some_and(|l| {
+            l.contains_key(nm)
+                // An unpacked-struct formal keeps only its leaves and a
+                // `<name>.` marker in the frame (§13.5.2), and it hides a
+                // same-named property just the same (§23.9).
+                || (self.any_struct_formal_markers && l.contains_key(&format!("{nm}.")))
+        }) || self.dyn_name_lookup(nm).is_some()
         {
             return None;
         }

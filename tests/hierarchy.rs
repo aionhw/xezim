@@ -117,6 +117,8 @@ mod implicit_net_name_collision;
 mod implicit_net_submodule;
 #[path = "hierarchy/imported_name_hier_ref.rs"]
 mod imported_name_hier_ref;
+#[path = "hierarchy/inout_concat_port_selects.rs"]
+mod inout_concat_port_selects;
 #[path = "hierarchy/inout_port_default.rs"]
 mod inout_port_default;
 #[path = "hierarchy/instance_var_init_signedness.rs"]
@@ -199,6 +201,8 @@ mod percent_m_scope;
 mod pkg_subroutines_and_unit_scope;
 #[path = "hierarchy/port_actual_legality.rs"]
 mod port_actual_legality;
+#[path = "hierarchy/port_actual_packed_shape.rs"]
+mod port_actual_packed_shape;
 #[path = "hierarchy/port_default_child_scope.rs"]
 mod port_default_child_scope;
 #[path = "hierarchy/port_net_driven_from_inside.rs"]
@@ -369,6 +373,8 @@ mod package_virtual_interfaces;
 
 #[path = "hierarchy/vif_associative_bindings.rs"]
 mod vif_associative_bindings;
+#[path = "hierarchy/vif_hierarchical_variable.rs"]
+mod vif_hierarchical_variable;
 
 #[path = "hierarchy/vif_returned_receivers.rs"]
 mod vif_returned_receivers;
@@ -617,3 +623,17 @@ mod sibling_wildcard_import_enum_318;
 mod nested_generate_scope_read_sensitivity;
 #[path = "hierarchy/generate_implicit_port_connections.rs"]
 mod generate_implicit_port_connections;
+#[path = "hierarchy/outside_top_generate_branch_unchecked.rs"]
+mod outside_top_generate_branch_unchecked;
+
+#[path = "hierarchy/case_enum_label_instance_scope.rs"]
+mod case_enum_label_instance_scope;
+
+#[path = "hierarchy/array_query_instance_param_range.rs"]
+mod array_query_instance_param_range;
+
+#[path = "hierarchy/module_class_upward_task_call.rs"]
+mod module_class_upward_task_call;
+
+#[path = "hierarchy/generate_instance_bad_named_port.rs"]
+mod generate_instance_bad_named_port;

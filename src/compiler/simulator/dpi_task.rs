@@ -665,6 +665,7 @@ impl Simulator {
         };
         let mut best: Option<(usize, usize)> = None;
         let mut pkg: Option<usize> = None;
+        let mut pkg_own: Option<usize> = None;
         for i in (0..exports.len()).filter(|&i| c_names.get(i) == Some(c)) {
             match instance_of(&exports[i]) {
                 Some(inst) if within(&inst) => {
@@ -674,11 +675,19 @@ impl Simulator {
                 }
                 Some(_) => {}
                 None => {
+                    // §35.5.3: a package's export is the one its own
+                    // package scope reaches (a context import declared in
+                    // the package, or `svSetScope` on it); any other scope
+                    // falls back to the first package that exports the name.
+                    let own = exports[i].split_once("::").is_some_and(|(p, _)| p == name);
+                    if own {
+                        pkg_own = Some(i);
+                    }
                     pkg.get_or_insert(i);
                 }
             }
         }
-        best.map(|(i, _)| i).or(pkg)
+        pkg_own.or(best.map(|(i, _)| i)).or(pkg)
     }
 }
 

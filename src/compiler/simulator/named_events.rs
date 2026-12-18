@@ -2688,6 +2688,55 @@ impl Simulator {
         self.fire_canon_event(&canon);
     }
 
+    /// §6.17, §15.5.5: record the events a declaration initializer merged
+    /// (`event done = ack;`). Runs once, after the pre-time-0 initializers
+    /// and before any procedure starts.
+    pub(super) fn record_static_event_merges(&mut self) {
+        if self.event_aliases.is_empty() {
+            return;
+        }
+        let mut merges: Vec<(String, String)> = self
+            .event_aliases
+            .iter()
+            .filter(|(alias, canon)| {
+                self.module.events.contains(alias.as_str())
+                    && self.module.events.contains(canon.as_str())
+                    && self.signal_name_to_id.get(alias.as_str()).is_some()
+            })
+            .map(|(a, c)| (c.clone(), a.clone()))
+            .collect();
+        merges.sort();
+        for (canon, alias) in merges {
+            self.static_event_merges.entry(canon).or_default().push(alias);
+        }
+    }
+
+    /// A trigger of `canon` also toggles the signal of each event merged
+    /// into it by a declaration initializer that still aliases it: a static
+    /// `always @(done)` waits on that signal (§6.17).
+    fn toggle_static_event_merges(&mut self, canon: &str) {
+        let Some(aliases) = self.static_event_merges.get(canon).cloned() else {
+            return;
+        };
+        for alias in aliases {
+            if Self::resolve_event_key_ref(&self.event_aliases, &alias) != canon {
+                continue;
+            }
+            let Some(&signal_id) = self.signal_name_to_id.get(alias.as_str()) else {
+                continue;
+            };
+            let cur = self
+                .get_signal_value_by_name(&alias)
+                .unwrap_or(Value::zero(1));
+            let new_val = if cur.bits_first() == LogicBit::One {
+                Value::zero(1)
+            } else {
+                Value::ones(1)
+            };
+            self.fast_signal_write_id(signal_id, &new_val);
+        }
+    }
+
     pub(super) fn fire_canon_event(&mut self, canon: &str) {
         if canon == Self::EVENT_NULL_KEY {
             return;
@@ -2751,6 +2800,9 @@ impl Simulator {
         }
         let event = self.event_triggered_time.intern(canon);
         let plan = self.named_event_plan(event);
+        if !self.static_event_merges.is_empty() {
+            self.toggle_static_event_merges(canon);
+        }
         for target in &plan.targets {
             // Retain scope-aware reads: subroutine frames and scope hints can
             // affect the old name lookup even though its write ID is fixed.

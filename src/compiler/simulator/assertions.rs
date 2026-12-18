@@ -4032,6 +4032,13 @@ impl Simulator {
                 }
             }
             ExprKind::TypedPattern { pattern, .. } => self.collect_sva_signal_ids(pattern, out),
+            // §16.10, §16.5.1: the right-hand side of a match item's local
+            // variable assignment (`(in_en, v = d)`) reads sampled values
+            // like every other expression of the assertion.
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                self.collect_sva_signal_ids(lvalue, out);
+                self.collect_sva_signal_ids(rvalue, out);
+            }
             _ => {}
         }
     }

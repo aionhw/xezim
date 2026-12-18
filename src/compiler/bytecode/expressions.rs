@@ -4258,12 +4258,24 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             0
         };
-        let pq = crate::compiler::elaborate::type_query_dims_of(
-            dt,
-            self.params,
-            self.typedefs,
-            self.typedef_types,
-        );
+        // §20.7, §23.10: an instance variable's declared range names the
+        // instance's own parameters (`logic [W-1:0] d` of `u` is sized by
+        // `u.W`). Read with the design's bare names, `W` resolved to nothing
+        // and `$high(d)` in a submodule's continuous assign was x.
+        let pq = match (nm.rsplit_once('.'), self.params) {
+            (Some((scope, _)), Some(base)) => crate::compiler::elaborate::type_query_dims_of(
+                dt,
+                Some(&InstanceParams { scope, base }),
+                self.typedefs,
+                self.typedef_types,
+            ),
+            _ => crate::compiler::elaborate::type_query_dims_of(
+                dt,
+                self.params,
+                self.typedefs,
+                self.typedef_types,
+            ),
+        };
         if pq.is_string {
             return None;
         }
@@ -4351,5 +4363,52 @@ impl<'a> BytecodeCompiler<'a> {
                 None => signed_x32(),
             },
         )
+    }
+}
+
+/// §23.10: parameters as seen from inside the instance at `scope`: its own
+/// (`scope.W`) first, then the design's bare names.
+struct InstanceParams<'a> {
+    scope: &'a str,
+    base: &'a HashMap<String, Value>,
+}
+
+impl InstanceParams<'_> {
+    /// The instance's own rows, under their names inside the instance.
+    fn own_rows(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.base.iter().filter_map(|(k, v)| {
+            k.strip_prefix(self.scope)
+                .and_then(|r| r.strip_prefix('.'))
+                .filter(|r| !r.contains('.'))
+                .map(|r| (r, v))
+        })
+    }
+}
+
+impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
+    fn get(&self, key: &str) -> Option<&Value> {
+        self.base
+            .get(&format!("{}.{}", self.scope, key))
+            .or_else(|| self.base.get(key))
+    }
+    fn keys(&self) -> HashSet<&str> {
+        let mut set: HashSet<&str> = self.base.keys().map(String::as_str).collect();
+        set.extend(self.own_rows().map(|(k, _)| k));
+        set
+    }
+    fn rows(&self) -> Vec<(&str, &Value)> {
+        let mut seen: HashSet<&str> = HashSet::default();
+        let mut out: Vec<(&str, &Value)> = Vec::new();
+        for (k, v) in self.own_rows() {
+            if seen.insert(k) {
+                out.push((k, v));
+            }
+        }
+        for (k, v) in self.base.iter() {
+            if seen.insert(k.as_str()) {
+                out.push((k.as_str(), v));
+            }
+        }
+        out
     }
 }

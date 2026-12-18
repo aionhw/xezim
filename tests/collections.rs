@@ -467,3 +467,14 @@ mod stream_unpack_range_past_stream;
 
 #[path = "collections/unpacked_concat_neighbours.rs"]
 mod unpacked_concat_neighbours;
+#[path = "collections/push_back_function_queue_into_queue_of_queues.rs"]
+mod push_back_function_queue_into_queue_of_queues;
+
+#[path = "collections/local_queue_of_queues_row_argument.rs"]
+mod local_queue_of_queues_row_argument;
+
+#[path = "collections/struct_formal_array_member_to_dynamic.rs"]
+mod struct_formal_array_member_to_dynamic;
+
+#[path = "collections/function_return_2d_unpacked.rs"]
+mod function_return_2d_unpacked;

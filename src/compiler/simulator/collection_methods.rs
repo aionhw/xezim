@@ -4892,15 +4892,42 @@ impl Simulator {
         // §13.5.2 (#854): resolve selected rows through one path, which
         // captures side-effectful receivers and evaluates selectors once.
         // Repeated probes would consume an actual's selectors again.
-        if matches!(&arg.kind, ExprKind::Index { .. }) {
-            let name = self.indexed_coll_name_gated(arg)?;
-            let is_collection = self.has_array_entry(&name)
-                || self.has_dynamic_array(&name)
-                || (alloc_row
-                    && self.declared_dim(&name).is_some()
-                    && self.ensure_row(&name)
-                    && self.has_dynamic_array(&name));
-            return is_collection.then_some(name);
+        if let ExprKind::Index { expr: base, index } = &arg.kind {
+            let name = self.indexed_coll_name_gated(arg);
+            let is_collection = name.as_deref().is_some_and(|name| {
+                self.has_array_entry(name)
+                    || self.has_dynamic_array(name)
+                    || (alloc_row
+                        && self.declared_dim(name).is_some()
+                        && self.ensure_row(name)
+                        && self.has_dynamic_array(name))
+            });
+            if is_collection {
+                return name;
+            }
+            // §13.5.1, §7.10: a row of a subroutine-local queue of queues
+            // (`show(lq[0])`) lives under the local's per-call key
+            // (`@lq#7[0]`), which the lookup above does not reach. The
+            // formal was bound to the row read as one value: `size()` gave
+            // 0 and `foreach` walked the bits of its element type.
+            let ExprKind::Ident(h) = &base.kind else {
+                return None;
+            };
+            if h.root.is_none()
+                && h.path.len() == 1
+                && h.path[0].selects.is_empty()
+                && Self::cond_expr_is_effect_free(index, false)
+                && let Some(store) = self.dyn_name_lookup(&h.path[0].name.name).map(str::to_string)
+            {
+                let key = format!("{store}[{}]", self.eval_expr(index).to_i64()?);
+                let row = self.has_dynamic_array(&key)
+                    || self.coll_shape_at(&key).is_some_and(|(shape, depth)| {
+                        depth >= 1
+                            && matches!(shape.dims.get(depth), Some(Dim::Queue | Dim::Dyn))
+                    });
+                return row.then_some(key);
+            }
+            return None;
         }
         // §7.8, §13.5.2: a queue or dynamic-array member of an unpacked
         // struct (`s.q`, `this.s.q`), stored under its flattened name.
