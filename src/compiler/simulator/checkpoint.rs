@@ -73,7 +73,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21: block scopes retain reference-formal bindings hidden by local declarations.
 // §15.4: Expanded type records for queued and parked mailbox messages.
 // §38.34: PendingPut retains zero-delay inertial batch membership.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x38";
+// §16.4: deferred reports retain their process and action scope.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x39";
 
 #[derive(Default)]
 struct Session {

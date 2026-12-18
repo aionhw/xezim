@@ -9,24 +9,21 @@ use super::*;
 pub(super) struct DeferredReport {
     pub(super) pid: usize,
     pub(super) kind: crate::ast::stmt::DeferredAssertion,
-    /// The assertion statement, which identifies it for the flush of a
-    /// re-executed `always_comb`.
     pub(super) span: crate::ast::Span,
     pub(super) passed: bool,
     pub(super) action: Option<Statement>,
-    /// §16.3: a failed assertion with no `else` clause reports the default
-    /// `$error`, naming this scope (`%m` where the assertion executed).
-    pub(super) default_error_scope: Option<String>,
-    /// The scope of the comb-entry `always_comb` that queued the report
-    /// (`pid` is then `usize::MAX`).
-    pub(super) comb_scope: Option<String>,
+    /// Full assertion scope for a default error or an explicit disable.
+    pub(super) scope_path: String,
+    pub(super) instance_scope: String,
+    pub(super) named_scopes: Vec<String>,
+    pub(super) comb_scope: bool,
     pub(super) this_handle: Option<usize>,
     pub(super) class_context: Option<String>,
     /// §20.12: what an assertion control selects the assertion by.
     pub(super) ctl: CtlIdent,
     /// §16.4.2: the `assertion_stats` entry the outcome is counted in when
     /// the report matures, with its kind tag (0 assert, 1 assume, 2 cover)
-    /// and location. A flushed or superseded report is no attempt.
+    /// and location. A flushed report is no attempt.
     pub(super) stat_key: usize,
     pub(super) stat_kind: u8,
     pub(super) stat_loc: (Option<u32>, usize),

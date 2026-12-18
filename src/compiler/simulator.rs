@@ -5317,10 +5317,6 @@ pub struct Simulator {
     /// True while pre-time-0 declaration initializers run (`compile()`),
     /// suppressing combinational settle triggers (`settle_after_proc_write`).
     in_pre_time0_init: bool,
-    /// A combinational entry is being evaluated outside the settle
-    /// (`release_time0_held`): its deferred assertion reports are the
-    /// block's, as in the settle (`queue_deferred_assert`).
-    comb_direct_eval: bool,
     /// Call-site (expression span start) → per activation scope (see
     /// `sampled_scope`) → index into `sampled_watches`. Every instance of a
     /// child module shares the call's span, so the scope tells them apart.

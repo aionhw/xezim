@@ -2285,6 +2285,10 @@ impl Simulator {
         // waiters (`@(cb)` / `##N`) that fired this slot — in the Reactive
         // region — so they observe post-edge state and this cycle's samples.
         let tick_late_state_start = self.late_resume_epoch;
+        self.mature_deferred_observed_if_ready();
+        if self.finished {
+            return;
+        }
         self.drain_deferred_clocking_conts();
         if let Some(t) = _t_cb {
             accum.t_clocking += t.elapsed().as_nanos() as u64;
@@ -2360,6 +2364,10 @@ impl Simulator {
                     accum.t_edges += t.elapsed().as_nanos() as u64;
                 }
                 let _t_lc = profile_timing.then(std::time::Instant::now);
+                self.mature_deferred_observed_if_ready();
+                if self.finished {
+                    return;
+                }
                 self.drain_deferred_clocking_conts();
                 if let Some(t) = _t_lc {
                     accum.t_clocking += t.elapsed().as_nanos() as u64;
@@ -2645,6 +2653,16 @@ impl Simulator {
             if self.t0_starts_remaining == 0 {
                 self.release_time0_held();
             }
+            // §9.2.2.2: an always_comb with no inputs runs once at time zero
+            // (at the end of the time-0 active region). With nothing else due
+            // at time 0 (no initial procedure, no delay) the loop left before
+            // that slot ran, and the block's outputs stayed x.
+            if self.time == 0
+                && !self.comb_time0_deferred_done
+                && !self.comb_time0_deferred.is_empty()
+            {
+                start = true;
+            }
         }
         while !self.finished && iters < max_iters {
             iters += 1;
@@ -2894,6 +2912,7 @@ impl Simulator {
                 // without this the run ends at time 0 and every `Timer`
                 // reports as never set up.
                 && !self.vpi_timed_future()
+                && self.deferred_asserts.is_empty()
                 && !start
             {
                 // The slot still ends: its cbAtEndOfSimTime/cbReadOnlySynch
@@ -2912,6 +2931,7 @@ impl Simulator {
                 && self.delayed_updates.is_empty()
                 && self.delayed_nba_map.is_empty()
                 && !self.vpi_timed_future()
+                && self.deferred_asserts.is_empty()
                 && !start
             {
                 if self.vpi_cb_mask != 0 && self.vpi_slot_end() {
@@ -2952,7 +2972,7 @@ impl Simulator {
             .flatten()
             .min();
             let next_time = scheduled_time.unwrap_or({
-                if has_waiters || has_reactive {
+                if (has_waiters && self.deferred_asserts.is_empty()) || has_reactive {
                     self.time
                 } else {
                     u64::MAX
@@ -2960,27 +2980,6 @@ impl Simulator {
             });
             let next_time = if start { self.time } else { next_time };
 
-            if next_time > self.max_time {
-                if self.vpi_cb_mask != 0 && self.vpi_slot_end() {
-                    continue;
-                }
-                if !self.finished
-                    && !RUN_LENGTH_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    eprintln!(
-                        "[xezim][hang-report] simulation reached --max-time ({} ticks) without $finish",
-                        self.max_time
-                    );
-                    self.report_parked_waiters(8);
-                }
-                // The cap stops a run that still has later work: the run
-                // has reached the cap, whatever time its last event ran at,
-                // as `run <t>` does. A run with nothing left keeps its time.
-                if !self.finished && scheduled_time.is_some() && self.time < self.max_time {
-                    self.time = self.max_time;
-                }
-                break;
-            }
             // #t0-comb-defer: leaving time 0 ends the start batch however
             // its entries were popped. The main loop counts its own pops,
             // but a nested loop (`run_events_until` for a `#delay` inside a
@@ -3009,12 +3008,36 @@ impl Simulator {
             {
                 continue;
             }
-            // §16.4: the time slot is over — deferred assertion reports
-            // mature. Their actions may schedule same-time work, so look
-            // again before advancing.
             if next_time > self.time && !self.deferred_asserts.is_empty() {
-                self.mature_deferred_asserts();
+                // §16.4.1: Reactive actions can reopen the Active region.
+                // Leave final reports pending until that work has settled.
+                if self.mature_deferred_observed() {
+                    start = self.dirty_any;
+                    continue;
+                }
+                self.mature_deferred_final();
                 continue;
+            }
+            if next_time > self.max_time {
+                if self.vpi_cb_mask != 0 && self.vpi_slot_end() {
+                    continue;
+                }
+                if !self.finished
+                    && !RUN_LENGTH_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    eprintln!(
+                        "[xezim][hang-report] simulation reached --max-time ({} ticks) without $finish",
+                        self.max_time
+                    );
+                    self.report_parked_waiters(8);
+                }
+                // The cap stops a run that still has later work: the run
+                // has reached the cap, whatever time its last event ran at,
+                // as `run <t>` does. A run with nothing left keeps its time.
+                if !self.finished && scheduled_time.is_some() && self.time < self.max_time {
+                    self.time = self.max_time;
+                }
+                break;
             }
             // §38.36.2: the slot ends — cbAtEndOfSimTime, cbReadOnlySynch —
             // before time moves. A routine may add work to this slot or an

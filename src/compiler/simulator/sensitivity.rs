@@ -1917,15 +1917,24 @@ impl Simulator {
                 // the `.size` proxy for resize.
                 if let Some(dot) = name.rfind('.') {
                     let (base, meth) = (&name[..dot], &name[dot + 1..]);
+                    // A fixed unpacked array's reduction (`m.sum()`, #1997
+                    // M16) is the same shape: its elements own signal ids,
+                    // and an element write marks exactly those — depend on
+                    // them. The `.size` proxy exists only for the resizable
+                    // collections (a fixed array's size never changes), so
+                    // it is registered for those alone.
+                    let resizable = module.dynamic_arrays.contains(base)
+                        || module.queue_vars.contains(base)
+                        || module.associative_arrays.contains_key(base);
                     if matches!(
                         meth,
                         "sum" | "product" | "min" | "max" | "and" | "or" | "xor" | "size" | "num"
-                    ) && (module.dynamic_arrays.contains(base)
-                        || module.queue_vars.contains(base)
-                        || module.associative_arrays.contains_key(base))
+                    ) && (resizable || module.arrays.contains_key(base))
                     {
                         let base = base.to_string();
-                        reads.insert(format!("{}.size", base));
+                        if resizable {
+                            reads.insert(format!("{}.size", base));
+                        }
                         if let Some((lo, hi, _)) = module.arrays.get(&base) {
                             for i in *lo..=*hi {
                                 reads.insert(format!("{}[{}]", base, i));
