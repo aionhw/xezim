@@ -27,10 +27,10 @@ impl Simulator {
         base: &Expression,
         member: &crate::ast::Identifier,
     ) -> Option<(usize, String)> {
-        let ExprKind::MemberAccess(__b0) = &base.kind
+        let ExprKind::MemberAccess(bx_member_access) = &base.kind
         else {
             return None;
-        };let (recv, opt) = (&__b0.expr, &__b0.member); 
+        };let (recv, opt) = (&bx_member_access.expr, &bx_member_access.member); 
         if opt.name != "option" || !Self::cg_plain_path(recv) {
             return None;
         }
@@ -97,7 +97,7 @@ impl Simulator {
         match &e.kind {
             ExprKind::This => true,
             ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.is_empty()),
-            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; Self::cg_plain_path(expr) },
+            ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; Self::cg_plain_path(expr) },
             _ => false,
         }
     }

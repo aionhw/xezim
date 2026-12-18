@@ -623,7 +623,7 @@ impl Simulator {
                     (None, false)
                 }
                 ExprKind::Ident(h) => (Some(self.resolve_hier_name(h)), true),
-                ExprKind::MemberAccess(__b0) => { (
+                ExprKind::MemberAccess(_bx_member_access) => { (
                     self.flat_member_name(expr).map(std::borrow::Cow::Owned),
                     false,
                 ) },
@@ -1547,8 +1547,8 @@ impl Simulator {
         // form, causing all bit-select writes to vif-bound signals to be
         // silently lost.  Detect and redirect here before the generic
         // flat-name path, which has no knowledge of vif bindings.
-        if let ExprKind::MemberAccess(__b1) = &expr.kind
-        {let (ma_base, ma_member) = (&__b1.expr, &__b1.member); 
+        if let ExprKind::MemberAccess(bx_member_access1) = &expr.kind
+        {let (ma_base, ma_member) = (&bx_member_access1.expr, &bx_member_access1.member); 
             if let ExprKind::Ident(ma_hier) = &ma_base.kind {
                 if ma_hier.path.len() == 1 {
                     let vif_prop = ma_hier.path[0].name.name.as_str();
@@ -1635,7 +1635,7 @@ impl Simulator {
             Option<&crate::ast::expr::HierarchicalIdentifier>,
         ) = match &expr.kind {
             ExprKind::Ident(hier) => (Some(self.resolve_hier_name(hier)), Some(hier)),
-            ExprKind::MemberAccess(__b2) => { (
+            ExprKind::MemberAccess(_bx_member_access2) => { (
                 self.flat_member_name(expr).map(std::borrow::Cow::Owned),
                 None,
             ) },
@@ -2156,7 +2156,7 @@ impl Simulator {
                     steps.push(PendingSel::Index(index));
                     cur = base;
                 }
-                ExprKind::RangeSelect(__b3) => {let (base, kind, left, right) = (&__b3.expr, &__b3.kind, &__b3.left, &__b3.right); 
+                ExprKind::RangeSelect(bx_range_select) => {let (base, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); 
                     steps.push(PendingSel::Range {
                         kind: *kind,
                         left,
@@ -2164,7 +2164,7 @@ impl Simulator {
                     });
                     cur = base;
                 }
-                ExprKind::MemberAccess(__b4) => {let (base, member) = (&__b4.expr, &__b4.member); 
+                ExprKind::MemberAccess(bx_member_access3) => {let (base, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                     saw_member = true;
                     steps.push(PendingSel::Member(&member.name));
                     cur = base;
@@ -2237,7 +2237,7 @@ impl Simulator {
                 && !self.module.classes.contains_key(name)
         };
         match &lhs.kind {
-            ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
+            ExprKind::MemberAccess(bx_member_access4) => {let (expr, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -2294,7 +2294,7 @@ impl Simulator {
                     lhs.span,
                 ))
             }
-            ExprKind::RangeSelect(__b6) => {let (expr, kind, left, right) = (&__b6.expr, &__b6.kind, &__b6.left, &__b6.right); 
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
                 let base = self.strip_package_lvalue(expr)?;
                 Some(Expression::new(
                     ExprKind::RangeSelect(Box::new(RangeSelectData {
@@ -2331,7 +2331,7 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::RangeSelect(__b7) => {let (expr, kind, left, right) = (&__b7.expr, &__b7.kind, &__b7.left, &__b7.right); 
+            ExprKind::RangeSelect(bx_range_select2) => {let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); 
                 let inner = self.top_rooted_member_lvalue(expr)?;
                 Some(Expression::new(
                     ExprKind::RangeSelect(Box::new(RangeSelectData {
@@ -2343,9 +2343,9 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::MemberAccess(__b8) => {
+            ExprKind::MemberAccess(_bx_member_access5) => {
                 let mut root = e;
-                while let ExprKind::MemberAccess(__b9) = &root.kind {let expr = &__b9.expr; 
+                while let ExprKind::MemberAccess(bx_member_access6) = &root.kind {let expr = &bx_member_access6.expr; 
                     root = expr;
                 }
                 let ExprKind::Ident(h) = &root.kind else {

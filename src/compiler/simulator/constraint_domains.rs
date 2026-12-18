@@ -1722,9 +1722,9 @@ impl Simulator {
                     } = &e.kind
                     {
                         let inside = match &operand.kind {
-                            ExprKind::Inside(__b0) => { let ranges = &__b0.ranges; Some(ranges) },
+                            ExprKind::Inside(bx_inside) => { let ranges = &bx_inside.ranges; Some(ranges) },
                             ExprKind::Paren(p) => match &p.kind {
-                                ExprKind::Inside(__b1) => { let ranges = &__b1.ranges; Some(ranges) },
+                                ExprKind::Inside(bx_inside1) => { let ranges = &bx_inside1.ranges; Some(ranges) },
                                 _ => None,
                             },
                             _ => None,
@@ -1799,9 +1799,9 @@ impl Simulator {
                         operand,
                     } => {
                         let inside = match &operand.kind {
-                            ExprKind::Inside(__b2) => { let (expr, ranges) = (&__b2.expr, &__b2.ranges); Some((expr, ranges)) },
+                            ExprKind::Inside(bx_inside2) => { let (expr, ranges) = (&bx_inside2.expr, &bx_inside2.ranges); Some((expr, ranges)) },
                             ExprKind::Paren(p) => match &p.kind {
-                                ExprKind::Inside(__b3) => { let (expr, ranges) = (&__b3.expr, &__b3.ranges); Some((expr, ranges)) },
+                                ExprKind::Inside(bx_inside3) => { let (expr, ranges) = (&bx_inside3.expr, &bx_inside3.ranges); Some((expr, ranges)) },
                                 _ => None,
                             },
                             _ => None,
@@ -1972,12 +1972,12 @@ impl Simulator {
                         walk(x, out);
                     }
                 }
-                ExprKind::Call(__b4) => {let args = &__b4.args; 
+                ExprKind::Call(bx_call) => {let args = &bx_call.args; 
                     for a in args {
                         walk(a, out);
                     }
                  },
-            ExprKind::SystemCall(__b5) => {let args = &__b5.args; 
+            ExprKind::SystemCall(bx_system_call) => {let args = &bx_system_call.args; 
                     for a in args {
                         walk(a, out);
                     }
@@ -2507,20 +2507,20 @@ impl Simulator {
     /// size — the sizing phase owns that coupling.
     pub(super) fn is_rand_dyn_size_expr(&self, handle: usize, e: &Expression) -> bool {
         let arr = match &e.kind {
-            ExprKind::Call(__b6) if __b6.args.is_empty() => { let (func, _args) = (&__b6.func, &__b6.args); match &func.kind {
-                ExprKind::MemberAccess(__b8) if __b8.member.name == "size" => { let (expr, _member) = (&__b8.expr, &__b8.member); expr },
+            ExprKind::Call(bx_call1) if bx_call1.args.is_empty() => { let (func, _args) = (&bx_call1.func, &bx_call1.args); match &func.kind {
+                ExprKind::MemberAccess(bx_member_access) if bx_member_access.member.name == "size" => { let (expr, _member) = (&bx_member_access.expr, &bx_member_access.member); expr },
                 _ => return false,
             } },
-            ExprKind::MemberAccess(__b7) if __b7.member.name == "size" => { let (expr, _member) = (&__b7.expr, &__b7.member); expr },
+            ExprKind::MemberAccess(bx_member_access1) if bx_member_access1.member.name == "size" => { let (expr, _member) = (&bx_member_access1.expr, &bx_member_access1.member); expr },
             _ => return false,
         };
         let name = match &arr.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => &h.path[0].name.name,
             // §18.7: `obj.m.size()` in `obj.randomize() with {…}`.
-            ExprKind::MemberAccess(__b9)
+            ExprKind::MemberAccess(bx_member_access2)
                 if self.active_rand_receiver().is_some()
-                    && Self::plain_ident_name(&__b9.expr).as_deref() == self.active_rand_receiver() =>
-            {let (_expr, member) = (&__b9.expr, &__b9.member); 
+                    && Self::plain_ident_name(&bx_member_access2.expr).as_deref() == self.active_rand_receiver() =>
+            {let (_expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 &member.name
             }
             _ => return false,
@@ -2628,7 +2628,7 @@ impl Simulator {
                 !*is_dist && Self::index_chain_root_is(expr, arr_name)
             }
             ConstraintItem::Expr(e) => {
-                if let ExprKind::Inside(__b10) = &e.kind {let expr = &__b10.expr; 
+                if let ExprKind::Inside(bx_inside4) = &e.kind {let expr = &bx_inside4.expr; 
                     Self::index_chain_root_is(expr, arr_name)
                 } else {
                     false
@@ -2645,7 +2645,7 @@ impl Simulator {
             Some(crate::ast::decl::DistWeight::Each(e))
             | Some(crate::ast::decl::DistWeight::Total(e))
             | Some(crate::ast::decl::DistWeight::Default(e)) => match &e.kind {
-                ExprKind::Number(__b11) if matches!(&**__b11, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**__b11 else { unreachable!() }; 
+                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; 
                     value.parse::<i64>().map(|v| v > 0).unwrap_or(false)
                 }
                 _ => false,
@@ -2673,7 +2673,7 @@ impl Simulator {
             ConstraintItem::Soft(inner) => Self::body_needs_generate_and_test(inner),
             ConstraintItem::Inside { .. } => false,
             ConstraintItem::Expr(e) => match &e.kind {
-                ExprKind::Inside(__b12) => { false },
+                ExprKind::Inside(_bx_inside5) => { false },
                 ExprKind::Binary {
                     op: BinaryOp::Eq, ..
                 } => false,
@@ -3046,7 +3046,7 @@ impl Simulator {
                     }
                     false
                 }
-                ExprKind::Inside(__b13) => {let (inner, ranges) = (&__b13.expr, &__b13.ranges); 
+                ExprKind::Inside(bx_inside6) => {let (inner, ranges) = (&bx_inside6.expr, &bx_inside6.ranges); 
                     let cr = || -> Vec<ConstraintRange> {
                         ranges
                             .iter()
@@ -3706,7 +3706,7 @@ impl Simulator {
         }
         match item {
             ConstraintItem::Expr(e) => match &e.kind {
-                ExprKind::Inside(__b14) => {let (inner, ranges) = (&__b14.expr, &__b14.ranges); 
+                ExprKind::Inside(bx_inside7) => {let (inner, ranges) = (&bx_inside7.expr, &bx_inside7.ranges); 
                     let inside_arr = Self::index_chain_root_is(inner, arr_name);
                     if !inside_arr {
                         return false;
@@ -4485,11 +4485,11 @@ impl Simulator {
             ExprKind::Paren(_) => { },
             ExprKind::Range(..) => { },
             ExprKind::Index { .. } => { },
-            ExprKind::RangeSelect(__b15) => { },
-            ExprKind::MemberAccess(__b16) => { },
+            ExprKind::RangeSelect(_bx_range_select) => { },
+            ExprKind::MemberAccess(_bx_member_access3) => { },
             ExprKind::This => { }
-                ExprKind::SystemCall(__b17)
-                    if matches!(__b17.name.as_str(), "$clog2" | "$bits" | "$signed" | "$unsigned") => {let _name = &__b17.name; }
+                ExprKind::SystemCall(bx_system_call1)
+                    if matches!(bx_system_call1.name.as_str(), "$clog2" | "$bits" | "$signed" | "$unsigned") => {let _name = &bx_system_call1.name; }
                 ExprKind::Ident(h) => {
                     let segs = &h.path;
                     let first = match segs.first() {
@@ -4543,17 +4543,17 @@ impl Simulator {
             e: &Expression,
             arr_name: &str,
         ) -> Option<(String, Vec<String>, Expression)> {
-            let ExprKind::MemberAccess(__b18) = &e.kind else {
+            let ExprKind::MemberAccess(bx_member_access4) = &e.kind else {
                 return None;
-            };let (base, member) = (&__b18.expr, &__b18.member); 
+            };let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
             let mut names = vec![member.name.clone()];
             // `base` is the ELEMENT (`cfg[x][y]`) when the member chain has a
             // single level; returned so packed_struct_elem_type can resolve
             // the element's struct layout.
             let elem_expr = (**base).clone();
             let mut cur = base;
-            while let ExprKind::MemberAccess(__b19) = &cur.kind
-            {let (b2, m2) = (&__b19.expr, &__b19.member); 
+            while let ExprKind::MemberAccess(bx_member_access5) = &cur.kind
+            {let (b2, m2) = (&bx_member_access5.expr, &bx_member_access5.member); 
                 names.push(m2.name.clone());
                 cur = b2;
             }
@@ -4600,7 +4600,7 @@ impl Simulator {
                 }
             }
             ConstraintItem::Expr(e) => match &e.kind {
-                ExprKind::Inside(__b20) => {let (inner, ranges) = (&__b20.expr, &__b20.ranges); 
+                ExprKind::Inside(bx_inside8) => {let (inner, ranges) = (&bx_inside8.expr, &bx_inside8.ranges); 
                     let cr: Vec<ConstraintRange> = ranges
                         .iter()
                         .map(|r| match &r.kind {
@@ -4971,7 +4971,7 @@ impl Simulator {
             ExprKind::Index { expr: base, .. } => {
                 let mut members: Vec<String> = Vec::new();
                 let mut cur = base.as_ref();
-                while let ExprKind::MemberAccess(__b21) = &cur.kind {let (b, member) = (&__b21.expr, &__b21.member); 
+                while let ExprKind::MemberAccess(bx_member_access6) = &cur.kind {let (b, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
                     members.push(member.name.clone());
                     cur = b;
                 }
@@ -5193,7 +5193,7 @@ impl Simulator {
                 }
             }
             ConstraintItem::Expr(e) => {
-                if let ExprKind::Inside(__b22) = &e.kind {let (expr, ranges) = (&__b22.expr, &__b22.ranges); 
+                if let ExprKind::Inside(bx_inside9) = &e.kind {let (expr, ranges) = (&bx_inside9.expr, &bx_inside9.ranges); 
                     if Self::index_chain_root_is(expr, arr_name) {
                         for r in ranges.clone() {
                             match &r.kind {
@@ -5231,7 +5231,7 @@ impl Simulator {
                     && h.path.iter().all(|s| s.selects.is_empty())
                     && (h.path.len() == 1 || (h.path.len() == 2 && h.path[0].name.name == "this"))
             }
-            ExprKind::MemberAccess(__b23) => { let expr = &__b23.expr; matches!(expr.kind, ExprKind::This) },
+            ExprKind::MemberAccess(bx_member_access7) => { let expr = &bx_member_access7.expr; matches!(expr.kind, ExprKind::This) },
             _ => false,
         }
     }
@@ -5495,9 +5495,9 @@ impl Simulator {
         };
         match item {
             ConstraintItem::Expr(e) => {
-                if let ExprKind::Inside(__b24) = &e.kind
-                    && on_elem(&__b24.expr)
-                {let (_inner, rs) = (&__b24.expr, &__b24.ranges); 
+                if let ExprKind::Inside(bx_inside10) = &e.kind
+                    && on_elem(&bx_inside10.expr)
+                {let (_inner, rs) = (&bx_inside10.expr, &bx_inside10.ranges); 
                     let cr: Vec<ConstraintRange> = rs
                         .iter()
                         .map(|r| match &r.kind {
@@ -5713,38 +5713,38 @@ impl Simulator {
                     self.scope_qualify_expr(p, scope, skip);
                 }
             }
-            ExprKind::Replication(__b25) => {let (count, exprs) = (&mut __b25.count, &mut __b25.exprs); 
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&mut bx_replication.count, &mut bx_replication.exprs); 
                 self.scope_qualify_expr(count, scope, skip);
                 for x in exprs {
                     self.scope_qualify_expr(x, scope, skip);
                 }
             }
-            ExprKind::Call(__b26) => {let args = &mut __b26.args; 
+            ExprKind::Call(bx_call2) => {let args = &mut bx_call2.args; 
                 // The callee name is left alone — only its arguments can name
                 // state variables.
                 for a in args {
                     self.scope_qualify_expr(a, scope, skip);
                 }
              },
-            ExprKind::SystemCall(__b27) => {let args = &mut __b27.args; 
+            ExprKind::SystemCall(bx_system_call2) => {let args = &mut bx_system_call2.args; 
                 // The callee name is left alone — only its arguments can name
                 // state variables.
                 for a in args {
                     self.scope_qualify_expr(a, scope, skip);
                 }
              }
-            ExprKind::Inside(__b28) => {let (expr, ranges) = (&mut __b28.expr, &mut __b28.ranges); 
+            ExprKind::Inside(bx_inside11) => {let (expr, ranges) = (&mut bx_inside11.expr, &mut bx_inside11.ranges); 
                 self.scope_qualify_expr(expr, scope, skip);
                 for r in ranges {
                     self.scope_qualify_expr(r, scope, skip);
                 }
             }
-            ExprKind::MemberAccess(__b29) => { let expr = &mut __b29.expr; self.scope_qualify_expr(expr, scope, skip) },
+            ExprKind::MemberAccess(bx_member_access8) => { let expr = &mut bx_member_access8.expr; self.scope_qualify_expr(expr, scope, skip) },
             ExprKind::Index { expr, index } => {
                 self.scope_qualify_expr(expr, scope, skip);
                 self.scope_qualify_expr(index, scope, skip);
             }
-            ExprKind::RangeSelect(__b30) => {let (expr, left, right) = (&mut __b30.expr, &mut __b30.left, &mut __b30.right); 
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&mut bx_range_select1.expr, &mut bx_range_select1.left, &mut bx_range_select1.right); 
                 self.scope_qualify_expr(expr, scope, skip);
                 self.scope_qualify_expr(left, scope, skip);
                 self.scope_qualify_expr(right, scope, skip);
@@ -5880,8 +5880,8 @@ impl Simulator {
             params: &HashMap<String, Value>,
             shapes: &HashMap<String, Vec<(i64, i64)>>,
         ) -> Option<Vec<Expression>> {
-            if let ExprKind::RangeSelect(__b31) = &e.kind
-            {let (expr, kind, left, right) = (&__b31.expr, &__b31.kind, &__b31.left, &__b31.right); 
+            if let ExprKind::RangeSelect(bx_range_select2) = &e.kind
+            {let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); 
                 let (name, idx) = index_chain(expr)?;
                 if !idx.is_empty() || shapes.get(&name)?.len() != 1 {
                     return None;
@@ -5997,10 +5997,10 @@ impl Simulator {
                     };
                     let span = e.span;
                     let slice_of = |x: &Expression| -> Option<(Expression, String, i64, i64)> {
-                        let ExprKind::RangeSelect(__b32) = &x.kind
+                        let ExprKind::RangeSelect(bx_range_select3) = &x.kind
                         else {
                             return None;
-                        };let (expr, kind, left, right) = (&__b32.expr, &__b32.kind, &__b32.left, &__b32.right); 
+                        };let (expr, kind, left, right) = (&bx_range_select3.expr, &bx_range_select3.kind, &bx_range_select3.left, &bx_range_select3.right); 
                         let ExprKind::Ident(h) = &expr.kind else {
                             return None;
                         };
@@ -6113,8 +6113,8 @@ impl Simulator {
     /// the constraint engine does not model.
     pub(super) fn expr_unmodeled(expr: &Expression) -> bool {
         match &expr.kind {
-            ExprKind::Call(__b33) => {let (func, args) = (&__b33.func, &__b33.args); 
-                if let ExprKind::MemberAccess(__b35) = &func.kind {let member = &__b35.member; 
+            ExprKind::Call(bx_call3) => {let (func, args) = (&bx_call3.func, &bx_call3.args); 
+                if let ExprKind::MemberAccess(bx_member_access9) = &func.kind {let member = &bx_member_access9.member; 
                     // NOTE: the reductions are deliberately absent — `.sum()`,
                     // `.and()`, `.or()`, `.xor()` and `.product()` equalities
                     // are solved by `distribute_array_sum` and
@@ -6135,7 +6135,7 @@ impl Simulator {
             }
             ExprKind::Unary { operand, .. } => Self::expr_unmodeled(operand),
             ExprKind::Paren(inner) => Self::expr_unmodeled(inner),
-            ExprKind::Inside(__b34) => {let (expr, ranges) = (&__b34.expr, &__b34.ranges); 
+            ExprKind::Inside(bx_inside12) => {let (expr, ranges) = (&bx_inside12.expr, &bx_inside12.ranges); 
                 Self::expr_unmodeled(expr) || ranges.iter().any(Self::expr_unmodeled)
             }
             ExprKind::Conditional {
@@ -6159,7 +6159,7 @@ impl Simulator {
         out: &mut HashSet<String>,
     ) {
         match &expr.kind {
-            ExprKind::MemberAccess(__b36) => {
+            ExprKind::MemberAccess(_bx_member_access10) => {
                 if let Some(n) = self.constraint_operand_name(expr) {
                     out.insert(n);
                 }
@@ -6185,12 +6185,12 @@ impl Simulator {
                     self.collect_member_operand_names(e, out);
                 }
             }
-            ExprKind::Call(__b37) => {let args = &__b37.args; 
+            ExprKind::Call(bx_call4) => {let args = &bx_call4.args; 
                 for a in args {
                     self.collect_member_operand_names(a, out);
                 }
              },
-            ExprKind::SystemCall(__b38) => {let args = &__b38.args; 
+            ExprKind::SystemCall(bx_system_call3) => {let args = &bx_system_call3.args; 
                 for a in args {
                     self.collect_member_operand_names(a, out);
                 }
@@ -6230,7 +6230,7 @@ impl Simulator {
                     self.collect_expr_idents(e, idents);
                 }
             }
-            ExprKind::Call(__b39) => {let args = &__b39.args; 
+            ExprKind::Call(bx_call5) => {let args = &bx_call5.args; 
                 for a in args {
                     self.collect_expr_idents(a, idents);
                 }
@@ -6238,7 +6238,7 @@ impl Simulator {
             // §6.24.1: size casts are lowered to `$__xz_size_cast(N, inner)`
             // SystemCalls — without this arm a cast-wrapped operand looked
             // identifier-free to the constraint solver (issue #29).
-            ExprKind::SystemCall(__b40) => {let args = &__b40.args; 
+            ExprKind::SystemCall(bx_system_call4) => {let args = &bx_system_call4.args; 
                 for a in args {
                     self.collect_expr_idents(a, idents);
                 }
@@ -6247,12 +6247,12 @@ impl Simulator {
                 self.collect_expr_idents(expr, idents);
                 self.collect_expr_idents(index, idents);
             }
-            ExprKind::RangeSelect(__b41) => {let (expr, left, right) = (&__b41.expr, &__b41.left, &__b41.right); 
+            ExprKind::RangeSelect(bx_range_select4) => {let (expr, left, right) = (&bx_range_select4.expr, &bx_range_select4.left, &bx_range_select4.right); 
                 self.collect_expr_idents(expr, idents);
                 self.collect_expr_idents(left, idents);
                 self.collect_expr_idents(right, idents);
             }
-            ExprKind::MemberAccess(__b42) => {let expr = &__b42.expr; 
+            ExprKind::MemberAccess(bx_member_access11) => {let expr = &bx_member_access11.expr; 
                 self.collect_expr_idents(expr, idents);
             }
             _ => {}
@@ -6307,7 +6307,7 @@ impl Simulator {
                 Some(b) => b,
                 None => self.eval_expr(e).is_true(),
             },
-            ExprKind::Inside(__b43) => {let (expr, ranges) = (&__b43.expr, &__b43.ranges); 
+            ExprKind::Inside(bx_inside13) => {let (expr, ranges) = (&bx_inside13.expr, &bx_inside13.ranges); 
                 let cr: Vec<ConstraintRange> = ranges
                     .iter()
                     .map(|r| match &r.kind {

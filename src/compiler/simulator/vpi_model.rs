@@ -2199,14 +2199,14 @@ impl<'a> Builder<'a> {
         // `assert property (p)` or `assert property (p(actuals))`, with
         // optional leading clocking event(s).
         let mut expr = &a.expr;
-        while let ExprKind::SvaClocked(__b0) = &expr.kind {let body = &__b0.body; 
+        while let ExprKind::SvaClocked(bx_sva_clocked) = &expr.kind {let body = &bx_sva_clocked.body; 
             expr = body;
         }
         let prop = match &expr.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 Some(h.path[0].name.name.clone())
             }
-            ExprKind::Call(__b1) => { let func = &__b1.func; match &func.kind {
+            ExprKind::Call(bx_call) => { let func = &bx_call.func; match &func.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     Some(h.path[0].name.name.clone())
                 }
@@ -3072,7 +3072,7 @@ impl<'a> Builder<'a> {
             ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
             ExprKind::Ident(_) => c::REF_OBJ,
             ExprKind::Index { .. } => c::BIT_SELECT,
-            ExprKind::RangeSelect(__b2) => { c::PART_SELECT },
+            ExprKind::RangeSelect(_bx_range_select) => { c::PART_SELECT },
             _ => c::OPERATION,
         };
         self.m.add_obj(
@@ -4744,7 +4744,7 @@ fn ref_handle(m: &mut VpiModel, sim: &mut Simulator, r: MRef) -> VpiHandle {
 /// `vpiConstType` of a literal.
 fn literal_const_type(e: &Expression) -> Option<c_int> {
     Some(match &e.kind {
-        ExprKind::Number(__b3) => match &**__b3 {
+        ExprKind::Number(bx_number) => match &**bx_number {
             NumberLiteral::Integer { base, size, .. } => match base {
                 NumberBase::Binary => c::BINARY_CONST,
                 NumberBase::Octal => c::OCT_CONST,
@@ -4897,7 +4897,7 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
                 flatten_in_place(m, scope, x);
             }
         }
-        ExprKind::Replication(__b4) => {let (count, exprs) = (&mut __b4.count, &mut __b4.exprs); 
+        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&mut bx_replication.count, &mut bx_replication.exprs); 
             flatten_in_place(m, scope, count);
             for x in exprs.iter_mut() {
                 flatten_in_place(m, scope, x);
@@ -4907,25 +4907,25 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
             flatten_in_place(m, scope, expr);
             flatten_in_place(m, scope, index);
         }
-        ExprKind::RangeSelect(__b5) => {let (expr, left, right) = (&mut __b5.expr, &mut __b5.left, &mut __b5.right); 
+        ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&mut bx_range_select1.expr, &mut bx_range_select1.left, &mut bx_range_select1.right); 
             flatten_in_place(m, scope, expr);
             flatten_in_place(m, scope, left);
             flatten_in_place(m, scope, right);
         }
-        ExprKind::MemberAccess(__b6) => { let expr = &mut __b6.expr; flatten_in_place(m, scope, expr) },
+        ExprKind::MemberAccess(bx_member_access) => { let expr = &mut bx_member_access.expr; flatten_in_place(m, scope, expr) },
         ExprKind::Paren(x) => flatten_in_place(m, scope, x),
-        ExprKind::Inside(__b7) => {let (expr, ranges) = (&mut __b7.expr, &mut __b7.ranges); 
+        ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&mut bx_inside.expr, &mut bx_inside.ranges); 
             flatten_in_place(m, scope, expr);
             for x in ranges.iter_mut() {
                 flatten_in_place(m, scope, x);
             }
         }
-        ExprKind::SystemCall(__b8) => {let args = &mut __b8.args; 
+        ExprKind::SystemCall(bx_system_call) => {let args = &mut bx_system_call.args; 
             for x in args.iter_mut() {
                 flatten_in_place(m, scope, x);
             }
          },
-            ExprKind::Call(__b9) => {let args = &mut __b9.args; 
+            ExprKind::Call(bx_call1) => {let args = &mut bx_call1.args; 
             for x in args.iter_mut() {
                 flatten_in_place(m, scope, x);
             }
@@ -6110,7 +6110,7 @@ fn obj_iter(
                     (**else_expr).clone(),
                 ],
                 ExprKind::Concatenation(x) => x.clone(),
-                ExprKind::Replication(__b10) => {let (count, exprs) = (&__b10.count, &__b10.exprs); 
+                ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs); 
                     let mut x = vec![(**count).clone()];
                     x.extend(exprs.iter().cloned());
                     x
@@ -6124,7 +6124,7 @@ fn obj_iter(
                     ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
                     ExprKind::Ident(_) => c::REF_OBJ,
                     ExprKind::Index { .. } => c::BIT_SELECT,
-                    ExprKind::RangeSelect(__b11) => { c::PART_SELECT },
+                    ExprKind::RangeSelect(_bx_range_select2) => { c::PART_SELECT },
                     _ => c::OPERATION,
                 };
                 let x = m.memo_obj((8, o, i as u32), |_| MObj {
@@ -6216,11 +6216,11 @@ fn expr_names(e: &Expression, name: &str) -> bool {
                 || expr_names(else_expr, name)
         }
         ExprKind::Concatenation(v) => v.iter().any(|x| expr_names(x, name)),
-        ExprKind::Replication(__b12) => { let exprs = &__b12.exprs; exprs.iter().any(|x| expr_names(x, name)) },
+        ExprKind::Replication(bx_replication2) => { let exprs = &bx_replication2.exprs; exprs.iter().any(|x| expr_names(x, name)) },
         ExprKind::Index { expr, .. } => { expr_names(expr, name) },
-            ExprKind::RangeSelect(__b13) => { let expr = &__b13.expr; expr_names(expr, name) },
+            ExprKind::RangeSelect(bx_range_select3) => { let expr = &bx_range_select3.expr; expr_names(expr, name) },
         ExprKind::Paren(x) => expr_names(x, name),
-        ExprKind::MemberAccess(__b14) => { let expr = &__b14.expr; expr_names(expr, name) },
+        ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; expr_names(expr, name) },
         _ => false,
     }
 }
@@ -6280,10 +6280,10 @@ fn op_type(e: &Expression) -> c_int {
         },
         ExprKind::Conditional { .. } => 32,
         ExprKind::Concatenation(_) => 33,
-        ExprKind::Replication(__b15) => { 34 },
-        ExprKind::Inside(__b16) => { 95 },
+        ExprKind::Replication(_bx_replication3) => { 34 },
+        ExprKind::Inside(_bx_inside1) => { 95 },
         ExprKind::AssignmentPattern(_) | ExprKind::TypedPattern { .. } => 75,
-        ExprKind::StreamOp(__b17) => {let left_to_right = &__b17.left_to_right; 
+        ExprKind::StreamOp(bx_stream_op) => {let left_to_right = &bx_stream_op.left_to_right; 
             if *left_to_right {
                 71
             } else {

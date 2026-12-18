@@ -399,8 +399,8 @@ impl Simulator {
                 .iter()
                 .enumerate()
                 .all(|(i, a)| match &a.kind {
-                    ExprKind::NamedArg(__b0) if __b0.expr.is_some() => { let Some(inner) = __b0.expr.as_ref() else { unreachable!() }; let pn = &__b0.name; named && cd.param_order.contains(&pn.name) && reads(inner, &pn.name) },
-                    ExprKind::NamedArg(__b1) => { false },
+                    ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(inner) = bx_named_arg.expr.as_ref() else { unreachable!() }; let pn = &bx_named_arg.name; named && cd.param_order.contains(&pn.name) && reads(inner, &pn.name) },
+                    ExprKind::NamedArg(_bx_named_arg1) => { false },
                     _ => !named && reads(a, &cd.param_order[i]),
                 })
         }
@@ -1443,7 +1443,7 @@ impl Simulator {
                 ExprKind::Index { expr: base, .. } => {
                     collect_lhs_leaves(base, out);
                  },
-            ExprKind::RangeSelect(__b2) => {let base = &__b2.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let base = &bx_range_select.expr; 
                     collect_lhs_leaves(base, out);
                  }
                 ExprKind::Concatenation(items) => {
@@ -1618,7 +1618,7 @@ impl Simulator {
             scope: &str,
         ) -> Option<i64> {
             match &e.kind {
-                ExprKind::Number(__b3) if matches!(&**__b3, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**__b3 else { unreachable!() }; 
+                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; 
                     value.replace('_', "").parse::<i64>().ok()
                 }
                 ExprKind::Paren(inner) => const_index(inner, params, scope),
@@ -2154,7 +2154,7 @@ impl Simulator {
         use edgesel_writers::{base_ident, leaf};
         fn const_val(e: &Expression, params: &HashMap<String, Value>) -> Option<i64> {
             match &e.kind {
-                ExprKind::Number(__b4) if matches!(&**__b4, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**__b4 else { unreachable!() }; 
+                ExprKind::Number(bx_number1) if matches!(&**bx_number1, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number1 else { unreachable!() }; 
                     value.replace('_', "").parse::<i64>().ok()
                 }
                 ExprKind::Paren(inner) => const_val(inner, params),
@@ -2233,7 +2233,7 @@ impl Simulator {
                         None => writes.push(None),
                     }
                 }
-                ExprKind::RangeSelect(__b5) if whole(&__b5.expr).as_deref() == Some(v) => {let (_expr, kind, left, right) = (&__b5.expr, &__b5.kind, &__b5.left, &__b5.right); 
+                ExprKind::RangeSelect(bx_range_select1) if whole(&bx_range_select1.expr).as_deref() == Some(v) => {let (_expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
                     let (Some(l), Some(r)) = (const_val(left, params), const_val(right, params))
                     else {
                         writes.push(None);
@@ -2245,7 +2245,7 @@ impl Simulator {
                         RangeKind::IndexedDown => (l - r + 1, l),
                     };
                     let repl = rhs.is_some_and(|rhs| match &rhs.kind {
-                        ExprKind::Replication(__b6) => {let (count, exprs) = (&__b6.count, &__b6.exprs); 
+                        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                             exprs.len() == 1
                                 && const_val(count, params) == Some(hi - lo + 1)
                                 && one_bit(&exprs[0])

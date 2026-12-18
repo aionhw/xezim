@@ -164,7 +164,7 @@ impl Simulator {
         }
         let frozen = self.freeze_conditional_path(item, true);
         let (source, slice) = match &frozen.kind {
-            ExprKind::RangeSelect(__b0) => {let (expr, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); 
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); 
                 let base = self.freeze_conditional_path(expr, true);
                 let source = self.queue_actual_storage(&base);
                 let upper = source.as_deref().map_or(-1, |n| {
@@ -244,13 +244,13 @@ impl Simulator {
                 return self.is_unpacked_aggregate_operand(then_expr)
                     && self.is_unpacked_aggregate_operand(else_expr);
             }
-            ExprKind::Call(__b1) => {let func = &__b1.func; 
+            ExprKind::Call(bx_call) => {let func = &bx_call.func; 
                 return self.call_return_type(func).is_some_and(|dt| {
                     self.type_is_unpacked_collection(&dt) || self.unpacked_struct_of(&dt).is_some()
                 });
             }
             ExprKind::Ident(_) => { },
-            ExprKind::MemberAccess(__b2) => { },
+            ExprKind::MemberAccess(_bx_member_access) => { },
             ExprKind::Index { .. } => { }
             _ => return false,
         }
@@ -328,7 +328,7 @@ impl Simulator {
                 self.aggregate_query_needs_value(then_expr)
                     || self.aggregate_query_needs_value(else_expr)
             }
-            ExprKind::Call(__b3) => { let func = &__b3.func; self
+            ExprKind::Call(bx_call1) => { let func = &bx_call1.func; self
                 .call_return_type(func)
                 .is_some_and(|dt| self.type_is_unpacked_collection(&dt)) },
             _ => {
@@ -502,7 +502,7 @@ impl Simulator {
                     index: Box::new(literal(value, index.span)),
                 }
             }
-            ExprKind::RangeSelect(__b4) => { let (expr, kind, left, right) = (&__b4.expr, &__b4.kind, &__b4.left, &__b4.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
+            ExprKind::RangeSelect(bx_range_select1) => { let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(self.freeze_conditional_path(expr, evaluate)),
                 kind: *kind,
                 // A collection slice evaluates its bounds with `$` bound
@@ -510,9 +510,9 @@ impl Simulator {
                 left: left.clone(),
                 right: right.clone(),
             })) },
-            ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
+            ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 let struct_call = match &expr.kind {
-                    ExprKind::Call(__b6) if evaluate => { let func = &__b6.func; self
+                    ExprKind::Call(bx_call2) if evaluate => { let func = &bx_call2.func; self
                         .call_return_type(func)
                         .and_then(|dt| self.unpacked_struct_of(&dt).map(|su| (dt, su))) },
                     _ => None,
@@ -600,7 +600,7 @@ impl Simulator {
         e: &Expression,
         context: Option<AggregateContext<'_>>,
     ) -> Option<AggregateValue> {
-        if let ExprKind::Call(__b7) = &e.kind {let func = &__b7.func; 
+        if let ExprKind::Call(bx_call3) = &e.kind {let func = &bx_call3.func; 
             let dt = self.call_return_type(func)?;
             self.pending_ret_collection = None;
             self.vm_ret_vals = None;
@@ -983,12 +983,12 @@ impl Simulator {
             // operand (`T'('{a: 9, b: 10})`) is an equivalent-typed pattern,
             // not a packed value — peel to the pattern so the struct-assign
             // paths below place it memberwise.
-            ExprKind::SystemCall(__b8)
-                if __b8.args.len() == 2
-                    && (__b8.name == "$__xz_type_cast"
-                        || __b8.name == "$__xz_named_cast")
-                    && crate::compiler::packed_assignment_pattern_plan::has_pattern(&__b8.args[1]) =>
-            {let (_name, args) = (&__b8.name, &__b8.args); 
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.args.len() == 2
+                    && (bx_system_call.name == "$__xz_type_cast"
+                        || bx_system_call.name == "$__xz_named_cast")
+                    && crate::compiler::packed_assignment_pattern_plan::has_pattern(&bx_system_call.args[1]) =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 let dt = self.cast_target_data_type(&args[0]);
                 if dt.as_ref().is_some_and(|d| {
                     !crate::compiler::packed_assignment_pattern_plan::is_packed(d, self)

@@ -79,11 +79,11 @@ impl<'a> BytecodeCompiler<'a> {
         let mut tail_range: Option<(&Expression, &Expression, &RangeKind)> = None;
         let mut cur = lhs;
         match &cur.kind {
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 tail_member = Some(member.name.as_str());
                 cur = expr;
             }
-            ExprKind::RangeSelect(__b1) => {let (expr, left, right, kind) = (&__b1.expr, &__b1.left, &__b1.right, &__b1.kind); 
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind); 
                 tail_range = Some((left, right, kind));
                 cur = expr;
             }
@@ -668,7 +668,7 @@ impl<'a> BytecodeCompiler<'a> {
                     root = expr;
                     selected = true;
                  },
-            ExprKind::RangeSelect(__b2) => {let expr = &__b2.expr; 
+            ExprKind::RangeSelect(bx_range_select1) => {let expr = &bx_range_select1.expr; 
                     root = expr;
                     selected = true;
                  }
@@ -876,7 +876,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("nba_index_other");
                 false
             }
-            ExprKind::RangeSelect(__b3) => {let (expr, left, right, kind) = (&__b3.expr, &__b3.left, &__b3.right, &__b3.kind); 
+            ExprKind::RangeSelect(bx_range_select2) => {let (expr, left, right, kind) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right, &bx_range_select2.kind); 
                 // §7.4.1/§11.5.1: ascending or element-of-collection bases
                 // need label mapping the stores below do not emit — AST only.
                 // So does a multidimensional packed base, whose select names
@@ -1198,7 +1198,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 true
             }
-            ExprKind::MemberAccess(__b4) => {let (expr, member) = (&__b4.expr, &__b4.member); 
+            ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 // `arr[i].m <= v`: splice the member's static bit range into
                 // the selected ELEMENT, via the same NbaAssignArrayRange the
                 // `arr[i][hi:lo]` form uses.
@@ -1275,12 +1275,12 @@ impl<'a> BytecodeCompiler<'a> {
         // Like the dotted string READ (Step 9a), a string member's heap slot
         // holds the text verbatim under its bare key, so `this.name = name`
         // (a formal shadowing the member) stores faithfully too.
-        if let ExprKind::MemberAccess(__b5) = &lhs.kind
+        if let ExprKind::MemberAccess(bx_member_access2) = &lhs.kind
             && self.method_mode
-            && self.method_handle_chain_ok(&__b5.expr)
-            && self.method_instance_field_ok(&__b5.expr, &__b5.member.name)
-            && self.string_member_names.contains(__b5.member.name.as_str())
-        {let (base, member) = (&__b5.expr, &__b5.member); 
+            && self.method_handle_chain_ok(&bx_member_access2.expr)
+            && self.method_instance_field_ok(&bx_member_access2.expr, &bx_member_access2.member.name)
+            && self.string_member_names.contains(bx_member_access2.member.name.as_str())
+        {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
             let handle_reg = match self.method_member_handle_reg(base) {
                 Some(r) => r,
                 None => match self.compile_expr(base, 0) {
@@ -1410,7 +1410,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::Ident(h) => (h, Sel::Bit(index)),
                 _ => return None,
             },
-            ExprKind::RangeSelect(__b6) => { let (expr, kind, left, right) = (&__b6.expr, &__b6.kind, &__b6.left, &__b6.right); match &expr.kind {
+            ExprKind::RangeSelect(bx_range_select3) => { let (expr, kind, left, right) = (&bx_range_select3.expr, &bx_range_select3.kind, &bx_range_select3.left, &bx_range_select3.right); match &expr.kind {
                 ExprKind::Ident(h) => (h, Sel::Range(*kind, left, right)),
                 _ => return None,
             } },
@@ -1600,9 +1600,9 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let (elem_expr, member) = match &lhs.kind {
             ExprKind::Index { .. } => (lhs, None),
-            ExprKind::MemberAccess(__b7)
-                if matches!(__b7.expr.kind, ExprKind::Index { .. }) =>
-            {let (expr, member) = (&__b7.expr, &__b7.member); 
+            ExprKind::MemberAccess(bx_member_access3)
+                if matches!(bx_member_access3.expr.kind, ExprKind::Index { .. }) =>
+            {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                 (expr.as_ref(), Some(member.name.as_str()))
             }
             _ => return None,
@@ -1833,12 +1833,12 @@ impl<'a> BytecodeCompiler<'a> {
         // (`fit_member_cell` = `resize_for_assign(w)`), not `fit_class_prop`
         // (no is_signed overwrite / real conversion).
         if self.method_mode
-            && let ExprKind::MemberAccess(__b8) = &lhs.kind
-            && let ExprKind::Ident(h) = &__b8.expr.kind
+            && let ExprKind::MemberAccess(bx_member_access4) = &lhs.kind
+            && let ExprKind::Ident(h) = &bx_member_access4.expr.kind
             && h.root.is_none()
             && h.path.len() == 1
             && h.path[0].selects.is_empty()
-        {let (_base, member) = (&__b8.expr, &__b8.member); 
+        {let (_base, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
             let p = h.path[0].name.name.as_str();
             let key = format!("{}.{}", p, member.name);
             if let Some(this_reg) = self.method_this_reg
@@ -1862,9 +1862,9 @@ impl<'a> BytecodeCompiler<'a> {
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode
-            && let ExprKind::MemberAccess(__b9) = &lhs.kind
-            && self.method_handle_chain_ok(&__b9.expr)
-        {let (base, member) = (&__b9.expr, &__b9.member); 
+            && let ExprKind::MemberAccess(bx_member_access5) = &lhs.kind
+            && self.method_handle_chain_ok(&bx_member_access5.expr)
+        {let (base, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
             if !self.method_instance_field_ok(base, &member.name) {
                 self.bail("method_receiver_field");
                 return false;
@@ -2108,7 +2108,7 @@ impl<'a> BytecodeCompiler<'a> {
                 return true;
             }
         }
-        if let ExprKind::MemberAccess(__b10) = &lhs.kind {let (expr, member) = (&__b10.expr, &__b10.member); 
+        if let ExprKind::MemberAccess(bx_member_access6) = &lhs.kind {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
             // §13.4.1 `fname.member = …`: a write to a member of the
             // function's own RETURN VARIABLE, which an inlined body holds
             // in a register rather than a signal — so neither the signal
@@ -2168,7 +2168,7 @@ impl<'a> BytecodeCompiler<'a> {
         match &lhs.kind {
             // Handle `base.field` for unpacked struct member signals.
             // e.g. `a.field1 = Tsum(...).field1;` where `a.field1` is a separate signal.
-            ExprKind::MemberAccess(__b11) => {let (expr, member) = (&__b11.expr, &__b11.member); 
+            ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 if let ExprKind::Ident(hier) = &expr.kind {
                     if hier.path.len() == 1 {
                         let base_name = hier.path[0].name.name.as_str();
@@ -2444,7 +2444,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("blocking_target");
                 false
             }
-            ExprKind::RangeSelect(__b12) => {let (expr, left, right, kind) = (&__b12.expr, &__b12.left, &__b12.right, &__b12.kind); 
+            ExprKind::RangeSelect(bx_range_select4) => {let (expr, left, right, kind) = (&bx_range_select4.expr, &bx_range_select4.left, &bx_range_select4.right, &bx_range_select4.kind); 
                 if let ExprKind::Ident(hier) = &expr.kind {
                     // §7.4.1: a range select on a multi-D PACKED vector
                     // (`logic [1:16][7:0] s; s[1:8] = …`) selects ELEMENTS,

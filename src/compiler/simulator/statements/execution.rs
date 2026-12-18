@@ -1876,9 +1876,9 @@ impl Simulator {
                 if a.is_property {
                     // §16.15 `default disable iff <guard>;` (a marker item
                     // the parser emits in the declaring scope).
-                    if let ExprKind::SystemCall(__b0) = &a.expr.kind
-                        && __b0.name == "$sva_default_disable"
-                    {let (_name, args) = (&__b0.name, &__b0.args); 
+                    if let ExprKind::SystemCall(bx_system_call) = &a.expr.kind
+                        && bx_system_call.name == "$sva_default_disable"
+                    {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                         if let Some(g) = args.first() {
                             let mut g = g.clone();
                             self.sva_resolve_signals(&mut g);
@@ -1925,7 +1925,7 @@ impl Simulator {
                         // this shape fell through unresolved and the assert
                         // was silently dropped: it never passed, never
                         // failed, and read as always-true.
-                        ExprKind::Call(__b1) => {let (func, args) = (&__b1.func, &__b1.args); 
+                        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                             // §26.3: `pkg::p(...)` names that package's
                             // property; any other dotted name its leaf.
                             let pname: Option<String> =
@@ -1975,7 +1975,7 @@ impl Simulator {
                     }
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {
-                            ExprKind::SvaClocked(__b2) => {let (events, body) = (&__b2.events, &__b2.body); 
+                            ExprKind::SvaClocked(bx_sva_clocked) => {let (events, body) = (&bx_sva_clocked.events, &bx_sva_clocked.body); 
                                 let mut events = events.clone();
                                 self.sva_resolve_inferred_events(
                                     &mut events, a.inferred_clock.as_deref(), a.span,

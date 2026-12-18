@@ -194,11 +194,11 @@ impl<'a> BytecodeCompiler<'a> {
     fn expr_names_scope(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::StringLiteral(s) => s.contains("%m") || s.contains("%M"),
-            ExprKind::SystemCall(__b0) => {let (name, args) = (&__b0.name, &__b0.args); 
+            ExprKind::SystemCall(bx_system_call) => {let (name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 matches!(name.as_str(), "$info" | "$warning" | "$error" | "$fatal")
                     || args.iter().any(Self::expr_names_scope)
             }
-            ExprKind::Call(__b1) => { let args = &__b1.args; args.iter().any(Self::expr_names_scope) },
+            ExprKind::Call(bx_call) => { let args = &bx_call.args; args.iter().any(Self::expr_names_scope) },
             ExprKind::Unary { operand, .. } => Self::expr_names_scope(operand),
             ExprKind::Binary { left, right, .. } => {
                 Self::expr_names_scope(left) || Self::expr_names_scope(right)

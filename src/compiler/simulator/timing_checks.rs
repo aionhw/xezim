@@ -695,7 +695,7 @@ impl Simulator {
                 let b = self.try_resolve_bit_ref(e, None)?;
                 (b.sig_id as usize, Some(b.bit))
             }
-            ExprKind::RangeSelect(__b0) => { let base = &__b0.expr; match &base.kind {
+            ExprKind::RangeSelect(bx_range_select) => { let base = &bx_range_select.expr; match &base.kind {
                 ExprKind::Ident(h) => (self.resolve_ident_id(h, None)?, None),
                 _ => return None,
             } },

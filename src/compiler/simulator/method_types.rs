@@ -21,9 +21,9 @@ impl Simulator {
     /// evaluation.
     /// `e` is a call of a collection's `size()` / `num()` (an int).
     pub(super) fn count_method_call(&mut self, e: &Expression) -> bool {
-        let ExprKind::Call(__b0) = &e.kind else {
+        let ExprKind::Call(bx_call) = &e.kind else {
             return false;
-        };let (func, args) = (&__b0.func, &__b0.args); 
+        };let (func, args) = (&bx_call.func, &bx_call.args); 
         if !args.is_empty() || !self.callee_method_name_is(func, |m| matches!(m, "size" | "num")) {
             return false;
         }
@@ -33,7 +33,7 @@ impl Simulator {
         // A class member (`s.size()` in a method, `obj.s.size()`): its
         // storage is instance-scoped.
         let recv = match &func.kind {
-            ExprKind::MemberAccess(__b1) => { let expr = &__b1.expr; (**expr).clone() },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; (**expr).clone() },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let mut r = h.clone();
                 r.path.pop();
@@ -128,7 +128,7 @@ impl Simulator {
         // every arithmetic/bitwise operand each evaluation, so keep this free
         // of allocations.
         let (recv_expr, mname): (&Expression, &str) = match &func.kind {
-            ExprKind::MemberAccess(__b2) => { let (expr, member) = (&__b2.expr, &__b2.member); (expr, member.name.as_str()) },
+            ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); (expr, member.name.as_str()) },
             // A BARE `f(...)` call inside a class-method frame is
             // this-bounded: its width is the return type of the method
             // resolved from the CURRENT lexical class. Without this arm the
@@ -517,7 +517,7 @@ impl Simulator {
                     .filter(|w| *w > 0)
                     .unwrap_or(32)
             }
-            ExprKind::RangeSelect(__b3) => {let (rs_base, left, right, kind) = (&__b3.expr, &__b3.left, &__b3.right, &__b3.kind); 
+            ExprKind::RangeSelect(bx_range_select) => {let (rs_base, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind); 
                 // Signed bounds: `x[0:-1]` is TWO bits wide. Read as u64 the
                 // -1 became 0xFFFF_FFFF, `l >= r` picked the wrong branch and
                 // the width came out 0 — which then resized the RHS to nothing,
@@ -625,7 +625,7 @@ impl Simulator {
                             None => Some(n),
                         }
                     }
-                    ExprKind::MemberAccess(__b4) => {
+                    ExprKind::MemberAccess(_bx_member_access2) => {
                         self.vif_member_flat_name(cur).map(std::borrow::Cow::Owned)
                     }
                     _ => None,

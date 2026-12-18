@@ -154,7 +154,7 @@ impl Simulator {
                     root = expr;
                     selected = true;
                  },
-            ExprKind::RangeSelect(__b0) => {let expr = &__b0.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr; 
                     root = expr;
                     selected = true;
                  }
@@ -207,7 +207,7 @@ impl Simulator {
         loop {
             match &root.kind {
                 ExprKind::Index { expr, .. } => { root = expr },
-            ExprKind::RangeSelect(__b1) => { let expr = &__b1.expr; root = expr },
+            ExprKind::RangeSelect(bx_range_select1) => { let expr = &bx_range_select1.expr; root = expr },
                 ExprKind::Paren(inner) => root = inner,
                 _ => break,
             }
@@ -286,7 +286,7 @@ impl Simulator {
     pub(super) fn lvalue_class_prop_two_state(&mut self, lhs: &Expression) -> bool {
         let mut cur = match &lhs.kind {
             ExprKind::Index { expr, .. } => { expr.as_ref() },
-            ExprKind::RangeSelect(__b2) => { let expr = &__b2.expr; expr.as_ref() },
+            ExprKind::RangeSelect(bx_range_select2) => { let expr = &bx_range_select2.expr; expr.as_ref() },
             _ => return false,
         };
         while let ExprKind::Index { expr: b, .. } = &cur.kind {

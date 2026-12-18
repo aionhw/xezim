@@ -220,7 +220,7 @@ impl Simulator {
                 }
                 r
              },
-            ExprKind::SystemCall(__b0) => {let xs = &mut __b0.args; 
+            ExprKind::SystemCall(bx_system_call) => {let xs = &mut bx_system_call.args; 
                 let mut r = None;
                 for x in xs {
                     r = self.csp_take_dyn_select(csp, x, env, ph);
@@ -230,7 +230,7 @@ impl Simulator {
                 }
                 r
              }
-            ExprKind::Inside(__b1) => {let (expr, ranges) = (&mut __b1.expr, &mut __b1.ranges); 
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&mut bx_inside.expr, &mut bx_inside.ranges); 
                 let mut r = self.csp_take_dyn_select(csp, expr, env, ph);
                 for x in ranges {
                     if r.is_some() {
@@ -243,10 +243,10 @@ impl Simulator {
             ExprKind::Index { expr, index } => self
                 .csp_take_dyn_select(csp, expr, env, ph)
                 .or_else(|| self.csp_take_dyn_select(csp, index, env, ph)),
-            ExprKind::RangeSelect(__b2) => {let expr = &mut __b2.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &mut bx_range_select.expr; 
                 self.csp_take_dyn_select(csp, expr, env, ph)
              },
-            ExprKind::MemberAccess(__b3) => {let expr = &mut __b3.expr; 
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &mut bx_member_access.expr; 
                 self.csp_take_dyn_select(csp, expr, env, ph)
              }
             _ => None,
@@ -704,12 +704,12 @@ impl Simulator {
         let ExprKind::WithClause { expr, filter } = &Self::unparen(reduction).kind else {
             return None;
         };
-        let ExprKind::Call(__b4) = &expr.kind else {
+        let ExprKind::Call(bx_call) = &expr.kind else {
             return None;
-        };let (func, args) = (&__b4.func, &__b4.args); 
-        let ExprKind::MemberAccess(__b5) = &func.kind else {
+        };let (func, args) = (&bx_call.func, &bx_call.args); 
+        let ExprKind::MemberAccess(bx_member_access1) = &func.kind else {
             return None;
-        };let (recv, member) = (&__b5.expr, &__b5.member); 
+        };let (recv, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
         if member.name != "sum" || !args.is_empty() || !self.csp_free(csp, required, env) {
             return None;
         }
@@ -718,9 +718,9 @@ impl Simulator {
         if csp.sizes.contains_key(&name) || arr.elems.iter().any(|&(_, v)| csp.wide.contains(&v)) {
             return None;
         }
-        let ExprKind::SystemCall(__b6) = &Self::unparen(filter).kind else {
+        let ExprKind::SystemCall(bx_system_call1) = &Self::unparen(filter).kind else {
             return None;
-        };let (name, args) = (&__b6.name, &__b6.args); 
+        };let (name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
         let [ty, comparison] = args.as_slice() else {
             return None;
         };
@@ -1495,7 +1495,7 @@ impl Simulator {
                 2 if recv_ok(self, &h.path[0].name.name) => h.path[1].name.name.clone(),
                 _ => return None,
             },
-            ExprKind::MemberAccess(__b7) => { let (expr, member) = (&__b7.expr, &__b7.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); match &expr.kind {
                 ExprKind::This => member.name.clone(),
                 ExprKind::Ident(h) if h.path.len() == 1 && recv_ok(self, &h.path[0].name.name) => {
                     member.name.clone()
@@ -1586,7 +1586,7 @@ impl Simulator {
                 }
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess(__b8) => {let (expr, member) = (&__b8.expr, &__b8.member); 
+            ExprKind::MemberAccess(bx_member_access3) => {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                 let mut v = Self::csp_member_path(expr)?;
                 v.push(member.name.clone());
                 Some(v)

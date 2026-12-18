@@ -133,9 +133,9 @@ impl Simulator {
         rvalue: &Expression,
     ) -> Option<(&Expression, &Expression)> {
         match &rvalue.kind {
-            ExprKind::SystemCall(__b0)
-                if __b0.name == crate::intra_delay::INTRA_CYCLE_MARKER && __b0.args.len() == 2 =>
-            {let (_name, args) = (&__b0.name, &__b0.args); 
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == crate::intra_delay::INTRA_CYCLE_MARKER && bx_system_call.args.len() == 2 =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 Some((&args[0], &args[1]))
             }
             _ => None,
@@ -159,9 +159,9 @@ impl Simulator {
     pub(in crate::compiler::simulator) fn intra_event_shape(
         rvalue: &Expression,
     ) -> Option<(usize, Vec<(usize, Expression, Option<Expression>)>)> {
-        let ExprKind::SystemCall(__b1) = &rvalue.kind else {
+        let ExprKind::SystemCall(bx_system_call1) = &rvalue.kind else {
             return None;
-        };let (name, args) = (&__b1.name, &__b1.args); 
+        };let (name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
         let n = Self::read_int_lit(args.get(2));
         let len = match name.as_str() {
             crate::intra_delay::INTRA_EVENT_MARKER => 4,
@@ -201,9 +201,9 @@ impl Simulator {
         rvalue: &Expression,
     ) -> Option<(&Expression, &Expression)> {
         match &rvalue.kind {
-            ExprKind::SystemCall(__b2)
-                if __b2.name == crate::intra_delay::INTRA_DELAY_MARKER && __b2.args.len() == 2 =>
-            {let (_name, args) = (&__b2.name, &__b2.args); 
+            ExprKind::SystemCall(bx_system_call2)
+                if bx_system_call2.name == crate::intra_delay::INTRA_DELAY_MARKER && bx_system_call2.args.len() == 2 =>
+            {let (_name, args) = (&bx_system_call2.name, &bx_system_call2.args); 
                 Some((&args[0], &args[1]))
             }
             _ => None,
@@ -235,7 +235,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => self
                 .expr_assoc_name(base)
                 .unwrap_or_else(|| self.resolve_hier_name(h).into_owned()),
-            ExprKind::MemberAccess(__b3) if Self::operand_chain_effect_free(base) => {
+            ExprKind::MemberAccess(bx_member_access) if Self::operand_chain_effect_free(base) => {
                 self.expr_assoc_name(base)?
             }
             _ => return None,
@@ -302,7 +302,7 @@ impl Simulator {
                 match &x.expr().kind {
                     // §10.9.1 `'{n{a, b}}`: the items, read once, repeated
                     // n times.
-                    ExprKind::Replication(__b4) => {let (count, exprs) = (&__b4.count, &__b4.exprs); 
+                    ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                         let n = self.eval_expr(count).to_u64().unwrap_or(0) as usize;
                         let once: Vec<Value> = exprs
                             .iter()
@@ -556,8 +556,8 @@ impl Simulator {
                     );
                     if let Some(release) = release
                         && let StatementKind::Expr(e) = &release.kind
-                        && let ExprKind::SystemCall(__b5) = &e.kind
-                    {let (name, args) = (&__b5.name, &__b5.args); 
+                        && let ExprKind::SystemCall(bx_system_call3) = &e.kind
+                    {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); 
                         self.exec_system_task(name, args);
                     }
                 }
@@ -601,8 +601,8 @@ impl Simulator {
                 self.exec_stmt_blocking_assign_body(&dummy, &intra.target, expr);
                 if let Some(release) = release
                     && let StatementKind::Expr(e) = &release.kind
-                    && let ExprKind::SystemCall(__b6) = &e.kind
-                {let (name, args) = (&__b6.name, &__b6.args); 
+                    && let ExprKind::SystemCall(bx_system_call4) = &e.kind
+                {let (name, args) = (&bx_system_call4.name, &bx_system_call4.args); 
                     self.exec_system_task(name, args);
                 }
             }
@@ -663,9 +663,9 @@ impl Simulator {
         span: crate::ast::Span,
     ) -> Option<(u64, crate::ast::stmt::EventControl, &'e Expression)> {
         let (rhs_arg, terms) = Self::intra_event_shape(rvalue)?;
-        let ExprKind::SystemCall(__b7) = &rvalue.kind else {
+        let ExprKind::SystemCall(bx_system_call5) = &rvalue.kind else {
             return None;
-        };let args = &__b7.args; 
+        };let args = &bx_system_call5.args; 
         // §9.4.5 (#1717): a repeat count <= 0, X, or Z acts as if there is
         // no repeat construct (signed i64, never zero-extending negative
         // 32-bit values to ~4.29B).
@@ -1096,7 +1096,7 @@ impl Simulator {
             }
             // `'{n{a, b}}`: the count stays, the items are captured, each
             // matched to an element as the replication is.
-            ExprKind::Replication(__b8) => {let (count, exprs) = (&__b8.count, &__b8.exprs); 
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs); 
                 let mut out = Vec::with_capacity(exprs.len());
                 for x in exprs {
                     out.push(self.capture_intra_pattern(x, slots, shape));

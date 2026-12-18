@@ -261,7 +261,7 @@ impl<'a> BytecodeCompiler<'a> {
                     out.extend(h.path.iter().map(|p| p.name.clone()));
                     true
                 }
-                ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                     if !names(expr, out) {
                         return false;
                     }
@@ -635,7 +635,7 @@ impl<'a> BytecodeCompiler<'a> {
                     CastDest::Scope
                 }
             }
-            ExprKind::MemberAccess(__b1) if self.method_handle_chain_ok(&__b1.expr) => {let (base, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access1) if self.method_handle_chain_ok(&bx_member_access1.expr) => {let (base, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 if !self.method_instance_field_ok(base, &member.name) {
                     self.bail("cast_receiver_field");
                     return None;

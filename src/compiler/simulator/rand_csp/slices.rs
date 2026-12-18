@@ -794,10 +794,10 @@ impl Simulator {
         // `$countones(x)` of a whole variable of at most 64 bits is a count
         // variable (see `Csp::pop`). Of a select, or of a wider variable, it
         // is the sum of single bits (see `csp_countones`).
-        if let ExprKind::SystemCall(__b0) = &Self::unparen(e).kind
-            && __b0.name == "$countones"
-            && let [x] = __b0.args.as_slice()
-        {let (_name, _args) = (&__b0.name, &__b0.args); 
+        if let ExprKind::SystemCall(bx_system_call) = &Self::unparen(e).kind
+            && bx_system_call.name == "$countones"
+            && let [x] = bx_system_call.args.as_slice()
+        {let (_name, _args) = (&bx_system_call.name, &bx_system_call.args); 
             // §20.9: the ones of a concatenation are those of its parts.
             let mut parts = vec![x];
             while let Some(x) = parts.pop() {
@@ -883,26 +883,26 @@ impl Simulator {
                 else_expr,
             } => subs.extend([condition.as_ref(), then_expr, else_expr]),
             ExprKind::Concatenation(parts) => subs.extend(parts.iter()),
-            ExprKind::Replication(__b1) => {let (count, exprs) = (&__b1.count, &__b1.exprs); 
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                 subs.push(count);
                 subs.extend(exprs.iter());
             }
-            ExprKind::Call(__b2) => {let (func, args) = (&__b2.func, &__b2.args); 
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                 subs.push(func);
                 subs.extend(args.iter());
             }
-            ExprKind::SystemCall(__b3) => { let args = &__b3.args; subs.extend(args.iter()) },
-            ExprKind::Inside(__b4) => {let (expr, ranges) = (&__b4.expr, &__b4.ranges); 
+            ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; subs.extend(args.iter()) },
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges); 
                 subs.push(expr);
                 subs.extend(ranges.iter());
             }
-            ExprKind::MemberAccess(__b5) => { let expr = &__b5.expr; subs.push(expr) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; subs.push(expr) },
             ExprKind::Paren(expr) => { subs.push(expr) },
             ExprKind::Index { expr, index } => {
                 subs.push(expr);
                 subs.push(index);
             }
-            ExprKind::RangeSelect(__b6) => { let (expr, left, right) = (&__b6.expr, &__b6.left, &__b6.right); subs.extend([expr.as_ref(), left, right]) },
+            ExprKind::RangeSelect(bx_range_select) => { let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right); subs.extend([expr.as_ref(), left, right]) },
             ExprKind::Range(a, b) => {
                 subs.push(a);
                 subs.push(b);
@@ -973,7 +973,7 @@ impl Simulator {
             return Some(r);
         }
         match &e.kind {
-            ExprKind::RangeSelect(__b7) => { let (expr, kind, left, right) = (&__b7.expr, &__b7.kind, &__b7.left, &__b7.right); pick(self, expr, konst, &mut |me, konst| {
+            ExprKind::RangeSelect(bx_range_select1) => { let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); pick(self, expr, konst, &mut |me, konst| {
                 let (l, r) = (konst(me, left), konst(me, right));
                 Some(match kind {
                     crate::ast::expr::RangeKind::Constant => match (l, r) {
@@ -1066,7 +1066,7 @@ impl Simulator {
         let peeled;
         let (base, sel): (&Expression, Sel) = match &e.kind {
             ExprKind::Index { expr, index } => (expr, Sel::Index(index)),
-            ExprKind::RangeSelect(__b8) => { let (expr, kind, left, right) = (&__b8.expr, &__b8.kind, &__b8.left, &__b8.right); (expr, Sel::Part(*kind, left, right)) },
+            ExprKind::RangeSelect(bx_range_select2) => { let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); (expr, Sel::Part(*kind, left, right)) },
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.last().is_some_and(|s| !s.selects.is_empty())
@@ -1227,7 +1227,7 @@ impl Simulator {
         // Member names peeled from the outside in; the element below them.
         let mut outer: Vec<&str> = Vec::new();
         let mut cur = Self::unparen(e);
-        while let ExprKind::MemberAccess(__b9) = &cur.kind {let (expr, member) = (&__b9.expr, &__b9.member); 
+        while let ExprKind::MemberAccess(bx_member_access1) = &cur.kind {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
             outer.push(member.name.as_str());
             cur = Self::unparen(expr);
         }
@@ -1292,7 +1292,7 @@ impl Simulator {
                         }
                     }
                 }
-                ExprKind::MemberAccess(__b10) => { let expr = &mut __b10.expr; **expr = freeze(me, expr, k)? },
+                ExprKind::MemberAccess(bx_member_access2) => { let expr = &mut bx_member_access2.expr; **expr = freeze(me, expr, k)? },
                 ExprKind::Index { expr, index } => {
                     **expr = freeze(me, expr, k)?;
                     let n = k(me, index)?;
@@ -1429,7 +1429,7 @@ impl Simulator {
                 let (lo, w) = field(csp, v, &names[start..].join("."))?;
                 Some((v, lo, w, false))
             }
-            ExprKind::MemberAccess(__b11) => {let (expr, member) = (&__b11.expr, &__b11.member); 
+            ExprKind::MemberAccess(bx_member_access3) => {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                 let (v, lo, _, whole) = self.csp_slice_base_k(csp, expr, konst)?;
                 if !whole {
                     let mut path = Self::csp_member_path(e)?;
@@ -1744,7 +1744,7 @@ impl Simulator {
     pub(super) fn nd_const_index(x: &Expression, env: &Env) -> Option<i64> {
         match &x.kind {
             ExprKind::Paren(i) => Self::nd_const_index(i, env),
-            ExprKind::Number(__b12) if matches!(&**__b12, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  ..  } = &**__b12 else { unreachable!() }; 
+            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  ..  } = &**bx_number else { unreachable!() }; 
                 let v = crate::compiler::elaborate::const_eval_i64_with_params(x, None)?;
                 Some(v)
             }
@@ -1785,7 +1785,7 @@ impl Simulator {
             }
         };
         let (base, idx, member) = match &e.kind {
-            ExprKind::MemberAccess(__b13) => { let (expr, member) = (&__b13.expr, &__b13.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access4) => { let (expr, member) = (&bx_member_access4.expr, &bx_member_access4.member); match &expr.kind {
                 ExprKind::Index { expr: b, index } => {
                     let ExprKind::Ident(h) = &b.kind else {
                         return None;
@@ -2268,7 +2268,7 @@ impl Simulator {
     /// member of it (`csp_signed_members`) rather than a select of bits.
     fn csp_signed_field(csp: &Csp, e: &Expression, v: usize, lo: u32, w: u32) -> bool {
         let leaf = match &Self::unparen(e).kind {
-            ExprKind::MemberAccess(__b14) => { let member = &__b14.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access5) => { let member = &bx_member_access5.member; member.name.as_str() },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {

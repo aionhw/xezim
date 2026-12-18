@@ -60,7 +60,7 @@ fn measure_ws(
         MoveResize(_, src, wd) => Some((*wd, sgn(*src)?)),
         SetSigned(_) => None, ClearSigned(_) => None, RealToInt(_) => None,
         Eq(..) => Some((1, false)), Neq(..) => Some((1, false)), CaseEq(..) => Some((1, false)), CasezEq(..) => Some((1, false)), CasexEq(..) => Some((1, false)), Lt(..) => Some((1, false)), Leq(..) => Some((1, false)), Gt(..) => Some((1, false)), Geq(..) => Some((1, false)), LogAnd(..) => Some((1, false)), LogOr(..) => Some((1, false)), LogNot(..) => Some((1, false)), ReduceAnd(..) => Some((1, false)), ReduceOr(..) => Some((1, false)), ReduceXor(..) => Some((1, false)),
-        Insn::Select(__bx0) => {let (_, _, a, b) = (&__bx0.dest, &__bx0.cond, &__bx0.r#then, &__bx0.r#else); 
+        Insn::Select(b_select) => {let (_, _, a, b) = (&b_select.dest, &b_select.cond, &b_select.r#then, &b_select.r#else); 
             let wa = w(*a)?;
             let wb = w(*b)?;
             let sa = sgn(*a)?;
@@ -77,7 +77,7 @@ fn measure_ws(
             Some((tw, false))
         }
         Replicate(_, src, n) => Some((w(*src)?.saturating_mul(*n as u32), false)),
-        Insn::BinOpConst(__bx1) => {let (_, _sr, k, _) = (&__bx1.dest, &__bx1.src, &__bx1.val, &__bx1.kind); 
+        Insn::BinOpConst(b_bin_op_const) => {let (_, _sr, k, _) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); 
             Some((w(*_sr).map(|x| x.max(k.width))?, sgn(*_sr)? && k.is_signed))
         }
         // Everything else this loop treats as a 1-reg define is opaque.
@@ -107,22 +107,22 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::WaitEdge(..) => {}, Insn::CovHit(..) => {}
             // #1920: reads exactly the predicate register.
             Insn::AssertImm(p, ..) => f(*p),
-            Insn::CmpBranch(__bx2) => {let (_, l, rr, _, _) = (&__bx2.kind, &__bx2.l, &__bx2.r, &__bx2.r#tmp, &__bx2.target); 
+            Insn::CmpBranch(b_cmp_branch) => {let (_, l, rr, _, _) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); 
                 f(*l);
                 f(*rr);
             }
             Insn::MoveResize(_, s, _) => f(*s),
             Insn::CmpBranchConst(d) => f(d.src),
-            Insn::CaseLut(__bx3) => { let (_, src, _, _) = (&__bx3.dest, &__bx3.base, &__bx3.table, &__bx3.default); f(*src)},
+            Insn::CaseLut(b_case_lut) => { let (_, src, _, _) = (&b_case_lut.dest, &b_case_lut.base, &b_case_lut.table, &b_case_lut.default); f(*src)},
             Insn::CaseJump(src, _) => f(*src),
             Insn::CaseMaskJump(src, _) => f(*src),
             Insn::Format(_, fs) => fs.args.iter().for_each(|&a| f(a)),
-            Insn::StrOp(__bx4) => { let (_, _, args) = (&__bx4.dest, &__bx4.kind, &__bx4.args); args.iter().for_each(|&a| f(a))},
+            Insn::StrOp(b_str_op) => { let (_, _, args) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
             Insn::LoadProcessStatus(_d, h) => {
                 f(*h);
             }
-            Insn::LoadSignalRangeDyn(__bx5) => { let (_, _, lo, _) = (&__bx5.dest, &__bx5.signal_id, &__bx5.lo_reg, &__bx5.width); f(*lo)},
+            Insn::LoadSignalRangeDyn(b_load_signal_range_dyn) => { let (_, _, lo, _) = (&b_load_signal_range_dyn.dest, &b_load_signal_range_dyn.signal_id, &b_load_signal_range_dyn.lo_reg, &b_load_signal_range_dyn.width); f(*lo)},
             Insn::LoadConst(..)
             | Insn::LoadSignal(..)
             | Insn::LoadSignalSigned(..)
@@ -141,8 +141,8 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::Resize(a, _) => f(*a), Insn::SetSigned(a) => f(*a), Insn::ClearSigned(a) => f(*a), Insn::DropXz(a) => f(*a), Insn::RealToInt(a) => f(*a),
             // Class-member access: Load reads the handle; Store reads the
             // handle AND the stored value register.
-            Insn::LoadClassMember(__bx6) => { let (_, h, _) = (&__bx6.reg0, &__bx6.reg1, &__bx6.r#ref); f(*h)},
-            Insn::StoreClassMember(__bx7) => {let (h, v, _) = (&__bx7.reg0, &__bx7.reg1, &__bx7.r#ref); 
+            Insn::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); f(*h)},
+            Insn::StoreClassMember(b_store_class_member) => {let (h, v, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref); 
                 f(*h);
                 f(*v);
             }
@@ -213,7 +213,7 @@ impl<'a> BytecodeCompiler<'a> {
             // `$cast`: reads the source (and, for the register route, the
             // dest slot's current value for the width fit); the Member route
             // also reads the base handle.
-            Insn::Cast(__bx8) => {let (c, s, _) = (&__bx8.insn, &__bx8.dest, &__bx8.src); 
+            Insn::Cast(b_cast) => {let (c, s, _) = (&b_cast.insn, &b_cast.dest, &b_cast.src); 
                 let (dest, s) = (&c.dest, s);
                 f(*s);
                 match dest {
@@ -297,7 +297,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             Insn::BitNot(_, s) => f(*s), Insn::LogNot(_, s) => f(*s), Insn::Negate(_, s) => f(*s), Insn::ReduceAnd(_, s) => f(*s), Insn::ReduceOr(_, s) => f(*s), Insn::ReduceXor(_, s) => f(*s), Insn::Move(_, s) => f(*s), Insn::Replicate(_, s, _) => f(*s),
             // Its other operand is the embedded constant, not a register.
-            Insn::BinOpConst(__bx9) => { let (_, s, _, _) = (&__bx9.dest, &__bx9.src, &__bx9.val, &__bx9.kind); f(*s)},
+            Insn::BinOpConst(b_bin_op_const1) => { let (_, s, _, _) = (&b_bin_op_const1.dest, &b_bin_op_const1.src, &b_bin_op_const1.val, &b_bin_op_const1.kind); f(*s)},
             Insn::BinOpConstAdd2(a) => {
                 f(a.s1);
                 f(a.s2);
@@ -307,30 +307,30 @@ impl<'a> BytecodeCompiler<'a> {
                 f(*i);
             }
             Insn::BitSelectConst(_, b, _) => f(*b),
-            Insn::RangeSelect(__bx10) => {let (_, b, l, rr) = (&__bx10.dest, &__bx10.base, &__bx10.left, &__bx10.right); 
+            Insn::RangeSelect(b_range_select) => {let (_, b, l, rr) = (&b_range_select.dest, &b_range_select.base, &b_range_select.left, &b_range_select.right); 
                 f(*b);
                 f(*l);
                 f(*rr);
             }
-            Insn::RangeSelectW(__bx11) => {let (_, b, i, _, _) = (&__bx11.dest, &__bx11.base, &__bx11.idx, &__bx11.width, &__bx11.up); 
+            Insn::RangeSelectW(b_range_select_w) => {let (_, b, i, _, _) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up); 
                 f(*b);
                 f(*i);
             }
-            Insn::RangeSelectConst(__bx12) => { let (_, b, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.left, &__bx12.right); f(*b)},
+            Insn::RangeSelectConst(b_range_select_const) => { let (_, b, _, _) = (&b_range_select_const.dest, &b_range_select_const.base, &b_range_select_const.left, &b_range_select_const.right); f(*b)},
             Insn::Concat(_, parts) => parts.iter().for_each(|&a| f(a)),
             Insn::BranchIfFalse(c, _) => f(*c),
-            Insn::Select(__bx13) => {let (_, c, t, e) = (&__bx13.dest, &__bx13.cond, &__bx13.r#then, &__bx13.r#else); 
+            Insn::Select(b_select1) => {let (_, c, t, e) = (&b_select1.dest, &b_select1.cond, &b_select1.r#then, &b_select1.r#else); 
                 f(*c);
                 f(*t);
                 f(*e);
             }
-            Insn::NbaAssign(_, v, _) => f(*v), Insn::BlockingAssign(_, v, _) => f(*v), Insn::BlockingAssignDelayed(__bx0) => { let (_, v, _) = (&__bx0.signal_id, &__bx0.value_reg, &__bx0.delay); f(*v) },
-            Insn::NbaAssignRange(__bx0) => { let (_, _, _, v) = (&__bx0.signal_id, &__bx0.hi, &__bx0.lo, &__bx0.value_reg); f(*v) }, Insn::BlockingAssignRange(__bx1) => { let (_, _, _, v) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); f(*v) },
-            Insn::NbaAssignRangeDyn(__bx2) => { let (_, h, l, v) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
+            Insn::NbaAssign(_, v, _) => f(*v), Insn::BlockingAssign(_, v, _) => f(*v), Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (_, v, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); f(*v) },
+            Insn::NbaAssignRange(b_nba_assign_range) => { let (_, _, _, v) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); f(*v) }, Insn::BlockingAssignRange(b_blocking_assign_range) => { let (_, _, _, v) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); f(*v) },
+            Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (_, h, l, v) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
                 f(*h);
                 f(*l);
                 f(*v);
-            } }, Insn::BlockingAssignRangeDyn(__bx3) => { let (_, h, l, v) = (&__bx3.signal_id, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
+            } }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (_, h, l, v) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); {
                 f(*h);
                 f(*l);
                 f(*v);
@@ -342,7 +342,7 @@ impl<'a> BytecodeCompiler<'a> {
                 f(*i);
                 f(*v);
             }
-            Insn::LoadArrayElem(__bx4) => { let (_, _, i) = (&__bx4.dest, &__bx4.array, &__bx4.index_reg); f(*i) }, Insn::LoadDynElem(__bx5) => { let (_, _, i) = (&__bx5.dest, &__bx5.op, &__bx5.index_reg); f(*i) },
+            Insn::LoadArrayElem(b_load_array_elem) => { let (_, _, i) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg); f(*i) }, Insn::LoadDynElem(b_load_dyn_elem) => { let (_, _, i) = (&b_load_dyn_elem.dest, &b_load_dyn_elem.op, &b_load_dyn_elem.index_reg); f(*i) },
             Insn::NbaAssignArray(d) => {
                 f(d.index_reg);
                 f(d.value_reg);
@@ -367,7 +367,7 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::StmtFallback(..) => return false,
             // A local-collection declaration has storage side effects.
             Insn::InitLocalColl(..) => return false,
-            Insn::EvalExprFallback(__bx4) => { let (_, _, _) = (&__bx4.fallback, &__bx4.dest, &__bx4.width); return false }, Insn::QueuePop(..) => return false, Insn::StoreDynElem(__bx5) => { let (_, _, _) = (&__bx5.op, &__bx5.index_reg, &__bx5.value_reg); return false },
+            Insn::EvalExprFallback(b_eval_expr_fallback) => { let (_, _, _) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width); return false }, Insn::QueuePop(..) => return false, Insn::StoreDynElem(b_store_dyn_elem) => { let (_, _, _) = (&b_store_dyn_elem.op, &b_store_dyn_elem.index_reg, &b_store_dyn_elem.value_reg); return false },
         }
         true
     }
@@ -421,7 +421,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx6) if (__bx6.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx6.kind, &__bx6.l, &__bx6.r, &__bx6.r#tmp, &__bx6.target); {
+                }, Insn::CmpBranch(b_cmp_branch1) if (b_cmp_branch1.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch1.kind, &b_cmp_branch1.l, &b_cmp_branch1.r, &b_cmp_branch1.r#tmp, &b_cmp_branch1.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -536,7 +536,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let fused = match insns[i + 1] {
-                Insn::RangeSelectConst(ref __bx14) if __bx14.base == t && (mode & 1) != 0 => {let (d, _b, l, r) = (__bx14.dest, __bx14.base, __bx14.left, __bx14.right); 
+                Insn::RangeSelectConst(ref b_range_select_const1) if b_range_select_const1.base == t && (mode & 1) != 0 => {let (d, _b, l, r) = (b_range_select_const1.dest, b_range_select_const1.base, b_range_select_const1.left, b_range_select_const1.right); 
                     Some((d, Insn::LoadSignalRange(LoadSignalRangeData::boxed(d, sig, l, r))))
                 }
                 Insn::BitSelectConst(d, b, idx) if b == t && (mode & 2) != 0 => {
@@ -655,7 +655,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// whole-block read checks.
     pub(super) fn has_backward_branch(insns: &[Insn]) -> bool {
         insns.iter().enumerate().any(|(i, insn)| match insn {
-            Insn::BranchIfFalse(_, t) => (*t as usize) <= i, Insn::BranchUnlessZero(_, t) => (*t as usize) <= i, Insn::BranchIfSignalFalse(_, t, _) => (*t as usize) <= i, Insn::CmpBranch(__bx7) => { let (_, _, _, _, t) = (&__bx7.kind, &__bx7.l, &__bx7.r, &__bx7.r#tmp, &__bx7.target); (*t as usize) <= i }, Insn::Jump(t) => (*t as usize) <= i,
+            Insn::BranchIfFalse(_, t) => (*t as usize) <= i, Insn::BranchUnlessZero(_, t) => (*t as usize) <= i, Insn::BranchIfSignalFalse(_, t, _) => (*t as usize) <= i, Insn::CmpBranch(b_cmp_branch2) => { let (_, _, _, _, t) = (&b_cmp_branch2.kind, &b_cmp_branch2.l, &b_cmp_branch2.r, &b_cmp_branch2.r#tmp, &b_cmp_branch2.target); (*t as usize) <= i }, Insn::Jump(t) => (*t as usize) <= i,
             Insn::CmpBranchConst(d) => (d.target as usize) <= i,
             Insn::CaseJump(_, cj) => cj
                 .table
@@ -683,7 +683,7 @@ impl<'a> BytecodeCompiler<'a> {
     pub(crate) fn dest_reg(insn: &Insn) -> Option<RegId> {
         match insn {
             Insn::LoadProcessLocal(d) => Some(d.dest),
-            Insn::LoadConst(d, _) => Some(*d), Insn::LoadSignal(d, _) => Some(*d), Insn::LoadSignalSigned(d, _) => Some(*d), Insn::LoadStaticLocal(d, _) => Some(*d), Insn::LoadProcessStatus(d, _) => Some(*d), Insn::LoadSignalRange(__bx3) => { let (d, _, _, _) = (&__bx3.dest, &__bx3.signal_id, &__bx3.left, &__bx3.right); Some(*d) }, Insn::LoadSignalBit(d, _, _) => Some(*d), Insn::LoadSignalRangeDyn(__bx4) => { let (d, _, _, _) = (&__bx4.dest, &__bx4.signal_id, &__bx4.lo_reg, &__bx4.width); Some(*d) }, Insn::LoadArrayElem(__bx5) => { let (d, _, _) = (&__bx5.dest, &__bx5.array, &__bx5.index_reg); Some(*d) }, Insn::LoadDynElem(__bx6) => { let (d, _, _) = (&__bx6.dest, &__bx6.op, &__bx6.index_reg); Some(*d) }, Insn::Pow(d, _, _) => Some(*d), Insn::Add(d, _, _) => Some(*d), Insn::Sub(d, _, _) => Some(*d), Insn::Mul(d, _, _) => Some(*d), Insn::Div(d, _, _) => Some(*d), Insn::Mod(d, _, _) => Some(*d), Insn::BitAnd(d, _, _) => Some(*d), Insn::BitOr(d, _, _) => Some(*d), Insn::BitXor(d, _, _) => Some(*d), Insn::BitXnor(d, _, _) => Some(*d), Insn::LogAnd(d, _, _) => Some(*d), Insn::LogOr(d, _, _) => Some(*d), Insn::Eq(d, _, _) => Some(*d), Insn::Neq(d, _, _) => Some(*d), Insn::CaseEq(d, _, _) => Some(*d), Insn::CasezEq(d, _, _) => Some(*d), Insn::CasexEq(d, _, _) => Some(*d), Insn::Lt(d, _, _) => Some(*d), Insn::Leq(d, _, _) => Some(*d), Insn::Gt(d, _, _) => Some(*d), Insn::Geq(d, _, _) => Some(*d), Insn::Shl(d, _, _) => Some(*d), Insn::Shr(d, _, _) => Some(*d), Insn::AShr(d, _, _) => Some(*d), Insn::BitNot(d, _) => Some(*d), Insn::LogNot(d, _) => Some(*d), Insn::Negate(d, _) => Some(*d), Insn::ReduceAnd(d, _) => Some(*d), Insn::ReduceOr(d, _) => Some(*d), Insn::ReduceXor(d, _) => Some(*d), Insn::Move(d, _) => Some(*d), Insn::MoveResize(d, _, _) => Some(*d), Insn::Replicate(d, _, _) => Some(*d), Insn::BinOpConst(__bx7) => { let (d, _, _, _) = (&__bx7.dest, &__bx7.src, &__bx7.val, &__bx7.kind); Some(*d) }, Insn::BitSelect(d, _, _) => Some(*d), Insn::BitSelectConst(d, _, _) => Some(*d), Insn::RangeSelect(__bx8) => { let (d, _, _, _) = (&__bx8.dest, &__bx8.base, &__bx8.left, &__bx8.right); Some(*d) }, Insn::RangeSelectW(__bx9) => { let (d, _, _, _, _) = (&__bx9.dest, &__bx9.base, &__bx9.idx, &__bx9.width, &__bx9.up); Some(*d) }, Insn::RangeSelectConst(__bx10) => { let (d, _, _, _) = (&__bx10.dest, &__bx10.base, &__bx10.left, &__bx10.right); Some(*d) }, Insn::Concat(d, _) => Some(*d), Insn::Select(__bx11) => { let (d, _, _, _) = (&__bx11.dest, &__bx11.cond, &__bx11.r#then, &__bx11.r#else); Some(*d) }, Insn::CaseLut(__bx12) => { let (d, _, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.table, &__bx12.default); Some(*d) }, Insn::CmpBranch(__bx13) => { let (_, _, _, d, _) = (&__bx13.kind, &__bx13.l, &__bx13.r, &__bx13.r#tmp, &__bx13.target); Some(*d) },
+            Insn::LoadConst(d, _) => Some(*d), Insn::LoadSignal(d, _) => Some(*d), Insn::LoadSignalSigned(d, _) => Some(*d), Insn::LoadStaticLocal(d, _) => Some(*d), Insn::LoadProcessStatus(d, _) => Some(*d), Insn::LoadSignalRange(b_load_signal_range) => { let (d, _, _, _) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); Some(*d) }, Insn::LoadSignalBit(d, _, _) => Some(*d), Insn::LoadSignalRangeDyn(b_load_signal_range_dyn1) => { let (d, _, _, _) = (&b_load_signal_range_dyn1.dest, &b_load_signal_range_dyn1.signal_id, &b_load_signal_range_dyn1.lo_reg, &b_load_signal_range_dyn1.width); Some(*d) }, Insn::LoadArrayElem(b_load_array_elem1) => { let (d, _, _) = (&b_load_array_elem1.dest, &b_load_array_elem1.array, &b_load_array_elem1.index_reg); Some(*d) }, Insn::LoadDynElem(b_load_dyn_elem1) => { let (d, _, _) = (&b_load_dyn_elem1.dest, &b_load_dyn_elem1.op, &b_load_dyn_elem1.index_reg); Some(*d) }, Insn::Pow(d, _, _) => Some(*d), Insn::Add(d, _, _) => Some(*d), Insn::Sub(d, _, _) => Some(*d), Insn::Mul(d, _, _) => Some(*d), Insn::Div(d, _, _) => Some(*d), Insn::Mod(d, _, _) => Some(*d), Insn::BitAnd(d, _, _) => Some(*d), Insn::BitOr(d, _, _) => Some(*d), Insn::BitXor(d, _, _) => Some(*d), Insn::BitXnor(d, _, _) => Some(*d), Insn::LogAnd(d, _, _) => Some(*d), Insn::LogOr(d, _, _) => Some(*d), Insn::Eq(d, _, _) => Some(*d), Insn::Neq(d, _, _) => Some(*d), Insn::CaseEq(d, _, _) => Some(*d), Insn::CasezEq(d, _, _) => Some(*d), Insn::CasexEq(d, _, _) => Some(*d), Insn::Lt(d, _, _) => Some(*d), Insn::Leq(d, _, _) => Some(*d), Insn::Gt(d, _, _) => Some(*d), Insn::Geq(d, _, _) => Some(*d), Insn::Shl(d, _, _) => Some(*d), Insn::Shr(d, _, _) => Some(*d), Insn::AShr(d, _, _) => Some(*d), Insn::BitNot(d, _) => Some(*d), Insn::LogNot(d, _) => Some(*d), Insn::Negate(d, _) => Some(*d), Insn::ReduceAnd(d, _) => Some(*d), Insn::ReduceOr(d, _) => Some(*d), Insn::ReduceXor(d, _) => Some(*d), Insn::Move(d, _) => Some(*d), Insn::MoveResize(d, _, _) => Some(*d), Insn::Replicate(d, _, _) => Some(*d), Insn::BinOpConst(b_bin_op_const2) => { let (d, _, _, _) = (&b_bin_op_const2.dest, &b_bin_op_const2.src, &b_bin_op_const2.val, &b_bin_op_const2.kind); Some(*d) }, Insn::BitSelect(d, _, _) => Some(*d), Insn::BitSelectConst(d, _, _) => Some(*d), Insn::RangeSelect(b_range_select1) => { let (d, _, _, _) = (&b_range_select1.dest, &b_range_select1.base, &b_range_select1.left, &b_range_select1.right); Some(*d) }, Insn::RangeSelectW(b_range_select_w1) => { let (d, _, _, _, _) = (&b_range_select_w1.dest, &b_range_select_w1.base, &b_range_select_w1.idx, &b_range_select_w1.width, &b_range_select_w1.up); Some(*d) }, Insn::RangeSelectConst(b_range_select_const2) => { let (d, _, _, _) = (&b_range_select_const2.dest, &b_range_select_const2.base, &b_range_select_const2.left, &b_range_select_const2.right); Some(*d) }, Insn::Concat(d, _) => Some(*d), Insn::Select(b_select2) => { let (d, _, _, _) = (&b_select2.dest, &b_select2.cond, &b_select2.r#then, &b_select2.r#else); Some(*d) }, Insn::CaseLut(b_case_lut1) => { let (d, _, _, _) = (&b_case_lut1.dest, &b_case_lut1.base, &b_case_lut1.table, &b_case_lut1.default); Some(*d) }, Insn::CmpBranch(b_cmp_branch3) => { let (_, _, _, d, _) = (&b_cmp_branch3.kind, &b_cmp_branch3.l, &b_cmp_branch3.r, &b_cmp_branch3.r#tmp, &b_cmp_branch3.target); Some(*d) },
             // Four-state execution leaves the dead lowering scratch untouched.
             Insn::CmpBranchConst(..) => None,
             _ => None,
@@ -806,7 +806,7 @@ impl<'a> BytecodeCompiler<'a> {
             }, Insn::AShr(_, l, r) => {
                 sub(l);
                 sub(r);
-            }, Insn::CmpBranch(__bx14) => { let (_, l, r, _, _) = (&mut __bx14.kind, &mut __bx14.l, &mut __bx14.r, &mut __bx14.r#tmp, &mut __bx14.target); {
+            }, Insn::CmpBranch(b_cmp_branch4) => { let (_, l, r, _, _) = (&mut b_cmp_branch4.kind, &mut b_cmp_branch4.l, &mut b_cmp_branch4.r, &mut b_cmp_branch4.r#tmp, &mut b_cmp_branch4.target); {
                 sub(l);
                 sub(r);
             } }, Insn::BitSelect(_, l, r) => {
@@ -814,27 +814,27 @@ impl<'a> BytecodeCompiler<'a> {
                 sub(r);
             }
             Insn::CmpBranchConst(d) => sub(&mut d.src),
-            Insn::BitNot(_, a) => sub(a), Insn::LogNot(_, a) => sub(a), Insn::Negate(_, a) => sub(a), Insn::ReduceAnd(_, a) => sub(a), Insn::ReduceOr(_, a) => sub(a), Insn::ReduceXor(_, a) => sub(a), Insn::Move(_, a) => sub(a), Insn::MoveResize(_, a, _) => sub(a), Insn::Replicate(_, a, _) => sub(a), Insn::BinOpConst(__bx8) => { let (_, a, _, _) = (&mut __bx8.dest, &mut __bx8.src, &mut __bx8.val, &mut __bx8.kind); sub(a) }, Insn::BitSelectConst(_, a, _) => sub(a), Insn::RangeSelectConst(__bx9) => { let (_, a, _, _) = (&mut __bx9.dest, &mut __bx9.base, &mut __bx9.left, &mut __bx9.right); sub(a) }, Insn::CaseLut(__bx10) => { let (_, a, _, _) = (&mut __bx10.dest, &mut __bx10.base, &mut __bx10.table, &mut __bx10.default); sub(a) }, Insn::CaseJump(a, _) => sub(a), Insn::CaseMaskJump(a, _) => sub(a), Insn::BranchIfFalse(a, _) => sub(a), Insn::BranchUnlessZero(a, _) => sub(a), Insn::LoadSignalRangeDyn(__bx11) => { let (_, _, a, _) = (&mut __bx11.dest, &mut __bx11.signal_id, &mut __bx11.lo_reg, &mut __bx11.width); sub(a) }, Insn::LoadArrayElem(__bx12) => { let (_, _, a) = (&mut __bx12.dest, &mut __bx12.array, &mut __bx12.index_reg); sub(a) }, Insn::LoadDynElem(__bx13) => { let (_, _, a) = (&mut __bx13.dest, &mut __bx13.op, &mut __bx13.index_reg); sub(a) }, Insn::NbaAssign(_, a, _) => sub(a), Insn::BlockingAssign(_, a, _) => sub(a), Insn::NbaAssignRange(__bx14) => { let (_, _, _, a) = (&mut __bx14.signal_id, &mut __bx14.hi, &mut __bx14.lo, &mut __bx14.value_reg); sub(a) }, Insn::BlockingAssignRange(__bx15) => { let (_, _, _, a) = (&mut __bx15.signal_id, &mut __bx15.hi, &mut __bx15.lo, &mut __bx15.value_reg); sub(a) }, Insn::BlockingAssignString(_, a) => sub(a), Insn::WaitDelayReg(a) => sub(a), Insn::ShallowCopy(_, a) => sub(a),
-            Insn::RangeSelect(__bx15) => {let (_, b, l, r) = (&mut __bx15.dest, &mut __bx15.base, &mut __bx15.left, &mut __bx15.right); 
+            Insn::BitNot(_, a) => sub(a), Insn::LogNot(_, a) => sub(a), Insn::Negate(_, a) => sub(a), Insn::ReduceAnd(_, a) => sub(a), Insn::ReduceOr(_, a) => sub(a), Insn::ReduceXor(_, a) => sub(a), Insn::Move(_, a) => sub(a), Insn::MoveResize(_, a, _) => sub(a), Insn::Replicate(_, a, _) => sub(a), Insn::BinOpConst(b_bin_op_const3) => { let (_, a, _, _) = (&mut b_bin_op_const3.dest, &mut b_bin_op_const3.src, &mut b_bin_op_const3.val, &mut b_bin_op_const3.kind); sub(a) }, Insn::BitSelectConst(_, a, _) => sub(a), Insn::RangeSelectConst(b_range_select_const3) => { let (_, a, _, _) = (&mut b_range_select_const3.dest, &mut b_range_select_const3.base, &mut b_range_select_const3.left, &mut b_range_select_const3.right); sub(a) }, Insn::CaseLut(b_case_lut2) => { let (_, a, _, _) = (&mut b_case_lut2.dest, &mut b_case_lut2.base, &mut b_case_lut2.table, &mut b_case_lut2.default); sub(a) }, Insn::CaseJump(a, _) => sub(a), Insn::CaseMaskJump(a, _) => sub(a), Insn::BranchIfFalse(a, _) => sub(a), Insn::BranchUnlessZero(a, _) => sub(a), Insn::LoadSignalRangeDyn(b_load_signal_range_dyn2) => { let (_, _, a, _) = (&mut b_load_signal_range_dyn2.dest, &mut b_load_signal_range_dyn2.signal_id, &mut b_load_signal_range_dyn2.lo_reg, &mut b_load_signal_range_dyn2.width); sub(a) }, Insn::LoadArrayElem(b_load_array_elem2) => { let (_, _, a) = (&mut b_load_array_elem2.dest, &mut b_load_array_elem2.array, &mut b_load_array_elem2.index_reg); sub(a) }, Insn::LoadDynElem(b_load_dyn_elem2) => { let (_, _, a) = (&mut b_load_dyn_elem2.dest, &mut b_load_dyn_elem2.op, &mut b_load_dyn_elem2.index_reg); sub(a) }, Insn::NbaAssign(_, a, _) => sub(a), Insn::BlockingAssign(_, a, _) => sub(a), Insn::NbaAssignRange(b_nba_assign_range1) => { let (_, _, _, a) = (&mut b_nba_assign_range1.signal_id, &mut b_nba_assign_range1.hi, &mut b_nba_assign_range1.lo, &mut b_nba_assign_range1.value_reg); sub(a) }, Insn::BlockingAssignRange(b_blocking_assign_range1) => { let (_, _, _, a) = (&mut b_blocking_assign_range1.signal_id, &mut b_blocking_assign_range1.hi, &mut b_blocking_assign_range1.lo, &mut b_blocking_assign_range1.value_reg); sub(a) }, Insn::BlockingAssignString(_, a) => sub(a), Insn::WaitDelayReg(a) => sub(a), Insn::ShallowCopy(_, a) => sub(a),
+            Insn::RangeSelect(b_range_select2) => {let (_, b, l, r) = (&mut b_range_select2.dest, &mut b_range_select2.base, &mut b_range_select2.left, &mut b_range_select2.right); 
                 sub(b);
                 sub(l);
                 sub(r);
             }
-            Insn::RangeSelectW(__bx16) => {let (_, b, i, _, _) = (&mut __bx16.dest, &mut __bx16.base, &mut __bx16.idx, &mut __bx16.width, &mut __bx16.up); 
+            Insn::RangeSelectW(b_range_select_w2) => {let (_, b, i, _, _) = (&mut b_range_select_w2.dest, &mut b_range_select_w2.base, &mut b_range_select_w2.idx, &mut b_range_select_w2.width, &mut b_range_select_w2.up); 
                 sub(b);
                 sub(i);
             }
-            Insn::Select(__bx17) => {let (_, c, t, e) = (&mut __bx17.dest, &mut __bx17.cond, &mut __bx17.r#then, &mut __bx17.r#else); 
+            Insn::Select(b_select3) => {let (_, c, t, e) = (&mut b_select3.dest, &mut b_select3.cond, &mut b_select3.r#then, &mut b_select3.r#else); 
                 sub(c);
                 sub(t);
                 sub(e);
             }
             Insn::Concat(_, parts) => parts.iter_mut().for_each(sub),
-            Insn::NbaAssignRangeDyn(__bx6) => { let (_, h, l, v) = (&mut __bx6.signal_id, &mut __bx6.hi_reg, &mut __bx6.lo_reg, &mut __bx6.value_reg); {
+            Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (_, h, l, v) = (&mut b_nba_assign_range_dyn1.signal_id, &mut b_nba_assign_range_dyn1.hi_reg, &mut b_nba_assign_range_dyn1.lo_reg, &mut b_nba_assign_range_dyn1.value_reg); {
                 sub(h);
                 sub(l);
                 sub(v);
-            } }, Insn::BlockingAssignRangeDyn(__bx7) => { let (_, h, l, v) = (&mut __bx7.signal_id, &mut __bx7.hi_reg, &mut __bx7.lo_reg, &mut __bx7.value_reg); {
+            } }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn1) => { let (_, h, l, v) = (&mut b_blocking_assign_range_dyn1.signal_id, &mut b_blocking_assign_range_dyn1.hi_reg, &mut b_blocking_assign_range_dyn1.lo_reg, &mut b_blocking_assign_range_dyn1.value_reg); {
                 sub(h);
                 sub(l);
                 sub(v);
@@ -994,7 +994,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx16) if (__bx16.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx16.kind, &__bx16.l, &__bx16.r, &__bx16.r#tmp, &__bx16.target); {
+                }, Insn::CmpBranch(b_cmp_branch5) if (b_cmp_branch5.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch5.kind, &b_cmp_branch5.l, &b_cmp_branch5.r, &b_cmp_branch5.r#tmp, &b_cmp_branch5.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -1012,7 +1012,7 @@ impl<'a> BytecodeCompiler<'a> {
         // listed and never rewritten.
         fn producer_dest(insn: &mut Insn) -> Option<&mut u16> {
             match insn {
-                Insn::LoadConst(d, _) => Some(d), Insn::LoadSignal(d, _) => Some(d), Insn::LoadSignalSigned(d, _) => Some(d), Insn::LoadSignalBit(d, _, _) => Some(d), Insn::LoadSignalRange(__bx24) => { let (d, _, _, _) = (&mut __bx24.dest, &mut __bx24.signal_id, &mut __bx24.left, &mut __bx24.right); Some(d) }, Insn::LoadArrayElem(__bx25) => { let (d, _, _) = (&mut __bx25.dest, &mut __bx25.array, &mut __bx25.index_reg); Some(d) }, Insn::LoadDynElem(__bx26) => { let (d, _, _) = (&mut __bx26.dest, &mut __bx26.op, &mut __bx26.index_reg); Some(d) }, Insn::Add(d, _, _) => Some(d), Insn::Sub(d, _, _) => Some(d), Insn::Mul(d, _, _) => Some(d), Insn::BitAnd(d, _, _) => Some(d), Insn::BitOr(d, _, _) => Some(d), Insn::BitXor(d, _, _) => Some(d), Insn::BitXnor(d, _, _) => Some(d), Insn::BitNot(d, _) => Some(d), Insn::Negate(d, _) => Some(d), Insn::LogAnd(d, _, _) => Some(d), Insn::LogOr(d, _, _) => Some(d), Insn::LogNot(d, _) => Some(d), Insn::Eq(d, _, _) => Some(d), Insn::Neq(d, _, _) => Some(d), Insn::CaseEq(d, _, _) => Some(d), Insn::CasezEq(d, _, _) => Some(d), Insn::CasexEq(d, _, _) => Some(d), Insn::Lt(d, _, _) => Some(d), Insn::Leq(d, _, _) => Some(d), Insn::Gt(d, _, _) => Some(d), Insn::Geq(d, _, _) => Some(d), Insn::Shl(d, _, _) => Some(d), Insn::Shr(d, _, _) => Some(d), Insn::AShr(d, _, _) => Some(d), Insn::ReduceAnd(d, _) => Some(d), Insn::ReduceOr(d, _) => Some(d), Insn::ReduceXor(d, _) => Some(d), Insn::Select(__bx27) => { let (d, _, _, _) = (&mut __bx27.dest, &mut __bx27.cond, &mut __bx27.r#then, &mut __bx27.r#else); Some(d) }, Insn::Concat(d, _) => Some(d), Insn::Replicate(d, _, _) => Some(d), Insn::BinOpConst(__bx28) => { let (d, _, _, _) = (&mut __bx28.dest, &mut __bx28.src, &mut __bx28.val, &mut __bx28.kind); Some(d) }, Insn::BitSelect(d, _, _) => Some(d), Insn::BitSelectConst(d, _, _) => Some(d), Insn::RangeSelect(__bx29) => { let (d, _, _, _) = (&mut __bx29.dest, &mut __bx29.base, &mut __bx29.left, &mut __bx29.right); Some(d) }, Insn::RangeSelectW(__bx30) => { let (d, _, _, _, _) = (&mut __bx30.dest, &mut __bx30.base, &mut __bx30.idx, &mut __bx30.width, &mut __bx30.up); Some(d) }, Insn::RangeSelectConst(__bx31) => { let (d, _, _, _) = (&mut __bx31.dest, &mut __bx31.base, &mut __bx31.left, &mut __bx31.right); Some(d) }, Insn::CaseLut(__bx32) => { let (d, _, _, _) = (&mut __bx32.dest, &mut __bx32.base, &mut __bx32.table, &mut __bx32.default); Some(d) },
+                Insn::LoadConst(d, _) => Some(d), Insn::LoadSignal(d, _) => Some(d), Insn::LoadSignalSigned(d, _) => Some(d), Insn::LoadSignalBit(d, _, _) => Some(d), Insn::LoadSignalRange(b_load_signal_range1) => { let (d, _, _, _) = (&mut b_load_signal_range1.dest, &mut b_load_signal_range1.signal_id, &mut b_load_signal_range1.left, &mut b_load_signal_range1.right); Some(d) }, Insn::LoadArrayElem(b_load_array_elem3) => { let (d, _, _) = (&mut b_load_array_elem3.dest, &mut b_load_array_elem3.array, &mut b_load_array_elem3.index_reg); Some(d) }, Insn::LoadDynElem(b_load_dyn_elem3) => { let (d, _, _) = (&mut b_load_dyn_elem3.dest, &mut b_load_dyn_elem3.op, &mut b_load_dyn_elem3.index_reg); Some(d) }, Insn::Add(d, _, _) => Some(d), Insn::Sub(d, _, _) => Some(d), Insn::Mul(d, _, _) => Some(d), Insn::BitAnd(d, _, _) => Some(d), Insn::BitOr(d, _, _) => Some(d), Insn::BitXor(d, _, _) => Some(d), Insn::BitXnor(d, _, _) => Some(d), Insn::BitNot(d, _) => Some(d), Insn::Negate(d, _) => Some(d), Insn::LogAnd(d, _, _) => Some(d), Insn::LogOr(d, _, _) => Some(d), Insn::LogNot(d, _) => Some(d), Insn::Eq(d, _, _) => Some(d), Insn::Neq(d, _, _) => Some(d), Insn::CaseEq(d, _, _) => Some(d), Insn::CasezEq(d, _, _) => Some(d), Insn::CasexEq(d, _, _) => Some(d), Insn::Lt(d, _, _) => Some(d), Insn::Leq(d, _, _) => Some(d), Insn::Gt(d, _, _) => Some(d), Insn::Geq(d, _, _) => Some(d), Insn::Shl(d, _, _) => Some(d), Insn::Shr(d, _, _) => Some(d), Insn::AShr(d, _, _) => Some(d), Insn::ReduceAnd(d, _) => Some(d), Insn::ReduceOr(d, _) => Some(d), Insn::ReduceXor(d, _) => Some(d), Insn::Select(b_select4) => { let (d, _, _, _) = (&mut b_select4.dest, &mut b_select4.cond, &mut b_select4.r#then, &mut b_select4.r#else); Some(d) }, Insn::Concat(d, _) => Some(d), Insn::Replicate(d, _, _) => Some(d), Insn::BinOpConst(b_bin_op_const4) => { let (d, _, _, _) = (&mut b_bin_op_const4.dest, &mut b_bin_op_const4.src, &mut b_bin_op_const4.val, &mut b_bin_op_const4.kind); Some(d) }, Insn::BitSelect(d, _, _) => Some(d), Insn::BitSelectConst(d, _, _) => Some(d), Insn::RangeSelect(b_range_select3) => { let (d, _, _, _) = (&mut b_range_select3.dest, &mut b_range_select3.base, &mut b_range_select3.left, &mut b_range_select3.right); Some(d) }, Insn::RangeSelectW(b_range_select_w3) => { let (d, _, _, _, _) = (&mut b_range_select_w3.dest, &mut b_range_select_w3.base, &mut b_range_select_w3.idx, &mut b_range_select_w3.width, &mut b_range_select_w3.up); Some(d) }, Insn::RangeSelectConst(b_range_select_const4) => { let (d, _, _, _) = (&mut b_range_select_const4.dest, &mut b_range_select_const4.base, &mut b_range_select_const4.left, &mut b_range_select_const4.right); Some(d) }, Insn::CaseLut(b_case_lut3) => { let (d, _, _, _) = (&mut b_case_lut3.dest, &mut b_case_lut3.base, &mut b_case_lut3.table, &mut b_case_lut3.default); Some(d) },
                 _ => None,
             }
         }
@@ -1081,7 +1081,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx17) if (__bx17.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx17.kind, &__bx17.l, &__bx17.r, &__bx17.r#tmp, &__bx17.target); {
+                }, Insn::CmpBranch(b_cmp_branch6) if (b_cmp_branch6.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch6.kind, &b_cmp_branch6.l, &b_cmp_branch6.r, &b_cmp_branch6.r#tmp, &b_cmp_branch6.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -1182,7 +1182,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx18) if (__bx18.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx18.kind, &__bx18.l, &__bx18.r, &__bx18.r#tmp, &__bx18.target); {
+                }, Insn::CmpBranch(b_cmp_branch7) if (b_cmp_branch7.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch7.kind, &b_cmp_branch7.l, &b_cmp_branch7.r, &b_cmp_branch7.r#tmp, &b_cmp_branch7.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -1312,7 +1312,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx19) if (__bx19.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx19.kind, &__bx19.l, &__bx19.r, &__bx19.r#tmp, &__bx19.target); {
+                }, Insn::CmpBranch(b_cmp_branch8) if (b_cmp_branch8.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch8.kind, &b_cmp_branch8.l, &b_cmp_branch8.r, &b_cmp_branch8.r#tmp, &b_cmp_branch8.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -1479,7 +1479,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx20) if (__bx20.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx20.kind, &__bx20.l, &__bx20.r, &__bx20.r#tmp, &__bx20.target); {
+                }, Insn::CmpBranch(b_cmp_branch9) if (b_cmp_branch9.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch9.kind, &b_cmp_branch9.l, &b_cmp_branch9.r, &b_cmp_branch9.r#tmp, &b_cmp_branch9.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -1525,9 +1525,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // A fallback carrying locals writes them back: every register
                 // it names is redefined.
                 Insn::StmtFallback(p) if !p.2.is_empty() => None,
-                Insn::EvalExprFallback(__bx18) if !__bx18.fallback.2.is_empty() => { let (_p, _, _) = (&__bx18.fallback, &__bx18.dest, &__bx18.width); None},
+                Insn::EvalExprFallback(b_eval_expr_fallback1) if !b_eval_expr_fallback1.fallback.2.is_empty() => { let (_p, _, _) = (&b_eval_expr_fallback1.fallback, &b_eval_expr_fallback1.dest, &b_eval_expr_fallback1.width); None},
                 Insn::LoadProcessLocal(d) => Some(Some(d.dest)),
-                Insn::LoadConst(d, _) => Some(Some(*d)), Insn::LoadSignal(d, _) => Some(Some(*d)), Insn::LoadSignalSigned(d, _) => Some(Some(*d)), Insn::LoadStaticLocal(d, _) => Some(Some(*d)), Insn::LoadProcessStatus(d, _) => Some(Some(*d)), Insn::Resize(d, _) => Some(Some(*d)), Insn::Add(d, _, _) => Some(Some(*d)), Insn::Sub(d, _, _) => Some(Some(*d)), Insn::Mul(d, _, _) => Some(Some(*d)), Insn::Div(d, _, _) => Some(Some(*d)), Insn::Mod(d, _, _) => Some(Some(*d)), Insn::Pow(d, _, _) => Some(Some(*d)), Insn::BitAnd(d, _, _) => Some(Some(*d)), Insn::BitOr(d, _, _) => Some(Some(*d)), Insn::BitXor(d, _, _) => Some(Some(*d)), Insn::BitXnor(d, _, _) => Some(Some(*d)), Insn::LogAnd(d, _, _) => Some(Some(*d)), Insn::LogOr(d, _, _) => Some(Some(*d)), Insn::Eq(d, _, _) => Some(Some(*d)), Insn::Neq(d, _, _) => Some(Some(*d)), Insn::CaseEq(d, _, _) => Some(Some(*d)), Insn::CasezEq(d, _, _) => Some(Some(*d)), Insn::CasexEq(d, _, _) => Some(Some(*d)), Insn::Lt(d, _, _) => Some(Some(*d)), Insn::Leq(d, _, _) => Some(Some(*d)), Insn::Gt(d, _, _) => Some(Some(*d)), Insn::Geq(d, _, _) => Some(Some(*d)), Insn::Shl(d, _, _) => Some(Some(*d)), Insn::Shr(d, _, _) => Some(Some(*d)), Insn::AShr(d, _, _) => Some(Some(*d)), Insn::CaseLut(__bx21) => { let (d, _, _, _) = (&__bx21.dest, &__bx21.base, &__bx21.table, &__bx21.default); Some(Some(*d)) }, Insn::MoveResize(d, _, _) => Some(Some(*d)), Insn::Format(d, _) => Some(Some(*d)), Insn::StrOp(__bx22) => { let (d, _, _) = (&__bx22.dest, &__bx22.kind, &__bx22.args); Some(Some(*d)) }, Insn::BitNot(d, _) => Some(Some(*d)), Insn::LogNot(d, _) => Some(Some(*d)), Insn::Negate(d, _) => Some(Some(*d)), Insn::ReduceAnd(d, _) => Some(Some(*d)), Insn::ReduceOr(d, _) => Some(Some(*d)), Insn::ReduceXor(d, _) => Some(Some(*d)), Insn::BitSelect(d, _, _) => Some(Some(*d)), Insn::BitSelectConst(d, _, _) => Some(Some(*d)), Insn::RangeSelect(__bx23) => { let (d, _, _, _) = (&__bx23.dest, &__bx23.base, &__bx23.left, &__bx23.right); Some(Some(*d)) }, Insn::RangeSelectW(__bx24) => { let (d, _, _, _, _) = (&__bx24.dest, &__bx24.base, &__bx24.idx, &__bx24.width, &__bx24.up); Some(Some(*d)) }, Insn::RangeSelectConst(__bx25) => { let (d, _, _, _) = (&__bx25.dest, &__bx25.base, &__bx25.left, &__bx25.right); Some(Some(*d)) }, Insn::Concat(d, _) => Some(Some(*d)), Insn::Replicate(d, _, _) => Some(Some(*d)), Insn::Select(__bx26) => { let (d, _, _, _) = (&__bx26.dest, &__bx26.cond, &__bx26.r#then, &__bx26.r#else); Some(Some(*d)) }, Insn::LoadArrayElem(__bx27) => { let (d, _, _) = (&__bx27.dest, &__bx27.array, &__bx27.index_reg); Some(Some(*d)) }, Insn::LoadDynElem(__bx28) => { let (d, _, _) = (&__bx28.dest, &__bx28.op, &__bx28.index_reg); Some(Some(*d)) }, Insn::Move(d, _) => Some(Some(*d)), Insn::EvalExprFallback(__bx29) => { let (_, d, _) = (&__bx29.fallback, &__bx29.dest, &__bx29.width); Some(Some(*d)) }, Insn::SetSigned(d) => Some(Some(*d)), Insn::ClearSigned(d) => Some(Some(*d)), Insn::DropXz(d) => Some(Some(*d)), Insn::RealToInt(d) => Some(Some(*d)), Insn::LoadSignalRange(__bx30) => { let (d, _, _, _) = (&__bx30.dest, &__bx30.signal_id, &__bx30.left, &__bx30.right); Some(Some(*d)) }, Insn::LoadSignalBit(d, _, _) => Some(Some(*d)), Insn::BinOpConst(__bx31) => { let (d, _, _, _) = (&__bx31.dest, &__bx31.src, &__bx31.val, &__bx31.kind); Some(Some(*d)) },
+                Insn::LoadConst(d, _) => Some(Some(*d)), Insn::LoadSignal(d, _) => Some(Some(*d)), Insn::LoadSignalSigned(d, _) => Some(Some(*d)), Insn::LoadStaticLocal(d, _) => Some(Some(*d)), Insn::LoadProcessStatus(d, _) => Some(Some(*d)), Insn::Resize(d, _) => Some(Some(*d)), Insn::Add(d, _, _) => Some(Some(*d)), Insn::Sub(d, _, _) => Some(Some(*d)), Insn::Mul(d, _, _) => Some(Some(*d)), Insn::Div(d, _, _) => Some(Some(*d)), Insn::Mod(d, _, _) => Some(Some(*d)), Insn::Pow(d, _, _) => Some(Some(*d)), Insn::BitAnd(d, _, _) => Some(Some(*d)), Insn::BitOr(d, _, _) => Some(Some(*d)), Insn::BitXor(d, _, _) => Some(Some(*d)), Insn::BitXnor(d, _, _) => Some(Some(*d)), Insn::LogAnd(d, _, _) => Some(Some(*d)), Insn::LogOr(d, _, _) => Some(Some(*d)), Insn::Eq(d, _, _) => Some(Some(*d)), Insn::Neq(d, _, _) => Some(Some(*d)), Insn::CaseEq(d, _, _) => Some(Some(*d)), Insn::CasezEq(d, _, _) => Some(Some(*d)), Insn::CasexEq(d, _, _) => Some(Some(*d)), Insn::Lt(d, _, _) => Some(Some(*d)), Insn::Leq(d, _, _) => Some(Some(*d)), Insn::Gt(d, _, _) => Some(Some(*d)), Insn::Geq(d, _, _) => Some(Some(*d)), Insn::Shl(d, _, _) => Some(Some(*d)), Insn::Shr(d, _, _) => Some(Some(*d)), Insn::AShr(d, _, _) => Some(Some(*d)), Insn::CaseLut(b_case_lut4) => { let (d, _, _, _) = (&b_case_lut4.dest, &b_case_lut4.base, &b_case_lut4.table, &b_case_lut4.default); Some(Some(*d)) }, Insn::MoveResize(d, _, _) => Some(Some(*d)), Insn::Format(d, _) => Some(Some(*d)), Insn::StrOp(b_str_op1) => { let (d, _, _) = (&b_str_op1.dest, &b_str_op1.kind, &b_str_op1.args); Some(Some(*d)) }, Insn::BitNot(d, _) => Some(Some(*d)), Insn::LogNot(d, _) => Some(Some(*d)), Insn::Negate(d, _) => Some(Some(*d)), Insn::ReduceAnd(d, _) => Some(Some(*d)), Insn::ReduceOr(d, _) => Some(Some(*d)), Insn::ReduceXor(d, _) => Some(Some(*d)), Insn::BitSelect(d, _, _) => Some(Some(*d)), Insn::BitSelectConst(d, _, _) => Some(Some(*d)), Insn::RangeSelect(b_range_select4) => { let (d, _, _, _) = (&b_range_select4.dest, &b_range_select4.base, &b_range_select4.left, &b_range_select4.right); Some(Some(*d)) }, Insn::RangeSelectW(b_range_select_w4) => { let (d, _, _, _, _) = (&b_range_select_w4.dest, &b_range_select_w4.base, &b_range_select_w4.idx, &b_range_select_w4.width, &b_range_select_w4.up); Some(Some(*d)) }, Insn::RangeSelectConst(b_range_select_const5) => { let (d, _, _, _) = (&b_range_select_const5.dest, &b_range_select_const5.base, &b_range_select_const5.left, &b_range_select_const5.right); Some(Some(*d)) }, Insn::Concat(d, _) => Some(Some(*d)), Insn::Replicate(d, _, _) => Some(Some(*d)), Insn::Select(b_select5) => { let (d, _, _, _) = (&b_select5.dest, &b_select5.cond, &b_select5.r#then, &b_select5.r#else); Some(Some(*d)) }, Insn::LoadArrayElem(b_load_array_elem4) => { let (d, _, _) = (&b_load_array_elem4.dest, &b_load_array_elem4.array, &b_load_array_elem4.index_reg); Some(Some(*d)) }, Insn::LoadDynElem(b_load_dyn_elem4) => { let (d, _, _) = (&b_load_dyn_elem4.dest, &b_load_dyn_elem4.op, &b_load_dyn_elem4.index_reg); Some(Some(*d)) }, Insn::Move(d, _) => Some(Some(*d)), Insn::EvalExprFallback(b_eval_expr_fallback2) => { let (_, d, _) = (&b_eval_expr_fallback2.fallback, &b_eval_expr_fallback2.dest, &b_eval_expr_fallback2.width); Some(Some(*d)) }, Insn::SetSigned(d) => Some(Some(*d)), Insn::ClearSigned(d) => Some(Some(*d)), Insn::DropXz(d) => Some(Some(*d)), Insn::RealToInt(d) => Some(Some(*d)), Insn::LoadSignalRange(b_load_signal_range2) => { let (d, _, _, _) = (&b_load_signal_range2.dest, &b_load_signal_range2.signal_id, &b_load_signal_range2.left, &b_load_signal_range2.right); Some(Some(*d)) }, Insn::LoadSignalBit(d, _, _) => Some(Some(*d)), Insn::BinOpConst(b_bin_op_const5) => { let (d, _, _, _) = (&b_bin_op_const5.dest, &b_bin_op_const5.src, &b_bin_op_const5.val, &b_bin_op_const5.kind); Some(Some(*d)) },
                 Insn::NbaAssign(..)
                 | Insn::NbaAssignRange(..)
                 | Insn::NbaAssignRangeDyn(..)
@@ -1555,7 +1555,7 @@ impl<'a> BytecodeCompiler<'a> {
             };
             // Fold / rewrite before the definition is applied.
             match &insns[i] {
-                Insn::BinOpConst(__bx19) => {let (d, src, k, kind) = (&__bx19.dest, &__bx19.src, &__bx19.val, &__bx19.kind); 
+                Insn::BinOpConst(b_bin_op_const6) => {let (d, src, k, kind) = (&b_bin_op_const6.dest, &b_bin_op_const6.src, &b_bin_op_const6.val, &b_bin_op_const6.kind); 
                     if let Some(v) = known.get(src) {
                         let r = match kind {
                             BinOpConstKind::Add => v.add(k),
@@ -2870,7 +2870,7 @@ impl<'a> BytecodeCompiler<'a> {
                         continue;
                     }
                 }
-                Insn::CmpBranch(__bx20) => {let (kind, l, r, _tmp, target) = (&__bx20.kind, &__bx20.l, &__bx20.r, &__bx20.r#tmp, &__bx20.target); 
+                Insn::CmpBranch(b_cmp_branch10) => {let (kind, l, r, _tmp, target) = (&b_cmp_branch10.kind, &b_cmp_branch10.l, &b_cmp_branch10.r, &b_cmp_branch10.r#tmp, &b_cmp_branch10.target); 
                     if known.contains_key(l) && known.contains_key(r) {
                         use CmpKind as CK;
                         let lv = &known[l];
@@ -2896,7 +2896,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // Constant selector: `c ? a : b` with a known non-zero/zero
                 // selector folds to the chosen arm (the x-selector bit-merge
                 // cannot arise on a known constant).
-                Insn::Select(__bx21) => {let (d, c, a, b) = (&__bx21.dest, &__bx21.cond, &__bx21.r#then, &__bx21.r#else); 
+                Insn::Select(b_select6) => {let (d, c, a, b) = (&b_select6.dest, &b_select6.cond, &b_select6.r#then, &b_select6.r#else); 
                     if let Some(cv) = known.get(c) {
                         if !cv.has_xz() {
                             let take_a = cv.to_u64().is_some_and(|u| u != 0);
@@ -3088,7 +3088,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // and only became constants here: the constant form lowers
                 // to two-state, the dynamic one bailed every such flop on
                 // two SoCs (16 on c906, 25 on c910).
-                Insn::BlockingAssignRangeDyn(__bx8) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&__bx8.signal_id, &__bx8.hi_reg, &__bx8.lo_reg, &__bx8.value_reg); {
+                Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn2) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&b_blocking_assign_range_dyn2.signal_id, &b_blocking_assign_range_dyn2.hi_reg, &b_blocking_assign_range_dyn2.lo_reg, &b_blocking_assign_range_dyn2.value_reg); {
                     let kh = known.get(h).and_then(|v| const_index(v));
                     let kl = known.get(l).and_then(|v| const_index(v));
                     if let (Some(uh), Some(ul)) = (kh, kl) {
@@ -3103,7 +3103,7 @@ impl<'a> BytecodeCompiler<'a> {
                             folded += 1;
                         }
                     }
-                } }, Insn::NbaAssignRangeDyn(__bx9) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&__bx9.signal_id, &__bx9.hi_reg, &__bx9.lo_reg, &__bx9.value_reg); {
+                } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn2) if fold_stores & 1 != 0 => { let (sig, h, l, val) = (&b_nba_assign_range_dyn2.signal_id, &b_nba_assign_range_dyn2.hi_reg, &b_nba_assign_range_dyn2.lo_reg, &b_nba_assign_range_dyn2.value_reg); {
                     let kh = known.get(h).and_then(|v| const_index(v));
                     let kl = known.get(l).and_then(|v| const_index(v));
                     if let (Some(uh), Some(ul)) = (kh, kl) {
@@ -3123,7 +3123,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // `mem[K][hi:lo] <= v` is a range store on that signal (376
                 // c910 flops bailed on the array form), and `mem[K] <= v` a
                 // whole store when the widths agree.
-                Insn::BlockingAssignArrayRange(__bx45) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&__bx45.array, &__bx45.index_reg, &__bx45.hi_reg, &__bx45.lo_reg, &__bx45.value_reg); {
+                Insn::BlockingAssignArrayRange(b_blocking_assign_array_range) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&b_blocking_assign_array_range.array, &b_blocking_assign_array_range.index_reg, &b_blocking_assign_array_range.hi_reg, &b_blocking_assign_array_range.lo_reg, &b_blocking_assign_array_range.value_reg); {
                     let (arr, idx, h, l, val, nba) = match &insns[i] {
                         Insn::BlockingAssignArrayRange(d) => (
                             d.array.as_ref(),
@@ -3171,7 +3171,7 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                         }
                     }
-                } }, Insn::NbaAssignArrayRange(__bx46) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&__bx46.array, &__bx46.index_reg, &__bx46.hi_reg, &__bx46.lo_reg, &__bx46.value_reg); {
+                } }, Insn::NbaAssignArrayRange(b_nba_assign_array_range) if fold_stores & 2 != 0 => { let (_, _, _, _, _) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); {
                     let (arr, idx, h, l, val, nba) = match &insns[i] {
                         Insn::BlockingAssignArrayRange(d) => (
                             d.array.as_ref(),
@@ -3220,7 +3220,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 } }
-                Insn::BlockingAssignArray(__bx47) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&__bx47.array, &__bx47.index_reg, &__bx47.value_reg, &__bx47.width); {
+                Insn::BlockingAssignArray(b_blocking_assign_array) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&b_blocking_assign_array.array, &b_blocking_assign_array.index_reg, &b_blocking_assign_array.value_reg, &b_blocking_assign_array.width); {
                     let (arr, idx, val, w, nba) = match &insns[i] {
                         Insn::BlockingAssignArray(d) => {
                             (d.array.as_ref(), d.index_reg, d.value_reg, d.width, false)
@@ -3253,7 +3253,7 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                         }
                     }
-                } }, Insn::NbaAssignArray(__bx48) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&__bx48.array, &__bx48.index_reg, &__bx48.value_reg, &__bx48.width); {
+                } }, Insn::NbaAssignArray(b_nba_assign_array) if fold_stores & 4 != 0 => { let (_, _, _, _) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); {
                     let (arr, idx, val, w, nba) = match &insns[i] {
                         Insn::BlockingAssignArray(d) => {
                             (d.array.as_ref(), d.index_reg, d.value_reg, d.width, false)
@@ -3292,7 +3292,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // only differs for a negative low bound, which takes the
                 // signed x-fill path). The const form lowers to two-state;
                 // the dynamic one bails the whole block.
-                Insn::RangeSelect(__bx22) => {let (d, base, l, r) = (&__bx22.dest, &__bx22.base, &__bx22.left, &__bx22.right); 
+                Insn::RangeSelect(b_range_select5) => {let (d, base, l, r) = (&b_range_select5.dest, &b_range_select5.base, &b_range_select5.left, &b_range_select5.right); 
                     let kl = known.get(l).and_then(|v| const_index(v));
                     let kr = known.get(r).and_then(|v| const_index(v));
                     if let (Some(ul), Some(ur)) = (kl, kr) {
@@ -3424,7 +3424,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx49) if (__bx49.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx49.kind, &__bx49.l, &__bx49.r, &__bx49.r#tmp, &__bx49.target); {
+                }, Insn::CmpBranch(b_cmp_branch11) if (b_cmp_branch11.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch11.kind, &b_cmp_branch11.l, &b_cmp_branch11.r, &b_cmp_branch11.r#tmp, &b_cmp_branch11.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -3597,7 +3597,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx50) if (__bx50.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx50.kind, &__bx50.l, &__bx50.r, &__bx50.r#tmp, &__bx50.target); {
+                }, Insn::CmpBranch(b_cmp_branch12) if (b_cmp_branch12.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch12.kind, &b_cmp_branch12.l, &b_cmp_branch12.r, &b_cmp_branch12.r#tmp, &b_cmp_branch12.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -3786,7 +3786,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx51) if (__bx51.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx51.kind, &__bx51.l, &__bx51.r, &__bx51.r#tmp, &__bx51.target); {
+                }, Insn::CmpBranch(b_cmp_branch13) if (b_cmp_branch13.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch13.kind, &b_cmp_branch13.l, &b_cmp_branch13.r, &b_cmp_branch13.r#tmp, &b_cmp_branch13.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -3827,11 +3827,11 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::Resize(..) => {}
 
                 // Result width varies per entry; drop tracking for the dest.
-                Insn::CaseLut(__bx23) => { let (d, _, _, _) = (&__bx23.dest, &__bx23.base, &__bx23.table, &__bx23.default); store(&mut rw, *d, None)},
+                Insn::CaseLut(b_case_lut5) => { let (d, _, _, _) = (&b_case_lut5.dest, &b_case_lut5.base, &b_case_lut5.table, &b_case_lut5.default); store(&mut rw, *d, None)},
                 // Class-member load: the width isn't statically known (the
                 // member's Value width follows its runtime type) — bare
                 // dest store, no width/plain bogus elision.
-                Insn::LoadClassMember(__bx24) => { let (d, _, _) = (&__bx24.reg0, &__bx24.reg1, &__bx24.r#ref); store(&mut rw, *d, None)},
+                Insn::LoadClassMember(b_load_class_member1) => { let (d, _, _) = (&b_load_class_member1.reg0, &b_load_class_member1.reg1, &b_load_class_member1.r#ref); store(&mut rw, *d, None)},
                 // Class-member store defines nothing (only the heap object).
                 Insn::StoreClassMember(..) => {}
                 // Method call: dest width isn't statically known (callee
@@ -3902,7 +3902,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // `$cast`: the 1/0 result's width is statically 32, but the
                 // register route also re-defines the dest slot at a runtime
                 // width (the frame arm's fit) — drop both from tracking.
-                Insn::Cast(__bx25) => {let (c, _, d) = (&__bx25.insn, &__bx25.dest, &__bx25.src); 
+                Insn::Cast(b_cast1) => {let (c, _, d) = (&b_cast1.insn, &b_cast1.dest, &b_cast1.src); 
                     store(&mut rw, *d, None);
                     if let CastDest::Reg(r) = &c.dest {
                         store(&mut rw, *r, None);
@@ -3927,7 +3927,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // compare result; the branch defines nothing else. (This
                 // pass runs BEFORE the late fusion pass, so these arms only
                 // matter for re-runs over already-fused streams.)
-                Insn::CmpBranch(__bx26) => { let (_, _, _, tmp, _) = (&__bx26.kind, &__bx26.l, &__bx26.r, &__bx26.r#tmp, &__bx26.target); store(&mut rw, *tmp, Some((1, true)))},
+                Insn::CmpBranch(b_cmp_branch14) => { let (_, _, _, tmp, _) = (&b_cmp_branch14.kind, &b_cmp_branch14.l, &b_cmp_branch14.r, &b_cmp_branch14.r#tmp, &b_cmp_branch14.target); store(&mut rw, *tmp, Some((1, true)))},
                 // The constant branch does not write its four-state scratch.
                 Insn::CmpBranchConst(..) => {}
                 // `dst = resize(src, w)`: width is known, but a same-width
@@ -3938,7 +3938,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // String result: width is the text length, not static.
                 Insn::Format(d, ..) => store(&mut rw, *d, None),
-                Insn::StrOp(__bx27) => { let (d, _, _) = (&__bx27.dest, &__bx27.kind, &__bx27.args); store(&mut rw, *d, None)},
+                Insn::StrOp(b_str_op2) => { let (d, _, _) = (&b_str_op2.dest, &b_str_op2.kind, &b_str_op2.args); store(&mut rw, *d, None)},
                 Insn::BlockingAssignString(..) => {}
 
                 // The exec arms clone the boxed `Value` verbatim.
@@ -3984,18 +3984,18 @@ impl<'a> BytecodeCompiler<'a> {
                 // `range_select_zext`'s guard against an underflowed index,
                 // which returns a bounded all-X value instead; `ok` excludes
                 // exactly the widths that can reach it.
-                Insn::LoadSignalRangeDyn(__bx28) => {let (d, _, _, w) = (&__bx28.dest, &__bx28.signal_id, &__bx28.lo_reg, &__bx28.width); 
+                Insn::LoadSignalRangeDyn(b_load_signal_range_dyn3) => {let (d, _, _, w) = (&b_load_signal_range_dyn3.dest, &b_load_signal_range_dyn3.signal_id, &b_load_signal_range_dyn3.lo_reg, &b_load_signal_range_dyn3.width); 
                     let f = ok(*w).map(|w| (w, true));
                     store(&mut rw, *d, f);
                 }
-                Insn::LoadSignalRange(__bx10) => { let (d, _, l, r) = (&__bx10.dest, &__bx10.signal_id, &__bx10.left, &__bx10.right); {
+                Insn::LoadSignalRange(b_load_signal_range3) => { let (d, _, l, r) = (&b_load_signal_range3.dest, &b_load_signal_range3.signal_id, &b_load_signal_range3.left, &b_load_signal_range3.right); {
                     let f = l
                         .abs_diff(*r)
                         .checked_add(1)
                         .and_then(ok)
                         .map(|w| (w, true));
                     store(&mut rw, *d, f);
-                } }, Insn::RangeSelectConst(__bx11) => { let (d, _, l, r) = (&__bx11.dest, &__bx11.base, &__bx11.left, &__bx11.right); {
+                } }, Insn::RangeSelectConst(b_range_select_const6) => { let (d, _, l, r) = (&b_range_select_const6.dest, &b_range_select_const6.base, &b_range_select_const6.left, &b_range_select_const6.right); {
                     let f = l
                         .abs_diff(*r)
                         .checked_add(1)
@@ -4113,7 +4113,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // non-fill because §5.7.1 widening renormalises them);
                 // `Eq`/`CaseEq` land in the 1-bit comparison rule, since
                 // `is_equal`/`case_eq` return `from_u64(_, 1)` on every path.
-                Insn::BinOpConst(__bx29) => {let (d, s, k, kind) = (&__bx29.dest, &__bx29.src, &__bx29.val, &__bx29.kind); 
+                Insn::BinOpConst(b_bin_op_const7) => {let (d, s, k, kind) = (&b_bin_op_const7.dest, &b_bin_op_const7.src, &b_bin_op_const7.val, &b_bin_op_const7.kind); 
                     let f = match kind {
                         BinOpConstKind::Eq | BinOpConstKind::CaseEq => Some((1, true)),
                         // `bitwise_xor` has no single-width guarantee worth
@@ -4145,7 +4145,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // either branch) are `max(tw, ew)` wide, which is a single
                 // known width when the two agree. Store `dest` last: it may
                 // alias a branch register.
-                Insn::Select(__bx30) => {let (d, _, t, e) = (&__bx30.dest, &__bx30.cond, &__bx30.r#then, &__bx30.r#else); 
+                Insn::Select(b_select7) => {let (d, _, t, e) = (&b_select7.dest, &b_select7.cond, &b_select7.r#then, &b_select7.r#else); 
                     let (ft, fe) = (fact(&rw, *t), fact(&rw, *e));
                     let f = match (ft, fe) {
                         (Some((a, true)), Some((b, true))) if a == b => Some((a, true)),
@@ -4193,7 +4193,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // dynamic range select are register values, and an array
                 // element read that fails to resolve returns a 1-bit X
                 // instead of the element.
-                Insn::RangeSelect(__bx12) => { let (d, _, _, _) = (&__bx12.dest, &__bx12.base, &__bx12.left, &__bx12.right); store(&mut rw, *d, None) }, Insn::RangeSelectW(__bx13) => { let (d, _, _, _, _) = (&__bx13.dest, &__bx13.base, &__bx13.idx, &__bx13.width, &__bx13.up); store(&mut rw, *d, None) }, Insn::LoadArrayElem(__bx14) => { let (d, _, _) = (&__bx14.dest, &__bx14.array, &__bx14.index_reg); store(&mut rw, *d, None) }, Insn::LoadDynElem(__bx15) => { let (d, _, _) = (&__bx15.dest, &__bx15.op, &__bx15.index_reg); store(&mut rw, *d, None) },
+                Insn::RangeSelect(b_range_select6) => { let (d, _, _, _) = (&b_range_select6.dest, &b_range_select6.base, &b_range_select6.left, &b_range_select6.right); store(&mut rw, *d, None) }, Insn::RangeSelectW(b_range_select_w5) => { let (d, _, _, _, _) = (&b_range_select_w5.dest, &b_range_select_w5.base, &b_range_select_w5.idx, &b_range_select_w5.width, &b_range_select_w5.up); store(&mut rw, *d, None) }, Insn::LoadArrayElem(b_load_array_elem5) => { let (d, _, _) = (&b_load_array_elem5.dest, &b_load_array_elem5.array, &b_load_array_elem5.index_reg); store(&mut rw, *d, None) }, Insn::LoadDynElem(b_load_dyn_elem5) => { let (d, _, _) = (&b_load_dyn_elem5.dest, &b_load_dyn_elem5.op, &b_load_dyn_elem5.index_reg); store(&mut rw, *d, None) },
 
                 // Stamp/clear `is_signed`; storage and width are untouched.
                 Insn::SetSigned(_) => {}, Insn::ClearSigned(_) => {}, Insn::DropXz(_) => {}
@@ -4289,7 +4289,7 @@ impl<'a> BytecodeCompiler<'a> {
                     is_target[*t as usize] = true;
                 }, Insn::BranchIfSignalFalse(_, t, _) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
-                }, Insn::CmpBranch(__bx52) if (__bx52.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&__bx52.kind, &__bx52.l, &__bx52.r, &__bx52.r#tmp, &__bx52.target); {
+                }, Insn::CmpBranch(b_cmp_branch15) if (b_cmp_branch15.target as usize) < is_target.len() => { let (_, _, _, _, t) = (&b_cmp_branch15.kind, &b_cmp_branch15.l, &b_cmp_branch15.r, &b_cmp_branch15.r#tmp, &b_cmp_branch15.target); {
                     is_target[*t as usize] = true;
                 } }, Insn::Jump(t) if (*t as usize) < is_target.len() => {
                     is_target[*t as usize] = true;
@@ -4350,7 +4350,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let vref = match &mut insns[j] {
-                Insn::BlockingAssign(_, v, _) => v, Insn::NbaAssign(_, v, _) => v, Insn::BlockingAssignDelayed(__bx50) => { let (_, v, _) = (&__bx50.signal_id, &__bx50.value_reg, &__bx50.delay); v }, Insn::BlockingAssignRange(__bx51) => { let (_, _, _, v) = (&__bx51.signal_id, &__bx51.hi, &__bx51.lo, &__bx51.value_reg); v }, Insn::NbaAssignRange(__bx52) => { let (_, _, _, v) = (&__bx52.signal_id, &__bx52.hi, &__bx52.lo, &__bx52.value_reg); v },
+                Insn::BlockingAssign(_, v, _) => v, Insn::NbaAssign(_, v, _) => v, Insn::BlockingAssignDelayed(b_blocking_assign_delayed1) => { let (_, v, _) = (&b_blocking_assign_delayed1.signal_id, &b_blocking_assign_delayed1.value_reg, &b_blocking_assign_delayed1.delay); v }, Insn::BlockingAssignRange(b_blocking_assign_range2) => { let (_, _, _, v) = (&b_blocking_assign_range2.signal_id, &b_blocking_assign_range2.hi, &b_blocking_assign_range2.lo, &b_blocking_assign_range2.value_reg); v }, Insn::NbaAssignRange(b_nba_assign_range2) => { let (_, _, _, v) = (&b_nba_assign_range2.signal_id, &b_nba_assign_range2.hi, &b_nba_assign_range2.lo, &b_nba_assign_range2.value_reg); v },
                 _ => continue,
             };
             if *vref != d {
@@ -4360,7 +4360,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             match &mut insns[j] {
-                Insn::BlockingAssign(_, v, _) => *v = s, Insn::NbaAssign(_, v, _) => *v = s, Insn::BlockingAssignDelayed(__bx53) => { let (_, v, _) = (&__bx53.signal_id, &mut __bx53.value_reg, &__bx53.delay); *v = s }, Insn::BlockingAssignRange(__bx54) => { let (_, _, _, v) = (&__bx54.signal_id, &__bx54.hi, &__bx54.lo, &mut __bx54.value_reg); *v = s }, Insn::NbaAssignRange(__bx55) => { let (_, _, _, v) = (&__bx55.signal_id, &__bx55.hi, &__bx55.lo, &mut __bx55.value_reg); *v = s },
+                Insn::BlockingAssign(_, v, _) => *v = s, Insn::NbaAssign(_, v, _) => *v = s, Insn::BlockingAssignDelayed(b_blocking_assign_delayed2) => { let (_, v, _) = (&b_blocking_assign_delayed2.signal_id, &mut b_blocking_assign_delayed2.value_reg, &b_blocking_assign_delayed2.delay); *v = s }, Insn::BlockingAssignRange(b_blocking_assign_range3) => { let (_, _, _, v) = (&b_blocking_assign_range3.signal_id, &b_blocking_assign_range3.hi, &b_blocking_assign_range3.lo, &mut b_blocking_assign_range3.value_reg); *v = s }, Insn::NbaAssignRange(b_nba_assign_range3) => { let (_, _, _, v) = (&b_nba_assign_range3.signal_id, &b_nba_assign_range3.hi, &b_nba_assign_range3.lo, &mut b_nba_assign_range3.value_reg); *v = s },
                 _ => unreachable!(),
             }
             insns[i] = Insn::Nop;
@@ -4417,7 +4417,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // -- 1-bit unsigned results --
                 Insn::Eq(d, _, _) => set_to = Some((*d, true)), Insn::Neq(d, _, _) => set_to = Some((*d, true)), Insn::CaseEq(d, _, _) => set_to = Some((*d, true)), Insn::CasezEq(d, _, _) => set_to = Some((*d, true)), Insn::CasexEq(d, _, _) => set_to = Some((*d, true)), Insn::Lt(d, _, _) => set_to = Some((*d, true)), Insn::Leq(d, _, _) => set_to = Some((*d, true)), Insn::Gt(d, _, _) => set_to = Some((*d, true)), Insn::Geq(d, _, _) => set_to = Some((*d, true)), Insn::LogAnd(d, _, _) => set_to = Some((*d, true)), Insn::LogOr(d, _, _) => set_to = Some((*d, true)), Insn::LogNot(d, _) => set_to = Some((*d, true)),
                 // -- unconditionally unsigned constructors --
-                Insn::BitAnd(d, _, _) => set_to = Some((*d, true)), Insn::BitOr(d, _, _) => set_to = Some((*d, true)), Insn::BitXor(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalBit(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalRange(__bx56) => { let (d, _, _, _) = (&__bx56.dest, &__bx56.signal_id, &__bx56.left, &__bx56.right); set_to = Some((*d, true)) }, Insn::Concat(d, _) => set_to = Some((*d, true)),
+                Insn::BitAnd(d, _, _) => set_to = Some((*d, true)), Insn::BitOr(d, _, _) => set_to = Some((*d, true)), Insn::BitXor(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalBit(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalRange(b_load_signal_range4) => { let (d, _, _, _) = (&b_load_signal_range4.dest, &b_load_signal_range4.signal_id, &b_load_signal_range4.left, &b_load_signal_range4.right); set_to = Some((*d, true)) }, Insn::Concat(d, _) => set_to = Some((*d, true)),
                 // -- signed only when BOTH operands are --
                 Insn::Add(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
@@ -4432,7 +4432,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::LoadConst(d, v) => set_to = Some((*d, !v.is_signed && !v.is_real)),
                 Insn::LoadSignal(d, sig) => set_to = Some((*d, sig_unsigned(*sig))),
                 Insn::LoadSignalSigned(d, _) => set_to = Some((*d, false)),
-                Insn::BinOpConst(__bx31) => {let (d, sr, k, kind) = (&__bx31.dest, &__bx31.src, &__bx31.val, &__bx31.kind); 
+                Insn::BinOpConst(b_bin_op_const8) => {let (d, sr, k, kind) = (&b_bin_op_const8.dest, &b_bin_op_const8.src, &b_bin_op_const8.val, &b_bin_op_const8.kind); 
                     let c = match kind {
                         // `bitwise_and/or/xor` clear the flag unconditionally
                         // (the register-form rule above); losing that for
@@ -4460,7 +4460,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // integer, anything else is untouched.
                 Insn::DropXz(_) => {}, Insn::RealToInt(_) => {}
                 // -- no register writes: state flows through --
-                Insn::Jump(_) => {}, Insn::BranchIfFalse(_, _) => {}, Insn::BranchUnlessZero(_, _) => {}, Insn::BranchIfSignalFalse(_, _, _) => {}, Insn::CmpBranch(__bx53) => { let (_, _, _, _, _) = (&__bx53.kind, &__bx53.l, &__bx53.r, &__bx53.r#tmp, &__bx53.target); {} }, Insn::CmpBranchConst(__bx54) => { let (_, _, _, _, _) = (&__bx54.kind, &__bx54.src, &__bx54.val, &__bx54.tmp, &__bx54.target); {} }, Insn::BlockingAssign(_, _, _) => {}, Insn::BlockingAssignDelayed(__bx55) => { let (_, _, _) = (&__bx55.signal_id, &__bx55.value_reg, &__bx55.delay); {} }, Insn::NbaAssign(_, _, _) => {}, Insn::BlockingAssignRange(__bx56) => { let (_, _, _, _) = (&__bx56.signal_id, &__bx56.hi, &__bx56.lo, &__bx56.value_reg); {} }, Insn::NbaAssignRange(__bx57) => { let (_, _, _, _) = (&__bx57.signal_id, &__bx57.hi, &__bx57.lo, &__bx57.value_reg); {} }, Insn::BlockingAssignBitDyn(_, _, _) => {}, Insn::NbaAssignBitDyn(_, _, _) => {}, Insn::BlockingAssignArray(__bx58) => { let (_, _, _, _) = (&__bx58.array, &__bx58.index_reg, &__bx58.value_reg, &__bx58.width); {} }, Insn::NbaAssignArray(__bx59) => { let (_, _, _, _) = (&__bx59.array, &__bx59.index_reg, &__bx59.value_reg, &__bx59.width); {} }, Insn::BlockingAssignArrayRange(__bx60) => { let (_, _, _, _, _) = (&__bx60.array, &__bx60.index_reg, &__bx60.hi_reg, &__bx60.lo_reg, &__bx60.value_reg); {} }, Insn::NbaAssignArrayRange(__bx61) => { let (_, _, _, _, _) = (&__bx61.array, &__bx61.index_reg, &__bx61.hi_reg, &__bx61.lo_reg, &__bx61.value_reg); {} }, Insn::NbaAssignArrayRead(__bx62) => { let (_, _, _, _) = (&__bx62.dst_sig, &__bx62.array, &__bx62.idx_sig, &__bx62.width); {} }
+                Insn::Jump(_) => {}, Insn::BranchIfFalse(_, _) => {}, Insn::BranchUnlessZero(_, _) => {}, Insn::BranchIfSignalFalse(_, _, _) => {}, Insn::CmpBranch(b_cmp_branch16) => { let (_, _, _, _, _) = (&b_cmp_branch16.kind, &b_cmp_branch16.l, &b_cmp_branch16.r, &b_cmp_branch16.r#tmp, &b_cmp_branch16.target); {} }, Insn::CmpBranchConst(b_cmp_branch_const) => { let (_, _, _, _, _) = (&b_cmp_branch_const.kind, &b_cmp_branch_const.src, &b_cmp_branch_const.val, &b_cmp_branch_const.tmp, &b_cmp_branch_const.target); {} }, Insn::BlockingAssign(_, _, _) => {}, Insn::BlockingAssignDelayed(b_blocking_assign_delayed3) => { let (_, _, _) = (&b_blocking_assign_delayed3.signal_id, &b_blocking_assign_delayed3.value_reg, &b_blocking_assign_delayed3.delay); {} }, Insn::NbaAssign(_, _, _) => {}, Insn::BlockingAssignRange(b_blocking_assign_range4) => { let (_, _, _, _) = (&b_blocking_assign_range4.signal_id, &b_blocking_assign_range4.hi, &b_blocking_assign_range4.lo, &b_blocking_assign_range4.value_reg); {} }, Insn::NbaAssignRange(b_nba_assign_range4) => { let (_, _, _, _) = (&b_nba_assign_range4.signal_id, &b_nba_assign_range4.hi, &b_nba_assign_range4.lo, &b_nba_assign_range4.value_reg); {} }, Insn::BlockingAssignBitDyn(_, _, _) => {}, Insn::NbaAssignBitDyn(_, _, _) => {}, Insn::BlockingAssignArray(b_blocking_assign_array1) => { let (_, _, _, _) = (&b_blocking_assign_array1.array, &b_blocking_assign_array1.index_reg, &b_blocking_assign_array1.value_reg, &b_blocking_assign_array1.width); {} }, Insn::NbaAssignArray(b_nba_assign_array1) => { let (_, _, _, _) = (&b_nba_assign_array1.array, &b_nba_assign_array1.index_reg, &b_nba_assign_array1.value_reg, &b_nba_assign_array1.width); {} }, Insn::BlockingAssignArrayRange(b_blocking_assign_array_range1) => { let (_, _, _, _, _) = (&b_blocking_assign_array_range1.array, &b_blocking_assign_array_range1.index_reg, &b_blocking_assign_array_range1.hi_reg, &b_blocking_assign_array_range1.lo_reg, &b_blocking_assign_array_range1.value_reg); {} }, Insn::NbaAssignArrayRange(b_nba_assign_array_range1) => { let (_, _, _, _, _) = (&b_nba_assign_array_range1.array, &b_nba_assign_array_range1.index_reg, &b_nba_assign_array_range1.hi_reg, &b_nba_assign_array_range1.lo_reg, &b_nba_assign_array_range1.value_reg); {} }, Insn::NbaAssignArrayRead(b_nba_assign_array_read) => { let (_, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); {} }
                 // -- anything else: unknown effects, forget everything --
                 _ => clean.clear(),
             }
@@ -4590,7 +4590,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if let Some(&m) = map.get(*t as usize) {
                         *t = m;
                     }
-                }, Insn::CmpBranch(__bx63) => { let (_, _, _, _, t) = (&__bx63.kind, &__bx63.l, &__bx63.r, &__bx63.r#tmp, &mut __bx63.target); {
+                }, Insn::CmpBranch(b_cmp_branch17) => { let (_, _, _, _, t) = (&b_cmp_branch17.kind, &b_cmp_branch17.l, &b_cmp_branch17.r, &b_cmp_branch17.r#tmp, &mut b_cmp_branch17.target); {
                     if let Some(&m) = map.get(*t as usize) {
                         *t = m;
                     }

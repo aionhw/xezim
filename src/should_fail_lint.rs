@@ -762,10 +762,10 @@ fn proc_net_write_target(lvalue: &Expression, locals: &[&str], emit: &mut dyn Fn
         ExprKind::Index { expr, .. } => {
             proc_net_write_target(expr, locals, emit);
          },
-            ExprKind::RangeSelect(__b0) => {let expr = &__b0.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr; 
             proc_net_write_target(expr, locals, emit);
          },
-            ExprKind::MemberAccess(__b1) => {let expr = &__b1.expr; 
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr; 
             proc_net_write_target(expr, locals, emit);
          },
             ExprKind::Paren(expr) => {
@@ -1286,7 +1286,7 @@ impl<'a> ConstScope<'a> {
             ExprKind::Number(_) => true,
             // `pkg::N` names one constant wherever it is read (§26.3). It
             // parses as a member of the package name.
-            ExprKind::MemberAccess(__b2) => {let base = &__b2.expr; 
+            ExprKind::MemberAccess(bx_member_access1) => {let base = &bx_member_access1.expr; 
                 let ExprKind::Ident(h) = &base.kind else {
                     return false;
                 };
@@ -1304,7 +1304,7 @@ impl<'a> ConstScope<'a> {
                 then_expr,
                 else_expr,
             } => only(condition) && only(then_expr) && only(else_expr),
-            ExprKind::SystemCall(__b3) => { let args = &__b3.args; args.iter().all(only) },
+            ExprKind::SystemCall(bx_system_call) => { let args = &bx_system_call.args; args.iter().all(only) },
             _ => false,
         }
     }
@@ -1345,7 +1345,7 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
                 && width_is_confident(then_expr, scope)
                 && width_is_confident(else_expr, scope)
         }
-        ExprKind::SystemCall(__b4) => { let args = &__b4.args; args.iter().all(|a| width_is_confident(a, scope)) },
+        ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; args.iter().all(|a| width_is_confident(a, scope)) },
         ExprKind::Ident(h) => {
             let raw = h
                 .path
@@ -1361,7 +1361,7 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
         }
         // A struct/interface member or an index: only trusted when the exact
         // dotted key was seeded (interface-port parameters do this).
-        ExprKind::MemberAccess(__b5) => {let (base, member) = (&__b5.expr, &__b5.member); 
+        ExprKind::MemberAccess(bx_member_access2) => {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
             let ExprKind::Ident(h) = &base.kind else {
                 return false;
             };
@@ -1375,7 +1375,7 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
 }
 
 fn check_zero_slice(e: &Expression, scope: ConstScope, errs: &mut Vec<String>) {
-    if let ExprKind::RangeSelect(__b6) = &e.kind {let (kind, right) = (&__b6.kind, &__b6.right); 
+    if let ExprKind::RangeSelect(bx_range_select1) = &e.kind {let (kind, right) = (&bx_range_select1.kind, &bx_range_select1.right); 
         if matches!(kind, RangeKind::IndexedUp | RangeKind::IndexedDown) {
             if !width_is_confident(right, scope) {
                 return;
@@ -1406,25 +1406,25 @@ fn for_each_expr(e: &Expression, f: &mut dyn FnMut(&Expression)) {
             for_each_expr(else_expr, f);
         }
         ExprKind::Concatenation(xs) => xs.iter().for_each(|x| for_each_expr(x, f)),
-        ExprKind::Replication(__b7) => {let (count, exprs) = (&__b7.count, &__b7.exprs); 
+        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
             for_each_expr(count, f);
             exprs.iter().for_each(|x| for_each_expr(x, f));
         }
-        ExprKind::Call(__b8) => {let (func, args) = (&__b8.func, &__b8.args); 
+        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
             for_each_expr(func, f);
             args.iter().for_each(|x| for_each_expr(x, f));
         }
-        ExprKind::SystemCall(__b9) => { let args = &__b9.args; args.iter().for_each(|x| for_each_expr(x, f)) },
-        ExprKind::Inside(__b10) => {let (expr, ranges) = (&__b10.expr, &__b10.ranges); 
+        ExprKind::SystemCall(bx_system_call2) => { let args = &bx_system_call2.args; args.iter().for_each(|x| for_each_expr(x, f)) },
+        ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges); 
             for_each_expr(expr, f);
             ranges.iter().for_each(|x| for_each_expr(x, f));
         }
-        ExprKind::MemberAccess(__b11) => { let expr = &__b11.expr; for_each_expr(expr, f) },
+        ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; for_each_expr(expr, f) },
         ExprKind::Index { expr, index } => {
             for_each_expr(expr, f);
             for_each_expr(index, f);
         }
-        ExprKind::RangeSelect(__b12) => {let (expr, left, right) = (&__b12.expr, &__b12.left, &__b12.right); 
+        ExprKind::RangeSelect(bx_range_select2) => {let (expr, left, right) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right); 
             for_each_expr(expr, f);
             for_each_expr(left, f);
             for_each_expr(right, f);
@@ -1636,9 +1636,9 @@ fn check_stream_decl(
         return;
     }
     let Some(init) = init else { return };
-    let ExprKind::StreamOp(__b13) = &init.kind else {
+    let ExprKind::StreamOp(bx_stream_op) = &init.kind else {
         return;
-    };let exprs = &__b13.exprs; 
+    };let exprs = &bx_stream_op.exprs; 
     let Some(target_w) = fixed_int_width(dt, scope) else {
         return;
     };
@@ -2240,11 +2240,11 @@ fn check_class(
                         });
                         for_each_stmt_expr(st, &mut |e| {
                             for_each_expr(e, &mut |x| {
-                                if let ExprKind::Call(__b14) = &x.kind
-                                    && let ExprKind::MemberAccess(__b15) = &__b14.func.kind
-                                    && __b15.member.name == "new"
-                                    && expr_is_super(&__b15.expr)
-                                {let _func = &__b14.func; let (_expr, _member) = (&__b15.expr, &__b15.member); 
+                                if let ExprKind::Call(bx_call1) = &x.kind
+                                    && let ExprKind::MemberAccess(bx_member_access4) = &bx_call1.func.kind
+                                    && bx_member_access4.member.name == "new"
+                                    && expr_is_super(&bx_member_access4.expr)
+                                {let _func = &bx_call1.func; let (_expr, _member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                                     bad_super_new = true;
                                 }
                             });
@@ -2489,12 +2489,12 @@ fn stmt_is_super_new(s: &Statement) -> bool {
     let StatementKind::Expr(e) = &s.kind else {
         return false;
     };
-    let ExprKind::Call(__b16) = &e.kind else {
+    let ExprKind::Call(bx_call2) = &e.kind else {
         return false;
-    };let func = &__b16.func; 
-    let ExprKind::MemberAccess(__b17) = &func.kind else {
+    };let func = &bx_call2.func; 
+    let ExprKind::MemberAccess(bx_member_access5) = &func.kind else {
         return false;
-    };let (expr, member) = (&__b17.expr, &__b17.member); 
+    };let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
     if member.name != "new" {
         return false;
     }
@@ -3106,7 +3106,7 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
                 true
             }
             ExprKind::Index { expr, .. } => segments(expr, out),
-            ExprKind::MemberAccess(__b18) => {let (expr, member) = (&__b18.expr, &__b18.member); 
+            ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
                 segments(expr, out) && {
                     out.push(member.name.clone());
                     true
@@ -3466,7 +3466,7 @@ fn check_unpacked_dims(
 /// True if `e` is a `new`-construction expression (`new(...)` / `new[...]`),
 /// which the parser lowers to `Call { func: Ident("new"), .. }`.
 fn is_new_construction(e: &Expression) -> bool {
-    if let ExprKind::Call(__b19) = &e.kind {let func = &__b19.func; 
+    if let ExprKind::Call(bx_call3) = &e.kind {let func = &bx_call3.func; 
         if let ExprKind::Ident(h) = &func.kind {
             return h.root.is_none() && h.path.len() == 1 && h.path[0].name.name == "new";
         }
@@ -4338,7 +4338,7 @@ fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
             scan_ap_context(pattern, true, errs);
         }
         ExprKind::Paren(x) => scan_ap_context(x, allowed, errs),
-        ExprKind::SystemCall(__b20) => {let (name, args) = (&__b20.name, &__b20.args); 
+        ExprKind::SystemCall(bx_system_call3) => {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); 
             // A type-cast wrapper types its value operand; intra-assignment
             // `#delay`/`@event`/`##cycle` markers carry the real RHS in their
             // last argument (except `$__xz_intra_evl(n, rhs, N, ...)`, which
@@ -4360,7 +4360,7 @@ fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
                 scan_ap_context(a, (is_cast || is_evl) && i == 1 || is_intra && last, errs);
             }
         }
-        ExprKind::Call(__b21) => {let (func, args) = (&__b21.func, &__b21.args); 
+        ExprKind::Call(bx_call4) => {let (func, args) = (&bx_call4.func, &bx_call4.args); 
             scan_ap_context(func, false, errs);
             for a in args {
                 // A user function call formal types its arguments, so a bare
@@ -4407,7 +4407,7 @@ fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
             scan_ap_context(then_expr, allowed, errs);
             scan_ap_context(else_expr, allowed, errs);
         }
-        ExprKind::Inside(__b22) => {let (expr, ranges) = (&__b22.expr, &__b22.ranges); 
+        ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges); 
             scan_ap_context(expr, false, errs);
             for r in ranges {
                 scan_ap_context(r, false, errs);
@@ -4421,13 +4421,13 @@ fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
                 scan_ap_context(x, allowed, errs);
             }
         }
-        ExprKind::Replication(__b23) => {let (count, exprs) = (&__b23.count, &__b23.exprs); 
+        ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs); 
             scan_ap_context(count, false, errs);
             for x in exprs {
                 scan_ap_context(x, allowed, errs);
             }
         }
-        ExprKind::MemberAccess(__b24) => { let expr = &__b24.expr; scan_ap_context(expr, false, errs) },
+        ExprKind::MemberAccess(bx_member_access7) => { let expr = &bx_member_access7.expr; scan_ap_context(expr, false, errs) },
         ExprKind::Index { expr, index } => {
             // The index/selector of an associative-array access is itself a
             // valid key slot, so a struct-key pattern there is reference-
@@ -4436,7 +4436,7 @@ fn scan_ap_context(e: &Expression, allowed: bool, errs: &mut Vec<String>) {
             scan_ap_context(expr, false, errs);
             scan_ap_context(index, true, errs);
         }
-        ExprKind::RangeSelect(__b25) => {let (expr, left, right) = (&__b25.expr, &__b25.left, &__b25.right); 
+        ExprKind::RangeSelect(bx_range_select3) => {let (expr, left, right) = (&bx_range_select3.expr, &bx_range_select3.left, &bx_range_select3.right); 
             scan_ap_context(expr, false, errs);
             scan_ap_context(left, true, errs);
             scan_ap_context(right, true, errs);
@@ -4599,7 +4599,7 @@ fn check_array_pattern_index_keys(
         let mut cur = lhs;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b26) => { let expr = &__b26.expr; cur = expr },
+                ExprKind::MemberAccess(bx_member_access8) => { let expr = &bx_member_access8.expr; cur = expr },
                 ExprKind::Ident(h)
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
                 {
@@ -4734,7 +4734,7 @@ fn bare_lhs_name(lhs: &Expression) -> String {
     let mut cur = lhs;
     loop {
         match &cur.kind {
-            ExprKind::MemberAccess(__b27) => { let expr = &__b27.expr; cur = expr },
+            ExprKind::MemberAccess(bx_member_access9) => { let expr = &bx_member_access9.expr; cur = expr },
             ExprKind::Ident(h) => return h.path[0].name.name.clone(),
             _ => return String::new(),
         }
@@ -5223,7 +5223,7 @@ fn check_select_depth(items: &[ModuleItem], errs: &mut Vec<String>) {
                     n += 1;
                     cur = expr;
                  },
-            ExprKind::RangeSelect(__b28) => {let expr = &__b28.expr; 
+            ExprKind::RangeSelect(bx_range_select4) => {let expr = &bx_range_select4.expr; 
                     n += 1;
                     cur = expr;
                  }
@@ -5311,9 +5311,9 @@ fn check_port_actuals<'a>(
     fn assignable(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Ident(_) => true,
-            ExprKind::MemberAccess(__b29) => true,
+            ExprKind::MemberAccess(_bx_member_access10) => true,
             ExprKind::Index { expr, .. } => { assignable(expr) },
-            ExprKind::RangeSelect(__b30) => { let expr = &__b30.expr; assignable(expr) },
+            ExprKind::RangeSelect(bx_range_select5) => { let expr = &bx_range_select5.expr; assignable(expr) },
             ExprKind::Concatenation(xs) => xs.iter().all(assignable),
             ExprKind::Paren(x) => assignable(x),
             _ => false,
@@ -5323,7 +5323,7 @@ fn check_port_actuals<'a>(
         match &e.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => Some(h.path[0].name.name.as_str()),
             ExprKind::Index { expr, .. } => { root(expr) },
-            ExprKind::RangeSelect(__b31) => { let expr = &__b31.expr; root(expr) },
+            ExprKind::RangeSelect(bx_range_select6) => { let expr = &bx_range_select6.expr; root(expr) },
             _ => None,
         }
     }
@@ -5759,9 +5759,9 @@ fn check_system_task_values(items: &[ModuleItem], errs: &mut Vec<String>) {
         TASKS.contains(&n)
     }
     let mut report = |e: &Expression| {
-        if let ExprKind::SystemCall(__b32) = &e.kind
-            && is_task(&__b32.name)
-        {let name = &__b32.name; 
+        if let ExprKind::SystemCall(bx_system_call4) = &e.kind
+            && is_task(&bx_system_call4.name)
+        {let name = &bx_system_call4.name; 
             errs.push(format!(
                 "system task '{name}' used as a function: it returns no value (LRM 1800-2017 §20)"
             ));
@@ -6271,7 +6271,7 @@ impl<'a> UndeclaredFinder<'a> {
             }
             // The nested list is preserved as text, so its names have to be
             // recovered by spelling — this is the miss at the heart of #888.
-            ExprKind::Specialization(__b33) => {let (base, type_args_text) = (&__b33.base, &__b33.type_args_text); 
+            ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text); 
                 self.actual(base, what_owner);
                 let what = format!("parameter override of '{what_owner}'");
                 for t in idents_in_type_arg_text(type_args_text) {
@@ -6279,7 +6279,7 @@ impl<'a> UndeclaredFinder<'a> {
                 }
             }
             ExprKind::TypeLiteral(dt) => self.data_type(dt, what_owner),
-            ExprKind::NamedArg(__b34) if __b34.expr.is_some() => { let Some(x) = __b34.expr.as_ref() else { unreachable!() }; self.actual(x, what_owner) },
+            ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(x) = bx_named_arg.expr.as_ref() else { unreachable!() }; self.actual(x, what_owner) },
             ExprKind::Paren(x) => self.actual(x, what_owner),
             ExprKind::Unary { operand, .. } => self.actual(operand, what_owner),
             ExprKind::Binary { left, right, .. } => {
@@ -6638,10 +6638,10 @@ fn check_nettype_partial_drivers(
             ExprKind::Index { expr, .. } => {
                 partial_target(expr, nets, indices + 1, selects_inside_value)
             }
-            ExprKind::MemberAccess(__b35) => {let expr = &__b35.expr; 
+            ExprKind::MemberAccess(bx_member_access11) => {let expr = &bx_member_access11.expr; 
                 partial_target(expr, nets, indices, true)
              },
-            ExprKind::RangeSelect(__b36) => {let expr = &__b36.expr; 
+            ExprKind::RangeSelect(bx_range_select7) => {let expr = &bx_range_select7.expr; 
                 partial_target(expr, nets, indices, true)
              }
             ExprKind::Concatenation(xs) => {
@@ -6754,7 +6754,7 @@ fn check_nettype_partial_drivers(
         // reference (`u.p.V`, `u.p[0]`), as opposed to driving the whole net
         // `u.p` (`root` designates the outermost drive expression).
         match &e.kind {
-            ExprKind::MemberAccess(__b37) => {let (expr, member) = (&__b37.expr, &__b37.member); 
+            ExprKind::MemberAccess(bx_member_access12) => {let (expr, member) = (&bx_member_access12.expr, &bx_member_access12.member); 
                 if let Some(n) = hier_partial(expr, instances, module_nets, false) {
                     return Some(n);
                 }
@@ -6775,7 +6775,7 @@ fn check_nettype_partial_drivers(
             ExprKind::Index { expr, .. } => {
                 hier_partial(expr, instances, module_nets, false)
              },
-            ExprKind::RangeSelect(__b38) => {let expr = &__b38.expr; 
+            ExprKind::RangeSelect(bx_range_select8) => {let expr = &bx_range_select8.expr; 
                 hier_partial(expr, instances, module_nets, false)
              }
             ExprKind::Concatenation(xs) => xs
@@ -7150,7 +7150,7 @@ fn check_imported_hier_refs<'a>(
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
             let (inst, member) = match &x.kind {
-                ExprKind::MemberAccess(__b39) => { let (expr, member) = (&__b39.expr, &__b39.member); match &expr.kind {
+                ExprKind::MemberAccess(bx_member_access13) => { let (expr, member) = (&bx_member_access13.expr, &bx_member_access13.member); match &expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                         (h.path[0].name.name.as_str(), member.name.as_str())
                     }
@@ -7337,9 +7337,9 @@ fn check_inherited_local_access(
                 for_each_stmt_expr(st, &mut |e| {
                     let n = match &e.kind {
                         ExprKind::Ident(h) if h.path.len() == 1 => h.path[0].name.name.as_str(),
-                        ExprKind::MemberAccess(__b40)
-                            if matches!(__b40.expr.kind, ExprKind::This) =>
-                        {let (_expr, member) = (&__b40.expr, &__b40.member); 
+                        ExprKind::MemberAccess(bx_member_access14)
+                            if matches!(bx_member_access14.expr.kind, ExprKind::This) =>
+                        {let (_expr, member) = (&bx_member_access14.expr, &bx_member_access14.member); 
                             member.name.as_str()
                         }
                         _ => return,
@@ -8241,20 +8241,20 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                     }
                 }
             }
-            ExprKind::Specialization(__b41) => {let base = &__b41.base; 
+            ExprKind::Specialization(bx_specialization1) => {let base = &bx_specialization1.base; 
                 // The immediate class reference inside `base` has `#(...)` applied
                 // to it; still recurse into deeper prefix qualifiers if any.
                 match &base.kind {
                     ExprKind::Ident(_) => {}
-                    ExprKind::MemberAccess(__b53)
-                        if matches!(&__b53.expr.kind, ExprKind::Ident(h) if h.path.len() == 1) => {let _inner = &__b53.expr; }
-                    ExprKind::MemberAccess(__b54) => {let inner = &__b54.expr; 
+                    ExprKind::MemberAccess(bx_member_access15)
+                        if matches!(&bx_member_access15.expr.kind, ExprKind::Ident(h) if h.path.len() == 1) => {let _inner = &bx_member_access15.expr; }
+                    ExprKind::MemberAccess(bx_member_access16) => {let inner = &bx_member_access16.expr; 
                         check_expr(inner, env, enclosing, hits);
                     }
                     _ => check_expr(base, env, enclosing, hits),
                 }
             }
-            ExprKind::MemberAccess(__b42) => {let (expr, member) = (&__b42.expr, &__b42.member); 
+            ExprKind::MemberAccess(bx_member_access17) => {let (expr, member) = (&bx_member_access17.expr, &bx_member_access17.member); 
                 if member.name == "new" {
                     return;
                 }
@@ -8272,12 +8272,12 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                             hits.push(n.to_string());
                         }
                     }
-                    ExprKind::MemberAccess(__b55) if matches!(
-                        &__b55.expr.kind,
+                    ExprKind::MemberAccess(bx_member_access18) if matches!(
+                        &bx_member_access18.expr.kind,
                         ExprKind::Ident(h)
                             if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
                     ) =>
-                    {let (inner, cls_id) = (&__b55.expr, &__b55.member); 
+                    {let (inner, cls_id) = (&bx_member_access18.expr, &bx_member_access18.member); 
                         let ExprKind::Ident(h) = &inner.kind else {
                             unreachable!();
                         };
@@ -8357,24 +8357,24 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
             ExprKind::Concatenation(xs) => {
                 xs.iter().for_each(|x| check_expr(x, env, enclosing, hits));
             }
-            ExprKind::Replication(__b43) => {let (count, exprs) = (&__b43.count, &__b43.exprs); 
+            ExprKind::Replication(bx_replication2) => {let (count, exprs) = (&bx_replication2.count, &bx_replication2.exprs); 
                 check_expr(count, env, enclosing, hits);
                 exprs
                     .iter()
                     .for_each(|x| check_expr(x, env, enclosing, hits));
             }
-            ExprKind::Call(__b44) => {let (func, args) = (&__b44.func, &__b44.args); 
+            ExprKind::Call(bx_call5) => {let (func, args) = (&bx_call5.func, &bx_call5.args); 
                 check_expr(func, env, enclosing, hits);
                 args.iter().for_each(|x| check_expr(x, env, enclosing, hits));
             }
-            ExprKind::SystemCall(__b45) => {let (name, args) = (&__b45.name, &__b45.args); 
+            ExprKind::SystemCall(bx_system_call5) => {let (name, args) = (&bx_system_call5.name, &bx_system_call5.args); 
                 for (idx, x) in args.iter().enumerate() {
                     let is_cast_target = idx == 0 && name == "$__xz_named_cast";
                     check_expr_ctx(x, env, enclosing, is_cast_target, hits);
                 }
             }
-            ExprKind::NamedArg(__b46) if __b46.expr.is_some() => { let Some(ex) = __b46.expr.as_ref() else { unreachable!() }; check_expr(ex, env, enclosing, hits) },
-            ExprKind::Inside(__b47) => {let (expr, ranges) = (&__b47.expr, &__b47.ranges); 
+            ExprKind::NamedArg(bx_named_arg1) if bx_named_arg1.expr.is_some() => { let Some(ex) = bx_named_arg1.expr.as_ref() else { unreachable!() }; check_expr(ex, env, enclosing, hits) },
+            ExprKind::Inside(bx_inside2) => {let (expr, ranges) = (&bx_inside2.expr, &bx_inside2.ranges); 
                 check_expr(expr, env, enclosing, hits);
                 ranges
                     .iter()
@@ -8384,7 +8384,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                 check_expr(expr, env, enclosing, hits);
                 check_expr(index, env, enclosing, hits);
             }
-            ExprKind::RangeSelect(__b48) => {let (expr, left, right) = (&__b48.expr, &__b48.left, &__b48.right); 
+            ExprKind::RangeSelect(bx_range_select9) => {let (expr, left, right) = (&bx_range_select9.expr, &bx_range_select9.left, &bx_range_select9.right); 
                 check_expr(expr, env, enclosing, hits);
                 check_expr(left, env, enclosing, hits);
                 check_expr(right, env, enclosing, hits);
@@ -8404,8 +8404,8 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                 check_expr(expr, env, enclosing, hits);
                 check_expr(filter, env, enclosing, hits);
             }
-            ExprKind::RandomizeWith(__b49) => { let call = &__b49.call; check_expr(call, env, enclosing, hits) },
-            ExprKind::StreamOp(__b50) => {let (slice_size, exprs) = (&__b50.slice_size, &__b50.exprs); 
+            ExprKind::RandomizeWith(bx_randomize_with) => { let call = &bx_randomize_with.call; check_expr(call, env, enclosing, hits) },
+            ExprKind::StreamOp(bx_stream_op1) => {let (slice_size, exprs) = (&bx_stream_op1.slice_size, &bx_stream_op1.exprs); 
                 if let Some(s) = slice_size {
                     check_expr(s, env, enclosing, hits);
                 }
@@ -8413,11 +8413,11 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                     .iter()
                     .for_each(|x| check_expr(x, env, enclosing, hits));
             }
-            ExprKind::Tagged(__b51) if __b51.inner.is_some() => { let Some(ex) = __b51.inner.as_ref() else { unreachable!() }; check_expr(ex, env, enclosing, hits) },
+            ExprKind::Tagged(bx_tagged) if bx_tagged.inner.is_some() => { let Some(ex) = bx_tagged.inner.as_ref() else { unreachable!() }; check_expr(ex, env, enclosing, hits) },
             ExprKind::Matches { expr, .. } => {
                 check_expr(expr, env, enclosing, hits);
              },
-            ExprKind::SvaClocked(__b52) => {let expr = &__b52.body; 
+            ExprKind::SvaClocked(bx_sva_clocked) => {let expr = &bx_sva_clocked.body; 
                 check_expr(expr, env, enclosing, hits);
              }
             _ => {}
@@ -9133,9 +9133,9 @@ fn check_member_access_roots(items: &[ModuleItem], errs: &mut Vec<String>) {
     let mut hits: Vec<String> = Vec::new();
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
-            let ExprKind::MemberAccess(__b56) = &x.kind else {
+            let ExprKind::MemberAccess(bx_member_access19) = &x.kind else {
                 return;
-            };let (expr, member) = (&__b56.expr, &__b56.member); 
+            };let (expr, member) = (&bx_member_access19.expr, &bx_member_access19.member); 
             let ExprKind::Ident(h) = &expr.kind else {
                 return;
             };
@@ -9245,9 +9245,9 @@ fn check_event_arguments(items: &[ModuleItem], elab: &ElaboratedModule, errs: &m
     let mut hits: Vec<String> = Vec::new();
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
-            let ExprKind::Call(__b57) = &x.kind else {
+            let ExprKind::Call(bx_call6) = &x.kind else {
                 return;
-            };let (func, args) = (&__b57.func, &__b57.args); 
+            };let (func, args) = (&bx_call6.func, &bx_call6.args); 
             let ExprKind::Ident(h) = &func.kind else {
                 return;
             };
@@ -9297,7 +9297,7 @@ fn check_cont_assign_rhs_names(
             }
             ExprKind::Concatenation(xs) => xs.iter().for_each(|x| bare(x, out)),
             ExprKind::Index { expr, .. } => { bare(expr, out) },
-            ExprKind::RangeSelect(__b58) => { let expr = &__b58.expr; bare(expr, out) },
+            ExprKind::RangeSelect(bx_range_select10) => { let expr = &bx_range_select10.expr; bare(expr, out) },
             ExprKind::Paren(x) => bare(x, out),
             _ => {}
         }
@@ -9322,7 +9322,7 @@ fn check_cont_assign_rhs_names(
                 reads(else_expr, out);
             }
             ExprKind::Concatenation(xs) => xs.iter().for_each(|x| reads(x, out)),
-            ExprKind::Replication(__b59) => {let (count, exprs) = (&__b59.count, &__b59.exprs); 
+            ExprKind::Replication(bx_replication3) => {let (count, exprs) = (&bx_replication3.count, &bx_replication3.exprs); 
                 reads(count, out);
                 exprs.iter().for_each(|x| reads(x, out));
             }
@@ -9330,16 +9330,16 @@ fn check_cont_assign_rhs_names(
                 reads(expr, out);
                 reads(index, out);
             }
-            ExprKind::RangeSelect(__b60) => {let (expr, left, right) = (&__b60.expr, &__b60.left, &__b60.right); 
+            ExprKind::RangeSelect(bx_range_select11) => {let (expr, left, right) = (&bx_range_select11.expr, &bx_range_select11.left, &bx_range_select11.right); 
                 reads(expr, out);
                 reads(left, out);
                 reads(right, out);
             }
             ExprKind::Paren(x) => reads(x, out),
-            ExprKind::Call(__b61) => {let args = &__b61.args; 
+            ExprKind::Call(bx_call7) => {let args = &bx_call7.args; 
                 args.iter().for_each(|a| reads(a, out))
              },
-            ExprKind::SystemCall(__b62) => {let args = &__b62.args; 
+            ExprKind::SystemCall(bx_system_call6) => {let args = &bx_system_call6.args; 
                 args.iter().for_each(|a| reads(a, out))
              }
             _ => {}
@@ -9575,7 +9575,7 @@ fn expr_nonstatic_hits(
                 Vec::new()
             }
         }
-        ExprKind::Call(__b63) => { let func = &__b63.func; match &func.kind {
+        ExprKind::Call(bx_call8) => { let func = &bx_call8.func; match &func.kind {
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() == 1
@@ -9668,12 +9668,12 @@ fn monitor_stmt(
             }
         }
         StatementKind::Expr(e) => {
-            if let ExprKind::SystemCall(__b64) = &e.kind
+            if let ExprKind::SystemCall(bx_system_call7) = &e.kind
                 && matches!(
-                    __b64.name.as_str(),
+                    bx_system_call7.name.as_str(),
                     "$monitor" | "$monitorb" | "$monitorh" | "$monitoro"
                 )
-            {let (name, args) = (&__b64.name, &__b64.args); 
+            {let (name, args) = (&bx_system_call7.name, &bx_system_call7.args); 
                 let mut seen: Vec<String> = Vec::new();
                 for a in args {
                     let mut ids = Vec::new();
@@ -10518,7 +10518,7 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                 }
                 ExprKind::Unary { operand, .. } => { self.expr_in(operand, ctx) },
             ExprKind::Paren(operand) => { self.expr_in(operand, ctx) },
-            ExprKind::MemberAccess(__b65) => { let operand = &__b65.expr; self.expr_in(operand, ctx) },
+            ExprKind::MemberAccess(bx_member_access20) => { let operand = &bx_member_access20.expr; self.expr_in(operand, ctx) },
             ExprKind::ShallowCopy { source: operand } => { self.expr_in(operand, ctx) },
                 ExprKind::Binary { left, right, .. }
                 | ExprKind::Range(left, right)
@@ -10543,7 +10543,7 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                         self.expr_in(x, ctx);
                     }
                 }
-                ExprKind::Replication(__b66) => {let (count, exprs) = (&__b66.count, &__b66.exprs); 
+                ExprKind::Replication(bx_replication4) => {let (count, exprs) = (&bx_replication4.count, &bx_replication4.exprs); 
                     self.expr_in(count, ctx);
                     for x in exprs {
                         self.expr_in(x, ctx);
@@ -10561,13 +10561,13 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                     }
                 }
                 ExprKind::TypedPattern { pattern, .. } => self.expr_in(pattern, ctx),
-                ExprKind::Call(__b67) => {let (func, args) = (&__b67.func, &__b67.args); 
+                ExprKind::Call(bx_call9) => {let (func, args) = (&bx_call9.func, &bx_call9.args); 
                     self.expr_in(func, ctx);
                     for a in args {
                         self.expr_in(a, ctx);
                     }
                 }
-                ExprKind::SystemCall(__b68) => {let (name, args) = (&__b68.name, &__b68.args); 
+                ExprKind::SystemCall(bx_system_call8) => {let (name, args) = (&bx_system_call8.name, &bx_system_call8.args); 
                     if !matches!(
                         name.as_str(),
                         "$bits"
@@ -10585,9 +10585,9 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                         }
                     }
                 }
-                ExprKind::NamedArg(__b69) if __b69.expr.is_some() => { let Some(inner) = __b69.expr.as_ref() else { unreachable!() }; self.expr_in(inner, ctx) },
-                ExprKind::NamedArg(__b70) if __b70.expr.is_none() => {}
-                ExprKind::Inside(__b71) => {let (expr, ranges) = (&__b71.expr, &__b71.ranges); 
+                ExprKind::NamedArg(bx_named_arg2) if bx_named_arg2.expr.is_some() => { let Some(inner) = bx_named_arg2.expr.as_ref() else { unreachable!() }; self.expr_in(inner, ctx) },
+                ExprKind::NamedArg(bx_named_arg3) if bx_named_arg3.expr.is_none() => {}
+                ExprKind::Inside(bx_inside3) => {let (expr, ranges) = (&bx_inside3.expr, &bx_inside3.ranges); 
                     self.expr_in(expr, ctx);
                     for r in ranges {
                         self.expr_in(r, ctx);
@@ -10597,22 +10597,22 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                     self.expr_in(expr, ctx);
                     self.visit_pattern_exprs(pattern, ctx);
                 }
-                ExprKind::Specialization(__b72) => { let base = &__b72.base; self.expr_in(base, ctx) },
+                ExprKind::Specialization(bx_specialization2) => { let base = &bx_specialization2.base; self.expr_in(base, ctx) },
                 ExprKind::Index { expr, index } => {
                     self.expr_in(expr, ctx);
                     self.expr_in(index, ctx);
                 }
-                ExprKind::RangeSelect(__b73) => {let (expr, left, right) = (&__b73.expr, &__b73.left, &__b73.right); 
+                ExprKind::RangeSelect(bx_range_select12) => {let (expr, left, right) = (&bx_range_select12.expr, &bx_range_select12.left, &bx_range_select12.right); 
                     self.expr_in(expr, ctx);
                     self.expr_in(left, ctx);
                     self.expr_in(right, ctx);
                 }
-                ExprKind::RandomizeWith(__b74) => { let call = &__b74.call; self.expr_in(call, ctx) },
+                ExprKind::RandomizeWith(bx_randomize_with1) => { let call = &bx_randomize_with1.call; self.expr_in(call, ctx) },
                 ExprKind::AssignExpr { lvalue, rvalue } => {
                     self.expr_in(lvalue, ctx);
                     self.expr_in(rvalue, ctx);
                 }
-                ExprKind::StreamOp(__b75) => {let (slice_size, exprs) = (&__b75.slice_size, &__b75.exprs); 
+                ExprKind::StreamOp(bx_stream_op2) => {let (slice_size, exprs) = (&bx_stream_op2.slice_size, &bx_stream_op2.exprs); 
                     if let Some(s) = slice_size {
                         self.expr_in(s, ctx);
                     }
@@ -10620,9 +10620,9 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                         self.expr_in(x, ctx);
                     }
                 }
-                ExprKind::Tagged(__b76) if __b76.inner.is_some() => { let Some(x) = __b76.inner.as_ref() else { unreachable!() }; self.expr_in(x, ctx) },
-                ExprKind::Tagged(__b77) if __b77.inner.is_none() => {}
-                ExprKind::SvaClocked(__b78) => {let (events, body) = (&__b78.events, &__b78.body); 
+                ExprKind::Tagged(bx_tagged1) if bx_tagged1.inner.is_some() => { let Some(x) = bx_tagged1.inner.as_ref() else { unreachable!() }; self.expr_in(x, ctx) },
+                ExprKind::Tagged(bx_tagged2) if bx_tagged2.inner.is_none() => {}
+                ExprKind::SvaClocked(bx_sva_clocked1) => {let (events, body) = (&bx_sva_clocked1.events, &bx_sva_clocked1.body); 
                     for ev in events {
                         self.expr_in(&ev.expr, ctx);
                         if let Some(iff) = &ev.iff {
@@ -10965,7 +10965,7 @@ fn check_process_restrictions(
                     && h.path[0].selects.is_empty()
                     && h.path[0].name.name == "new"
             }
-            ExprKind::Call(__b79) => {let func = &__b79.func; 
+            ExprKind::Call(bx_call10) => {let func = &bx_call10.func; 
                 let mut f = func.as_ref();
                 while let ExprKind::Paren(inner) = &f.kind {
                     f = inner;
@@ -10995,7 +10995,7 @@ fn check_process_restrictions(
                     _ => false,
                 }
             }
-            ExprKind::MemberAccess(__b80) if __b80.member.name == "process" => {let (recv, _member) = (&__b80.expr, &__b80.member); 
+            ExprKind::MemberAccess(bx_member_access21) if bx_member_access21.member.name == "process" => {let (recv, _member) = (&bx_member_access21.expr, &bx_member_access21.member); 
                 matches!(
                     &peel_parens(recv).kind,
                     ExprKind::Ident(h)
@@ -11013,11 +11013,11 @@ fn check_process_restrictions(
     fn is_explicit_process_new(e: &Expression, user_defines_process: bool) -> bool {
         let e = peel_parens(e);
         let callee = match &e.kind {
-            ExprKind::Call(__b81) => { let func = &__b81.func; peel_parens(func) },
+            ExprKind::Call(bx_call11) => { let func = &bx_call11.func; peel_parens(func) },
             _ => e,
         };
         match &callee.kind {
-            ExprKind::MemberAccess(__b82) if __b82.member.name == "new" => {let (recv, _member) = (&__b82.expr, &__b82.member); 
+            ExprKind::MemberAccess(bx_member_access22) if bx_member_access22.member.name == "new" => {let (recv, _member) = (&bx_member_access22.expr, &bx_member_access22.member); 
                 is_process_scope_expr(recv, user_defines_process)
             }
             ExprKind::Ident(h)
@@ -11143,7 +11143,7 @@ fn check_process_restrictions(
                     }
                     Some(cur)
                 }
-                ExprKind::MemberAccess(__b83) => {let (recv, member) = (&__b83.expr, &__b83.member); 
+                ExprKind::MemberAccess(bx_member_access23) => {let (recv, member) = (&bx_member_access23.expr, &bx_member_access23.member); 
                     let cls = self.expr_type_key(recv)?;
                     self.lookup_class_prop(&cls, &member.name).map(str::to_string)
                 }

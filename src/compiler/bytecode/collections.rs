@@ -24,7 +24,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 (rest, last.name.name.as_str())
             }
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -370,7 +370,7 @@ impl<'a> BytecodeCompiler<'a> {
         args: &[Expression],
     ) -> bool {
         let (class, method): (Option<String>, &str) = match &func.kind {
-            ExprKind::MemberAccess(__b1) => {let (base, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access1) => {let (base, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 let class = match &base.kind {
                     ExprKind::This => self.method_class.clone(),
                     ExprKind::Ident(h)
@@ -460,7 +460,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         args.enumerate().any(|(i, arg)| match &arg.kind {
             ExprKind::Empty => false,
-            ExprKind::NamedArg(__b2) => { true },
+            ExprKind::NamedArg(_bx_named_arg) => { true },
             _ => positions.contains(&i),
         })
     }
@@ -731,7 +731,7 @@ impl<'a> BytecodeCompiler<'a> {
                         && self.member_class_names.contains(name))
                     || self.static_member_names.contains(name)
             }
-            crate::ast::expr::ExprKind::MemberAccess(__b3) => {let (inner, member) = (&__b3.expr, &__b3.member); 
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access2) => {let (inner, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 let m = member.name.as_str();
                 let loadable =
                     !(self.class_shadow_names.contains(m) && !self.member_safe_names.contains(m));
@@ -836,9 +836,9 @@ impl<'a> BytecodeCompiler<'a> {
             //     class, from the plan's per-class member map);
             //   * a free function with a plain class return type
             //     (`uvm_get_report_object()`).
-            crate::ast::expr::ExprKind::Call(__b4) => {let func = &__b4.func; 
-                if let crate::ast::expr::ExprKind::MemberAccess(__b6) = &func.kind
-                {let (base, member) = (&__b6.expr, &__b6.member); 
+            crate::ast::expr::ExprKind::Call(bx_call) => {let func = &bx_call.func; 
+                if let crate::ast::expr::ExprKind::MemberAccess(bx_member_access3) = &func.kind
+                {let (base, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                     let cur = self.method_handle_chain_class(base)?;
                     if cur == UNTYPED {
                         return None;
@@ -871,7 +871,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 None
             }
-            crate::ast::expr::ExprKind::MemberAccess(__b5) => {let (inner, member) = (&__b5.expr, &__b5.member); 
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access4) => {let (inner, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                 let cur = self.method_handle_chain_class(inner)?;
                 if cur == UNTYPED {
                     return None;
@@ -953,7 +953,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn coll_call_receiver(func: &Expression) -> Option<(std::borrow::Cow<'_, Expression>, &str)> {
         use std::borrow::Cow;
         match &func.kind {
-            ExprKind::MemberAccess(__b7) => { let (expr, member) = (&__b7.expr, &__b7.member); Some((Cow::Borrowed(expr), &member.name)) },
+            ExprKind::MemberAccess(bx_member_access5) => { let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); Some((Cow::Borrowed(expr), &member.name)) },
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
@@ -1035,7 +1035,7 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess(__b8) => {let (expr, member) = (&__b8.expr, &__b8.member); 
+            ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
                 (member.name.as_str(), Some(Cow::Borrowed(expr.as_ref())))
             }
             _ => return None,
@@ -1363,7 +1363,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 Some((name.to_string(), true, None))
             }
-            crate::ast::expr::ExprKind::MemberAccess(__b9) => {let (base, member) = (&__b9.expr, &__b9.member); 
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access7) => {let (base, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 let m = member.name.as_str();
                 // A receiver of another declared class (`p.contents` with
                 // `pattern p`) is admitted by THAT class's collections. A

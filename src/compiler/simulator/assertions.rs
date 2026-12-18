@@ -28,7 +28,7 @@ impl Simulator {
     /// A named sequence/property body without its `@(clk)` wrapper.
     pub(super) fn sva_unclocked(e: &Expression) -> Expression {
         match &e.kind {
-            ExprKind::SvaClocked(__b0) => { let body = &__b0.body; (**body).clone() },
+            ExprKind::SvaClocked(bx_sva_clocked) => { let body = &bx_sva_clocked.body; (**body).clone() },
             _ => e.clone(),
         }
     }
@@ -81,7 +81,7 @@ impl Simulator {
         seen: &mut std::collections::HashSet<String>,
     ) {
         match &e.kind {
-            ExprKind::SvaClocked(__b1) => {let (events, body) = (&__b1.events, &__b1.body); 
+            ExprKind::SvaClocked(bx_sva_clocked1) => {let (events, body) = (&bx_sva_clocked1.events, &bx_sva_clocked1.body); 
                 let evs: Vec<crate::ast::stmt::EventExpr> =
                     events.iter().map(|ev| ev.clone()).collect();
                 let mut key = String::new();
@@ -108,7 +108,7 @@ impl Simulator {
                     }
                 }
             }
-            ExprKind::Call(__b2) => {let (func, args) = (&__b2.func, &__b2.args); 
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                 if let Some(name) = sim.sva_named_key(func) {
                     if let Some(body) = sim.sva_instance_clock_body(&name, args) {
                         if seen.insert(name.clone()) {
@@ -126,7 +126,7 @@ impl Simulator {
                 Self::collect_sva_clocks(left, sim, lists, seen);
                 Self::collect_sva_clocks(right, sim, lists, seen);
             }
-            ExprKind::SystemCall(__b3) => {let args = &__b3.args; 
+            ExprKind::SystemCall(bx_system_call) => {let args = &bx_system_call.args; 
                 for a in args {
                     Self::collect_sva_clocks(a, sim, lists, seen);
                 }
@@ -160,10 +160,10 @@ impl Simulator {
     /// `@($inferred_clock) p` read as `p`.
     pub(super) fn sva_drop_inferred_clock(e: Expression) -> Expression {
         match e.kind {
-            ExprKind::SvaClocked(__b4)
-                if !__b4.events.is_empty()
-                    && __b4.events.iter().all(Self::sva_is_inferred_clock) =>
-            {let (_events, body) = (&__b4.events, &__b4.body); 
+            ExprKind::SvaClocked(bx_sva_clocked2)
+                if !bx_sva_clocked2.events.is_empty()
+                    && bx_sva_clocked2.events.iter().all(Self::sva_is_inferred_clock) =>
+            {let (_events, body) = (&bx_sva_clocked2.events, &bx_sva_clocked2.body); 
                 Self::sva_drop_inferred_clock((**body).clone())
             }
             kind => Expression { kind, ..e },
@@ -252,7 +252,7 @@ impl Simulator {
                     .map(|s| s.name.name.as_str())
                     .collect::<Vec<_>>()
                     .join("."),
-                crate::ast::expr::ExprKind::MemberAccess(__b5) => {let (expr, member) = (&__b5.expr, &__b5.member); 
+                crate::ast::expr::ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                     format!("{}.{}", hier_name(expr), member.name)
                 }
                 _ => format!("{:?}", std::mem::discriminant(&e.kind)),
@@ -312,15 +312,15 @@ impl Simulator {
     pub(super) fn has_member_access(e: &Expression) -> bool {
         let mut hit = false;
         Self::walk_operands(e, &mut |x| match &x.kind {
-            ExprKind::MemberAccess(__b6) => { hit = true },
-            ExprKind::SvaClocked(__b7) => {let (events, body) = (&__b7.events, &__b7.body); 
+            ExprKind::MemberAccess(_bx_member_access1) => { hit = true },
+            ExprKind::SvaClocked(bx_sva_clocked3) => {let (events, body) = (&bx_sva_clocked3.events, &bx_sva_clocked3.body); 
                 hit |= Self::has_member_access(body)
                     || events.iter().any(|ev| {
                         Self::has_member_access(&ev.expr)
                             || ev.iff.as_ref().is_some_and(Self::has_member_access)
                     });
             }
-            ExprKind::NamedArg(__b8) => {let expr = &__b8.expr; 
+            ExprKind::NamedArg(bx_named_arg) => {let expr = &bx_named_arg.expr; 
                 hit |= expr.as_deref().is_some_and(Self::has_member_access)
             }
             _ => {}
@@ -351,8 +351,8 @@ impl Simulator {
         match &mut e.kind {
             ExprKind::Unary { operand: x, .. } => { sub(x) },
             ExprKind::Paren(x) => { sub(x) },
-            ExprKind::MemberAccess(__b9) => { let x = &mut __b9.expr; sub(x) },
-            ExprKind::SvaClocked(__b10) => { let x = &mut __b10.body; sub(x) },
+            ExprKind::MemberAccess(bx_member_access2) => { let x = &mut bx_member_access2.expr; sub(x) },
+            ExprKind::SvaClocked(bx_sva_clocked4) => { let x = &mut bx_sva_clocked4.body; sub(x) },
             ExprKind::Binary { left, right, .. }
             | ExprKind::Index {
                 expr: left,
@@ -371,19 +371,19 @@ impl Simulator {
                 sub(b);
                 sub(c);
              },
-            ExprKind::RangeSelect(__b11) => {let (a, b, c) = (&mut __b11.expr, &mut __b11.left, &mut __b11.right); 
+            ExprKind::RangeSelect(bx_range_select) => {let (a, b, c) = (&mut bx_range_select.expr, &mut bx_range_select.left, &mut bx_range_select.right); 
                 sub(a);
                 sub(b);
                 sub(c);
              }
             ExprKind::Concatenation(xs) => { xs.iter_mut().for_each(&mut sub) },
-            ExprKind::SystemCall(__b12) => { let xs = &mut __b12.args; xs.iter_mut().for_each(&mut sub) },
-            ExprKind::Call(__b13) => { let xs = &mut __b13.args; xs.iter_mut().for_each(&mut sub) },
-            ExprKind::Replication(__b14) => {let (x, xs) = (&mut __b14.count, &mut __b14.exprs); 
+            ExprKind::SystemCall(bx_system_call1) => { let xs = &mut bx_system_call1.args; xs.iter_mut().for_each(&mut sub) },
+            ExprKind::Call(bx_call1) => { let xs = &mut bx_call1.args; xs.iter_mut().for_each(&mut sub) },
+            ExprKind::Replication(bx_replication) => {let (x, xs) = (&mut bx_replication.count, &mut bx_replication.exprs); 
                 sub(x);
                 xs.iter_mut().for_each(&mut sub);
              },
-            ExprKind::Inside(__b15) => {let (x, xs) = (&mut __b15.expr, &mut __b15.ranges); 
+            ExprKind::Inside(bx_inside) => {let (x, xs) = (&mut bx_inside.expr, &mut bx_inside.ranges); 
                 sub(x);
                 xs.iter_mut().for_each(&mut sub);
              }
@@ -458,7 +458,7 @@ impl Simulator {
                     _ => None,
                 }
             }
-            ExprKind::MemberAccess(__b16) => { let (expr, member) = (&__b16.expr, &__b16.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access3) => { let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     qualified(&h.path[0].name.name, &member.name)
                 }
@@ -525,15 +525,15 @@ impl Simulator {
                     out.push(k);
                 }
             }
-            ExprKind::MemberAccess(__b17)
-                if matches!(__b17.member.name.as_str(), "triggered" | "matched") =>
-            {let (expr, _member) = (&__b17.expr, &__b17.member); 
+            ExprKind::MemberAccess(bx_member_access4)
+                if matches!(bx_member_access4.member.name.as_str(), "triggered" | "matched") =>
+            {let (expr, _member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                 if let Some(k) = self.seq_endpoint_key(expr) {
                     out.push(k);
                 }
             }
-            ExprKind::SvaClocked(__b18) => { let body = &__b18.body; self.seq_method_refs(body, out) },
-            ExprKind::NamedArg(__b19) if __b19.expr.is_some() => { let Some(a) = __b19.expr.as_ref() else { unreachable!() }; self.seq_method_refs(a, out) },
+            ExprKind::SvaClocked(bx_sva_clocked5) => { let body = &bx_sva_clocked5.body; self.seq_method_refs(body, out) },
+            ExprKind::NamedArg(bx_named_arg1) if bx_named_arg1.expr.is_some() => { let Some(a) = bx_named_arg1.expr.as_ref() else { unreachable!() }; self.seq_method_refs(a, out) },
             _ => {}
         });
     }
@@ -557,9 +557,9 @@ impl Simulator {
             return None;
         }
         let decl = self.module.property_decls.get(key)?.clone();
-        let ExprKind::SvaClocked(__b20) = &decl.kind else {
+        let ExprKind::SvaClocked(bx_sva_clocked6) = &decl.kind else {
             return None;
-        };let (events, body) = (&__b20.events, &__b20.body); 
+        };let (events, body) = (&bx_sva_clocked6.events, &bx_sva_clocked6.body); 
         let stmt = crate::ast::stmt::AssertionStatement {
             kind: crate::ast::stmt::AssertionKind::Cover,
             expr: (**body).clone(),
@@ -850,7 +850,7 @@ impl Simulator {
         let mut map: HashMap<String, Expression> = HashMap::default();
         for (i, a) in args.iter().enumerate() {
             match &a.kind {
-                ExprKind::NamedArg(__b21) => {let (name, expr) = (&__b21.name, &__b21.expr); 
+                ExprKind::NamedArg(bx_named_arg2) => {let (name, expr) = (&bx_named_arg2.name, &bx_named_arg2.expr); 
                     if let Some(e) = expr
                         && !matches!(e.kind, ExprKind::Empty)
                     {
@@ -936,7 +936,7 @@ impl Simulator {
             }
             // `s(x, y)`: a named sequence / property with formals — the
             // body with the actuals substituted.
-            ExprKind::Call(__b22) => {let (func, args) = (&__b22.func, &__b22.args); 
+            ExprKind::Call(bx_call2) => {let (func, args) = (&bx_call2.func, &bx_call2.args); 
                 let name = self.sva_named_key(func);
                 if let Some(name) = name {
                     if let Some(body) = self.module.property_decls.get(&name).cloned() {
@@ -963,7 +963,7 @@ impl Simulator {
                     e.span,
                 )
             }
-            ExprKind::SystemCall(__b23) => { let (name, args) = (&__b23.name, &__b23.args); Expression::new(
+            ExprKind::SystemCall(bx_system_call2) => { let (name, args) = (&bx_system_call2.name, &bx_system_call2.args); Expression::new(
                 ExprKind::SystemCall(Box::new(SystemCallData {
                     name: name.clone(),
                     args: args
@@ -1040,7 +1040,7 @@ impl Simulator {
             ExprKind::Paren(inner) => self.sva_seq_from_expr(inner),
             // §16.13.1: the rest of a multiclocked sequence, on its own clock
             // (`sva_mc_clocks` collects the site's clocks, 0 the leading one).
-            ExprKind::SvaClocked(__b24) if self.sva_mc_clocks.is_some() => {let (events, body) = (&__b24.events, &__b24.body); 
+            ExprKind::SvaClocked(bx_sva_clocked7) if self.sva_mc_clocks.is_some() => {let (events, body) = (&bx_sva_clocked7.events, &bx_sva_clocked7.body); 
                 let clocks = self.sva_mc_clocks.as_mut().unwrap();
                 clocks.push(events.clone());
                 let k = u8::try_from(clocks.len() - 1).unwrap_or(u8::MAX);
@@ -1048,7 +1048,7 @@ impl Simulator {
             }
             // Outside a multiclocked site an inner clock is not modelled: its
             // operand runs on the leading clock.
-            ExprKind::SvaClocked(__b25) => { let body = &__b25.body; self.sva_seq_from_expr(body) },
+            ExprKind::SvaClocked(bx_sva_clocked8) => { let body = &bx_sva_clocked8.body; self.sva_seq_from_expr(body) },
             ExprKind::Binary { op, left, right } => match op {
                 BinaryOp::SeqAnd => {
                     let l = self.sva_seq_from_expr(left);
@@ -1095,7 +1095,7 @@ impl Simulator {
                     SvaSeq::Bool(SvaNfaBuilder::true_lit(e.span)),
                 )
             }
-            ExprKind::SystemCall(__b26) if __b26.name.starts_with("$sva_") => {let (name, args) = (&__b26.name, &__b26.args); 
+            ExprKind::SystemCall(bx_system_call3) if bx_system_call3.name.starts_with("$sva_") => {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); 
                 let bounds = |this: &mut Self| -> (u64, u64) {
                     match (args.get(1), args.get(2)) {
                         (Some(lo), Some(hi)) => this.sva_bounds_pair(lo, hi),
@@ -1186,7 +1186,7 @@ impl Simulator {
                     UnaryOp::HashHash | UnaryOp::SEventually | UnaryOp::SAlways
                 ) || Self::sva_is_temporal(operand)
             }
-            ExprKind::SystemCall(__b27) => { let name = &__b27.name; name.starts_with("$sva_") },
+            ExprKind::SystemCall(bx_system_call4) => { let name = &bx_system_call4.name; name.starts_with("$sva_") },
             _ => false,
         }
     }
@@ -1254,9 +1254,9 @@ impl Simulator {
     pub(super) fn sva_lv_slot(e: &Expression) -> Option<usize> {
         match &e.kind {
             ExprKind::Paren(inner) => Self::sva_lv_slot(inner),
-            ExprKind::SystemCall(__b28) if __b28.name == SVA_SIG_MARKER && __b28.args.len() == 2 => {let (_name, args) = (&__b28.name, &__b28.args); 
+            ExprKind::SystemCall(bx_system_call5) if bx_system_call5.name == SVA_SIG_MARKER && bx_system_call5.args.len() == 2 => {let (_name, args) = (&bx_system_call5.name, &bx_system_call5.args); 
                 match &args[0].kind {
-                    ExprKind::Number(__b29) if matches!(&**__b29, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**__b29 else { unreachable!() }; value.parse().ok() },
+                    ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
                     _ => None,
                 }
             }
@@ -1300,7 +1300,7 @@ impl Simulator {
             ExprKind::Paren(inner) => self.sva_compile_node(inner),
             // §16.10: a property's local variables; their initialisers run
             // at the start of each evaluation.
-            ExprKind::SystemCall(__b30) if __b30.name == "$sva_locals" && !__b30.args.is_empty() => {let (_name, args) = (&__b30.name, &__b30.args); 
+            ExprKind::SystemCall(bx_system_call6) if bx_system_call6.name == "$sva_locals" && !bx_system_call6.args.is_empty() => {let (_name, args) = (&bx_system_call6.name, &bx_system_call6.args); 
                 let (body, inits) = args.split_last().unwrap();
                 let items: Vec<SvaMatchItem> =
                     inits.iter().map(|a| self.sva_match_item(a)).collect();
@@ -1310,12 +1310,12 @@ impl Simulator {
                 }
                 node
             }
-            ExprKind::SystemCall(__b31)
+            ExprKind::SystemCall(bx_system_call7)
                 if matches!(
-                    __b31.name.as_str(),
+                    bx_system_call7.name.as_str(),
                     "$sva_follow_overlap" | "$sva_follow_nonoverlap"
-                ) && __b31.args.len() == 2 =>
-            {let (name, args) = (&__b31.name, &__b31.args); 
+                ) && bx_system_call7.args.len() == 2 =>
+            {let (name, args) = (&bx_system_call7.name, &bx_system_call7.args); 
                 SvaNode::Followed {
                     ante: self.sva_build_seq(&args[0]),
                     overlap: name == "$sva_follow_overlap",
@@ -1350,7 +1350,7 @@ impl Simulator {
                     Box::new(self.sva_compile_node(right)),
                 )
             }
-            ExprKind::SystemCall(__b32) if __b32.name == "$sva_not" && __b32.args.len() == 1 => {let (_name, args) = (&__b32.name, &__b32.args); 
+            ExprKind::SystemCall(bx_system_call8) if bx_system_call8.name == "$sva_not" && bx_system_call8.args.len() == 1 => {let (_name, args) = (&bx_system_call8.name, &bx_system_call8.args); 
                 SvaNode::Not(Box::new(self.sva_compile_node(&args[0])))
             }
             ExprKind::Unary { op, operand }
@@ -1398,16 +1398,16 @@ impl Simulator {
                 )
             }
             // §16.12.8 `p implies q`, kept by the parser as `$sva_implies(p, q)`.
-            ExprKind::SystemCall(__b33) if __b33.name == "$sva_implies" && __b33.args.len() == 2 => {let (_name, args) = (&__b33.name, &__b33.args); 
+            ExprKind::SystemCall(bx_system_call9) if bx_system_call9.name == "$sva_implies" && bx_system_call9.args.len() == 2 => {let (_name, args) = (&bx_system_call9.name, &bx_system_call9.args); 
                 SvaNode::Implies(
                     Box::new(self.sva_compile_node(&args[0])),
                     Box::new(self.sva_compile_node(&args[1])),
                 )
             }
             // §16.12.14 abort properties, `$sva_<operator>(cond, body)`.
-            ExprKind::SystemCall(__b34)
-                if Self::sva_abort_marker(&__b34.name) && __b34.args.len() == 2 =>
-            {let (name, args) = (&__b34.name, &__b34.args); 
+            ExprKind::SystemCall(bx_system_call10)
+                if Self::sva_abort_marker(&bx_system_call10.name) && bx_system_call10.args.len() == 2 =>
+            {let (name, args) = (&bx_system_call10.name, &bx_system_call10.args); 
                 SvaNode::Abort {
                     cond: args[0].clone(),
                     accept: name.ends_with("accept_on"),
@@ -1416,9 +1416,9 @@ impl Simulator {
                 }
             }
             // §16.12.2 `strong(seq)` / `weak(seq)` as a property.
-            ExprKind::SystemCall(__b35)
-                if matches!(__b35.name.as_str(), "$sva_strong" | "$sva_weak") && __b35.args.len() == 1 =>
-            {let (name, args) = (&__b35.name, &__b35.args); 
+            ExprKind::SystemCall(bx_system_call11)
+                if matches!(bx_system_call11.name.as_str(), "$sva_strong" | "$sva_weak") && bx_system_call11.args.len() == 1 =>
+            {let (name, args) = (&bx_system_call11.name, &bx_system_call11.args); 
                 let nfa = self.sva_build_seq(&args[0]);
                 SvaNode::Seq(nfa, name == "$sva_strong")
             }
@@ -1648,7 +1648,7 @@ impl Simulator {
         fn cells(e: &Expression, out: &mut Vec<usize>) -> bool {
             match &e.kind {
                 ExprKind::Number(_) => true,
-                ExprKind::SystemCall(__b36) if __b36.name == SVA_SIG_MARKER => {let (_name, args) = (&__b36.name, &__b36.args); 
+                ExprKind::SystemCall(bx_system_call12) if bx_system_call12.name == SVA_SIG_MARKER => {let (_name, args) = (&bx_system_call12.name, &bx_system_call12.args); 
                     match Simulator::sva_signal_marker_id(args) {
                         Some(id) if args.len() == 1 => {
                             out.push(id);
@@ -1687,7 +1687,7 @@ impl Simulator {
         use crate::ast::expr::{BinaryOp as B, UnaryOp as U};
         match &expr.kind {
             ExprKind::Number(_) => true,
-            ExprKind::SystemCall(__b37) => { let (name, args) = (&__b37.name, &__b37.args); name == SVA_SIG_MARKER && args.len() == 1 },
+            ExprKind::SystemCall(bx_system_call13) => { let (name, args) = (&bx_system_call13.name, &bx_system_call13.args); name == SVA_SIG_MARKER && args.len() == 1 },
             ExprKind::Paren(inner) => Self::sva_quiet_disable(inner),
             ExprKind::Unary { op, operand } if matches!(op, U::LogNot | U::BitNot) => {
                 Self::sva_quiet_disable(operand)
@@ -1744,15 +1744,15 @@ impl Simulator {
         use crate::ast::expr::{BinaryOp, UnaryOp};
         match &e.kind {
             ExprKind::Paren(inner) => Self::sva_has_property_op(inner),
-            ExprKind::SystemCall(__b38) if __b38.name == "$sva_locals" => {let (_name, args) = (&__b38.name, &__b38.args); 
+            ExprKind::SystemCall(bx_system_call14) if bx_system_call14.name == "$sva_locals" => {let (_name, args) = (&bx_system_call14.name, &bx_system_call14.args); 
                 args.last().is_some_and(Self::sva_has_property_op)
             }
-            ExprKind::SystemCall(__b39)
+            ExprKind::SystemCall(bx_system_call15)
                 if matches!(
-                    __b39.name.as_str(),
+                    bx_system_call15.name.as_str(),
                     "$sva_follow_overlap" | "$sva_follow_nonoverlap" | "$sva_implies" | "$sva_not"
-                ) || Self::sva_abort_marker(&__b39.name) =>
-            {let _name = &__b39.name; 
+                ) || Self::sva_abort_marker(&bx_system_call15.name) =>
+            {let _name = &bx_system_call15.name; 
                 true
             }
             ExprKind::Binary { op, left, right } => {
@@ -1863,10 +1863,10 @@ impl Simulator {
     /// Evaluate `e` for a thread whose local variables (§16.10) are `env`:
     /// they are installed as `sva_lv` for the reads of their slot markers.
     pub(super) fn sva_eval_env(&mut self, e: &Expression, env: &mut SvaEnv) -> Value {
-        if let ExprKind::SystemCall(__b40) = &e.kind
-            && __b40.name == "$sva_not"
-            && __b40.args.len() == 1
-        {let (_name, args) = (&__b40.name, &__b40.args); 
+        if let ExprKind::SystemCall(bx_system_call16) = &e.kind
+            && bx_system_call16.name == "$sva_not"
+            && bx_system_call16.args.len() == 1
+        {let (_name, args) = (&bx_system_call16.name, &bx_system_call16.args); 
             return Value::from_u64(u64::from(!self.sva_eval_env(&args[0], env).is_true()), 1);
         }
         if env.is_empty() {
@@ -2780,7 +2780,7 @@ impl Simulator {
                     r = x;
                 }
                 match &r.kind {
-                    ExprKind::SvaClocked(__b41) => {let body = &__b41.body; 
+                    ExprKind::SvaClocked(bx_sva_clocked9) => {let body = &bx_sva_clocked9.body; 
                         Self::sva_const_delay(left).is_some_and(|d| d <= 1)
                             && Self::sva_multiclock_shape(body)
                     }
@@ -2795,9 +2795,9 @@ impl Simulator {
     fn sva_const_delay(e: &Expression) -> Option<u64> {
         match &e.kind {
             ExprKind::Paren(x) => Self::sva_const_delay(x),
-            ExprKind::Number(__b42)
-                if matches!(&**__b42, crate::ast::expr::NumberLiteral::Integer { size: None, .. }) =>
-            {let crate::ast::expr::NumberLiteral::Integer {  size: None, value, ..  } = &**__b42 else { unreachable!() }; 
+            ExprKind::Number(bx_number1)
+                if matches!(&**bx_number1, crate::ast::expr::NumberLiteral::Integer { size: None, .. }) =>
+            {let crate::ast::expr::NumberLiteral::Integer {  size: None, value, ..  } = &**bx_number1 else { unreachable!() }; 
                 value.parse().ok()
             }
             _ => None,
@@ -2807,7 +2807,7 @@ impl Simulator {
     /// Replace every clocking event inside `e` with its operand: the
     /// operand then runs on the leading clock.
     pub(super) fn sva_strip_inner_clocks(e: &mut Expression) {
-        if let ExprKind::SvaClocked(__b43) = &mut e.kind {let body = &mut __b43.body; 
+        if let ExprKind::SvaClocked(bx_sva_clocked10) = &mut e.kind {let body = &mut bx_sva_clocked10.body; 
             let mut inner = std::mem::replace(
                 &mut **body,
                 Expression::new(ExprKind::Null, e.span),
@@ -2824,10 +2824,10 @@ impl Simulator {
                 Self::sva_strip_inner_clocks(left);
                 Self::sva_strip_inner_clocks(right);
             }
-            ExprKind::SystemCall(__b44) => {let args = &mut __b44.args; 
+            ExprKind::SystemCall(bx_system_call17) => {let args = &mut bx_system_call17.args; 
                 args.iter_mut().for_each(Self::sva_strip_inner_clocks)
              },
-            ExprKind::Call(__b45) => {let args = &mut __b45.args; 
+            ExprKind::Call(bx_call3) => {let args = &mut bx_call3.args; 
                 args.iter_mut().for_each(Self::sva_strip_inner_clocks)
              }
             ExprKind::Conditional {
@@ -2865,9 +2865,9 @@ impl Simulator {
                 _ => None,
             };
             let scalar_clock_id = match &event.expr.kind {
-                ExprKind::SystemCall(__b46)
-                    if __b46.name == SVA_SIG_MARKER && __b46.args.len() == 1 =>
-                {let (_name, args) = (&__b46.name, &__b46.args); 
+                ExprKind::SystemCall(bx_system_call18)
+                    if bx_system_call18.name == SVA_SIG_MARKER && bx_system_call18.args.len() == 1 =>
+                {let (_name, args) = (&bx_system_call18.name, &bx_system_call18.args); 
                     Self::sva_signal_marker_id(args).filter(|&id| {
                         self.signal_widths.get(id) == Some(&1) && !self.signal_real[id]
                     })
@@ -3262,9 +3262,9 @@ impl Simulator {
             // A standalone sequence carries its own clock (`@(posedge clk)`)
             // in the body; only otherwise fall back to the module default
             // clocking, like an unclocked declarative assertion.
-            let (events, mut seq_body) = if let ExprKind::SvaClocked(__b47) =
+            let (events, mut seq_body) = if let ExprKind::SvaClocked(bx_sva_clocked11) =
                 &inner.kind
-            {let (events, b) = (&__b47.events, &__b47.body); 
+            {let (events, b) = (&bx_sva_clocked11.events, &bx_sva_clocked11.body); 
                 ((*events).clone(), (**b).clone())
             } else if let Some((clk, _)) = self.clocking_meta.get("__xz_default_clocking") {
                 let edge = match self.clocking_edge.get("__xz_default_clocking") {
@@ -3343,9 +3343,9 @@ impl Simulator {
                     _ => None,
                 };
                 let scalar_clock_id = match &event.expr.kind {
-                    ExprKind::SystemCall(__b48)
-                        if __b48.name == SVA_SIG_MARKER && __b48.args.len() == 1 =>
-                    {let (_n, args) = (&__b48.name, &__b48.args); 
+                    ExprKind::SystemCall(bx_system_call19)
+                        if bx_system_call19.name == SVA_SIG_MARKER && bx_system_call19.args.len() == 1 =>
+                    {let (_n, args) = (&bx_system_call19.name, &bx_system_call19.args); 
                         Self::sva_signal_marker_id(args).filter(|&id| {
                             self.signal_widths.get(id) == Some(&1) && !self.signal_real[id]
                         })
@@ -3516,8 +3516,8 @@ impl Simulator {
     pub(super) fn sva_sel_root(e: &Expression) -> Option<&HierarchicalIdentifier> {
         match &e.kind {
             ExprKind::Index { expr, .. } => { Self::sva_sel_root(expr) },
-            ExprKind::RangeSelect(__b49) => { let expr = &__b49.expr; Self::sva_sel_root(expr) },
-            ExprKind::MemberAccess(__b50) => { let expr = &__b50.expr; Self::sva_sel_root(expr) },
+            ExprKind::RangeSelect(bx_range_select1) => { let expr = &bx_range_select1.expr; Self::sva_sel_root(expr) },
+            ExprKind::MemberAccess(bx_member_access5) => { let expr = &bx_member_access5.expr; Self::sva_sel_root(expr) },
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => Some(h),
             _ => None,
         }
@@ -3552,12 +3552,12 @@ impl Simulator {
                         self.collect_sva_sels(index, out);
                         cur = expr;
                     }
-                    ExprKind::RangeSelect(__b51) => {let (expr, left, right) = (&__b51.expr, &__b51.left, &__b51.right); 
+                    ExprKind::RangeSelect(bx_range_select2) => {let (expr, left, right) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right); 
                         self.collect_sva_sels(left, out);
                         self.collect_sva_sels(right, out);
                         cur = expr;
                     }
-                    ExprKind::MemberAccess(__b52) => { let expr = &__b52.expr; cur = expr },
+                    ExprKind::MemberAccess(bx_member_access6) => { let expr = &bx_member_access6.expr; cur = expr },
                     _ => return,
                 }
             }
@@ -3566,7 +3566,7 @@ impl Simulator {
         match &e.kind {
             ExprKind::Unary { operand: x, .. } => { sub(x) },
             ExprKind::Paren(x) => { sub(x) },
-            ExprKind::MemberAccess(__b53) => { let x = &__b53.expr; sub(x) },
+            ExprKind::MemberAccess(bx_member_access7) => { let x = &bx_member_access7.expr; sub(x) },
             ExprKind::Binary { left, right, .. } => {
                 sub(left);
                 sub(right);
@@ -3584,7 +3584,7 @@ impl Simulator {
                 sub(expr);
                 sub(index);
             }
-            ExprKind::RangeSelect(__b54) => {let (expr, left, right) = (&__b54.expr, &__b54.left, &__b54.right); 
+            ExprKind::RangeSelect(bx_range_select3) => {let (expr, left, right) = (&bx_range_select3.expr, &bx_range_select3.left, &bx_range_select3.right); 
                 sub(expr);
                 sub(left);
                 sub(right);
@@ -3592,12 +3592,12 @@ impl Simulator {
             ExprKind::Concatenation(v) => {
                 v.iter().for_each(&mut sub)
              },
-            ExprKind::SystemCall(__b55) => {let v = &__b55.args; 
+            ExprKind::SystemCall(bx_system_call20) => {let v = &bx_system_call20.args; 
                 v.iter().for_each(&mut sub)
              }
             // §7.12: an array method (`m.sum()`, `m.and()`, `m[1].min()`)
             // reads the cells of its receiver.
-            ExprKind::Call(__b56) => {let (func, args) = (&__b56.func, &__b56.args); 
+            ExprKind::Call(bx_call4) => {let (func, args) = (&bx_call4.func, &bx_call4.args); 
                 if let Some(recv) = Self::sva_method_receiver(func) {
                     sub(&recv);
                 }
@@ -3607,11 +3607,11 @@ impl Simulator {
                 sub(expr);
                 sub(filter);
             }
-            ExprKind::Replication(__b57) => {let (count, exprs) = (&__b57.count, &__b57.exprs); 
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs); 
                 sub(count);
                 exprs.iter().for_each(&mut sub);
             }
-            ExprKind::Inside(__b58) => {let (expr, ranges) = (&__b58.expr, &__b58.ranges); 
+            ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges); 
                 sub(expr);
                 ranges.iter().for_each(&mut sub);
             }
@@ -3620,7 +3620,7 @@ impl Simulator {
                 sub(lo);
                 sub(hi);
             }
-            ExprKind::SvaClocked(__b59) => { let body = &__b59.body; sub(body) },
+            ExprKind::SvaClocked(bx_sva_clocked12) => { let body = &bx_sva_clocked12.body; sub(body) },
             ExprKind::AssignmentPattern(items) => items.iter().for_each(|it| sub(it.expr())),
             ExprKind::TypedPattern { pattern, .. } => sub(pattern),
             _ => {}
@@ -3632,7 +3632,7 @@ impl Simulator {
     /// chain over the array's name. `None` when `func` names no receiver.
     fn sva_method_receiver(func: &Expression) -> Option<Expression> {
         match &func.kind {
-            ExprKind::MemberAccess(__b60) => { let expr = &__b60.expr; Some((**expr).clone()) },
+            ExprKind::MemberAccess(bx_member_access8) => { let expr = &bx_member_access8.expr; Some((**expr).clone()) },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let segs = &h.path[..h.path.len() - 1];
                 // Selects are allowed on the receiver's own segment only.
@@ -3685,8 +3685,8 @@ impl Simulator {
                 | ExprKind::Conditional { .. } => {}
                 ExprKind::Ident(_) => konst = false,
             ExprKind::Index { .. } => konst = false,
-            ExprKind::RangeSelect(__b61) => konst = false,
-            ExprKind::MemberAccess(__b62) => konst = false,
+            ExprKind::RangeSelect(_bx_range_select4) => konst = false,
+            ExprKind::MemberAccess(_bx_member_access9) => konst = false,
                 _ => ok = false,
             })
         };
@@ -3697,12 +3697,12 @@ impl Simulator {
                     check(index);
                     cur = expr;
                 }
-                ExprKind::RangeSelect(__b63) => {let (expr, left, right) = (&__b63.expr, &__b63.left, &__b63.right); 
+                ExprKind::RangeSelect(bx_range_select5) => {let (expr, left, right) = (&bx_range_select5.expr, &bx_range_select5.left, &bx_range_select5.right); 
                     check(left);
                     check(right);
                     cur = expr;
                 }
-                ExprKind::MemberAccess(__b64) => { let expr = &__b64.expr; cur = expr },
+                ExprKind::MemberAccess(bx_member_access10) => { let expr = &bx_member_access10.expr; cur = expr },
                 _ => break,
             }
         }
@@ -3738,13 +3738,13 @@ impl Simulator {
                 }
                 Self::name_with_index(&base, i.to_i64()?)
             }
-            ExprKind::MemberAccess(__b65) => {let (expr, member) = (&__b65.expr, &__b65.member); 
+            ExprKind::MemberAccess(bx_member_access11) => {let (expr, member) = (&bx_member_access11.expr, &bx_member_access11.member); 
                 let mut base = self.sva_cells_inner(expr, out, out_names.as_deref_mut())?;
                 base.push('.');
                 base.push_str(&member.name);
                 base
             }
-            ExprKind::RangeSelect(__b66) => {let (expr, left, right, kind) = (&__b66.expr, &__b66.left, &__b66.right, &__b66.kind); 
+            ExprKind::RangeSelect(bx_range_select6) => {let (expr, left, right, kind) = (&bx_range_select6.expr, &bx_range_select6.left, &bx_range_select6.right, &bx_range_select6.kind); 
                 let base = self.sva_cells_inner(expr, out, out_names.as_deref_mut())?;
                 // A part-select of a cell reads that cell.
                 if self.resolve_signal_id(&base).is_some() {
@@ -3926,7 +3926,7 @@ impl Simulator {
                     }
                 }
             }
-            ExprKind::MemberAccess(__b67) => {let base = &__b67.expr; 
+            ExprKind::MemberAccess(bx_member_access12) => {let base = &bx_member_access12.expr; 
                 // Packed fields may have mirrored leaf signals. Sample them
                 // together with the aggregate that owns the selected bits.
                 if let Some(parts) = Self::flatten_member_path(expr) {
@@ -3960,7 +3960,7 @@ impl Simulator {
                 self.collect_sva_signal_ids(base, out);
                 self.collect_sva_signal_ids(index, out);
             }
-            ExprKind::RangeSelect(__b68) => {let (base, left, right) = (&__b68.expr, &__b68.left, &__b68.right); 
+            ExprKind::RangeSelect(bx_range_select7) => {let (base, left, right) = (&bx_range_select7.expr, &bx_range_select7.left, &bx_range_select7.right); 
                 if let Some(id) = self.get_lhs_signal_id(base) {
                     out.push(id);
                 }
@@ -3973,13 +3973,13 @@ impl Simulator {
                     self.collect_sva_signal_ids(e, out);
                 }
             }
-            ExprKind::Replication(__b69) => {let (count, exprs) = (&__b69.count, &__b69.exprs); 
+            ExprKind::Replication(bx_replication2) => {let (count, exprs) = (&bx_replication2.count, &bx_replication2.exprs); 
                 self.collect_sva_signal_ids(count, out);
                 for e in exprs {
                     self.collect_sva_signal_ids(e, out);
                 }
             }
-            ExprKind::SystemCall(__b70) => {let (name, args) = (&__b70.name, &__b70.args); 
+            ExprKind::SystemCall(bx_system_call21) => {let (name, args) = (&bx_system_call21.name, &bx_system_call21.args); 
                 // `$past/$rose/$fell/$stable/$changed` already read from the
                 // per-site ring buffers; their bare argument must NOT be
                 // preponed here (that would double-sample). Skip a leading
@@ -3995,12 +3995,12 @@ impl Simulator {
                     self.collect_sva_signal_ids(a, out);
                 }
             }
-            ExprKind::Call(__b71) => {let args = &__b71.args; 
+            ExprKind::Call(bx_call5) => {let args = &bx_call5.args; 
                 for a in args {
                     self.collect_sva_signal_ids(a, out);
                 }
             }
-            ExprKind::Inside(__b72) => {let (expr, ranges) = (&__b72.expr, &__b72.ranges); 
+            ExprKind::Inside(bx_inside2) => {let (expr, ranges) = (&bx_inside2.expr, &bx_inside2.ranges); 
                 self.collect_sva_signal_ids(expr, out);
                 for r in ranges {
                     self.collect_sva_signal_ids(r, out);
@@ -4011,7 +4011,7 @@ impl Simulator {
                 self.collect_sva_signal_ids(lo, out);
                 self.collect_sva_signal_ids(hi, out);
             }
-            ExprKind::SvaClocked(__b73) => { let body = &__b73.body; self.collect_sva_signal_ids(body, out) },
+            ExprKind::SvaClocked(bx_sva_clocked13) => { let body = &bx_sva_clocked13.body; self.collect_sva_signal_ids(body, out) },
             // The operands of an assignment pattern (`m == '{a, b}`) are
             // sampled like any other.
             ExprKind::AssignmentPattern(items) => {
@@ -4146,18 +4146,18 @@ impl Simulator {
             // constant indices, var_sels for variable ones). Without this the
             // operand's cells are never sampled and $sampled reads the live,
             // not the Preponed, value.
-            ExprKind::SystemCall(__b74) if __b74.name == "$sampled" => {let (_name, args) = (&__b74.name, &__b74.args); 
+            ExprKind::SystemCall(bx_system_call22) if bx_system_call22.name == "$sampled" => {let (_name, args) = (&bx_system_call22.name, &bx_system_call22.args); 
                 for a in args {
                     self.collect_sva_signal_ids(a, out);
                     self.collect_sva_sels(a, sels);
                 }
             }
-            ExprKind::SystemCall(__b75) => {let args = &__b75.args; 
+            ExprKind::SystemCall(bx_system_call23) => {let args = &bx_system_call23.args; 
                 for a in args {
                     self.sva_collect_action_sampled_expr(a, out, sels);
                 }
              },
-            ExprKind::Call(__b76) => {let args = &__b76.args; 
+            ExprKind::Call(bx_call6) => {let args = &bx_call6.args; 
                 for a in args {
                     self.sva_collect_action_sampled_expr(a, out, sels);
                 }
@@ -4176,7 +4176,7 @@ impl Simulator {
             ExprKind::Paren(operand) => {
                 self.sva_collect_action_sampled_expr(operand, out, sels)
              },
-            ExprKind::MemberAccess(__b77) => {let operand = &__b77.expr; 
+            ExprKind::MemberAccess(bx_member_access13) => {let operand = &bx_member_access13.expr; 
                 self.sva_collect_action_sampled_expr(operand, out, sels)
              }
             ExprKind::Conditional {
@@ -4192,12 +4192,12 @@ impl Simulator {
                 self.sva_collect_action_sampled_expr(base, out, sels);
                 self.sva_collect_action_sampled_expr(index, out, sels);
             }
-            ExprKind::RangeSelect(__b78) => {let (base, left, right) = (&__b78.expr, &__b78.left, &__b78.right); 
+            ExprKind::RangeSelect(bx_range_select8) => {let (base, left, right) = (&bx_range_select8.expr, &bx_range_select8.left, &bx_range_select8.right); 
                 self.sva_collect_action_sampled_expr(base, out, sels);
                 self.sva_collect_action_sampled_expr(left, out, sels);
                 self.sva_collect_action_sampled_expr(right, out, sels);
             }
-            ExprKind::Replication(__b79) => {let (count, exprs) = (&__b79.count, &__b79.exprs); 
+            ExprKind::Replication(bx_replication3) => {let (count, exprs) = (&bx_replication3.count, &bx_replication3.exprs); 
                 self.sva_collect_action_sampled_expr(count, out, sels);
                 for a in exprs {
                     self.sva_collect_action_sampled_expr(a, out, sels);
@@ -4208,7 +4208,7 @@ impl Simulator {
                     self.sva_collect_action_sampled_expr(a, out, sels);
                 }
              },
-            ExprKind::StreamOp(__b80) => {let exprs = &__b80.exprs; 
+            ExprKind::StreamOp(bx_stream_op) => {let exprs = &bx_stream_op.exprs; 
                 for a in exprs {
                     self.sva_collect_action_sampled_expr(a, out, sels);
                 }
@@ -4221,8 +4221,8 @@ impl Simulator {
             ExprKind::TypedPattern { pattern, .. } => {
                 self.sva_collect_action_sampled_expr(pattern, out, sels)
             }
-            ExprKind::NamedArg(__b81) if __b81.expr.is_some() => { let Some(expr) = __b81.expr.as_ref() else { unreachable!() }; self.sva_collect_action_sampled_expr(expr, out, sels) },
-            ExprKind::Inside(__b82) => {let (expr, ranges) = (&__b82.expr, &__b82.ranges); 
+            ExprKind::NamedArg(bx_named_arg3) if bx_named_arg3.expr.is_some() => { let Some(expr) = bx_named_arg3.expr.as_ref() else { unreachable!() }; self.sva_collect_action_sampled_expr(expr, out, sels) },
+            ExprKind::Inside(bx_inside3) => {let (expr, ranges) = (&bx_inside3.expr, &bx_inside3.ranges); 
                 self.sva_collect_action_sampled_expr(expr, out, sels);
                 for range in ranges {
                     self.sva_collect_action_sampled_expr(range, out, sels);
@@ -4431,7 +4431,7 @@ impl Simulator {
     /// The array and the index of `mem[k]`, or of a part-select of it.
     pub(super) fn sva_elem(e: &Expression) -> Option<(&HierarchicalIdentifier, &Expression)> {
         match &e.kind {
-            ExprKind::RangeSelect(__b83) => { let expr = &__b83.expr; Self::sva_elem(expr) },
+            ExprKind::RangeSelect(bx_range_select9) => { let expr = &bx_range_select9.expr; Self::sva_elem(expr) },
             ExprKind::Index { expr, index } => match &expr.kind {
                 ExprKind::Ident(h) => Some((h, index)),
                 _ => None,
@@ -5006,7 +5006,7 @@ impl Simulator {
                     span,
                 );
             }
-            ExprKind::SystemCall(__b84) => {let (name, args) = (&mut __b84.name, &mut __b84.args); 
+            ExprKind::SystemCall(bx_system_call24) => {let (name, args) = (&mut bx_system_call24.name, &mut bx_system_call24.args); 
                 if matches!(
                     name.as_str(),
                     "$past" | "$rose" | "$fell" | "$stable" | "$changed" | "$sampled"
@@ -5052,7 +5052,7 @@ impl Simulator {
             ExprKind::Index { index, .. } => self.sva_resolve_signals(index),
             // §16.13: the operand of an inner clock of a multiclocked
             // sequence; its events are resolved with the site's clocks.
-            ExprKind::SvaClocked(__b85) => { let body = &mut __b85.body; self.sva_resolve_signals(body) },
+            ExprKind::SvaClocked(bx_sva_clocked14) => { let body = &mut bx_sva_clocked14.body; self.sva_resolve_signals(body) },
             _ => {}
         }
     }
@@ -5067,7 +5067,7 @@ impl Simulator {
 
     fn sva_signal_marker_id(args: &[Expression]) -> Option<usize> {
         match &args.first()?.kind {
-            ExprKind::Number(__b86) if matches!(&**__b86, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**__b86 else { unreachable!() }; value.parse().ok() },
+            ExprKind::Number(bx_number2) if matches!(&**bx_number2, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number2 else { unreachable!() }; value.parse().ok() },
             _ => None,
         }
     }
@@ -5090,7 +5090,7 @@ impl Simulator {
     /// for a local variable (§16.10) its slot's.
     pub(super) fn sva_sig_width(&self, args: &[Expression]) -> Option<u32> {
         let k = match &args.first()?.kind {
-            ExprKind::Number(__b87) if matches!(&**__b87, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**__b87 else { unreachable!() }; 
+            ExprKind::Number(bx_number3) if matches!(&**bx_number3, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number3 else { unreachable!() }; 
                 value.parse::<usize>().ok()?
             }
             _ => return None,
@@ -5106,7 +5106,7 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn sva_lv_read(&self, args: &[Expression]) -> Value {
         let k = match &args[0].kind {
-            ExprKind::Number(__b88) if matches!(&**__b88, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**__b88 else { unreachable!() }; 
+            ExprKind::Number(bx_number4) if matches!(&**bx_number4, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number4 else { unreachable!() }; 
                 value.parse::<usize>().unwrap_or(usize::MAX)
             }
             _ => usize::MAX,
@@ -5163,14 +5163,14 @@ impl Simulator {
     ) {
         let span = e.span;
         match &mut e.kind {
-            ExprKind::SystemCall(__b89) if __b89.name == "$sva_locals" && !__b89.args.is_empty() => {let (_name, args) = (&mut __b89.name, &mut __b89.args); 
+            ExprKind::SystemCall(bx_system_call25) if bx_system_call25.name == "$sva_locals" && !bx_system_call25.args.is_empty() => {let (_name, args) = (&mut bx_system_call25.name, &mut bx_system_call25.args); 
                 let mut body = args.pop().unwrap();
                 let mut scope = names.clone();
                 let mut assigns: Vec<Expression> = Vec::new();
                 for decl in args.iter() {
-                    let ExprKind::SystemCall(__b97) = &decl.kind else {
+                    let ExprKind::SystemCall(bx_system_call26) = &decl.kind else {
                         continue;
-                    };let d = &__b97.args; 
+                    };let d = &bx_system_call26.args; 
                     let (Some(ExprKind::TypeLiteral(dt)), Some(ExprKind::Ident(h))) =
                         (d.first().map(|x| &x.kind), d.get(1).map(|x| &x.kind))
                     else {
@@ -5270,12 +5270,12 @@ impl Simulator {
                 self.sva_bind_locals_in(then_expr, names, init, types);
                 self.sva_bind_locals_in(else_expr, names, init, types);
             }
-            ExprKind::Call(__b90) => {let args = &mut __b90.args; 
+            ExprKind::Call(bx_call7) => {let args = &mut bx_call7.args; 
                 for a in args {
                     self.sva_bind_locals_in(a, names, init, types);
                 }
              },
-            ExprKind::SystemCall(__b91) => {let args = &mut __b91.args; 
+            ExprKind::SystemCall(bx_system_call27) => {let args = &mut bx_system_call27.args; 
                 for a in args {
                     self.sva_bind_locals_in(a, names, init, types);
                 }
@@ -5285,7 +5285,7 @@ impl Simulator {
                     self.sva_bind_locals_in(a, names, init, types);
                 }
              }
-            ExprKind::Replication(__b92) => {let (count, exprs) = (&mut __b92.count, &mut __b92.exprs); 
+            ExprKind::Replication(bx_replication4) => {let (count, exprs) = (&mut bx_replication4.count, &mut bx_replication4.exprs); 
                 self.sva_bind_locals_in(count, names, init, types);
                 for a in exprs {
                     self.sva_bind_locals_in(a, names, init, types);
@@ -5295,21 +5295,21 @@ impl Simulator {
                 self.sva_bind_locals_in(expr, names, init, types);
                 self.sva_bind_locals_in(index, names, init, types);
             }
-            ExprKind::RangeSelect(__b93) => {let (expr, left, right) = (&mut __b93.expr, &mut __b93.left, &mut __b93.right); 
+            ExprKind::RangeSelect(bx_range_select10) => {let (expr, left, right) = (&mut bx_range_select10.expr, &mut bx_range_select10.left, &mut bx_range_select10.right); 
                 self.sva_bind_locals_in(expr, names, init, types);
                 self.sva_bind_locals_in(left, names, init, types);
                 self.sva_bind_locals_in(right, names, init, types);
             }
-            ExprKind::Inside(__b94) => {let (expr, ranges) = (&mut __b94.expr, &mut __b94.ranges); 
+            ExprKind::Inside(bx_inside4) => {let (expr, ranges) = (&mut bx_inside4.expr, &mut bx_inside4.ranges); 
                 self.sva_bind_locals_in(expr, names, init, types);
                 for r in ranges {
                     self.sva_bind_locals_in(r, names, init, types);
                 }
             }
-            ExprKind::MemberAccess(__b95) => {let expr = &mut __b95.expr; 
+            ExprKind::MemberAccess(bx_member_access14) => {let expr = &mut bx_member_access14.expr; 
                 self.sva_bind_locals_in(expr, names, init, types)
             }
-            ExprKind::SvaClocked(__b96) => { let body = &mut __b96.body; self.sva_bind_locals_in(body, names, init, types) },
+            ExprKind::SvaClocked(bx_sva_clocked15) => { let body = &mut bx_sva_clocked15.body; self.sva_bind_locals_in(body, names, init, types) },
             _ => {}
         }
     }
@@ -5389,12 +5389,12 @@ impl Simulator {
                 self.sva_capture_proc_locals(then_expr, captured, init, types);
                 self.sva_capture_proc_locals(else_expr, captured, init, types);
             }
-            ExprKind::Call(__b98) => {let args = &mut __b98.args; 
+            ExprKind::Call(bx_call8) => {let args = &mut bx_call8.args; 
                 for a in args {
                     self.sva_capture_proc_locals(a, captured, init, types);
                 }
              },
-            ExprKind::SystemCall(__b99) => {let args = &mut __b99.args; 
+            ExprKind::SystemCall(bx_system_call28) => {let args = &mut bx_system_call28.args; 
                 for a in args {
                     self.sva_capture_proc_locals(a, captured, init, types);
                 }
@@ -5408,12 +5408,12 @@ impl Simulator {
                 self.sva_capture_proc_locals(expr, captured, init, types);
                 self.sva_capture_proc_locals(index, captured, init, types);
             }
-            ExprKind::RangeSelect(__b100) => {let (expr, left, right) = (&mut __b100.expr, &mut __b100.left, &mut __b100.right); 
+            ExprKind::RangeSelect(bx_range_select11) => {let (expr, left, right) = (&mut bx_range_select11.expr, &mut bx_range_select11.left, &mut bx_range_select11.right); 
                 self.sva_capture_proc_locals(expr, captured, init, types);
                 self.sva_capture_proc_locals(left, captured, init, types);
                 self.sva_capture_proc_locals(right, captured, init, types);
             }
-            ExprKind::Inside(__b101) => {let (expr, ranges) = (&mut __b101.expr, &mut __b101.ranges); 
+            ExprKind::Inside(bx_inside5) => {let (expr, ranges) = (&mut bx_inside5.expr, &mut bx_inside5.ranges); 
                 self.sva_capture_proc_locals(expr, captured, init, types);
                 for r in ranges {
                     self.sva_capture_proc_locals(r, captured, init, types);
@@ -5456,12 +5456,12 @@ impl Simulator {
     /// per-site snapshots once per clock fire.
     pub(super) fn collect_past_arg_names(&self, expr: &Expression, out: &mut Vec<String>) {
         match &expr.kind {
-            ExprKind::SystemCall(__b102)
+            ExprKind::SystemCall(bx_system_call29)
                 if matches!(
-                    __b102.name.as_str(),
+                    bx_system_call29.name.as_str(),
                     "$past" | "$rose" | "$fell" | "$stable" | "$changed"
                 ) =>
-            {let (_name, args) = (&__b102.name, &__b102.args); 
+            {let (_name, args) = (&bx_system_call29.name, &bx_system_call29.args); 
                 if let Some(arg) = args.first() {
                     if let ExprKind::Ident(h) = &arg.kind {
                         out.push(self.resolve_hier_name(h).into_owned());
@@ -5471,7 +5471,7 @@ impl Simulator {
                     self.collect_past_arg_names(a, out);
                 }
             }
-            ExprKind::SystemCall(__b103) => {let args = &__b103.args; 
+            ExprKind::SystemCall(bx_system_call30) => {let args = &bx_system_call30.args; 
                 for a in args {
                     self.collect_past_arg_names(a, out);
                 }
@@ -5495,16 +5495,16 @@ impl Simulator {
                 self.collect_past_arg_names(then_expr, out);
                 self.collect_past_arg_names(else_expr, out);
             }
-            ExprKind::Call(__b104) => {let (func, args) = (&__b104.func, &__b104.args); 
+            ExprKind::Call(bx_call9) => {let (func, args) = (&bx_call9.func, &bx_call9.args); 
                 self.collect_past_arg_names(func, out);
                 for a in args {
                     self.collect_past_arg_names(a, out);
                 }
             }
-            ExprKind::SvaClocked(__b105) => {let body = &__b105.body; 
+            ExprKind::SvaClocked(bx_sva_clocked16) => {let body = &bx_sva_clocked16.body; 
                 self.collect_past_arg_names(body, out);
             }
-            ExprKind::Inside(__b106) => {let (expr, ranges) = (&__b106.expr, &__b106.ranges); 
+            ExprKind::Inside(bx_inside6) => {let (expr, ranges) = (&bx_inside6.expr, &bx_inside6.ranges); 
                 self.collect_past_arg_names(expr, out);
                 for r in ranges {
                     self.collect_past_arg_names(r, out);
@@ -5519,7 +5519,7 @@ impl Simulator {
                     self.collect_past_arg_names(i, out);
                 }
             }
-            ExprKind::Replication(__b107) => {let (count, exprs) = (&__b107.count, &__b107.exprs); 
+            ExprKind::Replication(bx_replication5) => {let (count, exprs) = (&bx_replication5.count, &bx_replication5.exprs); 
                 self.collect_past_arg_names(count, out);
                 for i in exprs {
                     self.collect_past_arg_names(i, out);
@@ -5529,12 +5529,12 @@ impl Simulator {
                 self.collect_past_arg_names(expr, out);
                 self.collect_past_arg_names(index, out);
             }
-            ExprKind::RangeSelect(__b108) => {let (expr, left, right) = (&__b108.expr, &__b108.left, &__b108.right); 
+            ExprKind::RangeSelect(bx_range_select12) => {let (expr, left, right) = (&bx_range_select12.expr, &bx_range_select12.left, &bx_range_select12.right); 
                 self.collect_past_arg_names(expr, out);
                 self.collect_past_arg_names(left, out);
                 self.collect_past_arg_names(right, out);
             }
-            ExprKind::MemberAccess(__b109) => {let expr = &__b109.expr; 
+            ExprKind::MemberAccess(bx_member_access15) => {let expr = &bx_member_access15.expr; 
                 self.collect_past_arg_names(expr, out);
             }
             ExprKind::AssignmentPattern(items) => {
@@ -5548,7 +5548,7 @@ impl Simulator {
             ExprKind::TypedPattern { pattern, .. } => {
                 self.collect_past_arg_names(pattern, out);
             }
-            ExprKind::StreamOp(__b110) => {let (slice_size, exprs) = (&__b110.slice_size, &__b110.exprs); 
+            ExprKind::StreamOp(bx_stream_op1) => {let (slice_size, exprs) = (&bx_stream_op1.slice_size, &bx_stream_op1.exprs); 
                 if let Some(s) = slice_size {
                     self.collect_past_arg_names(s, out);
                 }
@@ -5556,7 +5556,7 @@ impl Simulator {
                     self.collect_past_arg_names(i, out);
                 }
             }
-            ExprKind::NamedArg(__b111) if __b111.expr.is_some() => {let Some(e) = __b111.expr.as_ref() else { unreachable!() }; 
+            ExprKind::NamedArg(bx_named_arg4) if bx_named_arg4.expr.is_some() => {let Some(e) = bx_named_arg4.expr.as_ref() else { unreachable!() }; 
                 self.collect_past_arg_names(e, out);
             }
             _ => {}

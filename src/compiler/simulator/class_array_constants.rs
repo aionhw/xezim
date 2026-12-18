@@ -82,7 +82,7 @@ impl Simulator {
                     .collect();
                 Some(format!("'{{{}}}", parts?.join(",")))
             }
-            ExprKind::Number(__b0) => match &**__b0 {
+            ExprKind::Number(bx_number) => match &**bx_number {
                 NumberLiteral::Integer {
                     size,
                     signed,
@@ -185,7 +185,7 @@ impl Simulator {
                     .collect();
                 Some(format!("{{{}}}", parts?.join(",")))
             }
-            ExprKind::Replication(__b1) => {let (count, exprs) = (&__b1.count, &__b1.exprs); 
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                 let parts: Option<Vec<_>> = exprs
                     .iter()
                     .map(|e| self.class_array_arg_fragment(e))

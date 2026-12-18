@@ -733,7 +733,7 @@ fn emit_insn_rust(
         // Fused const-operand ALU ops — ports of the cranelift BinOpConst
         // arms (Add/Xor/CaseEq direct; Eq through the prelude cmp4, which
         // carries the known-bit-decided rule and signed extension).
-        Insn::BinOpConst(__bx0) => {let (d, sr, k, kind) = (&__bx0.dest, &__bx0.src, &__bx0.val, &__bx0.kind); 
+        Insn::BinOpConst(b_bin_op_const) => {let (d, sr, k, kind) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); 
             use super::bytecode::BinOpConstKind as K;
             let (kv, kx) = k.raw_bits();
             match kind {
@@ -1032,7 +1032,7 @@ fn emit_insn_rust(
                 "let t = resize4(r{reg}v, r{reg}x, {cw}, {sg}, {width}); r{reg}v = t.0; r{reg}x = t.1;"
             );
         }
-        Insn::Select(__bx1) => {let (dest, c, t, e) = (&__bx1.dest, &__bx1.cond, &__bx1.r#then, &__bx1.r#else); 
+        Insn::Select(b_select) => {let (dest, c, t, e) = (&b_select.dest, &b_select.cond, &b_select.r#then, &b_select.r#else); 
             let _ = writeln!(
                 w,
                 "let t = select4(r{c}v, r{c}x, r{t}v, r{t}x, r{e}v, r{e}x); r{dest}v = t.0; r{dest}x = t.1;"
@@ -1095,7 +1095,7 @@ fn emit_insn_rust(
                 );
             }
         }
-        Insn::RangeSelect(__bx2) => {let (dest, base, l_r, r_r) = (&__bx2.dest, &__bx2.base, &__bx2.left, &__bx2.right); 
+        Insn::RangeSelect(b_range_select) => {let (dest, base, l_r, r_r) = (&b_range_select.dest, &b_range_select.base, &b_range_select.left, &b_range_select.right); 
             let bw = rw(*base);
             if bw == 0 {
                 return None;
@@ -1105,7 +1105,7 @@ fn emit_insn_rust(
                 "let t = rangesel4(r{base}v, r{base}x, r{l_r}v, r{r_r}v, {bw}); r{dest}v = t.0; r{dest}x = t.1;"
             );
         }
-        Insn::RangeSelectConst(__bx3) => {let (dest, base, l_imm, r_imm) = (&__bx3.dest, &__bx3.base, &__bx3.left, &__bx3.right); 
+        Insn::RangeSelectConst(b_range_select_const) => {let (dest, base, l_imm, r_imm) = (&b_range_select_const.dest, &b_range_select_const.base, &b_range_select_const.left, &b_range_select_const.right); 
             let bw = rw(*base);
             if bw == 0 {
                 return None;
@@ -1154,7 +1154,7 @@ fn emit_insn_rust(
                 );
             }
         }
-        Insn::LoadSignalRange(__bx4) => {let (dest, sig, left, right) = (&__bx4.dest, &__bx4.signal_id, &__bx4.left, &__bx4.right); 
+        Insn::LoadSignalRange(b_load_signal_range) => {let (dest, sig, left, right) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); 
             let sig_sw = sig_w.get(*sig as usize).copied().unwrap_or(0);
             let sig = sref(*sig);
             let lo = (*left).min(*right);
@@ -1232,14 +1232,14 @@ fn emit_insn_rust(
             let sig = sref(*sig);
             let _ = writeln!(w, "(br().nba4s)(sim, {sig}, r{val}v, r{val}x, {width});");
         }
-        Insn::BlockingAssignRange(__bx5) => {let (sig, hi, lo, val) = (&__bx5.signal_id, &__bx5.hi, &__bx5.lo, &__bx5.value_reg); 
+        Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig, hi, lo, val) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); 
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
                 "(br().blk_range)(sim, {sig}, {hi}, {lo}, r{val}v, r{val}x);"
             );
         }
-        Insn::BlockingAssignRangeDyn(__bx6) => {let (sig, hi_r, lo_r, val) = (&__bx6.signal_id, &__bx6.hi_reg, &__bx6.lo_reg, &__bx6.value_reg); 
+        Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); 
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
@@ -1258,7 +1258,7 @@ fn emit_insn_rust(
                  (br().blk_range)(sim, {sig}, bi{idx_r}, bi{idx_r}, r{val}v, r{val}x);"
             );
         }
-        Insn::NbaAssignConst(__bx7) => {let (sig, v, width) = (&__bx7.signal_id, &__bx7.val, &__bx7.width); 
+        Insn::NbaAssignConst(b_nba_assign_const) => {let (sig, v, width) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); 
             let sig = sref(*sig);
             if v.is_fill || v.is_real || v.width > 64 {
                 return None;
@@ -1269,14 +1269,14 @@ fn emit_insn_rust(
                 "(br().nba4s)(sim, {sig}, {vb:#x}u64, {xb:#x}u64, {width});"
             );
         }
-        Insn::NbaAssignRange(__bx8) => {let (sig, hi, lo, val) = (&__bx8.signal_id, &__bx8.hi, &__bx8.lo, &__bx8.value_reg); 
+        Insn::NbaAssignRange(b_nba_assign_range) => {let (sig, hi, lo, val) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); 
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
                 "(br().nba_range)(sim, {sig}, {hi}, {lo}, r{val}v, r{val}x);"
             );
         }
-        Insn::NbaAssignRangeDyn(__bx9) => {let (sig, hi_r, lo_r, val) = (&__bx9.signal_id, &__bx9.hi_reg, &__bx9.lo_reg, &__bx9.value_reg); 
+        Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); 
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
@@ -1292,7 +1292,7 @@ fn emit_insn_rust(
                  (br().nba_bit)(sim, {sig}, bi{idx_r}, r{val}v, r{val}x);"
             );
         }
-        Insn::LoadArrayElem(__bx10) => {let (d, arr, idx_reg) = (&__bx10.dest, &__bx10.array, &__bx10.index_reg); 
+        Insn::LoadArrayElem(b_load_array_elem) => {let (d, arr, idx_reg) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg); 
             let ArrayOperand::Dense {
                 first_id,
                 lo,
@@ -1322,7 +1322,7 @@ fn emit_insn_rust(
                  }} else {{ r{d}v = 0; r{d}x = {xall:#x}; }}"
             );
         }
-        Insn::BlockingAssignArray(__bx11) => {let (arr, idx_reg, val_reg, width) = (&__bx11.array, &__bx11.index_reg, &__bx11.value_reg, &__bx11.width); 
+        Insn::BlockingAssignArray(b_blocking_assign_array) => {let (arr, idx_reg, val_reg, width) = (&b_blocking_assign_array.array, &b_blocking_assign_array.index_reg, &b_blocking_assign_array.value_reg, &b_blocking_assign_array.width); 
             let ArrayOperand::Dense {
                 first_id, lo, hi, ..
             } = arr.as_ref()
@@ -1341,7 +1341,7 @@ fn emit_insn_rust(
                  }}"
             );
         }
-        Insn::NbaAssignArray(__bx12) => {let (arr, idx_reg, val_reg, width) = (&__bx12.array, &__bx12.index_reg, &__bx12.value_reg, &__bx12.width); 
+        Insn::NbaAssignArray(b_nba_assign_array) => {let (arr, idx_reg, val_reg, width) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); 
             let ArrayOperand::Dense {
                 first_id, lo, hi, ..
             } = arr.as_ref()
@@ -1362,7 +1362,7 @@ fn emit_insn_rust(
         }
         // Fused LoadSignal+LoadArrayElem+NbaAssign (RAM read port). The
         // unresolved-element arm schedules an all-X value of `width` bits.
-        Insn::NbaAssignArrayRead(__bx13) => {let (dst_sig, arr, idx_sig, width) = (&__bx13.dst_sig, &__bx13.array, &__bx13.idx_sig, &__bx13.width); 
+        Insn::NbaAssignArrayRead(b_nba_assign_array_read) => {let (dst_sig, arr, idx_sig, width) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); 
             let dst_sig = sref(*dst_sig);
             // The INDEX is itself read from a signal — map it too. This one
             // stays a plain u32 either way, so the type checker cannot flag
@@ -1399,7 +1399,7 @@ fn emit_insn_rust(
         }
         // Ranged NBA into a dense array element: the range bridge already
         // takes a signal id, so the computed element id slots straight in.
-        Insn::NbaAssignArrayRange(__bx14) => {let (arr, idx_reg, hi_reg, lo_reg, val_reg) = (&__bx14.array, &__bx14.index_reg, &__bx14.hi_reg, &__bx14.lo_reg, &__bx14.value_reg); 
+        Insn::NbaAssignArrayRange(b_nba_assign_array_range) => {let (arr, idx_reg, hi_reg, lo_reg, val_reg) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); 
             let ArrayOperand::Dense {
                 first_id, lo, hi, ..
             } = arr.as_ref()
@@ -1434,7 +1434,7 @@ fn emit_insn_rust(
                 "if (r{cond}v | r{cond}x) != 0 {{ pc = {t}; continue 'sm; }}"
             );
         }
-        Insn::CmpBranchConst(__bx15) => {let (kind, src, k, tmp, target) = (&__bx15.kind, &__bx15.src, &__bx15.val, &__bx15.tmp, &__bx15.target); 
+        Insn::CmpBranchConst(b_cmp_branch_const) => {let (kind, src, k, tmp, target) = (&b_cmp_branch_const.kind, &b_cmp_branch_const.src, &b_cmp_branch_const.val, &b_cmp_branch_const.tmp, &b_cmp_branch_const.target); 
             // Reuse the constant comparison emitter, preserving its planes
             // and signed-width rules, before the fused branch.
             if k.is_fill || k.is_real || k.width > 64 {
@@ -1448,7 +1448,7 @@ fn emit_insn_rust(
                 "if (r{tmp}v & !r{tmp}x) == 0 {{ pc = {t}; continue 'sm; }}"
             );
         }
-        Insn::CmpBranch(__bx16) => {let (kind, l, r, tmp, target) = (&__bx16.kind, &__bx16.l, &__bx16.r, &__bx16.r#tmp, &__bx16.target); 
+        Insn::CmpBranch(b_cmp_branch) => {let (kind, l, r, tmp, target) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); 
             use crate::compiler::bytecode::CmpKind as CK;
             let t = jump_pc(*target as usize, n);
             match kind {
@@ -1818,7 +1818,7 @@ pub fn canon_shape(
                 (d, b).hash(&mut h);
                 canon(*s as u64, &mut h);
             }
-            Insn::LoadSignalRange(__bx17) => {let (d, s, l, r) = (&__bx17.dest, &__bx17.signal_id, &__bx17.left, &__bx17.right); 
+            Insn::LoadSignalRange(b_load_signal_range1) => {let (d, s, l, r) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right); 
                 (d, l, r).hash(&mut h);
                 canon(*s as u64, &mut h);
             }
@@ -1833,22 +1833,22 @@ pub fn canon_shape(
                 (r, w).hash(&mut h);
                 canon(*s as u64, &mut h);
             }
-            Insn::NbaAssignConst(__bx18) => {let (s, v, w) = (&__bx18.signal_id, &__bx18.val, &__bx18.width); 
+            Insn::NbaAssignConst(b_nba_assign_const1) => {let (s, v, w) = (&b_nba_assign_const1.signal_id, &b_nba_assign_const1.val, &b_nba_assign_const1.width); 
                 let (vb, xb) = v.raw_bits();
                 (w, vb, xb, v.width, v.is_signed).hash(&mut h);
                 canon(*s as u64, &mut h);
             }
-            Insn::BlockingAssignRange(__bx0) => { let (s, hi, lo, r) = (&__bx0.signal_id, &__bx0.hi, &__bx0.lo, &__bx0.value_reg); {
+            Insn::BlockingAssignRange(b_blocking_assign_range1) => { let (s, hi, lo, r) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg); {
                 (hi, lo, r).hash(&mut h);
                 canon(*s as u64, &mut h);
-            } }, Insn::NbaAssignRange(__bx1) => { let (s, hi, lo, r) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); {
+            } }, Insn::NbaAssignRange(b_nba_assign_range1) => { let (s, hi, lo, r) = (&b_nba_assign_range1.signal_id, &b_nba_assign_range1.hi, &b_nba_assign_range1.lo, &b_nba_assign_range1.value_reg); {
                 (hi, lo, r).hash(&mut h);
                 canon(*s as u64, &mut h);
             } }
-            Insn::BlockingAssignRangeDyn(__bx2) => { let (s, a, b, r) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
+            Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn1) => { let (s, a, b, r) = (&b_blocking_assign_range_dyn1.signal_id, &b_blocking_assign_range_dyn1.hi_reg, &b_blocking_assign_range_dyn1.lo_reg, &b_blocking_assign_range_dyn1.value_reg); {
                 (a, b, r).hash(&mut h);
                 canon(*s as u64, &mut h);
-            } }, Insn::NbaAssignRangeDyn(__bx3) => { let (s, a, b, r) = (&__bx3.signal_id, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
+            } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (s, a, b, r) = (&b_nba_assign_range_dyn1.signal_id, &b_nba_assign_range_dyn1.hi_reg, &b_nba_assign_range_dyn1.lo_reg, &b_nba_assign_range_dyn1.value_reg); {
                 (a, b, r).hash(&mut h);
                 canon(*s as u64, &mut h);
             } }
@@ -1859,7 +1859,7 @@ pub fn canon_shape(
                 (i, r).hash(&mut h);
                 canon(*s as u64, &mut h);
             }
-            Insn::LoadArrayElem(__bx19) => {let (d, arr, i) = (&__bx19.dest, &__bx19.array, &__bx19.index_reg); 
+            Insn::LoadArrayElem(b_load_array_elem1) => {let (d, arr, i) = (&b_load_array_elem1.dest, &b_load_array_elem1.array, &b_load_array_elem1.index_reg); 
                 d.hash(&mut h);
                 i.hash(&mut h);
                 match arr.as_ref() {
@@ -1878,7 +1878,7 @@ pub fn canon_shape(
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
             }
-            Insn::BlockingAssignArray(__bx4) => { let (arr, i, r, w) = (&__bx4.array, &__bx4.index_reg, &__bx4.value_reg, &__bx4.width); {
+            Insn::BlockingAssignArray(b_blocking_assign_array1) => { let (arr, i, r, w) = (&b_blocking_assign_array1.array, &b_blocking_assign_array1.index_reg, &b_blocking_assign_array1.value_reg, &b_blocking_assign_array1.width); {
                 (i, r, w).hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
@@ -1894,7 +1894,7 @@ pub fn canon_shape(
                     }
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
-            } }, Insn::NbaAssignArray(__bx5) => { let (arr, i, r, w) = (&__bx5.array, &__bx5.index_reg, &__bx5.value_reg, &__bx5.width); {
+            } }, Insn::NbaAssignArray(b_nba_assign_array1) => { let (arr, i, r, w) = (&b_nba_assign_array1.array, &b_nba_assign_array1.index_reg, &b_nba_assign_array1.value_reg, &b_nba_assign_array1.width); {
                 (i, r, w).hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
@@ -1911,7 +1911,7 @@ pub fn canon_shape(
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
             } }
-            Insn::NbaAssignArrayRead(__bx20) => {let (dst, arr, idx, w) = (&__bx20.dst_sig, &__bx20.array, &__bx20.idx_sig, &__bx20.width); 
+            Insn::NbaAssignArrayRead(b_nba_assign_array_read1) => {let (dst, arr, idx, w) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width); 
                 w.hash(&mut h);
                 canon(*dst as u64, &mut h);
                 canon(*idx as u64, &mut h);
@@ -1930,7 +1930,7 @@ pub fn canon_shape(
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
             }
-            Insn::NbaAssignArrayRange(__bx6) => { let (arr, i, hi, lo, r) = (&__bx6.array, &__bx6.index_reg, &__bx6.hi_reg, &__bx6.lo_reg, &__bx6.value_reg); {
+            Insn::NbaAssignArrayRange(b_nba_assign_array_range1) => { let (arr, i, hi, lo, r) = (&b_nba_assign_array_range1.array, &b_nba_assign_array_range1.index_reg, &b_nba_assign_array_range1.hi_reg, &b_nba_assign_array_range1.lo_reg, &b_nba_assign_array_range1.value_reg); {
                 (i, hi, lo, r).hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {
@@ -1946,7 +1946,7 @@ pub fn canon_shape(
                     }
                     ArrayOperand::Named(_) => return (u64::MAX, Vec::new(), HashMap::new()),
                 }
-            } }, Insn::BlockingAssignArrayRange(__bx7) => { let (arr, i, hi, lo, r) = (&__bx7.array, &__bx7.index_reg, &__bx7.hi_reg, &__bx7.lo_reg, &__bx7.value_reg); {
+            } }, Insn::BlockingAssignArrayRange(b_blocking_assign_array_range) => { let (arr, i, hi, lo, r) = (&b_blocking_assign_array_range.array, &b_blocking_assign_array_range.index_reg, &b_blocking_assign_array_range.hi_reg, &b_blocking_assign_array_range.lo_reg, &b_blocking_assign_array_range.value_reg); {
                 (i, hi, lo, r).hash(&mut h);
                 match arr.as_ref() {
                     ArrayOperand::Dense {

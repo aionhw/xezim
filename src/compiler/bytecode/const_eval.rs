@@ -121,12 +121,12 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 self.const_param_member(expr, &member.name)?
             }
             // §20.8.1: as the interpreter computes it, a 32-bit result, signed
             // as `system_function_result` types it (`$clog2(1) - 1 < 0`).
-            ExprKind::SystemCall(__b1) if __b1.name == "$clog2" && __b1.args.len() == 1 => {let (_name, args) = (&__b1.name, &__b1.args); 
+            ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$clog2" && bx_system_call.args.len() == 1 => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 let log = self.fold_clog2(&args[0])?;
                 let mut r = Value::from_u64(u64::from(log), 32);
                 r.is_signed = true;
@@ -156,8 +156,8 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::Paren(inner) => simple(inner),
                 ExprKind::Number(_) => true,
             ExprKind::Ident(_) => true,
-            ExprKind::MemberAccess(__b2) => true,
-            ExprKind::SystemCall(__b3) => true,
+            ExprKind::MemberAccess(_bx_member_access1) => true,
+            ExprKind::SystemCall(_bx_system_call1) => true,
                 ExprKind::Unary {
                     op: UnaryOp::Minus | UnaryOp::Plus,
                     operand,
@@ -305,7 +305,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             // §20.8.1: `$clog2` of a constant is a constant (`a[$clog2(N)-1:3]`).
-            ExprKind::SystemCall(__b4) if __b4.name == "$clog2" && __b4.args.len() == 1 => {let (_name, args) = (&__b4.name, &__b4.args); 
+            ExprKind::SystemCall(bx_system_call2) if bx_system_call2.name == "$clog2" && bx_system_call2.args.len() == 1 => {let (_name, args) = (&bx_system_call2.name, &bx_system_call2.args); 
                 Some(i64::from(self.fold_clog2(&args[0])?))
             }
             // §6.24.1, §11.2.1: a cast of a constant is a constant
@@ -314,12 +314,12 @@ impl<'a> BytecodeCompiler<'a> {
             // under `unsigned'`, one that fits the target under an integer
             // type cast. A bound that did not fold sized the target as 32
             // bits, so `assign a[unsigned'(63):0] = v` wrote half of `a`.
-            ExprKind::SystemCall(__b0) if __b0.name.as_str() == "$unsigned" && __b0.args.len() == 1 => {
-                self.eval_const_bound(&__b0.args[0]).filter(|&v| v >= 0)
+            ExprKind::SystemCall(bx_system_call3) if bx_system_call3.name.as_str() == "$unsigned" && bx_system_call3.args.len() == 1 => {
+                self.eval_const_bound(&bx_system_call3.args[0]).filter(|&v| v >= 0)
             }
-            ExprKind::SystemCall(__b1) if __b1.name.as_str() == "$__xz_type_cast" && __b1.args.len() == 2 => {
-                let bits = cast_target_int_bits(&__b1.args[0])?;
-                let v = self.eval_const_bound(&__b1.args[1])?;
+            ExprKind::SystemCall(bx_system_call4) if bx_system_call4.name.as_str() == "$__xz_type_cast" && bx_system_call4.args.len() == 2 => {
+                let bits = cast_target_int_bits(&bx_system_call4.args[0])?;
+                let v = self.eval_const_bound(&bx_system_call4.args[1])?;
                 (v >= 0 && (bits >= 64 || v < (1i64 << (bits - 1)))).then_some(v)
             }
             _ => self.eval_const_expr(e).map(|v| v as i64),
@@ -375,7 +375,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .to_u64()
                     .map(|u| u as u32)
             }
-            ExprKind::MemberAccess(__b5) => { let (expr, member) = (&__b5.expr, &__b5.member); self
+            ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); self
                 .const_param_member(expr, &member.name)?
                 .to_u64()
                 .map(|u| u as u32) },
@@ -518,14 +518,14 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // §6.24.1: `unsigned'(e)` / `signed'(e)` keep the operand's bits,
             // and an integer type cast keeps the bits the type holds.
-            ExprKind::SystemCall(__b0)
-                if (__b0.name.as_str() == "$unsigned" || __b0.name.as_str() == "$signed") && __b0.args.len() == 1 =>
+            ExprKind::SystemCall(bx_system_call5)
+                if (bx_system_call5.name.as_str() == "$unsigned" || bx_system_call5.name.as_str() == "$signed") && bx_system_call5.args.len() == 1 =>
             {
-                self.eval_const_expr(&__b0.args[0])
+                self.eval_const_expr(&bx_system_call5.args[0])
             }
-            ExprKind::SystemCall(__b0) if __b0.name.as_str() == "$__xz_type_cast" && __b0.args.len() == 2 => {
-                let bits = cast_target_int_bits(&__b0.args[0])?;
-                let v = self.eval_const_expr(&__b0.args[1])?;
+            ExprKind::SystemCall(bx_system_call6) if bx_system_call6.name.as_str() == "$__xz_type_cast" && bx_system_call6.args.len() == 2 => {
+                let bits = cast_target_int_bits(&bx_system_call6.args[0])?;
+                let v = self.eval_const_expr(&bx_system_call6.args[1])?;
                 Some(if bits >= 32 { v } else { v & ((1u32 << bits) - 1) })
             }
             _ => None,

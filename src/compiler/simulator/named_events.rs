@@ -283,7 +283,7 @@ impl Simulator {
                 }
                 Some(Cow::Owned(out))
             }
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 && h.path[0].name.name == "this" {
                         if let Some(Some(this_h)) = self.this_stack.last() {
@@ -790,8 +790,8 @@ impl Simulator {
         // §8.25 / §15.5: specialized triggers and waits use the same cell.
         if let Some(spec) =
             self.resolve_call_spec_params(Self::extract_call_spec(e), &self.current_spec)
-            && let ExprKind::MemberAccess(__b1) = &e.kind
-        {let member = &__b1.member; 
+            && let ExprKind::MemberAccess(bx_member_access1) = &e.kind
+        {let member = &bx_member_access1.member; 
             return self.static_class_event_key_named_spec(&spec.0, &member.name, Some(&spec));
         }
         let (cls, field): (String, &str) = match &e.kind {
@@ -805,7 +805,7 @@ impl Simulator {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess(__b2) => { let (expr, member) = (&__b2.expr, &__b2.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.clone(), member.name.as_str())
                 }
@@ -957,9 +957,9 @@ impl Simulator {
     // A fixed array can contain null handles when an always block first arms.
     // The declared element class still identifies the property to sample.
     fn selected_receiver_value_property(&self, e: &Expression) -> bool {
-        let ExprKind::MemberAccess(__b3) = &e.kind else {
+        let ExprKind::MemberAccess(bx_member_access3) = &e.kind else {
             return false;
-        };let (expr, member) = (&__b3.expr, &__b3.member); 
+        };let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
         if !matches!(expr.kind, ExprKind::Index { .. }) {
             return false;
         }
@@ -1003,16 +1003,16 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 parts.iter().any(|p| self.expr_has_non_event_prop(p))
              },
-            ExprKind::Replication(__b4) => {let parts = &__b4.exprs; 
+            ExprKind::Replication(bx_replication) => {let parts = &bx_replication.exprs; 
                 parts.iter().any(|p| self.expr_has_non_event_prop(p))
              }
-            ExprKind::Call(__b5) => {let func = &__b5.func; 
+            ExprKind::Call(bx_call) => {let func = &bx_call.func; 
                 // §9.4.2 (#1717): event control on an object method call
                 // (`@(p.get_status())`) or aggregate method (`@(AOR.size())`,
                 // `@(stream.size())`) waits for the call's return value to
                 // change rather than falling through to a t=0 unblock.
                 match &func.kind {
-                    ExprKind::MemberAccess(__b7) => {let recv = &__b7.expr; 
+                    ExprKind::MemberAccess(bx_member_access4) => {let recv = &bx_member_access4.expr; 
                         self.eval_handle_expr(recv).is_some_and(|h| h != 0)
                             || self.expr_assoc_name(recv).is_some()
                             || matches!(&recv.kind, ExprKind::Ident(h) if {
@@ -1038,7 +1038,7 @@ impl Simulator {
                     _ => false,
                 }
             }
-            ExprKind::SystemCall(__b6) if __b6.name == "$bits" => {let (_name, args) = (&__b6.name, &__b6.args); 
+            ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$bits" => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 // §9.4.2 (#1717): `@($bits(stream))` on a dynamic array/queue
                 // or class property waits for `$bits(...)` to change.
                 args.iter().any(|a| {
@@ -1130,7 +1130,7 @@ impl Simulator {
                 Some(s) => s.name.name.as_str(),
                 None => return false,
             },
-            ExprKind::MemberAccess(__b8) => { let member = &__b8.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access5) => { let member = &bx_member_access5.member; member.name.as_str() },
             _ => return false,
         };
         if !self.vif_name_possible(name) && !self.vif_tokens_stored {
@@ -1292,7 +1292,7 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 return parts.iter().any(|p| self.edge_wait_operand(p));
              },
-            ExprKind::Replication(__b9) => {let parts = &__b9.exprs; 
+            ExprKind::Replication(bx_replication1) => {let parts = &bx_replication1.exprs; 
                 return parts.iter().any(|p| self.edge_wait_operand(p));
              }
             ExprKind::Conditional {
@@ -1307,7 +1307,7 @@ impl Simulator {
             ExprKind::Index { expr: base, .. } => {
                 return self.edge_select_base(base);
              },
-            ExprKind::RangeSelect(__b10) => {let base = &__b10.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let base = &bx_range_select.expr; 
                 return self.edge_select_base(base);
              }
             ExprKind::Ident(h)
@@ -1332,7 +1332,7 @@ impl Simulator {
         // lives in the class's shared cell, not in the instance's property
         // map, so the instance branch above misses it.
         let dotted = match &e.kind {
-            ExprKind::MemberAccess(__b11) => { let (expr, member) = (&__b11.expr, &__b11.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access6) => { let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     Some((h.path[0].name.name.clone(), member.name.clone()))
                 }
@@ -1398,7 +1398,7 @@ impl Simulator {
             ExprKind::Index { expr, .. } => {
                 self.edge_select_base(expr)
              },
-            ExprKind::RangeSelect(__b12) => {let expr = &__b12.expr; 
+            ExprKind::RangeSelect(bx_range_select1) => {let expr = &bx_range_select1.expr; 
                 self.edge_select_base(expr)
              }
             ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
@@ -1455,12 +1455,12 @@ impl Simulator {
                         .all(|s| s.selects.len() <= 1)
                     && root_ok(self, &h.path[0].name.name)
             }
-            ExprKind::MemberAccess(__b13) => {let expr = &__b13.expr; 
+            ExprKind::MemberAccess(bx_member_access7) => {let expr = &bx_member_access7.expr; 
                 let mut cur = expr.as_ref();
                 let mut nested = false;
                 loop {
                     match &cur.kind {
-                        ExprKind::MemberAccess(__b14) => {let expr = &__b14.expr; 
+                        ExprKind::MemberAccess(bx_member_access8) => {let expr = &bx_member_access8.expr; 
                             nested = true;
                             cur = expr;
                          },
@@ -1571,7 +1571,7 @@ impl Simulator {
             self.vc_release(left);
             self.vc_release(right);
         }
-        if let ExprKind::SystemCall(__b15) = &cond.kind {let (name, args) = (&__b15.name, &__b15.args); 
+        if let ExprKind::SystemCall(bx_system_call1) = &cond.kind {let (name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
             if name == VC_CHANGED_MARKER || name == VC_EDGE_MARKER {
                 if let Some(ExprKind::Number(n)) = args.first().map(|a| &a.kind)
                     && let NumberLiteral::Integer { value, .. } = &**n
@@ -1675,11 +1675,11 @@ impl Simulator {
         let canon = match self.event_operand_key(e) {
             Some(c) => c,
             None => {
-                if let ExprKind::Call(__b16) = &e.kind
+                if let ExprKind::Call(bx_call1) = &e.kind
                     && self
-                        .call_return_type(&__b16.func)
+                        .call_return_type(&bx_call1.func)
                         .is_some_and(|dt| self.is_event_data_type(&dt))
-                {let _func = &__b16.func; 
+                {let _func = &bx_call1.func; 
                     let v = self.eval_expr(e);
                     if let Some(c) = Self::decode_event_handle_value(&v) {
                         return Some(c);
@@ -1766,11 +1766,11 @@ impl Simulator {
                 .name
                 .name
                 .as_str(),
-            ExprKind::MemberAccess(__b17) => { let member = &__b17.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access9) => { let member = &bx_member_access9.member; member.name.as_str() },
             _ => return None,
         };
         let mut root = e;
-        while let ExprKind::MemberAccess(__b18) = &root.kind {let expr = &__b18.expr; 
+        while let ExprKind::MemberAccess(bx_member_access10) = &root.kind {let expr = &bx_member_access10.expr; 
             root = expr;
         }
         if !self.class_event_names().contains(leaf)
@@ -1912,7 +1912,7 @@ impl Simulator {
     /// As `expr_handle_event_field`, for a property of any type.
     pub(super) fn expr_handle_prop_any(&mut self, e: &Expression) -> Option<(usize, String)> {
         let dotted = match &e.kind {
-            ExprKind::MemberAccess(__b19) => {let (expr, member) = (&__b19.expr, &__b19.member); 
+            ExprKind::MemberAccess(bx_member_access11) => {let (expr, member) = (&bx_member_access11.expr, &bx_member_access11.member); 
                 let recv = match &expr.kind {
                     ExprKind::This => "this".to_string(),
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
@@ -1997,7 +1997,7 @@ impl Simulator {
             _ => {
                 let leaf = match &base.kind {
                     ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                    ExprKind::MemberAccess(__b20) => { let member = &__b20.member; Some(member.name.as_str()) },
+                    ExprKind::MemberAccess(bx_member_access12) => { let member = &bx_member_access12.member; Some(member.name.as_str()) },
                     _ => None,
                 };
                 if !leaf.is_some_and(|n| self.class_event_names().contains(n)) {
@@ -2050,7 +2050,7 @@ impl Simulator {
         // Split <receiver-expr>.<field>: a MemberAccess head, or a
         // multi-segment hierarchical ident whose LAST segment is select-free.
         let (recv_expr, field): (Expression, String) = match &e.kind {
-            ExprKind::MemberAccess(__b21) => { let (expr, member) = (&__b21.expr, &__b21.member); ((**expr).clone(), member.name.clone()) },
+            ExprKind::MemberAccess(bx_member_access13) => { let (expr, member) = (&bx_member_access13.expr, &bx_member_access13.member); ((**expr).clone(), member.name.clone()) },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
             {
@@ -2547,7 +2547,7 @@ impl Simulator {
             }
             match &cur.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::MemberAccess(__b22) => { let member = &__b22.member; Some(member.name.as_str()) },
+                ExprKind::MemberAccess(bx_member_access14) => { let member = &bx_member_access14.member; Some(member.name.as_str()) },
                 _ => None,
             }
         }

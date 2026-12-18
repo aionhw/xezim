@@ -96,7 +96,7 @@ pub fn parse_kinds(spec: &str) -> Result<u8, String> {
 /// The counter a coverage marker's first argument carries.
 pub(crate) fn marker_id(e: &Expression) -> Option<u32> {
     match &e.kind {
-        ExprKind::Number(__b0) if matches!(&**__b0, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**__b0 else { unreachable!() }; value.parse().ok() },
+        ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
         _ => None,
     }
 }
@@ -575,7 +575,7 @@ impl Instr<'_> {
             StatementKind::Expr(mut e) => {
                 self.count(span, "statement", out);
                 match &mut e.kind {
-                    ExprKind::Call(__b1) => {let args = &mut __b1.args; 
+                    ExprKind::Call(bx_call) => {let args = &mut bx_call.args; 
                         for a in args.iter_mut() {
                             self.expr(a);
                         }
@@ -851,7 +851,7 @@ impl Instr<'_> {
                     self.expr(p);
                 }
             }
-            ExprKind::Replication(__b2) => {let exprs = &mut __b2.exprs; 
+            ExprKind::Replication(bx_replication) => {let exprs = &mut bx_replication.exprs; 
                 for p in exprs.iter_mut() {
                     self.expr(p);
                 }
@@ -860,7 +860,7 @@ impl Instr<'_> {
                 self.expr(expr);
                 self.expr(index);
             }
-            ExprKind::Call(__b3) => {let args = &mut __b3.args; 
+            ExprKind::Call(bx_call1) => {let args = &mut bx_call1.args; 
                 for a in args.iter_mut() {
                     self.expr(a);
                 }
@@ -1440,8 +1440,8 @@ impl Simulator {
                     .join("."),
             ),
             ExprKind::Index { expr, .. } => { Self::cov_lhs_base(expr) },
-            ExprKind::RangeSelect(__b4) => { let expr = &__b4.expr; Self::cov_lhs_base(expr) },
-            ExprKind::MemberAccess(__b5) => { let expr = &__b5.expr; Self::cov_lhs_base(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; Self::cov_lhs_base(expr) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; Self::cov_lhs_base(expr) },
             ExprKind::Paren(expr) => { Self::cov_lhs_base(expr) },
             _ => None,
         }

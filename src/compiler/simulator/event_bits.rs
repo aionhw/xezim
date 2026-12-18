@@ -318,7 +318,7 @@ fn bit_at(
                 bit_at(module, base, k, scope)
             }
         }
-        ExprKind::RangeSelect(__b0) => {let (base, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); 
+        ExprKind::RangeSelect(bx_range_select) => {let (base, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); 
             let l = const_index(left, params, scope)?;
             let r = const_index(right, params, scope)?;
             if matches!(base.kind, ExprKind::Ident(_)) {
@@ -369,7 +369,7 @@ fn value_width(module: &ElaboratedModule, e: &Expression, scope: &str) -> Option
             const_index(index, params, scope)?;
             Some(1)
         }
-        ExprKind::RangeSelect(__b1) => {let (kind, left, right) = (&__b1.kind, &__b1.left, &__b1.right); 
+        ExprKind::RangeSelect(bx_range_select1) => {let (kind, left, right) = (&bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
             let l = const_index(left, params, scope)?;
             let r = const_index(right, params, scope)?;
             Some(part_select_labels((i64::MAX, 0), *kind, l, r)?.1)
@@ -448,7 +448,7 @@ fn fold_event_expr(
     // for an edge, the bit mask otherwise), and so does a level `v[7:4]`.
     let handled = match &e.kind {
         ExprKind::Index { expr, .. } => matches!(expr.kind, ExprKind::Ident(_)),
-        ExprKind::RangeSelect(__b2) => { let expr = &__b2.expr; !edge && matches!(expr.kind, ExprKind::Ident(_)) },
+        ExprKind::RangeSelect(bx_range_select2) => { let expr = &bx_range_select2.expr; !edge && matches!(expr.kind, ExprKind::Ident(_)) },
         ExprKind::Concatenation(_) => false,
         _ => return None,
     };
@@ -512,7 +512,7 @@ pub(super) fn fold_event_term(
                     Simulator::try_const_u64(index)
                 )
             }
-            ExprKind::RangeSelect(__b3) => { let expr = &__b3.expr; format!("{:?}[..]", ident_name(expr)) },
+            ExprKind::RangeSelect(bx_range_select3) => { let expr = &bx_range_select3.expr; format!("{:?}[..]", ident_name(expr)) },
             _ => String::new(),
         };
         eprintln!("[EVFOLD] scope='{}' -> {}", scope, net);

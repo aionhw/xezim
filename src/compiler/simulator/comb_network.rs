@@ -435,7 +435,7 @@ pub(super) mod edgesel_writers {
         match &e.kind {
             ExprKind::Paren(inner) => base_ident(inner),
             ExprKind::Index { expr, .. } => { base_ident(expr) },
-            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; base_ident(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; base_ident(expr) },
             ExprKind::Ident(h) => Some(
                 h.path
                     .iter()

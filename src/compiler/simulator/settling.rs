@@ -920,9 +920,9 @@ impl Simulator {
                 // their operands ARE target-scoped (submodule pattern CAs).
                 fn lhs_is_hier(e: &Expression) -> bool {
                     match &e.kind {
-                        ExprKind::MemberAccess(__b0) => { let expr = &__b0.expr; lhs_is_hier(expr) },
+                        ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; lhs_is_hier(expr) },
             ExprKind::Index { expr, .. } => { lhs_is_hier(expr) },
-            ExprKind::RangeSelect(__b1) => { let expr = &__b1.expr; lhs_is_hier(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; lhs_is_hier(expr) },
                         ExprKind::Ident(h) => {
                             h.path.len() > 1
                                 || h.path.first().is_some_and(|s| s.name.name.contains('.'))
@@ -1487,23 +1487,23 @@ impl Simulator {
                 match ins {
                     EI::NbaAssign(sig, ..) => {
                         let _ = write!(f, " {}", sig);
-                    }, EI::NbaAssignConst(__bx0) => { let (sig, _, _) = (&__bx0.signal_id, &__bx0.val, &__bx0.width); {
+                    }, EI::NbaAssignConst(b_nba_assign_const) => { let (sig, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); {
                         let _ = write!(f, " {}", sig);
-                    } }, EI::NbaAssignRange(__bx1) => { let (sig, _, _, _) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); {
+                    } }, EI::NbaAssignRange(b_nba_assign_range) => { let (sig, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); {
                         let _ = write!(f, " {}", sig);
-                    } }, EI::NbaAssignRangeDyn(__bx2) => { let (sig, _, _, _) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
+                    } }, EI::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (sig, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
                         let _ = write!(f, " {}", sig);
                     } }, EI::NbaAssignBitDyn(sig, ..) => {
                         let _ = write!(f, " {}", sig);
-                    }, EI::NbaAssignArrayRead(__bx3) => { let (sig, _, _, _) = (&__bx3.dst_sig, &__bx3.array, &__bx3.idx_sig, &__bx3.width); {
+                    }, EI::NbaAssignArrayRead(b_nba_assign_array_read) => { let (sig, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); {
                         let _ = write!(f, " {}", sig);
                     } }
-                    EI::NbaAssignArray(__bx4) => { let (arr, _, _, _) = (&__bx4.array, &__bx4.index_reg, &__bx4.value_reg, &__bx4.width); {
+                    EI::NbaAssignArray(b_nba_assign_array) => { let (arr, _, _, _) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); {
                         if let super::bytecode::ArrayOperand::Dense { first_id, .. } = arr.as_ref()
                         {
                             let _ = write!(f, " A{}", first_id);
                         }
-                    } }, EI::NbaAssignArrayRange(__bx5) => { let (arr, _, _, _, _) = (&__bx5.array, &__bx5.index_reg, &__bx5.hi_reg, &__bx5.lo_reg, &__bx5.value_reg); {
+                    } }, EI::NbaAssignArrayRange(b_nba_assign_array_range) => { let (arr, _, _, _, _) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); {
                         if let super::bytecode::ArrayOperand::Dense { first_id, .. } = arr.as_ref()
                         {
                             let _ = write!(f, " A{}", first_id);
@@ -1546,27 +1546,27 @@ impl Simulator {
                     expr_names(else_expr, module, out);
                 }
                 ExprKind::Concatenation(v) => v.iter().for_each(|x| expr_names(x, module, out)),
-                ExprKind::Replication(__b2) => {let (count, exprs) = (&__b2.count, &__b2.exprs); 
+                ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                     expr_names(count, module, out);
                     exprs.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::Call(__b3) => {let (func, args) = (&__b3.func, &__b3.args); 
+                ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                     expr_names(func, module, out);
                     args.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::SystemCall(__b4) => {let args = &__b4.args; 
+                ExprKind::SystemCall(bx_system_call) => {let args = &bx_system_call.args; 
                     args.iter().for_each(|x| expr_names(x, module, out))
                 }
-                ExprKind::Inside(__b5) => {let (expr, ranges) = (&__b5.expr, &__b5.ranges); 
+                ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges); 
                     expr_names(expr, module, out);
                     ranges.iter().for_each(|x| expr_names(x, module, out));
                 }
-                ExprKind::MemberAccess(__b6) => { let expr = &__b6.expr; expr_names(expr, module, out) },
+                ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; expr_names(expr, module, out) },
                 ExprKind::Index { expr, index } => {
                     expr_names(expr, module, out);
                     expr_names(index, module, out);
                 }
-                ExprKind::RangeSelect(__b7) => {let (expr, left, right) = (&__b7.expr, &__b7.left, &__b7.right); 
+                ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right); 
                     expr_names(expr, module, out);
                     expr_names(left, module, out);
                     expr_names(right, module, out);

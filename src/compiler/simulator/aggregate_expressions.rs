@@ -518,7 +518,7 @@ impl Simulator {
                 }
                 (obj, h.path.last()?.name.name.clone())
             }
-            ExprKind::MemberAccess(__b0) => {let (base, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (base, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 let obj = self.eval_handle_expr(base)?;
                 if obj == 0 || obj >= self.heap.len() {
                     return None;
@@ -600,7 +600,7 @@ impl Simulator {
         use crate::ast::expr::RangeKind;
         let (base, tail_bit, tail_range) = match &lhs.kind {
             ExprKind::Index { expr, index } => (expr, Some(index), None),
-            ExprKind::RangeSelect(__b1) => { let (expr, kind, left, right) = (&__b1.expr, &__b1.kind, &__b1.left, &__b1.right); (expr, None, Some((*kind, left, right))) },
+            ExprKind::RangeSelect(bx_range_select) => { let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); (expr, None, Some((*kind, left, right))) },
             _ => return None,
         };
         // Unpacked-index chain below the trailing select.
@@ -973,7 +973,7 @@ impl Simulator {
                     cur = expr;
                 }
                 // §11.5.1: only the last select may be a part-select.
-                ExprKind::RangeSelect(__b2) if steps.is_empty() => {let (expr, kind, left, right) = (&__b2.expr, &__b2.kind, &__b2.left, &__b2.right); 
+                ExprKind::RangeSelect(bx_range_select1) if steps.is_empty() => {let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
                     steps.push(PendingSel::Range {
                         kind: *kind,
                         left,
@@ -981,7 +981,7 @@ impl Simulator {
                     });
                     cur = expr;
                 }
-                ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                     steps.push(PendingSel::Member(member.name.as_str()));
                     cur = expr;
                 }
@@ -1716,7 +1716,7 @@ impl Simulator {
                     return None;
                 }
             }
-            ExprKind::MemberAccess(__b4) => {let recv = &__b4.expr; 
+            ExprKind::MemberAccess(bx_member_access2) => {let recv = &bx_member_access2.expr; 
                 if !self.receiver_may_be_handle(recv) {
                     return None;
                 }
@@ -1851,7 +1851,7 @@ impl Simulator {
                     return None;
                 }
             }
-            ExprKind::MemberAccess(__b5) => {let (recv, member) = (&__b5.expr, &__b5.member); 
+            ExprKind::MemberAccess(bx_member_access3) => {let (recv, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                 if let ExprKind::Ident(h) = &recv.kind
                     && h.path.len() == 1
                     && self.module.classes.contains_key(&h.path[0].name.name)
@@ -2458,7 +2458,7 @@ impl Simulator {
                     .checked_add((slot as u32).checked_mul(access.width)?)?;
                 Some(access)
             }
-            ExprKind::RangeSelect(__b6) => {let (base, left, right, kind) = (&__b6.expr, &__b6.left, &__b6.right, &__b6.kind); 
+            ExprKind::RangeSelect(bx_range_select2) => {let (base, left, right, kind) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right, &bx_range_select2.kind); 
                 if !Self::cond_expr_is_effect_free(left, false)
                     || !Self::cond_expr_is_effect_free(right, false)
                 {
@@ -2568,7 +2568,7 @@ impl Simulator {
                 }
                 Some(access)
             }
-            ExprKind::MemberAccess(__b7) => {let (base, member) = (&__b7.expr, &__b7.member); 
+            ExprKind::MemberAccess(bx_member_access4) => {let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                 // §23.6, §27.4: a declaration under an indexed generate
                 // scope has a stored hierarchical name. A flattened member
                 // of an unpacked struct may also match that spelling, but
@@ -2764,11 +2764,11 @@ impl Simulator {
                     select_count += 1;
                     cur = base;
                  },
-            ExprKind::RangeSelect(__b8) => {let base = &__b8.expr; 
+            ExprKind::RangeSelect(bx_range_select3) => {let base = &bx_range_select3.expr; 
                     select_count += 1;
                     cur = base;
                  }
-                ExprKind::MemberAccess(__b9) => {let base = &__b9.expr; 
+                ExprKind::MemberAccess(bx_member_access5) => {let base = &bx_member_access5.expr; 
                     has_member = true;
                     cur = base;
                 }
@@ -2836,12 +2836,12 @@ impl Simulator {
             ExprKind::Index { expr, .. } => {
                 (expr.as_ref(), true)
              },
-            ExprKind::RangeSelect(__b10) => {let expr = &__b10.expr; 
+            ExprKind::RangeSelect(bx_range_select4) => {let expr = &bx_range_select4.expr; 
                 (expr.as_ref(), true)
              }
             // §8.9: a member (not a whole-property) target of a static packed
             // struct (`Cls::sp.m = v`, `sp.m = v` in a method).
-            ExprKind::MemberAccess(__b11) => { (expr, false) },
+            ExprKind::MemberAccess(_bx_member_access6) => { (expr, false) },
             ExprKind::Ident(h) if h.path.len() >= 3 => (expr, false),
             _ => return false,
         };
@@ -2864,12 +2864,12 @@ impl Simulator {
                     had_select = true;
                     base = expr;
                  },
-            ExprKind::RangeSelect(__b12) => {let expr = &__b12.expr; 
+            ExprKind::RangeSelect(bx_range_select5) => {let expr = &bx_range_select5.expr; 
                     had_select = true;
                     base = expr;
                  }
                 ExprKind::Paren(expr) => base = expr,
-                ExprKind::MemberAccess(__b13) => {let (expr, member) = (&__b13.expr, &__b13.member); 
+                ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                     if (had_select || in_member) && candidate(&member.name) {
                         return true;
                     }
@@ -3228,10 +3228,10 @@ impl Simulator {
         &mut self,
         expr: &Expression,
     ) -> Option<(DeclaredPackedAccess, u32, Vec<(u32, u32, u32)>)> {
-        let ExprKind::RangeSelect(__b14) = &expr.kind
+        let ExprKind::RangeSelect(bx_range_select6) = &expr.kind
         else {
             return None;
-        };let (base, left, right, kind) = (&__b14.expr, &__b14.left, &__b14.right, &__b14.kind); 
+        };let (base, left, right, kind) = (&bx_range_select6.expr, &bx_range_select6.left, &bx_range_select6.right, &bx_range_select6.kind); 
         if !matches!(
             base.kind,
             ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
@@ -3589,7 +3589,7 @@ impl Simulator {
     pub(super) fn spec_scoped_type_width(&mut self, e: &Expression) -> Option<u32> {
         let mut links: Vec<&str> = Vec::new();
         let mut root = e;
-        while let ExprKind::MemberAccess(__b15) = &root.kind {let (expr, member) = (&__b15.expr, &__b15.member); 
+        while let ExprKind::MemberAccess(bx_member_access8) = &root.kind {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member); 
             links.push(member.name.as_str());
             root = expr;
         }
@@ -3625,7 +3625,7 @@ impl Simulator {
         }
         let leaf = links.pop()?;
         match &root.kind {
-            ExprKind::Specialization(__b16) => {
+            ExprKind::Specialization(_bx_specialization) => {
                 let (base, sig) = self
                     .resolve_call_spec_params(Self::extract_call_spec(root), &self.current_spec)?;
                 if !self.module.classes.contains_key(&base) {
@@ -3808,16 +3808,16 @@ impl Simulator {
             Self::csp_item_walk(it, &mut |i| {
                 let mut look = |e: &Expression| {
                     Self::walk_operands(e, &mut |x| {
-                        if let ExprKind::Call(__b17) = &x.kind
-                            && __b17.args.is_empty()
-                            && let ExprKind::MemberAccess(__b18) = &__b17.func.kind
-                            && __b18.member.name == "size"
-                            && let ExprKind::Index { expr: b, .. } = &__b18.expr.kind
+                        if let ExprKind::Call(bx_call) = &x.kind
+                            && bx_call.args.is_empty()
+                            && let ExprKind::MemberAccess(bx_member_access9) = &bx_call.func.kind
+                            && bx_member_access9.member.name == "size"
+                            && let ExprKind::Index { expr: b, .. } = &bx_member_access9.expr.kind
                             && let ExprKind::Ident(h) = &b.kind
                             && h.path.len() == 1
                             && h.path[0].selects.is_empty()
                             && h.path[0].name.name == written
-                        {let (_func, _args) = (&__b17.func, &__b17.args); let (_expr, _member) = (&__b18.expr, &__b18.member); 
+                        {let (_func, _args) = (&bx_call.func, &bx_call.args); let (_expr, _member) = (&bx_member_access9.expr, &bx_member_access9.member); 
                             hit = true;
                         }
                     })
@@ -4151,9 +4151,9 @@ impl Simulator {
         match &e.kind {
             ExprKind::Ident(h) => h.path.first().map(|s| s.name.name.clone()),
             ExprKind::Paren(x) => { Self::randomize_target_root(x) },
-            ExprKind::MemberAccess(__b19) => { let x = &__b19.expr; Self::randomize_target_root(x) },
+            ExprKind::MemberAccess(bx_member_access10) => { let x = &bx_member_access10.expr; Self::randomize_target_root(x) },
             ExprKind::Index { expr: x, .. } => { Self::randomize_target_root(x) },
-            ExprKind::RangeSelect(__b20) => { let x = &__b20.expr; Self::randomize_target_root(x) },
+            ExprKind::RangeSelect(bx_range_select7) => { let x = &bx_range_select7.expr; Self::randomize_target_root(x) },
             _ => None,
         }
     }
@@ -4170,7 +4170,7 @@ impl Simulator {
     /// the shapes whose ===/!== widening sign-extends by consensus.
     pub(super) fn expr_is_signed_literal(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::Number(__b21) if matches!(&**__b21, crate::ast::expr::NumberLiteral::Integer { .. }) => { let crate::ast::expr::NumberLiteral::Integer {  signed, ..  } = &**__b21 else { unreachable!() }; *signed },
+            ExprKind::Number(bx_number) if matches!(&**bx_number, crate::ast::expr::NumberLiteral::Integer { .. }) => { let crate::ast::expr::NumberLiteral::Integer {  signed, ..  } = &**bx_number else { unreachable!() }; *signed },
             ExprKind::Unary { op, operand } => {
                 matches!(
                     op,
@@ -4188,7 +4188,7 @@ impl Simulator {
     /// A streaming concatenation, looking through parentheses.
     pub(super) fn expr_is_stream(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::StreamOp(__b22) => { true },
+            ExprKind::StreamOp(_bx_stream_op) => { true },
             ExprKind::Paren(inner) => Self::expr_is_stream(inner),
             _ => false,
         }
@@ -4247,7 +4247,7 @@ impl Simulator {
                 let key = Self::handle_member_key(handle, &field);
                 (handle, field, key)
              },
-            ExprKind::MemberAccess(__b23) => {
+            ExprKind::MemberAccess(_bx_member_access11) => {
                 let (handle, field) = self.expr_handle_prop_any(arg)?;
                 let key = Self::handle_member_key(handle, &field);
                 (handle, field, key)
@@ -6304,8 +6304,8 @@ impl Simulator {
                     }
                     // A Specialization expression given directly, e.g.
                     // $typename(foo#(bar#(xyz),88)) — IEEE 1800-2017 §21.7.
-                    if let ExprKind::Specialization(__b24) = &arg.kind
-                    {let (base, type_args_text) = (&__b24.base, &__b24.type_args_text); 
+                    if let ExprKind::Specialization(bx_specialization1) = &arg.kind
+                    {let (base, type_args_text) = (&bx_specialization1.base, &bx_specialization1.type_args_text); 
                         let bn = self.expr_type_leaf_name(base);
                         let parts = self.typename_args_text_parts(type_args_text);
                         return Value::from_string(&self.class_typename_with_args(&bn, parts));
@@ -6615,9 +6615,9 @@ impl Simulator {
         loop {
             match &arg.kind {
                 ExprKind::Paren(inner) => arg = inner,
-                ExprKind::SystemCall(__b25)
-                    if __b25.name == "$__xz_type_op" && __b25.args.len() == 1 =>
-                {let (_name, args) = (&__b25.name, &__b25.args); 
+                ExprKind::SystemCall(bx_system_call)
+                    if bx_system_call.name == "$__xz_type_op" && bx_system_call.args.len() == 1 =>
+                {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                     arg = &args[0];
                 }
                 _ => return arg,
@@ -6821,8 +6821,8 @@ impl Simulator {
             return n;
         }
         if self.unpacked_slice_bounds(arg).is_some()
-            && let ExprKind::RangeSelect(__b26) = &arg.kind
-        {let base = &__b26.expr; 
+            && let ExprKind::RangeSelect(bx_range_select8) = &arg.kind
+        {let base = &bx_range_select8.expr; 
             return self.eval_dimensions_query(base, unpacked_only);
         }
         if let Some(q) = self.type_query_operand(arg) {
@@ -6912,7 +6912,7 @@ impl Simulator {
                     _ => 0,
                 };
                 return Self::signed_int32(result);
-            } else if let ExprKind::RangeSelect(__b27) = &arg.kind {let base = &__b27.expr; 
+            } else if let ExprKind::RangeSelect(bx_range_select9) = &arg.kind {let base = &bx_range_select9.expr; 
                 return self.eval_bound_query(sn, base, dim);
             }
         }

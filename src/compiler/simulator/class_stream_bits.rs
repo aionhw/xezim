@@ -165,7 +165,7 @@ impl Simulator {
             {
                 Some(hier.path[0].name.name.clone())
             }
-            ExprKind::Specialization(__b0) => {let (base, type_args_text) = (&__b0.base, &__b0.type_args_text); 
+            ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text); 
                 let b = self.expr_type_leaf_name(base);
                 return self
                     .module
@@ -268,7 +268,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 self.class_prop_receiver(arg)
             }
-            ExprKind::MemberAccess(__b1) => { self.class_prop_receiver(arg) },
+            ExprKind::MemberAccess(_bx_member_access) => { self.class_prop_receiver(arg) },
             _ => return false,
         };
         if let Some((h, p)) = prop {
@@ -594,7 +594,7 @@ impl Simulator {
                 false
             }
             ExprKind::Ident(_) => self.operand_is_class_handle(e),
-            ExprKind::MemberAccess(__b2) => self.operand_is_class_handle(e),
+            ExprKind::MemberAccess(_bx_member_access1) => self.operand_is_class_handle(e),
             _ => false,
         }
     }
@@ -609,7 +609,7 @@ impl Simulator {
         let handle_typed = match &e.kind {
             ExprKind::This => true,
             ExprKind::Ident(_) => self.operand_is_class_handle(e),
-            ExprKind::MemberAccess(__b3) => self.operand_is_class_handle(e),
+            ExprKind::MemberAccess(_bx_member_access2) => self.operand_is_class_handle(e),
             _ => false,
         };
         if !handle_typed {

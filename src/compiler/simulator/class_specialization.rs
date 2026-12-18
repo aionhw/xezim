@@ -125,9 +125,9 @@ impl Simulator {
                         && is_const_extends_expr(then_expr)
                         && is_const_extends_expr(else_expr)
                 }
-                ExprKind::SystemCall(__b0)
+                ExprKind::SystemCall(bx_system_call)
                     if matches!(
-                        __b0.name.as_str(),
+                        bx_system_call.name.as_str(),
                         "$clog2"
                             | "$signed"
                             | "$unsigned"
@@ -135,7 +135,7 @@ impl Simulator {
                             | "$__xz_size_cast"
                             | "$__xz_named_cast"
                     ) =>
-                {let (name, args) = (&__b0.name, &__b0.args); 
+                {let (name, args) = (&bx_system_call.name, &bx_system_call.args); 
                     let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                         1
                     } else {
@@ -148,7 +148,7 @@ impl Simulator {
         }
         fn expr_has_based_literal(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::Number(__b1) => match &**__b1 {
+                ExprKind::Number(bx_number) => match &**bx_number {
                     NumberLiteral::Integer {
                         size,
                         signed,
@@ -173,7 +173,7 @@ impl Simulator {
                         || expr_has_based_literal(then_expr)
                         || expr_has_based_literal(else_expr)
                 }
-                ExprKind::SystemCall(__b2) => { let args = &__b2.args; args.iter().any(expr_has_based_literal) },
+                ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; args.iter().any(expr_has_based_literal) },
                 _ => false,
             }
         }
@@ -224,7 +224,7 @@ impl Simulator {
                 None => (None, text.trim()),
             };
             let inner = match &expr.kind {
-                ExprKind::NamedArg(__b3) if __b3.expr.is_some() => { let Some(x) = __b3.expr.as_ref() else { unreachable!() }; x.as_ref() },
+                ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(x) = bx_named_arg.expr.as_ref() else { unreachable!() }; x.as_ref() },
                 _ => expr,
             };
             // §20.6.2: `extends mem #($bits(addr_t))` sizes by the width of
@@ -2012,10 +2012,10 @@ impl Simulator {
     /// Bare class constructors need a declared destination type (§8.8).
     pub(super) fn static_new_args(init: &Expression) -> Option<&[Expression]> {
         match &init.kind {
-            ExprKind::Call(__b4)
-                if matches!(&__b4.func.kind, ExprKind::Ident(h)
+            ExprKind::Call(bx_call)
+                if matches!(&bx_call.func.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].name.name == "new") =>
-            {let (_func, args) = (&__b4.func, &__b4.args); 
+            {let (_func, args) = (&bx_call.func, &bx_call.args); 
                 Some(args)
             }
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => Some(&[]),
@@ -2078,7 +2078,7 @@ impl Simulator {
     /// Freeze constructor type arguments while their declaring class is
     /// active. Keep named assignments and type literals intact.
     pub(super) fn freeze_static_type_arg(&self, e: &Expression) -> Expression {
-        if let ExprKind::NamedArg(__b5) = &e.kind {let (name, expr) = (&__b5.name, &__b5.expr); 
+        if let ExprKind::NamedArg(bx_named_arg1) = &e.kind {let (name, expr) = (&bx_named_arg1.name, &bx_named_arg1.expr); 
             return Expression::new(
                 ExprKind::NamedArg(Box::new(NamedArgData {
                     name: name.clone(),
@@ -3053,7 +3053,7 @@ impl Simulator {
                     ExprKind::Ident(_) => {
                         spec_operand_name(e).is_some_and(|n| ok_name(&n))
                      },
-            ExprKind::MemberAccess(__b6) => {
+            ExprKind::MemberAccess(_bx_member_access) => {
                         spec_operand_name(e).is_some_and(|n| ok_name(&n))
                      }
                     ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => walk(x, ok_name),
@@ -3069,9 +3069,9 @@ impl Simulator {
                             && walk(then_expr, ok_name)
                             && walk(else_expr, ok_name)
                     }
-                    ExprKind::SystemCall(__b7)
+                    ExprKind::SystemCall(bx_system_call2)
                         if matches!(
-                            __b7.name.as_str(),
+                            bx_system_call2.name.as_str(),
                             "$clog2"
                                 | "$signed"
                                 | "$unsigned"
@@ -3079,7 +3079,7 @@ impl Simulator {
                                 | "$__xz_size_cast"
                                 | "$__xz_named_cast"
                         ) =>
-                    {let (name, args) = (&__b7.name, &__b7.args); 
+                    {let (name, args) = (&bx_system_call2.name, &bx_system_call2.args); 
                         let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
                         {
                             1
@@ -3113,7 +3113,7 @@ impl Simulator {
                             .join("::"),
                     )
                 }
-                ExprKind::MemberAccess(__b8) => { let (expr, member) = (&__b8.expr, &__b8.member); match &expr.kind {
+                ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); match &expr.kind {
                     ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
                         Some(format!("{}::{}", h.path[0].name.name, member.name))
                     }
@@ -3149,7 +3149,7 @@ impl Simulator {
                 ExprKind::Ident(_) => {
                     out.extend(spec_operand_name(e))
                  },
-            ExprKind::MemberAccess(__b9) => {
+            ExprKind::MemberAccess(_bx_member_access2) => {
                     out.extend(spec_operand_name(e))
                  }
                 ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => names_in(x, out),
@@ -3166,7 +3166,7 @@ impl Simulator {
                     names_in(then_expr, out);
                     names_in(else_expr, out);
                 }
-                ExprKind::SystemCall(__b10) => {let (name, args) = (&__b10.name, &__b10.args); 
+                ExprKind::SystemCall(bx_system_call3) => {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); 
                     let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                         1
                     } else {
@@ -3232,10 +3232,10 @@ impl Simulator {
     /// `e` with each `$bits(type)` that `spec_bits_of_type` sizes replaced
     /// by its width as a decimal literal.
     fn fold_spec_bits_of_types(&self, e: &Expression, shadowed: &[&str]) -> Expression {
-        if let ExprKind::SystemCall(__b0) = &e.kind
-            && __b0.name.as_str() == "$bits"
-            && __b0.args.len() == 1
-            && let Some(w) = self.spec_bits_of_type(&__b0.args[0], shadowed)
+        if let ExprKind::SystemCall(bx_system_call4) = &e.kind
+            && bx_system_call4.name.as_str() == "$bits"
+            && bx_system_call4.args.len() == 1
+            && let Some(w) = self.spec_bits_of_type(&bx_system_call4.args[0], shadowed)
         {
             return Expression::new(
                 ExprKind::Number(Box::new(NumberLiteral::Integer {
@@ -3250,8 +3250,8 @@ impl Simulator {
         }
         let mut out = e.clone();
         match &mut out.kind {
-            ExprKind::SystemCall(__b1) => {
-                for a in __b1.args.iter_mut() {
+            ExprKind::SystemCall(bx_system_call5) => {
+                for a in bx_system_call5.args.iter_mut() {
                     *a = self.fold_spec_bits_of_types(a, shadowed);
                 }
             }
@@ -3309,14 +3309,14 @@ impl Simulator {
                         && operands(sim, then_expr, named)
                         && operands(sim, else_expr, named)
                 }
-                ExprKind::SystemCall(__b2)
-                    if matches!(__b2.name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
+                ExprKind::SystemCall(bx_system_call6)
+                    if matches!(bx_system_call6.name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
                 {
-                    __b2.args.iter().all(|a| operands(sim, a, named))
+                    bx_system_call6.args.iter().all(|a| operands(sim, a, named))
                 }
                 // §20.6.2: `$bits` of a named type is a constant.
-                ExprKind::SystemCall(__b3) if __b3.name.as_str() == "$bits" && __b3.args.len() == 1 => {
-                    let ok = sim.spec_bits_of_type(&__b3.args[0], &[]).is_some();
+                ExprKind::SystemCall(bx_system_call7) if bx_system_call7.name.as_str() == "$bits" && bx_system_call7.args.len() == 1 => {
+                    let ok = sim.spec_bits_of_type(&bx_system_call7.args[0], &[]).is_some();
                     *named |= ok;
                     ok
                 }
@@ -3674,9 +3674,9 @@ impl Simulator {
                     && self.bind_default_operands(then_expr, earlier, bound, ptab)
                     && self.bind_default_operands(else_expr, earlier, bound, ptab)
             }
-            ExprKind::SystemCall(__b11)
+            ExprKind::SystemCall(bx_system_call8)
                 if matches!(
-                    __b11.name.as_str(),
+                    bx_system_call8.name.as_str(),
                     "$clog2"
                         | "$signed"
                         | "$unsigned"
@@ -3684,7 +3684,7 @@ impl Simulator {
                         | "$__xz_size_cast"
                         | "$__xz_named_cast"
                 ) =>
-            {let (name, args) = (&__b11.name, &__b11.args); 
+            {let (name, args) = (&bx_system_call8.name, &bx_system_call8.args); 
                 let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                     1
                 } else {
@@ -3723,7 +3723,7 @@ impl Simulator {
                 }
             }
             // `pkg::P` in a type's argument list parses as a member access.
-            ExprKind::MemberAccess(__b12) => { let (expr, member) = (&__b12.expr, &__b12.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access3) => { let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     let key = format!("{}::{}", h.path[0].name.name, member.name);
                     match self.module.parameters.get(&key) {
@@ -4697,7 +4697,7 @@ impl Simulator {
         if !self.class_member_names().constant_arrays.contains(leaf) {
             // Qualified package arrays also use this path inside methods.
             // Ordinary literals, ranges, and bare scalar names return here.
-            let ExprKind::MemberAccess(__b13) = &expr.kind else {
+            let ExprKind::MemberAccess(_bx_member_access4) = &expr.kind else {
                 return None;
             };
         }

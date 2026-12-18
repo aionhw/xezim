@@ -80,7 +80,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut cur = lhs;
         let hier = loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                     tail.push(format!(".{}", member.name));
                     cur = expr;
                 }
@@ -428,7 +428,7 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 Some(Self::hier_raw_name(hier))
             }
-            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 Some(cat_dot(&Self::member_chain_name(expr)?, &member.name))
             }
             _ => None,
@@ -658,9 +658,9 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         idx_exprs.reverse();
-        let ExprKind::MemberAccess(__b2) = &cur.kind else {
+        let ExprKind::MemberAccess(bx_member_access2) = &cur.kind else {
             return None;
-        };let (root, member) = (&__b2.expr, &__b2.member); 
+        };let (root, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
         let f = layout.get(&member.name)?;
         let (field_offset, field_w) = (f.offset, f.width);
@@ -770,9 +770,9 @@ impl<'a> BytecodeCompiler<'a> {
         base: &Expression,
         index: &Expression,
     ) -> Option<RegId> {
-        let ExprKind::MemberAccess(__b3) = &base.kind else {
+        let ExprKind::MemberAccess(bx_member_access3) = &base.kind else {
             return None;
-        };let (root, member) = (&__b3.expr, &__b3.member); 
+        };let (root, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
         // `a.m1[i].m2[j]`: the container is itself an element of an
         // array-of-struct member. Slice that element out first, then the
         // member lane within it (offsets inside the element are relative to
@@ -782,8 +782,8 @@ impl<'a> BytecodeCompiler<'a> {
             expr: mid,
             index: idx1,
         } = &root.kind
-            && let ExprKind::MemberAccess(__b4) = &mid.kind
-        {let (r2, m1) = (&__b4.expr, &__b4.member); 
+            && let ExprKind::MemberAccess(bx_member_access4) = &mid.kind
+        {let (r2, m1) = (&bx_member_access4.expr, &bx_member_access4.member); 
             let (v, key, hier, layout) = self.compile_packed_struct_value(r2)?;
             let m1_off = layout.get(&m1.name)?.offset;
             let (stride1, dim1) = self.packed_member_array_shape(&key, &hier, &m1.name)?;
@@ -825,9 +825,9 @@ impl<'a> BytecodeCompiler<'a> {
             let member = root_hier.path.pop()?.name.name;
             return self.compile_indexed_folded_member(&root_hier, &member, index, leaf);
         }
-        let ExprKind::MemberAccess(__b5) = &base.kind else {
+        let ExprKind::MemberAccess(bx_member_access5) = &base.kind else {
             return None;
-        };let (root, member) = (&__b5.expr, &__b5.member); 
+        };let (root, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
         let (elem_w, dim) = self.packed_member_array_shape(&root_key, &hier, &member.name)?;
         let (_, field_offset, field_width) =
@@ -1351,11 +1351,11 @@ impl<'a> BytecodeCompiler<'a> {
         }
         // A member of an indexed packed struct keeps the member declaration.
         // Its container index does not consume a dimension of the member.
-        if let ExprKind::MemberAccess(__b6) = &root.kind
-            && let ExprKind::Index { expr: base, .. } = &__b6.expr.kind
+        if let ExprKind::MemberAccess(bx_member_access6) = &root.kind
+            && let ExprKind::Index { expr: base, .. } = &bx_member_access6.expr.kind
             && let ExprKind::Ident(h) = &base.kind
             && self.local_var_reg_of(h).is_none()
-        {let (_container, member) = (&__b6.expr, &__b6.member); 
+        {let (_container, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
             let raw = Self::hier_raw_name(h);
             let dt = self.scope_hint.as_ref()
                 .and_then(|scope| decls.get(&format!("{scope}.{raw}")))

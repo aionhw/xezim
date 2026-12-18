@@ -1486,12 +1486,12 @@ fn ts_raw_hazard(
         match insn {
             Insn::LoadSignal(_, sig) => ld(Base::Sig(*sig), FULL), Insn::LoadSignalSigned(_, sig) => ld(Base::Sig(*sig), FULL),
             Insn::LoadSignalBit(_, sig, b) => ld(Base::Sig(*sig), (*b, *b)),
-            Insn::LoadSignalRange(__bx0) => { let (_, sig, l, r) = (&__bx0.dest, &__bx0.signal_id, &__bx0.left, &__bx0.right); ld(Base::Sig(*sig), rng(*l, *r))},
+            Insn::LoadSignalRange(b_load_signal_range) => { let (_, sig, l, r) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); ld(Base::Sig(*sig), rng(*l, *r))},
             Insn::BranchIfSignalFalse(sig, _, b) => ld(
                 Base::Sig(*sig),
                 if *b == u32::MAX { FULL } else { (*b, *b) },
             ),
-            Insn::LoadArrayElem(__bx1) => { let (_, arr, _) = (&__bx1.dest, &__bx1.array, &__bx1.index_reg); ld(arr_base(arr), FULL)},
+            Insn::LoadArrayElem(b_load_array_elem) => { let (_, arr, _) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg); ld(arr_base(arr), FULL)},
             Insn::NbaAssignArrayRead(d) => {
                 ld(arr_base(&d.array), FULL);
                 ld(Base::Sig(d.idx_sig), FULL);
@@ -1509,13 +1509,13 @@ fn ts_raw_hazard(
                 lo: 0,
                 hi: u32::MAX,
                 protects: true,
-            }), Insn::BlockingAssignDelayed(__bx0) => { let (sig, _, _) = (&__bx0.signal_id, &__bx0.value_reg, &__bx0.delay); Some(Acc {
+            }), Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (sig, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); Some(Acc {
                 base: Base::Sig(*sig),
                 lo: 0,
                 hi: u32::MAX,
                 protects: true,
             }) },
-            Insn::BlockingAssignRange(__bx2) => {let (sig, hi, lo, _) = (&__bx2.signal_id, &__bx2.hi, &__bx2.lo, &__bx2.value_reg); 
+            Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig, hi, lo, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); 
                 let r = rng(*hi, *lo);
                 Some(Acc {
                     base: Base::Sig(*sig),
@@ -1584,7 +1584,7 @@ fn ts_raw_hazard(
     let succs = |i: usize| -> Vec<usize> {
         match &insns[i] {
             Insn::Jump(t) => vec![*t as usize],
-            Insn::BranchIfFalse(_, t) => vec![i + 1, *t as usize], Insn::BranchUnlessZero(_, t) => vec![i + 1, *t as usize], Insn::BranchIfSignalFalse(_, t, _) => vec![i + 1, *t as usize], Insn::CmpBranch(__bx1) => { let (_, _, _, _, t) = (&__bx1.kind, &__bx1.l, &__bx1.r, &__bx1.r#tmp, &__bx1.target); vec![i + 1, *t as usize] },
+            Insn::BranchIfFalse(_, t) => vec![i + 1, *t as usize], Insn::BranchUnlessZero(_, t) => vec![i + 1, *t as usize], Insn::BranchIfSignalFalse(_, t, _) => vec![i + 1, *t as usize], Insn::CmpBranch(b_cmp_branch) => { let (_, _, _, _, t) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); vec![i + 1, *t as usize] },
             Insn::CmpBranchConst(d) => vec![i + 1, d.target as usize],
             Insn::CaseJump(_, cj) => cj
                 .table
@@ -2099,7 +2099,7 @@ fn ts_for_each_reg_def(ins: &Insn, mut f: impl FnMut(RegId)) {
             f(a.d1);
             f(a.d2);
         }
-        Insn::EvalExprFallback(__bx2) => { let (_, d, _) = (&__bx2.fallback, &__bx2.dest, &__bx2.width); f(*d) }, Insn::LoadDynElem(__bx3) => { let (d, _, _) = (&__bx3.dest, &__bx3.op, &__bx3.index_reg); f(*d) }, Insn::QueuePop(d, ..) => f(*d), Insn::Format(d, _) => f(*d), Insn::StrOp(__bx4) => { let (d, _, _) = (&__bx4.dest, &__bx4.kind, &__bx4.args); f(*d) },
+        Insn::EvalExprFallback(b_eval_expr_fallback) => { let (_, d, _) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width); f(*d) }, Insn::LoadDynElem(b_load_dyn_elem) => { let (d, _, _) = (&b_load_dyn_elem.dest, &b_load_dyn_elem.op, &b_load_dyn_elem.index_reg); f(*d) }, Insn::QueuePop(d, ..) => f(*d), Insn::Format(d, _) => f(*d), Insn::StrOp(b_str_op) => { let (d, _, _) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); f(*d) },
         _ => {}
     }
 }
@@ -2818,7 +2818,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::LoadSignalRange(__bx3) => {let (d, sig, l, r) = (&__bx3.dest, &__bx3.signal_id, &__bx3.left, &__bx3.right); 
+            Insn::LoadSignalRange(b_load_signal_range1) => {let (d, sig, l, r) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right); 
                 let sig = *sig as usize;
                 let (hi, lo) = (*l.max(r), *l.min(r));
                 if !sig_ok_slice(sig) || hi >= signal_widths[sig] || hi > u16::MAX as u32 {
@@ -2912,7 +2912,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::RangeSelectConst(__bx4) => {let (d, s, l, r) = (&__bx4.dest, &__bx4.base, &__bx4.left, &__bx4.right); 
+            Insn::RangeSelectConst(b_range_select_const) => {let (d, s, l, r) = (&b_range_select_const.dest, &b_range_select_const.base, &b_range_select_const.left, &b_range_select_const.right); 
                 let sw = rw[*s as usize]?;
                 let (hi, lo) = (*l.max(r), *l.min(r));
                 if hi >= sw || hi > 511 {
@@ -2950,7 +2950,7 @@ pub fn lower_two_state(
             // X-free two-state pattern, so an out-of-range index truncates the
             // read to the in-range bits (no x fill). Computed as a dynamic
             // shift+mask, matching `oob_range_select` on a clean value.
-            Insn::RangeSelectW(__bx5) => {let (d, base, idx, w, up) = (&__bx5.dest, &__bx5.base, &__bx5.idx, &__bx5.width, &__bx5.up); 
+            Insn::RangeSelectW(b_range_select_w) => {let (d, base, idx, w, up) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up); 
                 narrow_reg!(rw, *base, "wide operand (rngselw)");
                 let wi = narrow_reg!(rw, *idx, "wide part-select index");
                 if wi > 24 {
@@ -3022,7 +3022,7 @@ pub fn lower_two_state(
             // by the register width, so adopting the max would change those
             // results. Unequal branches bail (conservative, still covers the
             // ordinary same-width mux).
-            Insn::Select(__bx6) => {let (d, c, a, b) = (&__bx6.dest, &__bx6.cond, &__bx6.r#then, &__bx6.r#else); 
+            Insn::Select(b_select) => {let (d, c, a, b) = (&b_select.dest, &b_select.cond, &b_select.r#then, &b_select.r#else); 
                 let (wc, wa, wb) = (rw[*c as usize]?, rw[*a as usize]?, rw[*b as usize]?);
                 if wa != wb {
                     gate!("select branch widths differ");
@@ -3725,7 +3725,7 @@ pub fn lower_two_state(
             }
             Insn::BinOpConst(..) | Insn::CmpBranchConst(..) => {
                 let (d, s, k, kind, branch_t) = match insn {
-                    Insn::BinOpConst(__bx12) => { let (d, s, k, kind) = (&__bx12.dest, &__bx12.src, &__bx12.val, &__bx12.kind); (d, s, k, kind, None)},
+                    Insn::BinOpConst(b_bin_op_const) => { let (d, s, k, kind) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); (d, s, k, kind, None)},
                     Insn::CmpBranchConst(c) => (&c.tmp, &c.src, &c.val, &c.kind, Some(c.target)),
                     _ => unreachable!(),
                 };
@@ -3990,7 +3990,7 @@ pub fn lower_two_state(
             }
             // Fused compare+branch: decompose to the exact unfused lowering,
             // reusing the embedded dead register as the compare scratch.
-            Insn::CmpBranch(__bx7) => {let (kind, a, b, tmp, t) = (&__bx7.kind, &__bx7.l, &__bx7.r, &__bx7.r#tmp, &__bx7.target); 
+            Insn::CmpBranch(b_cmp_branch1) => {let (kind, a, b, tmp, t) = (&b_cmp_branch1.kind, &b_cmp_branch1.l, &b_cmp_branch1.r, &b_cmp_branch1.r#tmp, &b_cmp_branch1.target); 
                 let wa = narrow_reg!(rw, *a, "wide operand (cmpbranch)");
                 let wb = narrow_reg!(rw, *b, "wide operand (cmpbranch)");
                 let both_sg = sg[*a as usize] && sg[*b as usize];
@@ -4222,7 +4222,7 @@ pub fn lower_two_state(
             }
             // `sig[lo +: W]` with a run-time `lo`: the whole signal counts
             // as read, since the slice can land anywhere in it.
-            Insn::LoadSignalRangeDyn(__bx8) => {let (d, sig, lo, w) = (&__bx8.dest, &__bx8.signal_id, &__bx8.lo_reg, &__bx8.width); 
+            Insn::LoadSignalRangeDyn(b_load_signal_range_dyn) => {let (d, sig, lo, w) = (&b_load_signal_range_dyn.dest, &b_load_signal_range_dyn.signal_id, &b_load_signal_range_dyn.lo_reg, &b_load_signal_range_dyn.width); 
                 let sig = *sig as usize;
                 let Some(&sw) = signal_widths.get(sig) else {
                     gate!("dyn slice source oob");
@@ -4269,7 +4269,7 @@ pub fn lower_two_state(
             // `sig[lo +: W] = v` / `<= v` with a run-time `lo`. The width is
             // static only in the compiler's own shapes: `hi == lo` (one
             // bit) or `hi` defined as `lo + K` immediately upstream.
-            Insn::BlockingAssignRangeDyn(__bx2) => { let (sig, hi, lo, r) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); {
+            Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (sig, hi, lo, r) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); {
                 let sig = *sig as usize;
                 let Some(&sw) = signal_widths.get(sig) else {
                     gate!("dyn range dest oob");
@@ -4345,7 +4345,7 @@ pub fn lower_two_state(
                         mask,
                     }
                 });
-            } }, Insn::NbaAssignRangeDyn(__bx3) => { let (sig, hi, lo, r) = (&__bx3.signal_id, &__bx3.hi_reg, &__bx3.lo_reg, &__bx3.value_reg); {
+            } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (sig, hi, lo, r) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
                 let sig = *sig as usize;
                 let Some(&sw) = signal_widths.get(sig) else {
                     gate!("dyn range dest oob");
@@ -4577,7 +4577,7 @@ pub fn lower_two_state(
                     w: *w,
                 });
             }
-            Insn::BlockingAssignRange(__bx9) => {let (sig, hi, lo, r) = (&__bx9.signal_id, &__bx9.hi, &__bx9.lo, &__bx9.value_reg); 
+            Insn::BlockingAssignRange(b_blocking_assign_range1) => {let (sig, hi, lo, r) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg); 
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("dest oob/real");
@@ -4689,7 +4689,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::NbaAssignRange(__bx10) => {let (sig, hi, lo, r) = (&__bx10.signal_id, &__bx10.hi, &__bx10.lo, &__bx10.value_reg); 
+            Insn::NbaAssignRange(b_nba_assign_range) => {let (sig, hi, lo, r) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); 
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("nba range dest oob/real");
@@ -4832,7 +4832,7 @@ pub fn lower_two_state(
                     });
                 }
             }
-            Insn::LoadArrayElem(__bx11) => {let (d, array, idx_reg) = (&__bx11.dest, &__bx11.array, &__bx11.index_reg); 
+            Insn::LoadArrayElem(b_load_array_elem1) => {let (d, array, idx_reg) = (&b_load_array_elem1.dest, &b_load_array_elem1.array, &b_load_array_elem1.index_reg); 
                 // Every element shares the first one's shape. Wide elements
                 // (65..=512 bits) load into the wide bank; narrow signed
                 // elements (<= 64 bits) are tagged in `sg`; wide signed and

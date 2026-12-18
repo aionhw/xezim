@@ -377,7 +377,7 @@ impl Simulator {
             // constructor form once; consumed by both the
             // class and covergroup branches below.
             let is_new = match &init_expr.kind {
-                ExprKind::Call(__b0) => {let (func, args) = (&__b0.func, &__b0.args); 
+                ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                     if let ExprKind::Ident(h) = &func.kind {
                         if h.path.last().is_some_and(|s| s.name.name == "new") {
                             Some(args.clone())

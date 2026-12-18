@@ -1564,7 +1564,7 @@ impl Simulator {
                     .is_some_and(|c| self.module.classes.contains_key(&c)),
                 _ => true,
             },
-            ExprKind::MemberAccess(__b0) => {let expr = &__b0.expr; 
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr; 
                 // A frame-dotted local member holding a handle
                 // (`stor.handle`, the §4c automatic-struct precedent) or a
                 // registered class-typed composed signal (`mod.h`) — the
@@ -2141,7 +2141,7 @@ impl Simulator {
                 let mut parts = Vec::with_capacity(type_args.len());
                 for a in type_args {
                     let (named, e) = match &a.kind {
-                        ExprKind::NamedArg(__b1) => { let (name, expr) = (&__b1.name, &__b1.expr); (Some(&name.name), expr.as_deref()) },
+                        ExprKind::NamedArg(bx_named_arg) => { let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr); (Some(&name.name), expr.as_deref()) },
                         _ => (None, Some(a)),
                     };
                     let v = match e {
@@ -2392,7 +2392,7 @@ impl Simulator {
                     out.push("this");
                     Some(())
                 }
-                ExprKind::MemberAccess(__b2) => {let (expr, member) = (&__b2.expr, &__b2.member); 
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                     path(expr, out)?;
                     out.push(member.name.as_str());
                     Some(())
@@ -2465,7 +2465,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
+                ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                     steps.push(Step::Field(member.name.as_str()));
                     cur = expr;
                 }
@@ -2965,7 +2965,7 @@ impl Simulator {
     ) -> Option<Value> {
         match &arg.kind {
             ExprKind::Index { .. } => { },
-            ExprKind::MemberAccess(__b4) => { }
+            ExprKind::MemberAccess(_bx_member_access3) => { }
             ExprKind::Ident(h) if h.path.len() >= 2 => {}
             _ => return None,
         }
@@ -3108,7 +3108,7 @@ impl Simulator {
     pub(crate) fn expr_root_first_seg(e: &Expression) -> Option<&str> {
         match &e.kind {
             ExprKind::Ident(h) => h.path.first().map(|s| s.name.name.as_str()),
-            ExprKind::MemberAccess(__b5) => {let expr = &__b5.expr; 
+            ExprKind::MemberAccess(bx_member_access4) => {let expr = &bx_member_access4.expr; 
                 Self::expr_root_first_seg(expr)
              },
             ExprKind::Index { expr, .. } => {
@@ -3207,7 +3207,7 @@ impl Simulator {
     /// constraint body produces) and a flattened `Ident([a, b])`.
     pub(super) fn split_trailing_member(e: &Expression) -> Option<(Expression, String)> {
         match &e.kind {
-            ExprKind::MemberAccess(__b6) => {let (expr, member) = (&__b6.expr, &__b6.member); 
+            ExprKind::MemberAccess(bx_member_access5) => {let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
                 Some(((**expr).clone(), member.name.clone()))
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {

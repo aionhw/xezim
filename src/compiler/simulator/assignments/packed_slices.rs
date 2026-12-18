@@ -78,7 +78,7 @@ impl Simulator {
                 }
             }
             // `recv.prop` where `recv` is a bare handle name or `this`/`super`.
-            ExprKind::MemberAccess(__b0) => { let (expr, member) = (&__b0.expr, &__b0.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); match &expr.kind {
                 // `this.prop` with the keyword as its own expression form.
                 ExprKind::This => self
                     .this_stack
@@ -156,7 +156,7 @@ impl Simulator {
         let mut cur: &'e Expression = e;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                     steps.push((Some(member.name.as_str()), 0));
                     cur = expr.as_ref();
                 }

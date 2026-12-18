@@ -395,7 +395,7 @@ impl Simulator {
                         _ => array,
                     };
                     let recv_handle = match &recv.kind {
-                        ExprKind::MemberAccess(__b0) => { let inner = &__b0.expr; self.eval_handle_expr(inner) },
+                        ExprKind::MemberAccess(bx_member_access) => { let inner = &bx_member_access.expr; self.eval_handle_expr(inner) },
                         ExprKind::Ident(h) if h.path.len() >= 2 => {
                             self.eval_ident_handle(&h.path[0].name.name)
                         }
@@ -1967,7 +1967,7 @@ impl Simulator {
             array = expr;
         }
         match &array.kind {
-            ExprKind::MemberAccess(__b1) => { let member = &__b1.member; Some(member.name.as_str()) },
+            ExprKind::MemberAccess(bx_member_access1) => { let member = &bx_member_access1.member; Some(member.name.as_str()) },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 Some(h.path.last().unwrap().name.name.as_str())
             }
@@ -2026,7 +2026,7 @@ impl Simulator {
                 }
                 cur
             }
-            ExprKind::MemberAccess(__b2) => { let (expr, member) = (&__b2.expr, &__b2.member); Expression::new(
+            ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(self.foreach_array_value_expr(expr)),
                     member: member.clone(),
@@ -2178,7 +2178,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
+                ExprKind::MemberAccess(bx_member_access3) => {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
                     steps.push(Step::Field(member.name.clone()));
                     cur = expr;
                 }
@@ -2740,7 +2740,7 @@ impl Simulator {
         array: &Expression,
     ) -> bool {
         let leaf: &str = match &array.kind {
-            ExprKind::MemberAccess(__b4) => { let member = &__b4.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access4) => { let member = &bx_member_access4.member; member.name.as_str() },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
             {

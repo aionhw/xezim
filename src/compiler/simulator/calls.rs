@@ -52,7 +52,7 @@ impl Simulator {
     /// ordinary objects and local declarations retain their receiver meaning.
     pub(super) fn package_dpi_call_key(&self, func: &Expression) -> Option<String> {
         let package_dpi = match &func.kind {
-            ExprKind::MemberAccess(__b0) => { let (expr, member) = (&__b0.expr, &__b0.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() =>
                     Some((h.path[0].name.name.as_str(), member.name.as_str())),
                 _ => None,
@@ -83,7 +83,7 @@ impl Simulator {
         // `q.unique.size()` parses as one dotted identifier.
         let dotted_recv;
         let (recv, mname) = match &func.kind {
-            ExprKind::MemberAccess(__b1) if Self::ends_in_locator(&__b1.expr) => {let (recv, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access1) if Self::ends_in_locator(&bx_member_access1.expr) => {let (recv, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 (&**recv, member.name.as_str())
             }
             ExprKind::Ident(h)
@@ -212,26 +212,26 @@ impl Simulator {
         // §8.25: `T::m(args)` where the type parameter `T` is bound to a
         // typedef of a class or of a specialization (`SEQ_T = byte_seq`,
         // `typedef seq#(byte) byte_seq;`) runs `m` of that specialization.
-        if let ExprKind::MemberAccess(__b2) = &func.kind
-            && let ExprKind::Ident(h) = &__b2.expr.kind
+        if let ExprKind::MemberAccess(bx_member_access2) = &func.kind
+            && let ExprKind::Ident(h) = &bx_member_access2.expr.kind
             && h.root.is_none()
             && h.path.len() == 1
             && h.path[0].selects.is_empty()
             && let Some(bound) = self.resolve_type_param_binding(&h.path[0].name.name)
             && let Some((base, sig)) = self.typedef_class_spec(&bound)
-            && let Some(value) = self.exec_static_in_spec(&base, sig, &__b2.member.name, args)
-        {let (_recv, _member) = (&__b2.expr, &__b2.member); 
+            && let Some(value) = self.exec_static_in_spec(&base, sig, &bx_member_access2.member.name, args)
+        {let (_recv, _member) = (&bx_member_access2.expr, &bx_member_access2.member); 
             return value;
         }
         // §8.23: a method of a class-qualified property (`storage::obj.get()`,
         // `storage::q.size()`) is called through the current object.
-        if let ExprKind::MemberAccess(__b3) = &func.kind
+        if let ExprKind::MemberAccess(bx_member_access3) = &func.kind
             && matches!(
-                __b3.expr.kind,
+                bx_member_access3.expr.kind,
                 ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
             )
-            && let Some(this_rel) = self.class_qualified_canon(&__b3.expr)
-        {let (_recv, member) = (&__b3.expr, &__b3.member); 
+            && let Some(this_rel) = self.class_qualified_canon(&bx_member_access3.expr)
+        {let (_recv, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
             let func = Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(this_rel),
@@ -244,11 +244,11 @@ impl Simulator {
         // §11.4.1, §7.8.7: a receiver's selects (`m[f()].push_back(x)`) are
         // evaluated once; the dispatch below resolves the receiver several
         // times, so a side-effecting select is folded to its value first.
-        if let ExprKind::MemberAccess(__b4) = &func.kind
-            && matches!(__b4.expr.kind, ExprKind::Index { .. })
-            && Self::lvalue_has_incdec_index(&__b4.expr)
-            && let Some(frozen) = self.rewrite_lvalue_index_side_effects(&__b4.expr)
-        {let (_recv, member) = (&__b4.expr, &__b4.member); 
+        if let ExprKind::MemberAccess(bx_member_access4) = &func.kind
+            && matches!(bx_member_access4.expr.kind, ExprKind::Index { .. })
+            && Self::lvalue_has_incdec_index(&bx_member_access4.expr)
+            && let Some(frozen) = self.rewrite_lvalue_index_side_effects(&bx_member_access4.expr)
+        {let (_recv, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
             let func = Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(frozen),
@@ -266,9 +266,9 @@ impl Simulator {
         // §6.19.5: an enumeration method takes the enumeration from the
         // receiver's declared type, whatever expression the receiver is.
         match &func.kind {
-            ExprKind::MemberAccess(__b5)
-                if Self::is_enum_method(&__b5.member.name, args.len()) =>
-            {let (recv, member) = (&__b5.expr, &__b5.member); 
+            ExprKind::MemberAccess(bx_member_access5)
+                if Self::is_enum_method(&bx_member_access5.member.name, args.len()) =>
+            {let (recv, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
                 if let Some(v) = self.enum_method_on_receiver(recv, &member.name, args) {
                     return v;
                 }
@@ -289,10 +289,10 @@ impl Simulator {
         }
         // §7.5.2, §7.9.1, §7.10.2: a collection method on a function's
         // returned queue, dynamic or associative array (`f().size()`).
-        if let ExprKind::MemberAccess(__b6) = &func.kind
-            && let ExprKind::Call(__b7) = &__b6.expr.kind
+        if let ExprKind::MemberAccess(bx_member_access6) = &func.kind
+            && let ExprKind::Call(bx_call) = &bx_member_access6.expr.kind
             && matches!(
-                __b6.member.name.as_str(),
+                bx_member_access6.member.name.as_str(),
                 "size"
                     | "num"
                     | "sum"
@@ -306,8 +306,8 @@ impl Simulator {
                     | "min"
                     | "max"
             )
-            && self.call_returns_collection(&__b7.func)
-        {let (_recv, member) = (&__b6.expr, &__b6.member); let (rf, rargs) = (&__b7.func, &__b7.args); 
+            && self.call_returns_collection(&bx_call.func)
+        {let (_recv, member) = (&bx_member_access6.expr, &bx_member_access6.member); let (rf, rargs) = (&bx_call.func, &bx_call.args); 
             self.pending_ret_collection = None;
             let _ = self.eval_call(rf, rargs);
             if let Some(src) = self.take_pending_ret_collection()
@@ -369,7 +369,7 @@ impl Simulator {
             ExprKind::Ident(hier) => (hier.path.len() >= 2
                 && hier.path.iter().any(|s| !s.selects.is_empty()))
             .then(|| hier.path.last().unwrap().name.name.as_str()),
-            ExprKind::MemberAccess(__b8) => {let (recv, member) = (&__b8.expr, &__b8.member); 
+            ExprKind::MemberAccess(bx_member_access7) => {let (recv, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 Self::member_chain_has_index(recv).then_some(member.name.as_str())
             }
             _ => None,
@@ -392,7 +392,7 @@ impl Simulator {
         // package-qualified static-call dispatch — which keys on flattened
         // paths — sees it. Only when the first segment names a package or
         // class (not a local/signal), so plain dotted receivers are untouched.
-        if let ExprKind::MemberAccess(__b9) = &func.kind {let (expr, member) = (&__b9.expr, &__b9.member); 
+        if let ExprKind::MemberAccess(bx_member_access8) = &func.kind {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member); 
             if let Some(flat) = Self::flatten_scoped_member_chain(expr, member) {
                 if let ExprKind::Ident(fh) = &flat.kind {
                     let n0 = fh.path[0].name.name.as_str();
@@ -429,7 +429,7 @@ impl Simulator {
         // A subroutine declared in a named generate-for scope is addressed as
         // `block[index].task(...)`. Elaboration stores each iteration under
         // that exact hierarchical key.
-        if let ExprKind::MemberAccess(__b10) = &func.kind {let (base, member) = (&__b10.expr, &__b10.member); 
+        if let ExprKind::MemberAccess(bx_member_access9) = &func.kind {let (base, member) = (&bx_member_access9.expr, &bx_member_access9.member); 
             if let ExprKind::Index { expr: scope, index } = &base.kind {
                 if let ExprKind::Ident(h) = &scope.kind {
                     if h.path.len() == 1 && h.path[0].selects.is_empty() {
@@ -455,7 +455,7 @@ impl Simulator {
         // the flat dispatch joins the names, so it worked; the MemberAccess
         // spelling had no handler and silently evaluated to 0 / dropped the
         // mutation.
-        if let ExprKind::MemberAccess(__b11) = &func.kind {let (recv, member) = (&__b11.expr, &__b11.member); 
+        if let ExprKind::MemberAccess(bx_member_access10) = &func.kind {let (recv, member) = (&bx_member_access10.expr, &bx_member_access10.member); 
             let mut joined = String::new();
             if let Some(nsegs) = Self::push_member_path(recv, &mut joined) {
                 let recv_len = joined.len();
@@ -590,7 +590,7 @@ impl Simulator {
             }
         }
         // Handle member and scope-qualified calls.
-        if let ExprKind::MemberAccess(__b12) = &func.kind {let (expr, member) = (&__b12.expr, &__b12.member); 
+        if let ExprKind::MemberAccess(bx_member_access11) = &func.kind {let (expr, member) = (&bx_member_access11.expr, &bx_member_access11.member); 
             let mname = member.name.as_str();
 
             // Package-qualified static method call: `pkg::Class::method(args)`
@@ -598,8 +598,8 @@ impl Simulator {
             // Without this, the inner MemberAccess evaluates `pkg` as a local/signal
             // (fails), and the outer call never dispatches (e.g. fully-qualified
             // package constructors returning null objects).
-            if let ExprKind::MemberAccess(__b13) = &expr.kind
-            {let (inner, class_id) = (&__b13.expr, &__b13.member); 
+            if let ExprKind::MemberAccess(bx_member_access12) = &expr.kind
+            {let (inner, class_id) = (&bx_member_access12.expr, &bx_member_access12.member); 
                 if let ExprKind::Ident(inner_hier) = &inner.kind {
                     if inner_hier.path.len() == 1 {
                         let pkg = &inner_hier.path[0].name.name;
@@ -756,7 +756,7 @@ impl Simulator {
                             (this_h, Some(name.clone()))
                         }
                     }
-                    ExprKind::MemberAccess(__b14) => {let (outer, inner_m) = (&__b14.expr, &__b14.member); 
+                    ExprKind::MemberAccess(bx_member_access13) => {let (outer, inner_m) = (&bx_member_access13.expr, &bx_member_access13.member); 
                         let h_val = self.eval_expr(outer).to_u64().unwrap_or(0) as usize;
                         if h_val != 0 {
                             (Some(h_val), Some(inner_m.name.clone()))
@@ -1033,7 +1033,7 @@ impl Simulator {
                 // NOT being a live object handle (an instance member reaches
                 // the class-property arms earlier anyway).
                 let pkg_arr: Option<String> = match &expr.kind {
-                    ExprKind::MemberAccess(__b15) if matches!(&__b15.expr.kind, ExprKind::Ident(_)) => { let (_base, arr_m) = (&__b15.expr, &__b15.member); Some(arr_m.name.clone()) },
+                    ExprKind::MemberAccess(bx_member_access14) if matches!(&bx_member_access14.expr.kind, ExprKind::Ident(_)) => { let (_base, arr_m) = (&bx_member_access14.expr, &bx_member_access14.member); Some(arr_m.name.clone()) },
                     ExprKind::Ident(h)
                         if h.path.len() == 2
                             && h.path.iter().all(|s| s.selects.is_empty())
@@ -1075,15 +1075,15 @@ impl Simulator {
             // and returned empty. Guarded on the receiver being a real
             // process handle so a user class's own `status()` is untouched.
             if mname == "name" && args.is_empty() {
-                if let ExprKind::Call(__b16) = &expr.kind {let (func, sargs) = (&__b16.func, &__b16.args); 
+                if let ExprKind::Call(bx_call1) = &expr.kind {let (func, sargs) = (&bx_call1.func, &bx_call1.args); 
                     if sargs.is_empty() {
                         // `p.status()` reaches here either as
                         // MemberAccess{p, status} or flattened to the
                         // 2-segment Ident `p.status`.
                         let pbase: Option<Expression> = match &func.kind {
-                            ExprKind::MemberAccess(__b17)
-                                if __b17.member.name == "status" =>
-                            {let (_member, pb) = (&__b17.member, &__b17.expr); 
+                            ExprKind::MemberAccess(bx_member_access15)
+                                if bx_member_access15.member.name == "status" =>
+                            {let (_member, pb) = (&bx_member_access15.member, &bx_member_access15.expr); 
                                 Some((**pb).clone())
                             }
                             ExprKind::Ident(h)
@@ -1183,7 +1183,7 @@ impl Simulator {
                                 Some(h.path[0].name.name.clone())
                             }
                             ExprKind::Paren(inner) => find_member_name(inner),
-                            ExprKind::Call(__b18) if __b18.args.len() == 1 => {let args = &__b18.args; 
+                            ExprKind::Call(bx_call2) if bx_call2.args.len() == 1 => {let args = &bx_call2.args; 
                                 find_member_name(&args[0])
                             }
                             _ => None,
@@ -1396,7 +1396,7 @@ impl Simulator {
                 // neither the Index arm above nor the flattened-Ident arm
                 // below can name. Gated on collection evidence so a class
                 // method on `obj_array[i]` is never misrouted.
-                if let ExprKind::MemberAccess(__b19) = &expr.kind {
+                if let ExprKind::MemberAccess(_bx_member_access16) = &expr.kind {
                     if let Some(cn) = self.flat_member_name(expr) {
                         if cn.contains('[')
                             && (self.has_dynamic_array(&cn)
@@ -1421,7 +1421,7 @@ impl Simulator {
                     ExprKind::Ident(h) => {
                         h.path.len() <= 2 && h.path.first().is_some_and(|s| s.selects.is_empty())
                     }
-                    ExprKind::MemberAccess(__b20) => { let b = &__b20.expr; match &b.kind {
+                    ExprKind::MemberAccess(bx_member_access17) => { let b = &bx_member_access17.expr; match &b.kind {
                         ExprKind::This => true,
                         ExprKind::Ident(bh) => bh.path.len() == 1,
                         _ => false,
@@ -1854,8 +1854,8 @@ impl Simulator {
                 member.name.as_str(),
                 "get_coverage" | "get_inst_coverage" | "start" | "stop"
             ) {
-                if let ExprKind::MemberAccess(__b21) = &expr.kind
-                {let (inner, item) = (&__b21.expr, &__b21.member); 
+                if let ExprKind::MemberAccess(bx_member_access18) = &expr.kind
+                {let (inner, item) = (&bx_member_access18.expr, &bx_member_access18.member); 
                     let h = self.eval_expr(inner).to_u64().unwrap_or(0) as usize;
                     if let Some(idx) = self.cg_index(h) {
                         if matches!(member.name.as_str(), "start" | "stop") {
@@ -1905,7 +1905,7 @@ impl Simulator {
                             {
                                 Some(&h.path[0].name.name)
                             }
-                            ExprKind::MemberAccess(__b22) => {let (base, member) = (&__b22.expr, &__b22.member); 
+                            ExprKind::MemberAccess(bx_member_access19) => {let (base, member) = (&bx_member_access19.expr, &bx_member_access19.member); 
                                 match &base.kind {
                                     ExprKind::Ident(b)
                                         if b.path.len() == 1

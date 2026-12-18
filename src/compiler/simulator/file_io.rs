@@ -1394,7 +1394,7 @@ impl Simulator {
                     out.extend(h.path.iter().cloned());
                     true
                 }
-                ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                     if !collect(expr, out) {
                         return false;
                     }
@@ -1424,11 +1424,11 @@ impl Simulator {
             return None;
         }
         let root = match &e.kind {
-            ExprKind::MemberAccess(__b1) => {
+            ExprKind::MemberAccess(_bx_member_access1) => {
                 let mut head = e;
                 loop {
                     match &head.kind {
-                        ExprKind::MemberAccess(__b2) => {let expr = &__b2.expr; 
+                        ExprKind::MemberAccess(bx_member_access2) => {let expr = &bx_member_access2.expr; 
                             head = expr
                          },
             ExprKind::Index { expr, .. } => {
@@ -1895,7 +1895,7 @@ impl Simulator {
             ExprKind::Index { expr, .. } => {
                 Self::base_ident_name(expr)
              },
-            ExprKind::RangeSelect(__b3) => {let expr = &__b3.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr; 
                 Self::base_ident_name(expr)
              }
             ExprKind::Paren(inner) => Self::base_ident_name(inner),

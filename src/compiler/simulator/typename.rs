@@ -208,7 +208,7 @@ impl Simulator {
             {
                 (h.path[0].name.name.as_str(), h.path[1].name.name.as_str())
             }
-            ExprKind::MemberAccess(__b0) => { let (expr, member) = (&__b0.expr, &__b0.member); match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.as_str(), member.name.as_str())
                 }
@@ -424,7 +424,7 @@ impl Simulator {
                     let parts: Vec<String> = type_args
                         .iter()
                         .map(|a| match &a.kind {
-                            ExprKind::NamedArg(__b1) => { let (name, expr) = (&__b1.name, &__b1.expr); format!(
+                            ExprKind::NamedArg(bx_named_arg) => { let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr); format!(
                                 ".{}({})",
                                 name.name,
                                 expr.as_deref().map(render).unwrap_or_default()
@@ -866,7 +866,7 @@ impl Simulator {
                 }
                 Some(op)
             }
-            ExprKind::MemberAccess(__b2) => {
+            ExprKind::MemberAccess(_bx_member_access1) => {
                 let path = crate::compiler::packed_assignment_pattern_plan::scoped_name_key(e)?;
                 self.tn_parameter(&path.replace("::", "."), qualified)
             }
@@ -927,7 +927,7 @@ impl Simulator {
                 }
                 Some(op)
             }
-            ExprKind::MemberAccess(__b3) => {let (expr, member) = (&__b3.expr, &__b3.member); 
+            ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 let op = self.tn_operand(expr)?;
                 self.tn_member(op, &member.name)
             }
@@ -1043,7 +1043,7 @@ impl Simulator {
             ExprKind::Ident(_) => {
                 self.tn_operand_type(e).is_some_and(|t| t.is_string())
              },
-            ExprKind::MemberAccess(__b4) => {
+            ExprKind::MemberAccess(_bx_member_access3) => {
                 self.tn_operand_type(e).is_some_and(|t| t.is_string())
              },
             ExprKind::Index { .. } => {
@@ -1080,13 +1080,13 @@ impl Simulator {
             ExprKind::Ident(_) => {
                 self.tn_operand_type(e).filter(|t| !t.is_string())
              },
-            ExprKind::MemberAccess(__b5) => {
+            ExprKind::MemberAccess(_bx_member_access4) => {
                 self.tn_operand_type(e).filter(|t| !t.is_string())
              },
             ExprKind::Index { .. } => {
                 self.tn_operand_type(e).filter(|t| !t.is_string())
              }
-            ExprKind::RangeSelect(__b6) => {let (expr, kind, left, right) = (&__b6.expr, &__b6.kind, &__b6.left, &__b6.right); 
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); 
                 let inner = self.typename_integral_expr(expr)?;
                 let w = match kind {
                     crate::ast::expr::RangeKind::Constant => {
@@ -1163,7 +1163,7 @@ impl Simulator {
                 Some(TnType::generic(w, false, four))
             }
             // The reference simulator types a replication 4-state.
-            ExprKind::Replication(__b7) => {let (count, exprs) = (&__b7.count, &__b7.exprs); 
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                 let n = self.tn_const(count)?.max(0) as u32;
                 let mut w = 0u32;
                 for p in exprs {
@@ -1171,8 +1171,8 @@ impl Simulator {
                 }
                 Some(TnType::generic(n * w, false, true))
             }
-            ExprKind::SystemCall(__b8) => { let (name, args) = (&__b8.name, &__b8.args); self.tn_system_call(name, args) },
-            ExprKind::Call(__b9) => {let func = &__b9.func; 
+            ExprKind::SystemCall(bx_system_call) => { let (name, args) = (&bx_system_call.name, &bx_system_call.args); self.tn_system_call(name, args) },
+            ExprKind::Call(bx_call) => {let func = &bx_call.func; 
                 if self.callee_method_name_is(func, |m| matches!(m, "size" | "num" | "len")) {
                     return Some(TnType::named(32, true, false, "int"));
                 }

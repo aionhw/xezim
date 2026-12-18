@@ -271,7 +271,7 @@ impl Simulator {
     fn csp_path_next_after_target(&self, from: usize, e: &Expression, target: usize) -> Option<String> {
         let mut path = match &e.kind {
             ExprKind::Ident(h) => h.path.iter().map(|s| s.name.name.clone()).collect(),
-            ExprKind::MemberAccess(__b0) => { Self::csp_member_path(e).unwrap_or_default() },
+            ExprKind::MemberAccess(_bx_member_access) => { Self::csp_member_path(e).unwrap_or_default() },
             _ => return None,
         };
         if path.first().is_some_and(|m| m == "this") {
@@ -320,7 +320,7 @@ impl Simulator {
         let mut cur_e = e;
         loop {
             match &cur_e.kind {
-                ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                     segs.push((member.name.clone(), false));
                     cur_e = expr;
                 }
@@ -436,7 +436,7 @@ impl Simulator {
     ) -> bool {
         let mut path = match &e.kind {
             ExprKind::Ident(h) => h.path.iter().map(|s| s.name.name.clone()).collect(),
-            ExprKind::MemberAccess(__b2) => { Self::csp_member_path(e).unwrap_or_default() },
+            ExprKind::MemberAccess(_bx_member_access2) => { Self::csp_member_path(e).unwrap_or_default() },
             _ => return false,
         };
         if path.first().is_some_and(|m| m == "this") {
@@ -468,20 +468,20 @@ impl Simulator {
     fn csp_constraints_read(prop: &str, constraints: &[ClassConstraint]) -> bool {
         let leaf = |x: &Expression| match &x.kind {
             ExprKind::Ident(h) => h.path.iter().any(|s| s.name.name == prop),
-            ExprKind::MemberAccess(__b3) => { let member = &__b3.member; member.name == prop },
+            ExprKind::MemberAccess(bx_member_access3) => { let member = &bx_member_access3.member; member.name == prop },
             ExprKind::Number(_) => false,
             ExprKind::StringLiteral(_) => false,
             ExprKind::Unary { .. } => false,
             ExprKind::Binary { .. } => false,
             ExprKind::Conditional { .. } => false,
             ExprKind::Concatenation(_) => false,
-            ExprKind::Replication(__b4) => false,
-            ExprKind::Call(__b5) => false,
-            ExprKind::SystemCall(__b6) => false,
-            ExprKind::Inside(__b7) => false,
+            ExprKind::Replication(_bx_replication) => false,
+            ExprKind::Call(_bx_call) => false,
+            ExprKind::SystemCall(_bx_system_call) => false,
+            ExprKind::Inside(_bx_inside) => false,
             ExprKind::Paren(_) => false,
             ExprKind::Index { .. } => false,
-            ExprKind::RangeSelect(__b8) => false,
+            ExprKind::RangeSelect(_bx_range_select) => false,
             ExprKind::Range(..) => false,
             ExprKind::Dollar => false,
             ExprKind::Null => false,
@@ -665,12 +665,12 @@ impl Simulator {
             for it in &c.items {
                 Self::csp_item_exprs(it, &mut |e| {
                     Self::walk_operands(e, &mut |x| match &x.kind {
-                        ExprKind::Call(__b9) => {let func = &__b9.func; 
-                            if let ExprKind::MemberAccess(__b11) = &func.kind
-                                && __b11.member.name == "size"
-                                && Self::member_chain(&__b11.expr)
+                        ExprKind::Call(bx_call1) => {let func = &bx_call1.func; 
+                            if let ExprKind::MemberAccess(bx_member_access4) = &func.kind
+                                && bx_member_access4.member.name == "size"
+                                && Self::member_chain(&bx_member_access4.expr)
                                     .is_some_and(|n| n.last() == Some(&prop.to_string()))
-                            {let (_expr, _member) = (&__b11.expr, &__b11.member); 
+                            {let (_expr, _member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                                 hit = true;
                             }
                             if let ExprKind::Ident(h) = &func.kind
@@ -681,7 +681,7 @@ impl Simulator {
                                 hit = true;
                             }
                         }
-                        ExprKind::SystemCall(__b10) if __b10.name == "$size" => {let (_name, args) = (&__b10.name, &__b10.args); 
+                        ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == "$size" => {let (_name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
                             if args
                                 .first()
                                 .and_then(Self::member_chain)
@@ -856,27 +856,27 @@ impl Simulator {
             ExprKind::Concatenation(xs) => {
                 out.extend(xs.iter_mut())
              },
-            ExprKind::SystemCall(__b12) => {let xs = &mut __b12.args; 
+            ExprKind::SystemCall(bx_system_call2) => {let xs = &mut bx_system_call2.args; 
                 out.extend(xs.iter_mut())
              }
-            ExprKind::Replication(__b13) => {let (count, exprs) = (&mut __b13.count, &mut __b13.exprs); 
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&mut bx_replication1.count, &mut bx_replication1.exprs); 
                 out.push(count);
                 out.extend(exprs.iter_mut());
             }
-            ExprKind::Call(__b14) => {let (func, args) = (&mut __b14.func, &mut __b14.args); 
+            ExprKind::Call(bx_call2) => {let (func, args) = (&mut bx_call2.func, &mut bx_call2.args); 
                 out.push(func);
                 out.extend(args.iter_mut());
             }
-            ExprKind::Inside(__b15) => {let (expr, ranges) = (&mut __b15.expr, &mut __b15.ranges); 
+            ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&mut bx_inside1.expr, &mut bx_inside1.ranges); 
                 out.push(expr);
                 out.extend(ranges.iter_mut());
             }
-            ExprKind::MemberAccess(__b16) => { let expr = &mut __b16.expr; out.push(expr) },
+            ExprKind::MemberAccess(bx_member_access5) => { let expr = &mut bx_member_access5.expr; out.push(expr) },
             ExprKind::Index { expr, index } => {
                 out.push(expr);
                 out.push(index);
             }
-            ExprKind::RangeSelect(__b17) => {let (expr, left, right) = (&mut __b17.expr, &mut __b17.left, &mut __b17.right); 
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&mut bx_range_select1.expr, &mut bx_range_select1.left, &mut bx_range_select1.right); 
                 out.push(expr);
                 out.push(left);
                 out.push(right);
@@ -977,7 +977,7 @@ impl Simulator {
                 *e = ident_expr(path, span);
                 true
             }
-            ExprKind::MemberAccess(__b18) => {let (expr, member) = (&mut __b18.expr, &mut __b18.member); 
+            ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&mut bx_member_access6.expr, &mut bx_member_access6.member); 
                 // `a[k].x` held as a member access over the element:
                 // one identifier path, as the parser shapes `a.b.x`.
                 if let ExprKind::Ident(h) = &expr.kind

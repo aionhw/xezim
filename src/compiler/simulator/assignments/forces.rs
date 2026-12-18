@@ -794,7 +794,7 @@ impl Simulator {
                 let l = self.eval_expr(index).to_i64()?;
                 (expr, l, l)
             }
-            ExprKind::RangeSelect(__b0) => {let (expr, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); 
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); 
                 let l = self.eval_expr(left).to_i64()?;
                 let r = self.eval_expr(right).to_i64()?;
                 match kind {
@@ -884,7 +884,7 @@ impl Simulator {
     /// dotted identifier) that names the storage `base_name`.
     fn member_chain_base(&mut self, lv: &Expression, base_name: &str) -> Option<Expression> {
         match &lv.kind {
-            ExprKind::MemberAccess(__b1) => {let expr = &__b1.expr; 
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr; 
                 if self.flat_member_name(expr).as_deref() == Some(base_name) {
                     Some((**expr).clone())
                 } else {

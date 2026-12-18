@@ -83,19 +83,19 @@ impl Simulator {
             cur = inner;
         }
         let callee = match &cur.kind {
-            ExprKind::Call(__b0) => {let (func, args) = (&__b0.func, &__b0.args); 
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
                 if !args.is_empty() {
                     return None;
                 }
                 func.as_ref()
             }
-            ExprKind::MemberAccess(__b1) => cur,
+            ExprKind::MemberAccess(_bx_member_access) => cur,
             ExprKind::Ident(_) => cur,
             _ => return None,
         };
         // MemberAccess form: `<recv>.await()`
-        if let ExprKind::MemberAccess(__b2) = &callee.kind
-        {let (receiver, member) = (&__b2.expr, &__b2.member); 
+        if let ExprKind::MemberAccess(bx_member_access1) = &callee.kind
+        {let (receiver, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
             if member.name.as_str() == "await" {
                 let h = self.eval_expr(receiver).to_u64().unwrap_or(0);
                 return Self::proc_handle_to_pid(h);

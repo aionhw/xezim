@@ -162,7 +162,7 @@ impl Simulator {
                 return Some(dollar);
             }
             let value = match &e.kind {
-                ExprKind::Number(__b0) if matches!(&**__b0, NumberLiteral::Integer { .. }) => {
+                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {
                     eval_const_expr_val_env(e, &params)
                 }
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {

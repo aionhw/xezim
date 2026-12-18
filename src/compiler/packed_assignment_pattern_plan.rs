@@ -43,7 +43,7 @@ pub(crate) fn scoped_name_key(e: &Expression) -> Option<String> {
     let mut cur = e;
     loop {
         match &cur.kind {
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 links.push(&member.name);
                 cur = expr;
             }
@@ -97,7 +97,7 @@ pub(crate) fn named_type_of(e: &Expression) -> Option<DataType> {
     match &e.kind {
         ExprKind::TypedPattern { ty, .. } => Some((**ty).clone()),
         ExprKind::Paren(inner) => named_type_of(inner),
-        ExprKind::SystemCall(__b1) if __b1.name == "$__xz_named_cast" && __b1.args.len() == 2 => {let (_name, args) = (&__b1.name, &__b1.args); 
+        ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$__xz_named_cast" && bx_system_call.args.len() == 2 => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
             match &args[0].kind {
                 ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
                     Some(type_ref(&h.path[0].name.name))
@@ -663,7 +663,7 @@ pub(crate) fn layout_struct_type<S: AsRef<str>>(
 fn lit_i64(e: &Expression) -> Option<i64> {
     use crate::ast::expr::{NumberLiteral, UnaryOp};
     match &e.kind {
-        ExprKind::Number(__b2) if matches!(&**__b2, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**__b2 else { unreachable!() }; value.parse().ok() },
+        ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
         ExprKind::Unary {
             op: UnaryOp::Minus,
             operand,
@@ -1146,7 +1146,7 @@ impl PlanBuilder<'_> {
             match it {
                 AssignmentPatternItem::Ordered(e) => match &e.kind {
                     // §10.9.1, §10.9.2: `'{n{a, b}}` repeats its items.
-                    ExprKind::Replication(__b3) => {let (count, exprs) = (&__b3.count, &__b3.exprs); 
+                    ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                         let c = usize::try_from(self.r.const_i64(count)?).ok()?;
                         if c.checked_mul(exprs.len())? > MAX_ELEMS {
                             return None;

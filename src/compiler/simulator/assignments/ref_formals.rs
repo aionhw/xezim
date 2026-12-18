@@ -238,7 +238,7 @@ impl Simulator {
                     )
                 })
             }
-            ExprKind::RangeSelect(__b0) => { let (expr, kind, left, right) = (&__b0.expr, &__b0.kind, &__b0.left, &__b0.right); self.ref_formal_redirect_inner(expr, true).map(|ne| {
+            ExprKind::RangeSelect(bx_range_select) => { let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); self.ref_formal_redirect_inner(expr, true).map(|ne| {
                 Expression::new(
                     ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(ne),
@@ -260,7 +260,7 @@ impl Simulator {
             // copy-back delivers the frame copy to the caller's actual —
             // redirecting here would bypass that copy and let the stale
             // call-time value clobber the write at return.
-            ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 if let ExprKind::Ident(rh) = &expr.kind {
                     if rh.path.len() == 1 && rh.path[0].selects.is_empty() {
                         let key = format!("{}.{}", rh.path[0].name.name, member.name);

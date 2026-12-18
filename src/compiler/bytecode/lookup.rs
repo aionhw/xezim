@@ -309,8 +309,8 @@ impl<'a> BytecodeCompiler<'a> {
         loop {
             root = match &mut root.kind {
                 ExprKind::Index { expr, .. } => { &mut **expr },
-            ExprKind::RangeSelect(__b0) => { let expr = &mut __b0.expr; &mut **expr },
-            ExprKind::MemberAccess(__b1) => { let expr = &mut __b1.expr; &mut **expr },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &mut bx_range_select.expr; &mut **expr },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &mut bx_member_access.expr; &mut **expr },
                 ExprKind::Ident(h) => {
                     h.path[0].name.name = key;
                     h.cached_signal_id = crate::ast::cache::SignalCache::new(None);

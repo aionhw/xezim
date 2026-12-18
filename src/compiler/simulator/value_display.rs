@@ -182,9 +182,9 @@ impl Simulator {
     /// an unpacked struct of plain members, member by member. `None` for any
     /// other argument.
     pub(super) fn render_p_struct_call(&mut self, arg: &Expression) -> Option<String> {
-        let ExprKind::Call(__b0) = &arg.kind else {
+        let ExprKind::Call(bx_call) = &arg.kind else {
             return None;
-        };let func = &__b0.func; 
+        };let func = &bx_call.func; 
         let ExprKind::Ident(h) = &func.kind else {
             return None;
         };
@@ -508,7 +508,7 @@ impl Simulator {
                     out.push(("this", Vec::new()));
                     true
                 }
-                ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                     links(expr, out) && {
                         out.push((member.name.as_str(), Vec::new()));
                         true
@@ -695,9 +695,9 @@ impl Simulator {
     /// named one for a static call. The call runs once; `None` (nothing
     /// evaluated) when the operand is not such a call.
     pub(super) fn render_p_class_call_sized_struct(&mut self, arg: &Expression) -> Option<String> {
-        let ExprKind::Call(__b2) = &arg.kind else {
+        let ExprKind::Call(bx_call1) = &arg.kind else {
             return None;
-        };let func = &__b2.func; 
+        };let func = &bx_call1.func; 
         if self.module.classes.is_empty() {
             return None;
         }
@@ -710,7 +710,7 @@ impl Simulator {
                 && !sim.signal_name_to_id.contains_key(n)
         };
         let (recv, method): (Expression, String) = match &func.kind {
-            ExprKind::MemberAccess(__b3) => { let (expr, member) = (&__b3.expr, &__b3.member); ((**expr).clone(), member.name.clone()) },
+            ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); ((**expr).clone(), member.name.clone()) },
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
@@ -726,7 +726,7 @@ impl Simulator {
             _ => return None,
         };
         let (cls, spec, handle) = match &recv.kind {
-            ExprKind::Specialization(__b4) => {
+            ExprKind::Specialization(_bx_specialization) => {
                 let spec = self
                     .resolve_call_spec_params(Self::extract_call_spec(&recv), &self.current_spec)?;
                 (spec.0.clone(), Some(spec), None)
@@ -1075,13 +1075,13 @@ impl Simulator {
     pub(super) fn p_decl_type(&mut self, arg: &Expression) -> Option<DataType> {
         match &arg.kind {
             ExprKind::Paren(e) => self.p_decl_type(e),
-            ExprKind::Call(__b5) => { let func = &__b5.func; self.call_return_type(func) },
+            ExprKind::Call(bx_call2) => { let func = &bx_call2.func; self.call_return_type(func) },
             // An element of an unpacked collection keeps the declared
             // element type (the unpacked dimensions sit on the declarator).
             ExprKind::Index { expr, .. } => {
                 self.p_decl_type(expr)
              },
-            ExprKind::RangeSelect(__b6) => {let expr = &__b6.expr; 
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr; 
                 self.p_decl_type(expr)
              }
             _ => {
@@ -1218,9 +1218,9 @@ impl Simulator {
             {
                 Some((h.path[0].name.name.clone(), h.path[1].name.name.clone()))
             }
-            ExprKind::MemberAccess(__b7) => {let (expr, member) = (&__b7.expr, &__b7.member); 
+            ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 let base = match &expr.kind {
-                    ExprKind::Specialization(__b8) => { let base = &__b8.base; base.as_ref() },
+                    ExprKind::Specialization(bx_specialization1) => { let base = &bx_specialization1.base; base.as_ref() },
                     _ => expr.as_ref(),
                 };
                 let ExprKind::Ident(h) = &base.kind else {
@@ -1247,8 +1247,8 @@ impl Simulator {
         }
         let idx = cd.param_order.iter().position(|p| *p == tn)?;
         let text = match &arg.kind {
-            ExprKind::MemberAccess(__b9) => { let expr = &__b9.expr; match &expr.kind {
-                ExprKind::Specialization(__b10) => { let type_args_text = &__b10.type_args_text; type_args_text.clone() },
+            ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; match &expr.kind {
+                ExprKind::Specialization(bx_specialization2) => { let type_args_text = &bx_specialization2.type_args_text; type_args_text.clone() },
                 _ => return None,
             } },
             _ => return None,
@@ -1346,7 +1346,7 @@ impl Simulator {
         };
         // (class, its specialization, member)
         let (cls, spec, member) = match &base.kind {
-            ExprKind::MemberAccess(__b11) => { let (scope, member) = (&__b11.expr, &__b11.member); match &scope.kind {
+            ExprKind::MemberAccess(bx_member_access4) => { let (scope, member) = (&bx_member_access4.expr, &bx_member_access4.member); match &scope.kind {
                 ExprKind::Ident(h)
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -1354,7 +1354,7 @@ impl Simulator {
                 {
                     (h.path[0].name.name.clone(), None, member.name.clone())
                 }
-                ExprKind::Specialization(__b12) => {
+                ExprKind::Specialization(_bx_specialization3) => {
                     let spec = self.resolve_call_spec_params(
                         Self::extract_call_spec(scope),
                         &self.current_spec,

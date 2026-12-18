@@ -453,7 +453,7 @@ impl Simulator {
                                 .is_some_and(|cls| self.class_has_method(&cls, nm))
                     }
                     // `obj.method;` via member-access dot syntax.
-                    ExprKind::MemberAccess(__b0) => { let (recv, member) = (&__b0.expr, &__b0.member); self
+                    ExprKind::MemberAccess(bx_member_access) => { let (recv, member) = (&bx_member_access.expr, &bx_member_access.member); self
                         .eval_handle_expr(recv)
                         .and_then(|hh| {
                             self.heap
@@ -513,7 +513,7 @@ impl Simulator {
             if let StatementKind::Expr(expr) = &stmt.kind
                 && (self.module.dpi_imports.is_empty() || self.dpi_task_callee(expr).is_none())
             {
-                if let ExprKind::Call(__b1) = &expr.kind {let (func, args) = (&__b1.func, &__b1.args); 
+                if let ExprKind::Call(bx_call) = &expr.kind {let (func, args) = (&bx_call.func, &bx_call.args); 
                     if let ExprKind::Ident(h) = &func.kind {
                         if h.path.len() == 1 {
                             // A bare name that is ALSO a method on the current
@@ -582,7 +582,7 @@ impl Simulator {
             if let StatementKind::Expr(expr) = &stmt.kind
                 && (self.module.dpi_imports.is_empty() || self.dpi_task_callee(expr).is_none())
             {
-                if let ExprKind::Call(__b2) = &expr.kind {let (func, args) = (&__b2.func, &__b2.args); 
+                if let ExprKind::Call(bx_call1) = &expr.kind {let (func, args) = (&bx_call1.func, &bx_call1.args); 
                     if let Some(td) = self.package_task_target(func) {
                         if self.stmts_have_blocking(&td.items) {
                             let mut cleanup = self.bind_task_frame(&td, args, None);
@@ -612,7 +612,7 @@ impl Simulator {
             if let StatementKind::Expr(expr) = &stmt.kind
                 && (self.module.dpi_imports.is_empty() || self.dpi_task_callee(expr).is_none())
             {
-                if let ExprKind::Call(__b3) = &expr.kind {let (func, args) = (&__b3.func, &__b3.args); 
+                if let ExprKind::Call(bx_call2) = &expr.kind {let (func, args) = (&bx_call2.func, &bx_call2.args); 
                     {
                         {
                             let full = self.resolve_hier_task_target(func);
@@ -642,7 +642,7 @@ impl Simulator {
             // synchronously and hang at t=0. Non-blocking methods (functions, or
             // tasks with no top-level wait) keep the synchronous path.
             if let StatementKind::Expr(expr) = &stmt.kind {
-                if let ExprKind::Call(__b4) = &expr.kind {let (func, args) = (&__b4.func, &__b4.args); 
+                if let ExprKind::Call(bx_call3) = &expr.kind {let (func, args) = (&bx_call3.func, &bx_call3.args); 
                     // Preserve receivers evaluated by this probe, including
                     // selected elements, for the nonblocking fallback.
                     let mut call_recv: Option<(usize, String)> = None;
@@ -704,7 +704,7 @@ impl Simulator {
                             };
                             handle.map(|hh| (hh, last.name.name))
                         }
-                        ExprKind::MemberAccess(__b5) => {let (recv, member) = (&__b5.expr, &__b5.member); 
+                        ExprKind::MemberAccess(bx_member_access1) => {let (recv, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                             match self.eval_handle_expr(recv) {
                                 None if !matches!(&recv.kind, ExprKind::Call { .. })
                                     && self
@@ -759,7 +759,7 @@ impl Simulator {
                             // that calls `super.m()` inlined itself again and
                             // recursed at one time step without ever waiting.
                             let is_super = match &func.kind {
-                                ExprKind::MemberAccess(__b6) => {let recv = &__b6.expr; 
+                                ExprKind::MemberAccess(bx_member_access2) => {let recv = &bx_member_access2.expr; 
                                     matches!(&recv.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "super")
                                 }
                                 ExprKind::Ident(h) => {
@@ -868,7 +868,7 @@ impl Simulator {
             // running synchronously prevents its blocking `get` from suspending.
             // Inline the selected body so those waits can suspend the process.
             if let StatementKind::Expr(expr) = &stmt.kind {
-                if let ExprKind::Call(__b7) = &expr.kind {let (func, args) = (&__b7.func, &__b7.args); 
+                if let ExprKind::Call(bx_call4) = &expr.kind {let (func, args) = (&bx_call4.func, &bx_call4.args); 
                     // `Class::method()` reaches here in two parse shapes:
                     // a flattened 2-segment Ident `[Class, method]`, OR a
                     // MemberAccess `{ expr: Ident(Class), member: member }`
@@ -916,14 +916,14 @@ impl Simulator {
                                             .map(|c| (c, h.path[1].name.name.clone(), None))
                                     })
                             }
-                            ExprKind::MemberAccess(__b8) => { let (recv, member) = (&__b8.expr, &__b8.member); match &recv.kind {
+                            ExprKind::MemberAccess(bx_member_access3) => { let (recv, member) = (&bx_member_access3.expr, &bx_member_access3.member); match &recv.kind {
                                 // `C#(T)::method(...)` — the receiver is a
                                 // parameterized static class. Stage 1b's receiver
                                 // is a HANDLE; a `Specialization` receiver is a
                                 // TYPE, so it reaches here (static form). Build
                                 // the concrete specialized class name and classify
                                 // its blocking method like the plain static form.
-                                ExprKind::Specialization(__b9) => {let (base, type_args_text) = (&__b9.base, &__b9.type_args_text); 
+                                ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text); 
                                     let bn = Self::leaf_ident_name(base).unwrap_or_default();
                                     if bn.is_empty() {
                                         None
@@ -992,8 +992,8 @@ impl Simulator {
                         // its class above) carries the same specialization here.
                         let mut recv_spec: Option<(String, String)> = tf_spec;
                         if recv_spec.is_none() {
-                            if let ExprKind::MemberAccess(__b10) = &func.kind {let mrecv = &__b10.expr; 
-                                if let ExprKind::Specialization(__b11) = &mrecv.kind {
+                            if let ExprKind::MemberAccess(bx_member_access4) = &func.kind {let mrecv = &bx_member_access4.expr; 
+                                if let ExprKind::Specialization(_bx_specialization1) = &mrecv.kind {
                                     recv_spec = self.resolve_call_spec_params(
                                         Self::extract_call_spec(&func.clone()),
                                         &self.current_spec,
@@ -1056,14 +1056,14 @@ impl Simulator {
             // mailbox_get_waiters and return. A subsequent `put` will
             // assign + reschedule the continuation.
             if let StatementKind::Expr(expr) = &stmt.kind {
-                if let ExprKind::Call(__b12) = &expr.kind {let (func, args) = (&__b12.func, &__b12.args); 
+                if let ExprKind::Call(bx_call5) = &expr.kind {let (func, args) = (&bx_call5.func, &bx_call5.args); 
                     // `mb.get(v)` parses as either
                     //   Call{ func: Ident(hier=[mb,get]), args=[v] }   (common)
                     //   Call{ func: MemberAccess{expr=mb, member=get} }
                     // Recognise both forms; the receiver in the hier-Ident
                     // case is the path with the last segment stripped.
                     let (recv_expr_opt, method): (Option<Expression>, String) = match &func.kind {
-                        ExprKind::MemberAccess(__b13) => {let (recv, member) = (&__b13.expr, &__b13.member); 
+                        ExprKind::MemberAccess(bx_member_access5) => {let (recv, member) = (&bx_member_access5.expr, &bx_member_access5.member); 
                             (Some((**recv).clone()), member.name.clone())
                         }
                         ExprKind::Ident(hier) if hier.path.len() >= 2 => {
@@ -2911,7 +2911,7 @@ impl Simulator {
                     }
                     .and_then(|e| match &e.kind {
                         ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                        ExprKind::MemberAccess(__b14) => { let member = &__b14.member; Some(member.name.as_str()) },
+                        ExprKind::MemberAccess(bx_member_access6) => { let member = &bx_member_access6.member; Some(member.name.as_str()) },
                         _ => None,
                     });
                     if leaf.is_some_and(|n| {

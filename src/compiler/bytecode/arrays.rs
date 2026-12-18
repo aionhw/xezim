@@ -926,7 +926,7 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn names_unpacked_collection(&self, e: &Expression) -> bool {
         let e = match &e.kind {
             ExprKind::Paren(i) => i.as_ref(),
-            ExprKind::RangeSelect(__b0) => { let expr = &__b0.expr; expr.as_ref() },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; expr.as_ref() },
             _ => e,
         };
         let ExprKind::Ident(h) = &e.kind else {
@@ -1184,7 +1184,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Ident(h) if h.path.iter().all(|seg| seg.selects.is_empty()) => Some(h),
             ExprKind::Paren(inner) => { Self::plain_selected_signal_root(inner) },
             ExprKind::Index { expr: inner, .. } => { Self::plain_selected_signal_root(inner) },
-            ExprKind::RangeSelect(__b1) => { let inner = &__b1.expr; Self::plain_selected_signal_root(inner) },
+            ExprKind::RangeSelect(bx_range_select1) => { let inner = &bx_range_select1.expr; Self::plain_selected_signal_root(inner) },
             _ => None,
         }
     }

@@ -675,13 +675,13 @@ const ELAB_CONST_SYSFUNCS: &[&str] = &[
 fn contains_simtime_syscall(e: &ast::expr::Expression) -> bool {
     let mut found = false;
     type_lint::visit_expr(e, &mut |e| {
-        if let ast::expr::ExprKind::SystemCall(__b0) = &e.kind
-            && !ELAB_CONST_SYSFUNCS.contains(&__b0.name.as_str())
+        if let ast::expr::ExprKind::SystemCall(bx_system_call) = &e.kind
+            && !ELAB_CONST_SYSFUNCS.contains(&bx_system_call.name.as_str())
             && !matches!(
-                __b0.name.as_str(),
+                bx_system_call.name.as_str(),
                 "$__xz_named_cast" | "$__xz_type_cast" | "$__xz_size_cast"
             )
-        {let _name = &__b0.name; 
+        {let _name = &bx_system_call.name; 
             found = true;
         }
     });
@@ -733,13 +733,13 @@ fn elab_classifies_const(
             parts.iter().all(|p| elab_classifies_const(p, elab, scope))
         }
         ExprKind::Paren(inner) => elab_classifies_const(inner, elab, scope),
-        ExprKind::MemberAccess(__b1) => {let (expr, member) = (&__b1.expr, &__b1.member); 
+        ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
             elab_classifies_const(expr, elab, scope) || has_param(&member.name)
         }
         ExprKind::Index { expr, index } => {
             elab_classifies_const(expr, elab, scope) && elab_classifies_const(index, elab, scope)
         }
-        ExprKind::SystemCall(__b2) => {let args = &__b2.args; 
+        ExprKind::SystemCall(bx_system_call1) => {let args = &bx_system_call1.args; 
             args.iter().all(|a| elab_classifies_const(a, elab, scope))
         }
         _ => false,

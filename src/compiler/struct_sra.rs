@@ -135,9 +135,9 @@ fn effect_free(e: &Expression) -> bool {
             else_expr,
         } => effect_free(condition) && effect_free(then_expr) && effect_free(else_expr),
         ExprKind::Concatenation(v) => v.iter().all(effect_free),
-        ExprKind::MemberAccess(__b0) => { let expr = &__b0.expr; effect_free(expr) },
+        ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; effect_free(expr) },
         ExprKind::Index { expr, index } => effect_free(expr) && effect_free(index),
-        ExprKind::RangeSelect(__b1) => { let (expr, left, right) = (&__b1.expr, &__b1.left, &__b1.right); effect_free(expr) && effect_free(left) && effect_free(right) },
+        ExprKind::RangeSelect(bx_range_select) => { let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right); effect_free(expr) && effect_free(left) && effect_free(right) },
         _ => false,
     }
 }
@@ -322,23 +322,23 @@ fn expr_mentions_prefix(e: &Expression, prefix: &str, fname: &str) -> bool {
         ExprKind::Index { expr, index } => {
             expr_mentions_prefix(expr, prefix, fname) || expr_mentions_prefix(index, prefix, fname)
         }
-        ExprKind::RangeSelect(__b2) => {let (expr, left, right) = (&__b2.expr, &__b2.left, &__b2.right); 
+        ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right); 
             expr_mentions_prefix(expr, prefix, fname)
                 || expr_mentions_prefix(left, prefix, fname)
                 || expr_mentions_prefix(right, prefix, fname)
         }
-        ExprKind::MemberAccess(__b3) => { let expr = &__b3.expr; expr_mentions_prefix(expr, prefix, fname) },
+        ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; expr_mentions_prefix(expr, prefix, fname) },
         ExprKind::Concatenation(xs) => {
             xs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
          },
-            ExprKind::SystemCall(__b4) => {let xs = &__b4.args; 
+            ExprKind::SystemCall(bx_system_call) => {let xs = &bx_system_call.args; 
             xs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
          }
-        ExprKind::Replication(__b5) => {let (count, exprs) = (&__b5.count, &__b5.exprs); 
+        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
             expr_mentions_prefix(count, prefix, fname)
                 || exprs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
         }
-        ExprKind::Call(__b6) => {let (func, args) = (&__b6.func, &__b6.args); 
+        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args); 
             expr_mentions_prefix(func, prefix, fname)
                 || args.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
         }
@@ -371,7 +371,7 @@ impl Ctx<'_> {
     /// into `(root_expr, "m1.m2....")`.
     fn peel_member_chain<'e>(mut e: &'e Expression) -> (&'e Expression, Vec<&'e str>) {
         let mut chain = Vec::new();
-        while let ExprKind::MemberAccess(__b7) = &e.kind {let (expr, member) = (&__b7.expr, &__b7.member); 
+        while let ExprKind::MemberAccess(bx_member_access2) = &e.kind {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
             chain.push(member.name.as_str());
             e = expr;
         }
@@ -415,7 +415,7 @@ impl Ctx<'_> {
     fn expr(&self, e: &mut Expression) -> Option<()> {
         let span = e.span;
         let replace: Option<Expression> = match &mut e.kind {
-            ExprKind::MemberAccess(__b8) => {let (direct_base, member) = (&mut __b8.expr, &mut __b8.member); 
+            ExprKind::MemberAccess(bx_member_access3) => {let (direct_base, member) = (&mut bx_member_access3.expr, &mut bx_member_access3.member); 
                 let outer_member = member.name.as_str();
                 let (root, chain) = Self::peel_member_chain(direct_base);
                 let mut full_chain = chain;
@@ -467,11 +467,11 @@ impl Ctx<'_> {
             }
             // `d.size()` / `d.num()`: the call site fixes the element count
             // (§7.5.2), so it folds to a constant.
-            ExprKind::Call(__b9) => {let (func, args) = (&mut __b9.func, &mut __b9.args); 
-                if let ExprKind::MemberAccess(__b13) = &func.kind
-                    && let Some(n) = bare_name(&__b13.expr)
+            ExprKind::Call(bx_call1) => {let (func, args) = (&mut bx_call1.func, &mut bx_call1.args); 
+                if let ExprKind::MemberAccess(bx_member_access4) = &func.kind
+                    && let Some(n) = bare_name(&bx_member_access4.expr)
                     && let Some(Kind::Array(_, len)) = self.names.get(n)
-                {let (_base, member) = (&__b13.expr, &__b13.member); 
+                {let (_base, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                     if !matches!(member.name.as_str(), "size" | "num") || !args.is_empty() {
                         return None;
                     }
@@ -554,7 +554,7 @@ impl Ctx<'_> {
                 self.expr(index)?;
                 None
             }
-            ExprKind::RangeSelect(__b10) => {let (a, left, right) = (&mut __b10.expr, &mut __b10.left, &mut __b10.right); 
+            ExprKind::RangeSelect(bx_range_select2) => {let (a, left, right) = (&mut bx_range_select2.expr, &mut bx_range_select2.left, &mut bx_range_select2.right); 
                 self.expr(a)?;
                 self.expr(left)?;
                 self.expr(right)?;
@@ -566,14 +566,14 @@ impl Ctx<'_> {
                 }
                 None
             }
-            ExprKind::Replication(__b11) => {let (count, exprs) = (&mut __b11.count, &mut __b11.exprs); 
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&mut bx_replication1.count, &mut bx_replication1.exprs); 
                 self.expr(count)?;
                 for x in exprs {
                     self.expr(x)?;
                 }
                 None
             }
-            ExprKind::SystemCall(__b12) => {let args = &mut __b12.args; 
+            ExprKind::SystemCall(bx_system_call1) => {let args = &mut bx_system_call1.args; 
                 for a in args {
                     self.expr(a)?;
                 }

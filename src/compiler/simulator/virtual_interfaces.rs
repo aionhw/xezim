@@ -113,7 +113,7 @@ impl Simulator {
                     );
                 }
                 let property = match &expr.kind {
-                    ExprKind::MemberAccess(__b1) => { let (owner, member) = (&__b1.expr, &__b1.member); self
+                    ExprKind::MemberAccess(bx_member_access) => { let (owner, member) = (&bx_member_access.expr, &bx_member_access.member); self
                         .vif_owner_of_expr(owner)
                         .map(|owner| (owner, member.name.as_str())) },
                     ExprKind::Ident(h) if h.path.len() > 1 => {
@@ -273,7 +273,7 @@ impl Simulator {
                 }
                 self.nested_iface_operand(e)
             }
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 // §8.26/§25.10: `C#(T)::svif` — a static virtual interface of a
                 // SPECIALIZATION. The receiver is a `Specialization` node, so no
                 // Ident/This arm below can name it, and the operand classified as
@@ -351,7 +351,7 @@ impl Simulator {
         let head = loop {
             match &cur.kind {
                 ExprKind::Ident(h) => break h.path.first()?.name.name.as_str(),
-                ExprKind::MemberAccess(__b2) => { let expr = &__b2.expr; cur = expr },
+                ExprKind::MemberAccess(bx_member_access2) => { let expr = &bx_member_access2.expr; cur = expr },
             ExprKind::Index { expr, .. } => { cur = expr },
                 _ => return None,
             }
@@ -371,10 +371,10 @@ impl Simulator {
         fn base(e: &Expression) -> Option<&HierarchicalIdentifier> {
             match &e.kind {
                 ExprKind::Ident(h) => Some(h),
-                ExprKind::MemberAccess(__b3) => { let expr = &__b3.expr; base(expr) },
+                ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; base(expr) },
             ExprKind::Index { expr, .. } => { base(expr) },
-            ExprKind::RangeSelect(__b4) => { let expr = &__b4.expr; base(expr) },
-                ExprKind::Call(__b5) => { let func = &__b5.func; base(func) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; base(expr) },
+                ExprKind::Call(bx_call) => { let func = &bx_call.func; base(func) },
                 _ => None,
             }
         }
@@ -403,10 +403,10 @@ impl Simulator {
         let replacement = Self::resolved_iface_expr(path, e.span);
         fn replace_base(e: &mut Expression, replacement: Expression) {
             match &mut e.kind {
-                ExprKind::MemberAccess(__b6) => { let expr = &mut __b6.expr; replace_base(expr, replacement) },
+                ExprKind::MemberAccess(bx_member_access4) => { let expr = &mut bx_member_access4.expr; replace_base(expr, replacement) },
             ExprKind::Index { expr, .. } => { replace_base(expr, replacement) },
-            ExprKind::RangeSelect(__b7) => { let expr = &mut __b7.expr; replace_base(expr, replacement) },
-                ExprKind::Call(__b8) => { let func = &mut __b8.func; replace_base(func, replacement) },
+            ExprKind::RangeSelect(bx_range_select1) => { let expr = &mut bx_range_select1.expr; replace_base(expr, replacement) },
+                ExprKind::Call(bx_call1) => { let func = &mut bx_call1.func; replace_base(func, replacement) },
                 _ => *e = replacement,
             }
         }
@@ -429,12 +429,12 @@ impl Simulator {
             match &e.kind {
                 ExprKind::Index { .. } => true,
                 ExprKind::Ident(h) => h.path.iter().any(|s| !s.selects.is_empty()),
-                ExprKind::MemberAccess(__b9) => { let expr = &__b9.expr; has_select(expr) },
+                ExprKind::MemberAccess(bx_member_access5) => { let expr = &bx_member_access5.expr; has_select(expr) },
                 _ => false,
             }
         }
         let prop = match &e.kind {
-            ExprKind::MemberAccess(__b10) => { let member = &__b10.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access6) => { let member = &bx_member_access6.member; member.name.as_str() },
             ExprKind::Ident(h) if h.path.len() >= 2 && h.path.last()?.selects.is_empty() => {
                 h.path.last()?.name.name.as_str()
             }
@@ -445,7 +445,7 @@ impl Simulator {
         }
         let prop = prop.to_string();
         let recv = match &e.kind {
-            ExprKind::MemberAccess(__b11) => { let expr = &__b11.expr; (**expr).clone() },
+            ExprKind::MemberAccess(bx_member_access7) => { let expr = &bx_member_access7.expr; (**expr).clone() },
             ExprKind::Ident(h) => {
                 let mut bh = h.clone();
                 bh.path.pop();
@@ -591,7 +591,7 @@ impl Simulator {
                 }
                 Some(oh)
             }
-            ExprKind::MemberAccess(__b12) => {let (expr, member) = (&__b12.expr, &__b12.member); 
+            ExprKind::MemberAccess(bx_member_access8) => {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member); 
                 let base = self.chain_handle(expr)?;
                 self.heap
                     .get(base)?
@@ -866,7 +866,7 @@ impl Simulator {
                 .map(|s| s.name.name.as_str()),
             ExprKind::Index { expr, .. } => match &expr.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::MemberAccess(__b13) => { let member = &__b13.member; Some(member.name.as_str()) },
+                ExprKind::MemberAccess(bx_member_access9) => { let member = &bx_member_access9.member; Some(member.name.as_str()) },
                 _ => None,
             },
             _ => None,
@@ -895,7 +895,7 @@ impl Simulator {
                     [seg] if seg.selects.is_empty() => (None, seg.name.name.as_str(), 1),
                     _ => return false,
                 },
-                ExprKind::MemberAccess(__b14) => { let (o, member) = (&__b14.expr, &__b14.member); match &o.kind {
+                ExprKind::MemberAccess(bx_member_access10) => { let (o, member) = (&bx_member_access10.expr, &bx_member_access10.member); match &o.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                         (Some(h.path[0].name.name.as_str()), member.name.as_str(), 1)
                     }
@@ -941,7 +941,7 @@ impl Simulator {
             // `C::p` and `pkg::C::p` (§8.3.6-1, §26.3) both name a static
             // property; the leaf is the property either way.
             ExprKind::Ident(h) if h.path.len() <= 3 => h.path.last().map(|s| s.name.name.as_str()),
-            ExprKind::MemberAccess(__b15) => { let member = &__b15.member; Some(member.name.as_str()) },
+            ExprKind::MemberAccess(bx_member_access11) => { let member = &bx_member_access11.member; Some(member.name.as_str()) },
             _ => None,
         };
         leaf.is_some_and(|l| self.vif_capable_static_set().contains(l))
@@ -1119,13 +1119,13 @@ impl Simulator {
                     _ => None,
                 }
             }
-            ExprKind::MemberAccess(__b16) => {let (expr, member) = (&__b16.expr, &__b16.member); 
+            ExprKind::MemberAccess(bx_member_access12) => {let (expr, member) = (&bx_member_access12.expr, &bx_member_access12.member); 
                 let p = member.name.as_str();
                 if !static_name(p) {
                     return None;
                 }
                 match &expr.kind {
-                    ExprKind::Specialization(__b17) => {
+                    ExprKind::Specialization(_bx_specialization) => {
                         let spec = self.resolve_call_spec_params(
                             Self::extract_call_spec(expr),
                             &self.current_spec,
@@ -1150,7 +1150,7 @@ impl Simulator {
                     // head `extract_call_spec` reads for `pkg::C#(args)::p`.
                     // The READ side parses this way; the write side keeps the
                     // package as a leading Ident path segment (arm above).
-                    ExprKind::MemberAccess(__b18) => { let head = &__b18.member; match class_head(&head.name) {
+                    ExprKind::MemberAccess(bx_member_access13) => { let head = &bx_member_access13.member; match class_head(&head.name) {
                         Some((cls, spec)) => keyed(&cls, spec, p),
                         None => None,
                     } },
@@ -1187,7 +1187,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() == 2 => {
                 Some(format!("{}.{}", h.path[0].name.name, h.path[1].name.name))
             }
-            ExprKind::MemberAccess(__b19) => {let (expr, member) = (&__b19.expr, &__b19.member); 
+            ExprKind::MemberAccess(bx_member_access14) => {let (expr, member) = (&bx_member_access14.expr, &bx_member_access14.member); 
                 if let ExprKind::Ident(bh) = &expr.kind {
                     if bh.path.len() == 1 {
                         Some(format!("{}.{}", bh.path[0].name.name, member.name))
@@ -1261,7 +1261,7 @@ impl Simulator {
     fn vif_member_store(&self, e: &Expression) -> Option<(String, Option<String>)> {
         let leaf = match &e.kind {
             ExprKind::Ident(h) if h.path.len() > 1 => h.path.last()?.name.name.as_str(),
-            ExprKind::MemberAccess(__b20) => { let member = &__b20.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access15) => { let member = &bx_member_access15.member; member.name.as_str() },
             _ => return None,
         };
         if !self.vif_member_leaf(leaf) {
@@ -1433,7 +1433,7 @@ impl Simulator {
         let Some((name, _)) = self.vif_member_store(lvalue) else {
             return false;
         };
-        let bound = if let ExprKind::Call(__b21) = &rvalue.kind {
+        let bound = if let ExprKind::Call(_bx_call2) = &rvalue.kind {
             let value = self.eval_expr(rvalue);
             value
                 .to_u64()
@@ -1686,7 +1686,7 @@ impl Simulator {
         // owner lookups of a name or member target are reads.
         let target_prop: Option<&str> = match &lvalue.kind {
             ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-            ExprKind::MemberAccess(__b22) => { let member = &__b22.member; Some(member.name.as_str()) },
+            ExprKind::MemberAccess(bx_member_access16) => { let member = &bx_member_access16.member; Some(member.name.as_str()) },
             _ => None,
         };
         if target_prop.is_some_and(|p| !self.class_member_names().vif_props.contains(p)) {
@@ -1754,7 +1754,7 @@ impl Simulator {
                 let handle = self.eval_handle_expr(&owner_expr).unwrap_or(0);
                 (handle, h.path[n - 1].name.name.clone())
             }
-            ExprKind::MemberAccess(__b23) => {let (expr, member) = (&__b23.expr, &__b23.member); 
+            ExprKind::MemberAccess(bx_member_access17) => {let (expr, member) = (&bx_member_access17.expr, &bx_member_access17.member); 
                 let obj_handle = match &expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 => {
                         let obj = h.path[0].name.name.as_str();
@@ -1796,7 +1796,7 @@ impl Simulator {
                     idx_exprs.iter().map(|ix| self.eval_expr(ix)).collect();
                 let (obj_handle, prop_base) = match &base.kind {
                     // d.vif_arr  (MemberAccess on a class handle)
-                    ExprKind::MemberAccess(__b24) => {let (outer, member) = (&__b24.expr, &__b24.member); 
+                    ExprKind::MemberAccess(bx_member_access18) => {let (outer, member) = (&bx_member_access18.expr, &bx_member_access18.member); 
                         let h = match &outer.kind {
                             ExprKind::Ident(h) if h.path.len() == 1 => {
                                 let obj = h.path[0].name.name.as_str();
@@ -2159,7 +2159,7 @@ impl Simulator {
                             .map(str::to_string)
                     })
             }
-            ExprKind::MemberAccess(__b25) => {let (expr, member) = (&__b25.expr, &__b25.member); 
+            ExprKind::MemberAccess(bx_member_access19) => {let (expr, member) = (&bx_member_access19.expr, &bx_member_access19.member); 
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 {
                         let head = &h.path[0].name.name;
@@ -2303,7 +2303,7 @@ impl Simulator {
                     }
                     break;
                 }
-                ExprKind::MemberAccess(__b26) => {let (expr, member) = (&__b26.expr, &__b26.member); 
+                ExprKind::MemberAccess(bx_member_access20) => {let (expr, member) = (&bx_member_access20.expr, &bx_member_access20.member); 
                     multi = true;
                     names[n] = member.name.as_str();
                     n += 1;
@@ -2368,7 +2368,7 @@ impl Simulator {
         match &e.kind {
             ExprKind::Index { .. } => true,
             ExprKind::Ident(h) => h.path.iter().any(|s| !s.selects.is_empty()),
-            ExprKind::MemberAccess(__b27) => { let expr = &__b27.expr; Self::member_chain_has_index(expr) },
+            ExprKind::MemberAccess(bx_member_access21) => { let expr = &bx_member_access21.expr; Self::member_chain_has_index(expr) },
             _ => false,
         }
     }
@@ -2574,7 +2574,7 @@ impl Simulator {
                         out.push(s);
                     }
                 }
-                ExprKind::MemberAccess(__b28) => {let (expr, member) = (&__b28.expr, &__b28.member); 
+                ExprKind::MemberAccess(bx_member_access22) => {let (expr, member) = (&bx_member_access22.expr, &bx_member_access22.member); 
                     segs_of(sim, expr, out)?;
                     out.push(member.name.clone());
                 }
@@ -2743,7 +2743,7 @@ impl Simulator {
                     });
                     true
                 }
-                ExprKind::MemberAccess(__b29) => {let (expr, member) = (&__b29.expr, &__b29.member); 
+                ExprKind::MemberAccess(bx_member_access23) => {let (expr, member) = (&bx_member_access23.expr, &bx_member_access23.member); 
                     if !collect(expr, out, allow_this) {
                         return false;
                     }
@@ -2812,7 +2812,7 @@ impl Simulator {
         // scope; any other chain is left before a segment is copied.
         fn selects_a_scope(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::MemberAccess(__b30) => { let expr = &__b30.expr; match &expr.kind {
+                ExprKind::MemberAccess(bx_member_access24) => { let expr = &bx_member_access24.expr; match &expr.kind {
                     ExprKind::Index { .. } => true,
                     _ => selects_a_scope(expr),
                 } },
@@ -2899,14 +2899,14 @@ impl Simulator {
         // runs for every member read of an element (`s[0].i.x`).
         fn tail_name(e: &Expression) -> Option<&str> {
             match &e.kind {
-                ExprKind::MemberAccess(__b31) => { let member = &__b31.member; Some(member.name.as_str()) },
+                ExprKind::MemberAccess(bx_member_access25) => { let member = &bx_member_access25.member; Some(member.name.as_str()) },
                 ExprKind::Index { expr, .. } => tail_name(expr),
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
                 _ => None,
             }
         }
         let (last, prev) = match &e.kind {
-            ExprKind::MemberAccess(__b32) => {let (expr, member) = (&__b32.expr, &__b32.member); 
+            ExprKind::MemberAccess(bx_member_access26) => {let (expr, member) = (&bx_member_access26.expr, &bx_member_access26.member); 
                 (Some(member.name.as_str()), tail_name(expr))
             }
             ExprKind::Ident(h) if h.path.len() > 1 => (
@@ -3074,7 +3074,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess(__b33) => {let (base, member) = (&__b33.expr, &__b33.member); 
+            ExprKind::MemberAccess(bx_member_access27) => {let (base, member) = (&bx_member_access27.expr, &bx_member_access27.member); 
                 let mut v = Self::flatten_member_path(base)?;
                 v.push(member.name.clone());
                 Some(v)
@@ -3090,7 +3090,7 @@ impl Simulator {
             ExprKind::Index { expr: base, .. } => {
                 Some(Self::select_chain_base(base).unwrap_or(base))
              },
-            ExprKind::RangeSelect(__b34) => {let base = &__b34.expr; 
+            ExprKind::RangeSelect(bx_range_select2) => {let base = &bx_range_select2.expr; 
                 Some(Self::select_chain_base(base).unwrap_or(base))
              }
             ExprKind::Ident(h) if h.path.last().is_some_and(|s| !s.selects.is_empty()) => None,
@@ -3104,7 +3104,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 h.path.first().map(|s| s.name.name.as_str())
             }
-            ExprKind::MemberAccess(__b35) => { let base = &__b35.expr; Self::member_path_head(base) },
+            ExprKind::MemberAccess(bx_member_access28) => { let base = &bx_member_access28.expr; Self::member_path_head(base) },
             _ => None,
         }
     }
@@ -3123,7 +3123,7 @@ impl Simulator {
                 }
                 Some(h.path.len())
             }
-            ExprKind::MemberAccess(__b36) => {let (base, member) = (&__b36.expr, &__b36.member); 
+            ExprKind::MemberAccess(bx_member_access29) => {let (base, member) = (&bx_member_access29.expr, &bx_member_access29.member); 
                 let n = Self::push_member_path(base, out)?;
                 if n > 0 {
                     out.push('.');
@@ -3153,7 +3153,7 @@ impl Simulator {
         let mut cur = recv;
         let first = loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b37) => {let (base, member) = (&__b37.expr, &__b37.member); 
+                ExprKind::MemberAccess(bx_member_access30) => {let (base, member) = (&bx_member_access30.expr, &bx_member_access30.member); 
                     if names_block(&member.name) {
                         return true;
                     }
@@ -3186,7 +3186,7 @@ impl Simulator {
             return None;
         }
         let leaf = match &base.kind {
-            ExprKind::MemberAccess(__b38) => { let member = &__b38.member; member.name.as_str() },
+            ExprKind::MemberAccess(bx_member_access31) => { let member = &bx_member_access31.member; member.name.as_str() },
             ExprKind::Ident(h) => h.path.last()?.name.name.as_str(),
             _ => return None,
         };
@@ -3332,7 +3332,7 @@ impl Simulator {
                 let segs = Self::clocking_segs(hier, &scoped);
                 self.try_clocking_signal_read_with_net(&segs)
             }
-            ExprKind::MemberAccess(__b39) => {let (recv, member) = (&__b39.expr, &__b39.member); 
+            ExprKind::MemberAccess(bx_member_access32) => {let (recv, member) = (&bx_member_access32.expr, &bx_member_access32.member); 
                 if self.clocking_read_possible(recv)
                     && let Some(mut segs) = Self::flatten_member_path(recv)
                 {
@@ -4197,12 +4197,12 @@ impl Simulator {
             ExprKind::Paren(inner) => self.vif_recv_target(inner),
             // The receiver-call machinery has already evaluated this call
             // once; its virtual-interface result carries the instance token.
-            ExprKind::Call(__b40) => {
+            ExprKind::Call(_bx_call3) => {
                 let token = self.recv_call_memo_hit(recv)?.to_u64()?;
                 self.iface_by_token(token).map(|b| (b.to_string(), None))
             }
             ExprKind::Ident(h) if h.root.is_none() => self.vif_recv_path(&h.path),
-            ExprKind::MemberAccess(__b41) => {let (owner, member) = (&__b41.expr, &__b41.member); 
+            ExprKind::MemberAccess(bx_member_access33) => {let (owner, member) = (&bx_member_access33.expr, &bx_member_access33.member); 
                 if self.vif_tokens_stored
                     && let Some((bound, modport)) = self.vif_member_operand(recv)
                 {
@@ -4215,8 +4215,8 @@ impl Simulator {
                 // spelling resolves an owner HANDLE, so consult the static
                 // binding directly instead of walking a nonexistent chain.
                 let class_scope_head = match &owner.kind {
-                    ExprKind::Specialization(__b42) => { true },
-                    ExprKind::MemberAccess(__b43) => {let member = &__b43.member; 
+                    ExprKind::Specialization(_bx_specialization1) => { true },
+                    ExprKind::MemberAccess(bx_member_access34) => {let member = &bx_member_access34.member; 
                         self.module.classes.contains_key(member.name.as_str())
                     }
                     _ => false,
@@ -4256,7 +4256,7 @@ impl Simulator {
                         let owner = self.vif_owner_of_path(owner)?;
                         self.vif_named_target(Some(owner), name, Some(index))
                     }
-                    ExprKind::MemberAccess(__b44) => {let (owner, member) = (&__b44.expr, &__b44.member); 
+                    ExprKind::MemberAccess(bx_member_access35) => {let (owner, member) = (&bx_member_access35.expr, &bx_member_access35.member); 
                         if !self.vif_prop_name_possible(&member.name) {
                             return None;
                         }
@@ -4289,7 +4289,7 @@ impl Simulator {
                                 let owner = self.vif_owner_of_path(owner)?;
                                 self.vif_nd_elem_target(Some(owner), name, &sels)
                             }
-                            ExprKind::MemberAccess(__b45) => {let (owner, member) = (&__b45.expr, &__b45.member); 
+                            ExprKind::MemberAccess(bx_member_access36) => {let (owner, member) = (&bx_member_access36.expr, &bx_member_access36.member); 
                                 if !self.vif_prop_name_possible(&member.name) {
                                     return None;
                                 }
@@ -4379,9 +4379,9 @@ impl Simulator {
             }
         }
         match &cur.kind {
-            ExprKind::MemberAccess(__b46) => { let expr = &__b46.expr; cur = expr },
-            ExprKind::Call(__b47) => { let func = &__b47.func; match &func.kind {
-                ExprKind::MemberAccess(__b48) => { let expr = &__b48.expr; cur = expr },
+            ExprKind::MemberAccess(bx_member_access37) => { let expr = &bx_member_access37.expr; cur = expr },
+            ExprKind::Call(bx_call4) => { let func = &bx_call4.func; match &func.kind {
+                ExprKind::MemberAccess(bx_member_access38) => { let expr = &bx_member_access38.expr; cur = expr },
                 ExprKind::Ident(h) if h.path.len() >= 2 => {
                     return h.path[..h.path.len() - 1]
                         .iter()
@@ -4398,15 +4398,15 @@ impl Simulator {
         }
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b49) => {let (expr, member) = (&__b49.expr, &__b49.member); 
+                ExprKind::MemberAccess(bx_member_access39) => {let (expr, member) = (&bx_member_access39.expr, &bx_member_access39.member); 
                     if self.vif_prop_name_possible(&member.name) {
                         return true;
                     }
                     cur = expr;
                 }
                 ExprKind::Index { expr, .. } => { cur = expr },
-            ExprKind::RangeSelect(__b50) => { let expr = &__b50.expr; cur = expr },
-                ExprKind::Call(__b51) => { let func = &__b51.func; cur = func },
+            ExprKind::RangeSelect(bx_range_select3) => { let expr = &bx_range_select3.expr; cur = expr },
+                ExprKind::Call(bx_call5) => { let func = &bx_call5.func; cur = func },
                 ExprKind::Paren(inner) => cur = inner,
                 ExprKind::Ident(h) => {
                     return h
@@ -4455,10 +4455,10 @@ impl Simulator {
                     h.span,
                 )
             }
-            ExprKind::MemberAccess(__b52) => {let inner = &__b52.expr; 
+            ExprKind::MemberAccess(bx_member_access40) => {let inner = &bx_member_access40.expr; 
                 let mut cur: &Expression = inner;
                 let mut inner_modport = false;
-                while let ExprKind::MemberAccess(__b53) = &cur.kind {let (expr, member) = (&__b53.expr, &__b53.member); 
+                while let ExprKind::MemberAccess(bx_member_access41) = &cur.kind {let (expr, member) = (&bx_member_access41.expr, &bx_member_access41.member); 
                     inner_modport |= self.modport_names.contains(member.name.as_str());
                     cur = expr;
                 }
@@ -4467,7 +4467,7 @@ impl Simulator {
                 }
                 let mut names: Vec<String> = Vec::new();
                 let mut cur = e;
-                while let ExprKind::MemberAccess(__b54) = &cur.kind {let (expr, member) = (&__b54.expr, &__b54.member); 
+                while let ExprKind::MemberAccess(bx_member_access42) = &cur.kind {let (expr, member) = (&bx_member_access42.expr, &bx_member_access42.member); 
                     names.push(member.name.clone());
                     cur = expr;
                 }
@@ -4555,10 +4555,10 @@ impl Simulator {
         // is a HANDLE operation (`v2 = v;`, `v == null`) and stays untouched.
         match &e.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => {}
-            ExprKind::MemberAccess(__b55) => { },
-            ExprKind::Call(__b56) => { },
+            ExprKind::MemberAccess(_bx_member_access43) => { },
+            ExprKind::Call(_bx_call6) => { },
             ExprKind::Index { .. } => { },
-            ExprKind::RangeSelect(__b57) => { }
+            ExprKind::RangeSelect(_bx_range_select4) => { }
             _ => return None,
         }
         if !alias_possible
@@ -4620,7 +4620,7 @@ impl Simulator {
     pub(super) fn vif_aggregate_canon(&mut self, e: &Expression) -> Option<Expression> {
         match &e.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => {}
-            ExprKind::MemberAccess(__b58) => {}
+            ExprKind::MemberAccess(_bx_member_access44) => {}
             _ => return None,
         }
         // No virtual interface is bound (the gate of `vif_rebase_expr`), or
@@ -4639,7 +4639,7 @@ impl Simulator {
         let mut possible = false;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess(__b59) => {let (expr, member) = (&__b59.expr, &__b59.member); 
+                ExprKind::MemberAccess(bx_member_access45) => {let (expr, member) = (&bx_member_access45.expr, &bx_member_access45.member); 
                     possible |= leaves.contains(member.name.as_str());
                     cur = expr;
                 }
@@ -4665,7 +4665,7 @@ impl Simulator {
             None
         } else {
             self.strip_package_lvalue(e).or_else(|| match &e.kind {
-                ExprKind::MemberAccess(__b60) => {let (expr, member) = (&__b60.expr, &__b60.member); 
+                ExprKind::MemberAccess(bx_member_access46) => {let (expr, member) = (&bx_member_access46.expr, &bx_member_access46.member); 
                     let recv = self.strip_package_lvalue(expr)?;
                     Some(Expression::new(
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
@@ -4754,7 +4754,7 @@ impl Simulator {
     pub(super) fn vif_rebase_chain(&self, e: &Expression) -> Option<Expression> {
         match &e.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => self.vif_rebase_ident(h, e.span),
-            ExprKind::MemberAccess(__b61) => {let (recv, member) = (&__b61.expr, &__b61.member); 
+            ExprKind::MemberAccess(bx_member_access47) => {let (recv, member) = (&bx_member_access47.expr, &bx_member_access47.member); 
                 if let Some((bound, _)) = self.vif_recv_target(recv) {
                     // Identity guard (see `vif_rebase_ident`): the receiver
                     // already names the bound instance.
@@ -4805,7 +4805,7 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::RangeSelect(__b62) => {let (expr, left, right, kind) = (&__b62.expr, &__b62.left, &__b62.right, &__b62.kind); 
+            ExprKind::RangeSelect(bx_range_select5) => {let (expr, left, right, kind) = (&bx_range_select5.expr, &bx_range_select5.left, &bx_range_select5.right, &bx_range_select5.kind); 
                 let nb = self.vif_rebase_chain(expr)?;
                 Some(Expression::new(
                     ExprKind::RangeSelect(Box::new(RangeSelectData {
@@ -4817,7 +4817,7 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::Call(__b63) => {let (func, args) = (&__b63.func, &__b63.args); 
+            ExprKind::Call(bx_call7) => {let (func, args) = (&bx_call7.func, &bx_call7.args); 
                 let nf = self.vif_rebase_chain(func)?;
                 Some(Expression::new(
                     ExprKind::Call(Box::new(CallData {
@@ -4876,7 +4876,7 @@ impl Simulator {
         if !self.static_vif_names.is_empty() {
             let leaf = match &e.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::MemberAccess(__b64) => { let member = &__b64.member; Some(member.name.as_str()) },
+                ExprKind::MemberAccess(bx_member_access48) => { let member = &bx_member_access48.member; Some(member.name.as_str()) },
                 _ => None,
             };
             if leaf.is_some_and(|l| self.static_vif_names.contains(l)) {
@@ -4904,7 +4904,7 @@ impl Simulator {
                             && self.viface_var_aliases.contains_key(last))))
                     || self.iface_path_parts().0.contains(last)
             }
-            ExprKind::MemberAccess(__b65) => {let (expr, member) = (&__b65.expr, &__b65.member); 
+            ExprKind::MemberAccess(bx_member_access49) => {let (expr, member) = (&bx_member_access49.expr, &bx_member_access49.member); 
                 matches!(&expr.kind, ExprKind::Ident(bh)
                     if bh.path.len() == 1 && self.is_interface_instance(&bh.path[0].name.name))
                     || self
@@ -4942,7 +4942,7 @@ impl Simulator {
                         .path
                         .last()
                         .is_some_and(|s| self.vif_prop_name_possible(&s.name.name)),
-                    ExprKind::MemberAccess(__b66) => {let member = &__b66.member; 
+                    ExprKind::MemberAccess(bx_member_access50) => {let member = &bx_member_access50.member; 
                         self.vif_prop_name_possible(&member.name)
                     }
                     _ => false,
@@ -5098,7 +5098,7 @@ impl Simulator {
             {
                 (h.path[0].name.name.clone(), h.path[1].name.name.clone())
             }
-            ExprKind::MemberAccess(__b67) => { let (recv, member) = (&__b67.expr, &__b67.member); match &recv.kind {
+            ExprKind::MemberAccess(bx_member_access51) => { let (recv, member) = (&bx_member_access51.expr, &bx_member_access51.member); match &recv.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.clone(), member.name.clone())
                 }
@@ -5157,12 +5157,12 @@ impl Simulator {
             // chain down to its select-free root, not just one level. With
             // only one level a three-segment enable in a task never inlined:
             // it ran synchronously and its `#delay` loop outlived `$finish`.
-            ExprKind::MemberAccess(__b68) => {
+            ExprKind::MemberAccess(_bx_member_access52) => {
                 let mut members: Vec<String> = Vec::new();
                 let mut cur = func;
                 loop {
                     match &cur.kind {
-                        ExprKind::MemberAccess(__b69) => {let (recv, member) = (&__b69.expr, &__b69.member); 
+                        ExprKind::MemberAccess(bx_member_access53) => {let (recv, member) = (&bx_member_access53.expr, &bx_member_access53.member); 
                             members.push(member.name.clone());
                             cur = recv;
                         }
@@ -5221,8 +5221,8 @@ impl Simulator {
                     h.path[n - 1].name.name.clone(),
                 )
             }
-            ExprKind::MemberAccess(__b70) => { let (recv, member) = (&__b70.expr, &__b70.member); match &recv.kind {
-                ExprKind::MemberAccess(__b71) => { let (r2, p2) = (&__b71.expr, &__b71.member); ((**r2).clone(), p2.name.clone(), member.name.clone()) },
+            ExprKind::MemberAccess(bx_member_access54) => { let (recv, member) = (&bx_member_access54.expr, &bx_member_access54.member); match &recv.kind {
+                ExprKind::MemberAccess(bx_member_access55) => { let (r2, p2) = (&bx_member_access55.expr, &bx_member_access55.member); ((**r2).clone(), p2.name.clone(), member.name.clone()) },
                 ExprKind::Ident(h1)
                     if h1.path.len() >= 2 && h1.path.iter().all(|sg| sg.selects.is_empty()) =>
                 {
@@ -5279,7 +5279,7 @@ impl Simulator {
             cur = expr;
         }
         match &cur.kind {
-            ExprKind::MemberAccess(__b72) => {let member = &__b72.member; 
+            ExprKind::MemberAccess(bx_member_access56) => {let member = &bx_member_access56.member; 
                 depth >= 2 && self.vif_prop_name_possible(&member.name)
             }
             ExprKind::Ident(h) => h.path.last().is_some_and(|s| {

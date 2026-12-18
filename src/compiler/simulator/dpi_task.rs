@@ -127,9 +127,9 @@ fn marker_of(stmt: &Statement) -> Option<(u64, bool)> {
     let StatementKind::Expr(e) = &stmt.kind else {
         return None;
     };
-    let ExprKind::SystemCall(__b0) = &e.kind else {
+    let ExprKind::SystemCall(bx_system_call) = &e.kind else {
         return None;
-    };let (name, args) = (&__b0.name, &__b0.args); 
+    };let (name, args) = (&bx_system_call.name, &bx_system_call.args); 
     let unwind = match name.as_str() {
         RESUME_MARKER => false,
         UNWIND_MARKER => true,
@@ -169,18 +169,18 @@ impl Simulator {
             matches!(spec.proto, crate::ast::decl::DPIProto::Task(_))
         );
         let func = match &e.kind {
-            ExprKind::Call(__b1) => { let func = &__b1.func; &**func },
+            ExprKind::Call(bx_call) => { let func = &bx_call.func; &**func },
             ExprKind::Ident(_) => e,
             _ => return None,
         };
-        if let ExprKind::MemberAccess(__b2) = &func.kind
-            && let ExprKind::Ident(h) = &__b2.expr.kind
+        if let ExprKind::MemberAccess(bx_member_access) = &func.kind
+            && let ExprKind::Ident(h) = &bx_member_access.expr.kind
             && h.path.len() == 1 && h.path[0].selects.is_empty()
             && self.module.packages.contains(&h.path[0].name.name)
             && !self.this_prop_hides(&h.path[0].name.name)
             && !self.local_stack.last().is_some_and(|m| m.contains_key(&h.path[0].name.name))
             && !self.signal_name_to_id.contains_key(&h.path[0].name.name)
-        {let (_expr, member) = (&__b2.expr, &__b2.member); 
+        {let (_expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
             let key = format!("{}::{}", h.path[0].name.name, member.name);
             return imported(&key).then_some((key, None));
         }
@@ -268,7 +268,7 @@ impl Simulator {
         };
         let (name, via) = self.dpi_task_callee(e)?;
         let args = match &e.kind {
-            ExprKind::Call(__b3) => { let args = &__b3.args; args.clone() },
+            ExprKind::Call(bx_call1) => { let args = &bx_call1.args; args.clone() },
             _ => Vec::new(),
         };
         let id = self.next_dpi_task;

@@ -325,9 +325,9 @@ impl Simulator {
             // / `.last()` returns a value of the enum type. Inherit
             // the receiver's typedef name so a chained `.name()` finds
             // the member list.
-            ExprKind::Call(__b0) if __b0.args.is_empty() => {let (func, _args) = (&__b0.func, &__b0.args); 
+            ExprKind::Call(bx_call) if bx_call.args.is_empty() => {let (func, _args) = (&bx_call.func, &bx_call.args); 
                 let m = match &func.kind {
-                    ExprKind::MemberAccess(__b2) => { let member = &__b2.member; Some(member.name.clone()) },
+                    ExprKind::MemberAccess(bx_member_access) => { let member = &bx_member_access.member; Some(member.name.clone()) },
                     ExprKind::Ident(h) if h.path.len() >= 2 => {
                         h.path.last().map(|s| s.name.name.clone())
                     }
@@ -338,7 +338,7 @@ impl Simulator {
                     Some("next") | Some("prev") | Some("first") | Some("last") | Some("status")
                 ) {
                     let receiver: Option<Expression> = match &func.kind {
-                        ExprKind::MemberAccess(__b3) => { let recv = &__b3.expr; Some((**recv).clone()) },
+                        ExprKind::MemberAccess(bx_member_access1) => { let recv = &bx_member_access1.expr; Some((**recv).clone()) },
                         ExprKind::Ident(h) if h.path.len() >= 2 => {
                             let head = hier_prefix(h);
                             Some(Expression::new(ExprKind::Ident(Box::new(head)), expr.span))
@@ -446,7 +446,7 @@ impl Simulator {
             }
             // `ClassName::static_prop` or `obj.field` — resolve the
             // member's declared class type.
-            ExprKind::MemberAccess(__b1) => {let (base, member) = (&__b1.expr, &__b1.member); 
+            ExprKind::MemberAccess(bx_member_access2) => {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 // `this.field` — the current instance's class (its dynamic
                 // type, so an inherited property resolves too).
                 if matches!(base.kind, ExprKind::This) {
@@ -628,7 +628,7 @@ impl Simulator {
         let mut slots: Vec<Option<&Expression>> = vec![None; order.len()];
         for (k, a) in type_args.iter().enumerate() {
             match &a.kind {
-                ExprKind::NamedArg(__b4) => {let (name, expr) = (&__b4.name, &__b4.expr); 
+                ExprKind::NamedArg(bx_named_arg) => {let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr); 
                     if let (Some(i), Some(x)) =
                         (order.iter().position(|p| *p == name.name), expr.as_deref())
                     {
@@ -845,7 +845,7 @@ impl Simulator {
     /// (the holder's value parameters) replaced by its current value.
     fn typename_param_arg(&mut self, a: &Expression, params: &[String]) -> Expression {
         match &a.kind {
-            ExprKind::NamedArg(__b5) if __b5.expr.is_some() => { let Some(x) = __b5.expr.as_ref() else { unreachable!() }; let name = &__b5.name; Expression::new(
+            ExprKind::NamedArg(bx_named_arg1) if bx_named_arg1.expr.is_some() => { let Some(x) = bx_named_arg1.expr.as_ref() else { unreachable!() }; let name = &bx_named_arg1.name; Expression::new(
                 ExprKind::NamedArg(Box::new(NamedArgData {
                     name: name.clone(),
                     expr: Some(Box::new(self.typename_param_arg(x, params))),
@@ -879,7 +879,7 @@ impl Simulator {
     /// Format a single specialization argument (a type or a value).
     pub(super) fn format_typename_arg(&mut self, arg: &Expression) -> String {
         match &arg.kind {
-            ExprKind::Specialization(__b6) => {let (base, type_args_text) = (&__b6.base, &__b6.type_args_text); 
+            ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text); 
                 let bn = self.expr_type_leaf_name(base);
                 let parts = self.typename_args_text_parts(type_args_text);
                 self.class_typename_with_args(&bn, parts)
@@ -894,7 +894,7 @@ impl Simulator {
                     n.clone()
                 }
             }
-            ExprKind::Number(__b7) if matches!(&**__b7, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**__b7 else { unreachable!() }; value.clone() },
+            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.clone() },
             ExprKind::StringLiteral(s) => format!("\"{}\"", s),
             // A package-qualified class (`p::C`).
             ExprKind::Ident(hier)
@@ -907,9 +907,9 @@ impl Simulator {
             {
                 self.class_typename_head(&hier.path.last().unwrap().name.name)
             }
-            ExprKind::MemberAccess(__b8)
-                if self.module.classes.contains_key(&__b8.member.name) =>
-            {let member = &__b8.member; 
+            ExprKind::MemberAccess(bx_member_access3)
+                if self.module.classes.contains_key(&bx_member_access3.member.name) =>
+            {let member = &bx_member_access3.member; 
                 self.class_typename_head(&member.name)
             }
             _ => {
@@ -984,7 +984,7 @@ impl Simulator {
                 .last()
                 .map(|s| s.name.name.clone())
                 .unwrap_or_default(),
-            ExprKind::Specialization(__b9) => { let base = &__b9.base; self.expr_type_leaf_name(base) },
+            ExprKind::Specialization(bx_specialization1) => { let base = &bx_specialization1.base; self.expr_type_leaf_name(base) },
             _ => String::new(),
         }
     }
@@ -1012,7 +1012,7 @@ impl Simulator {
                 {
                     Some((h.path[1].name.name.as_str(), e.span))
                 }
-                ExprKind::MemberAccess(__b10) => { let (base, member) = (&__b10.expr, &__b10.member); match &base.kind {
+                ExprKind::MemberAccess(bx_member_access4) => { let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member); match &base.kind {
                     ExprKind::Ident(bh)
                         if bh.path.len() == 1 && bh.path[0].name.name == "super" =>
                     {
@@ -1054,8 +1054,8 @@ impl Simulator {
         loop {
             match &cur.kind {
                 ExprKind::Index { expr, .. } => { cur = expr },
-            ExprKind::RangeSelect(__b11) => { let expr = &__b11.expr; cur = expr },
-            ExprKind::MemberAccess(__b12) => { let expr = &__b12.expr; cur = expr },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; cur = expr },
+            ExprKind::MemberAccess(bx_member_access5) => { let expr = &bx_member_access5.expr; cur = expr },
                 ExprKind::Ident(h) => {
                     return h.path.first().is_some_and(|s| s.name.name == "super");
                 }
@@ -1075,13 +1075,13 @@ impl Simulator {
                 expr: Box::new(self.super_chain_root(expr)?),
                 index: index.clone(),
             },
-            ExprKind::RangeSelect(__b13) => { let (expr, left, right, kind) = (&__b13.expr, &__b13.left, &__b13.right, &__b13.kind); ExprKind::RangeSelect(Box::new(RangeSelectData {
+            ExprKind::RangeSelect(bx_range_select1) => { let (expr, left, right, kind) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right, &bx_range_select1.kind); ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(self.super_chain_root(expr)?),
                 left: left.clone(),
                 right: right.clone(),
                 kind: *kind,
             })) },
-            ExprKind::MemberAccess(__b14) if !matches!(__b14.expr.kind, ExprKind::Ident(_)) => {let (expr, member) = (&__b14.expr, &__b14.member); 
+            ExprKind::MemberAccess(bx_member_access6) if !matches!(bx_member_access6.expr.kind, ExprKind::Ident(_)) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member); 
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(self.super_chain_root(expr)?),
                     member: member.clone(),
@@ -1099,10 +1099,10 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() >= 2 && h.path[0].name.name == "super" => {
                 &h.path[1].name.name
             }
-            ExprKind::MemberAccess(__b15)
-                if matches!(&__b15.expr.kind, ExprKind::Ident(bh)
+            ExprKind::MemberAccess(bx_member_access7)
+                if matches!(&bx_member_access7.expr.kind, ExprKind::Ident(bh)
                     if bh.path.len() == 1 && bh.path[0].name.name == "super") =>
-            {let (_expr, member) = (&__b15.expr, &__b15.member); 
+            {let (_expr, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 &member.name
             }
             _ => return self.super_chain_as_this(e),
@@ -1179,7 +1179,7 @@ impl Simulator {
                 };
                 (prefix, m, e.span)
             }
-            ExprKind::MemberAccess(__b16) => {let (base, member) = (&__b16.expr, &__b16.member); 
+            ExprKind::MemberAccess(bx_member_access8) => {let (base, member) = (&bx_member_access8.expr, &bx_member_access8.member); 
                 if !self.prop_maybe_shadowed(member.name.as_str()) {
                     // §8.14: `this.f.n` / `b.f.inner.n` — a shadowed member
                     // below the receiver selects the copy the receiver's
@@ -1216,7 +1216,7 @@ impl Simulator {
             ExprKind::This => {
                         (**base).clone()
                      },
-            ExprKind::MemberAccess(__b17) => {
+            ExprKind::MemberAccess(_bx_member_access9) => {
                         (**base).clone()
                      }
                     ExprKind::Index { .. } => (**base).clone(),
@@ -1332,20 +1332,20 @@ impl Simulator {
                 return Some(r);
             }
             let r = self.shadowed_member_rewrite(b)?;
-            if let ExprKind::MemberAccess(__b18) = &r.kind
-                && let Some((cls, m)) = __b18.member.name.split_once("::")
+            if let ExprKind::MemberAccess(bx_member_access10) = &r.kind
+                && let Some((cls, m)) = bx_member_access10.member.name.split_once("::")
                 && let Some(cd) = self.module.classes.get(cls)
                 && (cd.array_properties.contains_key(m)
                     || cd.array_nd_properties.contains_key(m)
                     || cd.queue_properties.contains_key(m)
                     || cd.assoc_properties.contains_key(m))
-            {let _member = &__b18.member; 
+            {let _member = &bx_member_access10.member; 
                 return None;
             }
             Some(r)
         };
         let kind = match &e.kind {
-            ExprKind::RangeSelect(__b19) => { let (expr, kind, left, right) = (&__b19.expr, &__b19.kind, &__b19.left, &__b19.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
+            ExprKind::RangeSelect(bx_range_select2) => { let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
                 expr: Box::new(base_of(expr)?),
                 kind: kind.clone(),
                 left: left.clone(),
@@ -1378,7 +1378,7 @@ impl Simulator {
                 Some(Expression::new(ExprKind::Ident(Box::new(*nh)), e.span))
             }
             // Inside a method body the same text is a MemberAccess chain.
-            ExprKind::MemberAccess(__b20) => {let (base, member) = (&__b20.expr, &__b20.member); 
+            ExprKind::MemberAccess(bx_member_access11) => {let (base, member) = (&bx_member_access11.expr, &bx_member_access11.member); 
                 let ExprKind::Ident(bh) = &base.kind else {
                     return None;
                 };

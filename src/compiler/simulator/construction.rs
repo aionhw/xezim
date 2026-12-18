@@ -582,7 +582,7 @@ impl Simulator {
             // MemberAccess, not a multi-segment Ident. A class-specialization
             // scoped type (`box#(PX)::item_t`, #1771) must retain its canonical
             // specialization prefix rather than collapsing to `item_t`.
-            ExprKind::MemberAccess(__b0) => {let (expr, member) = (&__b0.expr, &__b0.member); 
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 if matches!(&expr.kind, ExprKind::Specialization { .. })
                     && let Some(scope_frag) = Self::leaf_ident_name(expr)
                 {
@@ -601,7 +601,7 @@ impl Simulator {
             // match `current_spec`/`extract_spec_from_string`), so the
             // recorded type binding can later drive a `T obj; obj = new()`
             // construction of the SPECIALIZED class — not just the base.
-            ExprKind::Specialization(__b1) => {let (base, type_args_text) = (&__b1.base, &__b1.type_args_text); 
+            ExprKind::Specialization(bx_specialization) => {let (base, type_args_text) = (&bx_specialization.base, &bx_specialization.type_args_text); 
                 let bn = Self::leaf_ident_name(base)?;
                 Some(format!(
                     "{}#({})",
@@ -651,16 +651,16 @@ impl Simulator {
         // `pk::pkt_t` parses as a MemberAccess over the package name, so the
         // multi-segment Ident arm above never sees it. `box#(PX)::item_t`
         // (#1771) parses as a MemberAccess over a Specialization.
-        if let ExprKind::MemberAccess(__b2) = &e.kind {let (expr, member) = (&__b2.expr, &__b2.member); 
+        if let ExprKind::MemberAccess(bx_member_access1) = &e.kind {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
             if matches!(&expr.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].selects.is_empty())
             {
                 return self.is_known_type_leaf(&member.name);
             }
-            if let ExprKind::Specialization(__b3) = &expr.kind {let base = &__b3.base; 
+            if let ExprKind::Specialization(bx_specialization1) = &expr.kind {let base = &bx_specialization1.base; 
                 let cls_leaf = match &base.kind {
                     ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                    ExprKind::MemberAccess(__b4) => { let m = &__b4.member; Some(m.name.as_str()) },
+                    ExprKind::MemberAccess(bx_member_access2) => { let m = &bx_member_access2.member; Some(m.name.as_str()) },
                     _ => None,
                 };
                 if cls_leaf.is_some_and(|c| self.module.classes.contains_key(c)) {
@@ -675,10 +675,10 @@ impl Simulator {
         // parameter binding — the type param went unbound and silently fell
         // back to its declared default, so a later `T obj; obj = new()` built
         // the default class instead of the specialized one.
-        if let ExprKind::Specialization(__b5) = &e.kind {let base = &__b5.base; 
+        if let ExprKind::Specialization(bx_specialization2) = &e.kind {let base = &bx_specialization2.base; 
             let leaf = match &base.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::MemberAccess(__b6) => { let member = &__b6.member; Some(member.name.as_str()) },
+                ExprKind::MemberAccess(bx_member_access3) => { let member = &bx_member_access3.member; Some(member.name.as_str()) },
                 _ => None,
             };
             if let Some(n) = leaf {
@@ -739,7 +739,7 @@ impl Simulator {
             let mut map: HashMap<String, Expression> = HashMap::default();
             for (i, arg) in ta.iter().enumerate() {
                 match &arg.kind {
-                    ExprKind::NamedArg(__b7) => {let (name, expr) = (&__b7.name, &__b7.expr); 
+                    ExprKind::NamedArg(bx_named_arg) => {let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr); 
                         if let Some(x) = expr {
                             if order.iter().any(|p| *p == name.name) {
                                 map.insert(name.name.clone(), (**x).clone());
@@ -2308,15 +2308,15 @@ impl Simulator {
                     && self.bind_vif_default_operands(then_expr, earlier, bound, kinds, ptab)
                     && self.bind_vif_default_operands(else_expr, earlier, bound, kinds, ptab)
             }
-            ExprKind::SystemCall(__b8) if __b8.name == "$clog2" => { let (_name, args) = (&__b8.name, &__b8.args); args
+            ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$clog2" => { let (_name, args) = (&bx_system_call.name, &bx_system_call.args); args
                 .iter()
                 .all(|a| self.bind_vif_default_operands(a, earlier, bound, kinds, ptab)) },
             // The conversion of a real parameter's default (see
             // `vif_param_kinds`).
-            ExprKind::SystemCall(__b9) if __b9.name == "$__xz_type_cast" && __b9.args.len() == 2 => {let (_name, args) = (&__b9.name, &__b9.args); 
+            ExprKind::SystemCall(bx_system_call1) if bx_system_call1.name == "$__xz_type_cast" && bx_system_call1.args.len() == 2 => {let (_name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
                 self.bind_vif_default_operands(&args[1], earlier, bound, kinds, ptab)
             }
-            ExprKind::SystemCall(__b10) if __b10.name == "$bits" && __b10.args.len() == 1 => {let (_name, args) = (&__b10.name, &__b10.args); 
+            ExprKind::SystemCall(bx_system_call2) if bx_system_call2.name == "$bits" && bx_system_call2.args.len() == 1 => {let (_name, args) = (&bx_system_call2.name, &bx_system_call2.args); 
                 let ExprKind::Ident(h) = &args[0].kind else {
                     return false;
                 };
@@ -2965,7 +2965,7 @@ impl Simulator {
     /// the element path of `exec_stmt_blocking_assign_body`).
     fn member_target_decl(&self, lvalue: &Expression) -> Option<(usize, String, String)> {
         let (owner, prop) = match &lvalue.kind {
-            ExprKind::MemberAccess(__b11) => {let (expr, member) = (&__b11.expr, &__b11.member); 
+            ExprKind::MemberAccess(bx_member_access4) => {let (expr, member) = (&bx_member_access4.expr, &bx_member_access4.member); 
                 (self.eval_handle_expr(expr)?, member.name.as_str())
             }
             ExprKind::Ident(h)
@@ -3027,7 +3027,7 @@ impl Simulator {
         }
         let leaf = match &lvalue.kind {
             ExprKind::Ident(h) => h.path.last()?.name.name.clone(),
-            ExprKind::MemberAccess(__b12) => { let member = &__b12.member; member.name.clone() },
+            ExprKind::MemberAccess(bx_member_access5) => { let member = &bx_member_access5.member; member.name.clone() },
             _ => return None,
         };
         let h = self.this_stack.last().copied().flatten()?;
@@ -3068,7 +3068,7 @@ impl Simulator {
         fn names_object(e: &Expression) -> bool {
             match &e.kind {
                 ExprKind::Ident(_) => true,
-                ExprKind::MemberAccess(__b13) => { let expr = &__b13.expr; names_object(expr) },
+                ExprKind::MemberAccess(bx_member_access6) => { let expr = &bx_member_access6.expr; names_object(expr) },
                 ExprKind::Index { expr, index } => {
                     names_object(expr)
                         && matches!(index.kind, ExprKind::Ident(_) | ExprKind::Number(_))
@@ -5450,9 +5450,9 @@ impl Simulator {
     /// expression without evaluating it (a method of the class in scope, a free
     /// function, a static method `C::mk()`, or a method of a receiver).
     pub(super) fn call_return_datatype(&mut self, expr: &Expression) -> Option<DataType> {
-        let ExprKind::Call(__b14) = &expr.kind else {
+        let ExprKind::Call(bx_call) = &expr.kind else {
             return None;
-        };let func = &__b14.func; 
+        };let func = &bx_call.func; 
         match &func.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 let name = &h.path[0].name.name;
@@ -5483,7 +5483,7 @@ impl Simulator {
                 let cls = self.receiver_class_of(&recv)?;
                 self.class_method_return_type(&cls, method)
             }
-            ExprKind::MemberAccess(__b15) => {let (recv, member) = (&__b15.expr, &__b15.member); 
+            ExprKind::MemberAccess(bx_member_access7) => {let (recv, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 let cls = match &recv.kind {
                     ExprKind::Ident(rh)
                         if rh.path.len() == 1
@@ -5492,7 +5492,7 @@ impl Simulator {
                     {
                         rh.path[0].name.name.clone()
                     }
-                    ExprKind::Call(__b16) => { self.call_return_class(recv)? },
+                    ExprKind::Call(_bx_call1) => { self.call_return_class(recv)? },
                     _ => self.receiver_class_of(recv)?,
                 };
                 self.class_method_return_type(&cls, &member.name)
