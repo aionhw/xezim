@@ -177,6 +177,12 @@ impl Simulator {
     /// §15.4.6, §15.4.8: whether the front message of `handle`'s box is of
     /// a type `dest` cannot take.
     pub(super) fn mbx_front_mismatch(&mut self, handle: usize, dest: &Expression) -> bool {
+        // §15.4.9: `put` converts its argument to a parameterized mailbox's
+        // type, and a mismatch with that type is a compile-time error, so
+        // `try_get` and `try_peek` never refuse its message.
+        if self.typed_mailboxes.contains(&handle) {
+            return false;
+        }
         let Some(queue) = self.mailboxes.get(&handle) else {
             return false;
         };
@@ -194,17 +200,6 @@ impl Simulator {
             .then(|| queue.front().cloned())
             .flatten();
         let want = self.mbx_msg_kind(dest);
-        // A parameterized mailbox's put argument is assignment-converted
-        // to T. Its source expression need not already have T's exact type.
-        if self.typed_mailboxes.contains(&handle) {
-            return match (&front, &want) {
-                (_, MbxMsgKind::Unknown)
-                | (MbxMsgKind::Integral { .. }, MbxMsgKind::Integral { .. })
-                | (MbxMsgKind::Real { .. }, MbxMsgKind::Real { .. })
-                | (MbxMsgKind::Class(_), MbxMsgKind::Class(_)) => false,
-                _ => std::mem::discriminant(&front) != std::mem::discriminant(&want),
-            };
-        }
         match (&front, &want) {
             (_, MbxMsgKind::Unknown) => false,
             (MbxMsgKind::Class(source), MbxMsgKind::Class(target)) => {

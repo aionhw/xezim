@@ -213,6 +213,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   call (made once), in reads and in blocking and nonblocking writes; the row
   select was dropped, so `a[k]` was read or written (§23.6, §7.10.1).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
+- Deliver a parameterized mailbox's message to `try_get` and `try_peek`
+  whatever the type of the `put` argument it was converted from. An integer
+  put to `mailbox #(real)`, a real or enum put to `mailbox #(int)` and a
+  string literal put to a packed mailbox stayed in the box, and the call
+  returned -1 (§15.4.9).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
 - Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
