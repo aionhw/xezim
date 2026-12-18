@@ -15,8 +15,13 @@ static void walk(const char *n, int pick) {
         vpi_printf("T|%s|no handle\n", n);
         return;
     }
+    char name[128];
+    const char *short_name = vpi_get_str(vpiName, h);
+    /* Successive string queries may use the same simulator-owned buffer. */
+    snprintf(name, sizeof name, "%s", short_name ? short_name : "<none>");
+    const char *full_name = vpi_get_str(vpiFullName, h);
     vpi_printf("T|%s|type %d size %d name %s full %s\n", n, (int)vpi_get(vpiType, h),
-               (int)vpi_get(vpiSize, h), vpi_get_str(vpiName, h), vpi_get_str(vpiFullName, h));
+               (int)vpi_get(vpiSize, h), name, full_name ? full_name : "<none>");
     it = vpi_iterate(vpiInterface, h);
     while (it && (e = vpi_scan(it)))
         vpi_printf("T|%s|elem %s type %d\n", n, vpi_get_str(vpiFullName, e), (int)vpi_get(vpiType, e));
