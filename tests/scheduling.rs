@@ -737,3 +737,6 @@ mod event_alias_decl_init;
 
 #[path = "scheduling/always_own_write_no_retrigger.rs"]
 mod always_own_write_no_retrigger;
+
+#[path = "scheduling/program_zero_delay_reinactive.rs"]
+mod program_zero_delay_reinactive;

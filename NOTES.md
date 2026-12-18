@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Run a program's `#0` continuations and event wakeups before the program's
+  nonblocking updates, as the Re-Inactive region requires (§4.5, §24.3.1).
+
 - Accept `super.new()` as the first statement of a `begin ... end` block
   that opens a constructor body; it is still the first statement executed
   (§8.15).
