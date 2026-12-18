@@ -43,17 +43,19 @@ pub struct CodeCoverage {
 }
 
 static CONFIG: Mutex<Option<CodeCoverage>> = Mutex::new(None);
-static DB_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+static DB_PATH: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 /// Set the coverage work area's output file before starting simulation.
 pub fn set_coverage_db_path(path: std::path::PathBuf) {
-    let _ = DB_PATH.set(path);
+    if let Ok(mut current) = DB_PATH.lock() {
+        *current = Some(path);
+    }
 }
 
 pub(super) fn coverage_db_path() -> std::path::PathBuf {
     std::env::var_os("XEZIM_COV_DB")
         .map(std::path::PathBuf::from)
-        .or_else(|| DB_PATH.get().cloned())
+        .or_else(|| DB_PATH.lock().ok()?.clone())
         .unwrap_or_else(|| "xezim_cov.json".into())
 }
 
