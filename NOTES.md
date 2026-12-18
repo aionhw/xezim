@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An enum label in a case item of a module below the top names that module's
+  constant again; with another module declaring a label of the same name, the
+  compiled case compared against the other module's value (§6.19, §12.5).
+
 - A part-select target whose bounds are casts (`a[unsigned'(63):unsigned'(0)] = ...`,
   `c[int'(63):0]`) in a continuous assignment or an always_comb writes every bit
   again; the compiled store took a 32-bit default width and wrote only the low

@@ -3,6 +3,25 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// §6.19, §23.9: the constant a bare case item or set member names. In
+    /// an instance's body the instance's own constant (`u.e_ready`, an enum
+    /// label of its own) hides a same-named bare entry, which belongs to
+    /// another scope: a module-local enum of another module declaring the
+    /// same label. Read as an operand (`state == e_ready`) the name already
+    /// resolves in the instance first; a case item must agree with it.
+    pub(super) fn case_const_value(&self, h: &HierarchicalIdentifier) -> Option<Value> {
+        if h.root.is_none()
+            && let [seg] = h.path.as_slice()
+            && seg.selects.is_empty()
+            && !self.local_const_vars.contains_key(&seg.name.name)
+            && let (Some(scope), Some(params)) = (&self.scope_hint, self.params)
+            && let Some(v) = with_dotted(scope, &seg.name.name, |k| params.get(k).cloned())
+        {
+            return Some(v);
+        }
+        self.lookup_param_value(h)
+    }
+
     /// Detect the ROM `case` shape: every arm `L = <const>` with constant
     /// patterns, optional `default: L = <const>`. Returns the shared lvalue,
     /// the dense table (default-filled holes), the default value, and the
@@ -38,7 +57,7 @@ impl<'a> BytecodeCompiler<'a> {
         let const_of = |me: &mut Self, e: &Expression| -> Option<Value> {
             let v = match &e.kind {
                 ExprKind::Number(n) => me.eval_number_static(n)?,
-                ExprKind::Ident(h) => me.lookup_param_value(h)?,
+                ExprKind::Ident(h) => me.case_const_value(h)?,
                 _ => return None,
             };
             (!v.has_xz() && !v.is_real).then_some(v)
@@ -136,7 +155,7 @@ impl<'a> BytecodeCompiler<'a> {
             for pat in &it.patterns {
                 let pv = match &pat.kind {
                     ExprKind::Number(n) => self.eval_number_static(n),
-                    ExprKind::Ident(h) => self.lookup_param_value(h),
+                    ExprKind::Ident(h) => self.case_const_value(h),
                     _ => None,
                 };
                 let Some(pv) = pv else { return false };
@@ -291,7 +310,7 @@ impl<'a> BytecodeCompiler<'a> {
             for pat in &it.patterns {
                 let pv = match &pat.kind {
                     ExprKind::Number(n) => self.eval_number_static(n),
-                    ExprKind::Ident(h) => self.lookup_param_value(h),
+                    ExprKind::Ident(h) => self.case_const_value(h),
                     _ => None,
                 };
                 let Some(pv) = pv else { return false };
@@ -608,7 +627,7 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<(Value, Value)> {
         let v = match &p.kind {
             ExprKind::Number(num) => self.eval_number_static(num)?,
-            ExprKind::Ident(h) => self.lookup_param_value(h)?,
+            ExprKind::Ident(h) => self.case_const_value(h)?,
             ExprKind::Paren(inner) => return self.case_inside_wildcard_item(inner, sel_w),
             _ => return None,
         };
@@ -636,7 +655,7 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn inside_member_const(&mut self, m: &Expression) -> Option<Value> {
         let v = match &m.kind {
             ExprKind::Number(num) => self.eval_number_static(num)?,
-            ExprKind::Ident(h) => self.lookup_param_value(h)?,
+            ExprKind::Ident(h) => self.case_const_value(h)?,
             ExprKind::Paren(inner) => return self.inside_member_const(inner),
             _ => return None,
         };

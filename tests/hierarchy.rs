@@ -619,3 +619,6 @@ mod nested_generate_scope_read_sensitivity;
 mod generate_implicit_port_connections;
 #[path = "hierarchy/outside_top_generate_branch_unchecked.rs"]
 mod outside_top_generate_branch_unchecked;
+
+#[path = "hierarchy/case_enum_label_instance_scope.rs"]
+mod case_enum_label_instance_scope;
