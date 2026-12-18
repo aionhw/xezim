@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- With a top chosen by `-s`, the conditional generate branches of a module the
+  top does not reach are not checked against the module's parameter defaults; a
+  branch legal only under an instantiation's overrides stopped the run with
+  "is not a member of the struct or union" (§23.3.1, §27.5).
+
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
