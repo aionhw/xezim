@@ -19,7 +19,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `--time0-arm-all-roots-first` (`XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1`) arms
   the event-headed `always` blocks of every top-level module before the other
   time-0 processes of any top, so an `always @(e)` in one top sees an
-  `initial` block in another top write `e` at time 0 (§4.7, §9.2). Off by
+  `initial` block in another top write `e` at time 0 (§4.7, §9.2, #2235). Off by
   default: each top still starts as one block.
 
 **Performance**
