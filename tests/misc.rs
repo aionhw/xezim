@@ -773,3 +773,7 @@ mod elided_port_task_local_no_warning;
 
 #[path = "misc/percent_t_default_units.rs"]
 mod percent_t_default_units;
+#[path = "misc/sdf_receiver_bits_hdl_delay.rs"]
+mod sdf_receiver_bits_hdl_delay;
+#[path = "misc/continuous_assign_time_scope.rs"]
+mod continuous_assign_time_scope;
