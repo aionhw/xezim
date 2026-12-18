@@ -901,12 +901,12 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Print summary statistics at end of run",
     ),
     (
-        "XEZIM_RESTORE_EXTERNAL_WRITES",
-        "Permit trusted checkpoints to reopen output files outside the working directory (0/1, default 0)",
-    ),
-    (
         "XEZIM_RESIZE_ELIDE",
         "Values: elide redundant resize operations (0/1)",
+    ),
+    (
+        "XEZIM_RESTORE_EXTERNAL_WRITES",
+        "Permit trusted checkpoints to reopen output files outside the working directory (0/1, default 0)",
     ),
     (
         "XEZIM_RSS_TRACE",
