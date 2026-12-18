@@ -41,6 +41,10 @@ xezim alu_cov.sv          # also writes ./xezim_cov.json
 
 - `XEZIM_COV_DB=<path>` writes the file somewhere else. `XEZIM_COV_DB=/dev/null`
   skips it.
+- Library callers can call
+  `xezim::compiler::simulator::set_coverage_db_path(path)` before each
+  simulation to give successive runs separate files. `XEZIM_COV_DB` takes
+  precedence when it is set.
 - `+fcover` is accepted and does nothing.
 - Code coverage is off unless asked for: see
   [Enabling code coverage](#enabling-code-coverage). `+cover`, `+cover=<spec>`

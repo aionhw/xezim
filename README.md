@@ -50,8 +50,9 @@
 **RTL to gate level**
 - Event-driven simulation with the full IEEE 1800 scheduling regions
 - UDPs, drive strengths, specify-block delays and timing checks
-- SDF back-annotation (`--sdf`)
-- IEEE 1801 UPF power intent (`--upf`)
+- SDF back-annotation through `--sdf` and `$sdf_annotate`
+- IEEE 1801 [power intent](docs/upf-guide.md), including supply switching,
+  isolation, retention and collection corruption
 
 </td>
 </tr>
@@ -61,7 +62,7 @@
 **Verification**
 - UVM 1.2, IEEE 1800.2-2017 and 1800.2-2020, with UVM's DPI-C helpers
   built in
-- Classes, constrained randomization, covergroups and SVA
+- Parameterized classes, constrained randomization, covergroups and SVA
 - `$random` and `$dist_*` follow the standard's Annex N, so a seed gives
   the same sequence as other simulators
 - Functional, assertion and code coverage

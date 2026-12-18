@@ -63,7 +63,8 @@ Thank you to everyone who has improved xezim and xezim-core through pull request
   typedef array dimensions, package-scoped typed assignment patterns and
   package arrays of structs indexed at run time, with simulator and core
   regression tests, and wildcard connections to non-ANSI module ports;
-  struct-member bounds of an inlined localparam type (core PR #240).
+  struct-member bounds of an inlined localparam type (core PR #240); and
+  VPI calls from a worker thread during a simulator callback (§38).
 - **[Chuanseng Ng](https://github.com/chuanseng-ng)** — array parameter shapes
   in generate scopes and compiled stores to multidimensional unpacked array
   elements, with regressions for packed widths and branch-dependent indices;
@@ -75,7 +76,9 @@ Thank you to everyone who has improved xezim and xezim-core through pull request
   unpacked dimensions after a declarator's own (#1140), and assignment
   patterns, replications and unpacked array items captured by intra-assignment
   delays and nonblocking assignments (#1162, #1233, #1247, #1263, #1291), with
-  a self-referencing pattern regression (#1274).
+  a self-referencing pattern regression (#1274); SDF scale and log arguments
+  (§32.9); and interface task exports, `extern forkjoin` tasks and resistive
+  switch strengths (§25.7, §28.8).
 - **Vrajesh Prakhya** — real-number modelling: Verilog-AMS `wreal` nets
   resolved by summing, user-defined nettypes across the hierarchy and in
   packages (§6.6.7, §6.6.8), real-ness of members projected from call results,
@@ -236,7 +239,15 @@ Thank you to everyone who has improved xezim and xezim-core through pull request
   arrays as DPI open-array actuals, literal backslashes in format strings,
   unbounded and suppressed `$fscanf` fields, and checks for duplicate
   packages, typedefs, interfaces, programs and primitives (PRs #1220,
-  #1222, #1224, #1226, #1228, #1230 and #1232, core PRs #234, #236 and #238).
+  #1222, #1224, #1226, #1228, #1230 and #1232, core PRs #234, #236 and #238);
+  nested interface declarations and regression reports on unpacked ranges
+  in class specializations (core #498 and #504).
+- **Slava Litvinov** — DPI task fiber lifetime and layout checks, VPI time
+  reads, and VPI array value access.
+- **[Dragon-Git](https://github.com/Dragon-Git)** — UPF corruption of queues,
+  dynamic arrays and associative arrays on power-down (#2234, core PR #517).
+- **[kkkkkkul](https://github.com/kkkkkkul)** — support for loading larger
+  compiled design artifacts by raising the 64-bit decode limit (core #505).
 
 ## Bug reports
 

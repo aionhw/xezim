@@ -2,8 +2,9 @@
 
 xezim reads IEEE 1801 (Unified Power Format) files and simulates the power
 intent alongside the RTL: supply nets carry a state and a voltage, power
-switches gate them, powered-down logic corrupts to `x`, isolation cells clamp
-domain outputs, and retained registers keep their values.
+switches gate them, isolation cells clamp domain outputs, and retained
+registers keep their values. Power-down corrupts four-state logic and
+empties queues, dynamic arrays and associative arrays in the domain.
 
 ## Flags
 
@@ -53,7 +54,7 @@ Simulated:
 |---|---|
 | `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net is a state (FULL_ON, OFF, UNDETERMINED) plus a voltage; ports are the nets the testbench drives. |
 | `create_power_switch` | The output supply follows the input while an `-on_state` boolean over the control ports holds; an `x` control yields UNDETERMINED. Multiple `-on_state`/`-off_state` clauses are honoured. |
-| `create_power_domain -elements` | While a domain's primary power or ground is not FULL_ON, every variable, net and output inside its elements reads `x` and keeps `x` until written after power-up. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
+| `create_power_domain -elements` | When the primary power or ground leaves FULL_ON, affected four-state variables, nets and outputs become `x`. Queues, dynamic arrays and associative arrays become empty, including collections declared through typedefs. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
 | `set_isolation`, `set_isolation_control` | While the control is active (`-isolation_sense`), the domain's selected inputs and outputs read their `-clamp_value` at the domain boundary; the drivers resume when the control releases. `-applies_to` selects inputs, outputs or both. `-update` adds elements and merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |
 | `set_retention` (+ `set_retention_control`) | Retained elements keep their values through power-down. `-exclude_elements` removes children or signals from a strategy's retention selection. |
 | `load_upf [-scope inst]` | Nested files load relative to the loading file; with `-scope` their commands apply below that instance, and a `set_design_top` inside them names that instance's module. |
@@ -67,6 +68,10 @@ Parsed and reported only (no runtime effect): `set_level_shifter`,
 command is skipped with a warning, so a full-flow UPF set (constraints,
 configuration and implementation files chained by `load_upf -scope`) loads and
 the simulated subset applies.
+
+Each power-down transition clears unretained queues, dynamic arrays and
+associative arrays, including those in fixed array rows. A write to a
+collection during the off interval can populate it again.
 
 ## Reporting
 

@@ -40,6 +40,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Use the object's specialized bounds and declared order for fixed unpacked
+  class properties, including fixed arrays of queues and array queries
+  (§7.4.2, §8.25, §20.7, core #504).
+- Empty unretained queues, dynamic arrays and associative arrays on each UPF
+  power-down, including rows in fixed arrays (IEEE 1801 §4.4, #2234).
+- Run every exported definition of an `extern forkjoin` interface task
+  (§25.7.4, core #518).
 - Settle writes from an instance's static initializers before time zero
   (§6.21, §10.3.2, #2218).
 - Fold constant reductions to their single-bit result in compiled selects
