@@ -280,14 +280,25 @@ impl Simulator {
         cdef: &crate::compiler::elaborate::ElaboratedClass,
         prop: &str,
         scoped: &str,
+        specialized: Option<&[(i64, i64)]>,
     ) {
-        if let Some(dd) = cdef.array_prop_decl_dims.get(prop) {
+        if let Some(bounds) = specialized
+            && let Some(mut shape) = cdef.prop_coll_shapes.get(prop).cloned()
+        {
+            for (dim, &(left, right)) in shape.dims.iter_mut().zip(bounds) {
+                *dim = super::elaborate::Dim::Fixed(Some((left.min(right), left.max(right))));
+            }
+            class_metadata!(self.module.coll_shapes, insert(scoped.to_string(), shape));
+        }
+        if let Some(dd) =
+            specialized.or_else(|| cdef.array_prop_decl_dims.get(prop).map(Vec::as_slice))
+        {
             if dd.first().is_some_and(|&(l, r)| l > r) {
                 class_metadata!(self.module.descending_arrays, insert(scoped.to_string()));
             }
             class_metadata!(
                 self.module.unpacked_decl_dims,
-                insert(scoped.to_string(), dd.clone())
+                insert(scoped.to_string(), dd.to_vec())
             );
         }
     }

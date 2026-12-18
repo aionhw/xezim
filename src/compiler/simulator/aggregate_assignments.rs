@@ -58,7 +58,10 @@ impl Simulator {
             let Some(class_def) = self.module.classes.get(&name) else {
                 break;
             };
-            if let Some(dd) = class_def.array_prop_decl_dims.get(member) {
+            if let Some(dd) = self
+                .unpacked_decl_dims_opt(&scoped)
+                .or_else(|| class_def.array_prop_decl_dims.get(member).map(Vec::as_slice))
+            {
                 descending = dd.iter().map(|&(l, r)| l > r).collect();
             }
             if let Some((shape, _)) = class_def.array_nd_properties.get(member) {

@@ -2618,9 +2618,10 @@ impl Simulator {
                         let dt = cdef.property_types.get(&prop)?.clone();
                         let &(lo, hi, _) = cdef.array_properties.get(&prop)?;
                         let (lo, hi) = self.inst_fixed_bounds(cdef, handle, &prop, (lo, hi));
-                        let desc = cdef
-                            .array_prop_decl_dims
-                            .get(&prop)
+                        let scoped = format!("{handle}#{prop}");
+                        let desc = self
+                            .unpacked_decl_dims_opt(&scoped)
+                            .or_else(|| cdef.array_prop_decl_dims.get(&prop).map(Vec::as_slice))
                             .and_then(|d| d.first())
                             .is_some_and(|&(l, r)| l > r);
                         let indices: Vec<i64> = if desc {
