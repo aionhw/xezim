@@ -922,7 +922,7 @@ impl Simulator {
                     }
                     for weight in dist_weights.iter().flatten() {
                         match weight {
-                            DistWeight::Each(e) | DistWeight::Total(e) => f(e),
+                            DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => f(e),
                         }
                     }
                 }
@@ -4310,6 +4310,17 @@ impl Simulator {
             // the inner expression so its indices freeze too.
             ExprKind::Paren(inner) => Expression::new(
                 ExprKind::Paren(Box::new(self.freeze_lvalue_indices(inner))),
+                e.span,
+            ),
+            ExprKind::AssignmentPattern(items) => Expression::new(
+                ExprKind::AssignmentPattern(
+                    items.iter().map(|item| match item {
+                        AssignmentPatternItem::Ordered(target) => {
+                            AssignmentPatternItem::Ordered(self.freeze_lvalue_indices(target))
+                        }
+                        other => other.clone(),
+                    }).collect(),
+                ),
                 e.span,
             ),
             // §10.4.2 [#1872 P1 item 8]: a path segment's `selects` are a rare

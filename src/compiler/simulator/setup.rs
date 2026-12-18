@@ -251,16 +251,29 @@ impl Simulator {
         }
         let self_ptr = self as *mut Simulator;
         let active_sim = ActiveSimGuard::enter(self_ptr);
-        self.vpi_self_ptr = self_ptr;
         // §38.36.3 cbEndOfCompile, then cbStartOfSimulation, once each. The
         // model was built before the VPI startup routines ran, so both come
         // here, before the time-0 slot. (cbStartOfReset/cbEndOfReset never
         // fire: xezim has no `$reset`.)
         let mut start = false;
         if self.vpi_cb_mask != 0 {
+            // `--vpi-start-sampled-defaults`: note what the routines write,
+            // and the values from before they run.
+            let mut before = Vec::new();
+            if vpi_start_sampled_defaults() && !self.sampled_defaults.is_empty() {
+                before = self
+                    .sampled_defaults
+                    .keys()
+                    .filter_map(|&id| Some((id, self.signal_table.get(id)?.clone())))
+                    .collect();
+                self.start_of_simulation_writes = Some(Vec::new());
+            }
             self.vpi_start_of_simulation();
             // A value a routine wrote there left work for the time-0 slot.
             start = self.dirty_any;
+            if let Some(wrote) = self.start_of_simulation_writes.take() {
+                self.adopt_start_of_simulation_writes(before, &wrote);
+            }
         }
         if !self.wake_rank_built {
             self.build_sig_wake_rank();
@@ -368,6 +381,10 @@ impl Simulator {
         if std::env::var("XEZIM_RS_STATS").is_ok() {
             xezim_core::value::Value::dump_range_select_stats();
         }
+        // A suspended foreign frame belongs to this invocation. Retire it
+        // before the simulator can move or its active stack can disappear.
+        self.dpi_tasks.clear();
+        self.dpi_cur_task = None;
         drop(active_sim);
     }
 
@@ -620,13 +637,15 @@ impl Simulator {
         let mut fired: Vec<(usize, u64)> = Vec::new();
         let mut tree_roots = std::mem::take(&mut self.cg_tree_roots_buf);
         tree_roots.clear();
-        for cg in &mut self.clock_generators {
+        for index in 0..self.clock_generators.len() {
+            let cg = &self.clock_generators[index];
             if cg.next_toggle_time == self.time {
                 if ready_only && cg.ahead != Some(0) {
                     held = true;
                     continue;
                 }
-                let w = self.signal_widths[cg.signal_id];
+                let signal_id = cg.signal_id;
+                let w = self.signal_widths[signal_id];
                 // `always #N clk = ~clk` must apply the real 4-state NOT
                 // (LRM §11.5.1): 0->1, 1->0, X->X, Z->X. The old shortcut
                 // treated any non-One (including X / Z on an uninitialized
@@ -635,7 +654,7 @@ impl Simulator {
                 // never produces an edge. Preserving X keeps the clockgen
                 // from inventing posedges where the reference idles. Keep the
                 // O(1) fast path for genuine 2-state 0/1 clocks.
-                let cur = self.signal_table[cg.signal_id].bits_first();
+                let cur = self.signal_table[signal_id].bits_first();
                 let new_val = match cur {
                     LogicBit::Zero => Value::from_u64(1, w),
                     LogicBit::One => Value::from_u64(0, w),
@@ -650,35 +669,37 @@ impl Simulator {
                 // testbench later (`initial begin #20; clk = 0; end`) and
                 // must revive it. One bit compare per half-period is noise.
                 if !cur.is_known() {
-                    if self.signal_table[cg.signal_id] != new_val {
-                        write_sig!(self, cg.signal_id, new_val);
-                        if !self.dirty_signals[cg.signal_id] {
-                            self.dirty_signals[cg.signal_id] = true;
-                            self.dirty_list.push(cg.signal_id);
+                    if self.signal_table[signal_id] != new_val {
+                        write_sig!(self, signal_id, new_val);
+                        if !self.dirty_signals[signal_id] {
+                            self.dirty_signals[signal_id] = true;
+                            self.dirty_list.push(signal_id);
                         }
                         self.dirty_any = true;
                         self.table_modified = true;
                     }
+                    let cg = &mut self.clock_generators[index];
                     cg.next_toggle_time += cg.half_period;
                     cg.ahead = Some(self.event_queue.len_at(cg.next_toggle_time) as u32);
                     continue;
                 }
-                write_sig!(self, cg.signal_id, new_val);
-                if !self.dirty_signals[cg.signal_id] {
-                    self.dirty_signals[cg.signal_id] = true;
-                    self.dirty_list.push(cg.signal_id);
+                write_sig!(self, signal_id, new_val);
+                if !self.dirty_signals[signal_id] {
+                    self.dirty_signals[signal_id] = true;
+                    self.dirty_list.push(signal_id);
                 }
                 self.dirty_any = true;
                 self.table_modified = true;
+                let cg = &mut self.clock_generators[index];
                 cg.next_toggle_time += cg.half_period;
                 cg.ahead = Some(self.event_queue.len_at(cg.next_toggle_time) as u32);
                 if trace {
-                    fired.push((cg.signal_id, u64::from(cur != LogicBit::One)));
+                    fired.push((signal_id, u64::from(cur != LogicBit::One)));
                 }
                 if cg.edge_signal_position != usize::MAX {
                     self.toggled_clock_positions.push(cg.edge_signal_position);
                 }
-                tree_roots.push(cg.signal_id);
+                tree_roots.push(signal_id);
             }
         }
         for &root in tree_roots.iter() {

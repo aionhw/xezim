@@ -1555,41 +1555,15 @@ impl Simulator {
                     // A `put` inside a task body (an argument that is a
                     // formal of that task) arrives here, not through
                     // `exec_method_call`, so the message is built the same way.
+                    let kind = self.mbx_msg_kind(arg);
                     let v = if self.mailboxes.contains_key(&handle) {
                         self.mbx_message(arg)
                     } else {
                         self.eval_expr(arg)
                     };
-                    // LRM §15.4.3/§15.4.5: a `put` stores in FIFO order and
-                    // unblocks any process waiting in a `get`/`peek` on this
-                    // mailbox. Hand the value directly to the FIFO-ordered
-                    // waiter (skipping the queue) and reschedule its parked
-                    // continuation — exactly as `exec_method_call`'s `put`
-                    // does. This handler is reached when a `put` is evaluated
-                    // in EXPRESSION context (e.g. a forked producer); without
-                    // the delivery the parked consumer never resumed and the
-                    // schedule deadlocked.
                     if self.mailboxes.contains_key(&handle) {
-                        let waiter = self.mailbox_get_waiters.pop_front(handle);
-                        if let Some(MailboxGetWaiter {
-                            pid,
-                            lvalue,
-                            cont,
-                            is_peek,
-                        }) = waiter
-                        {
-                            if is_peek {
-                                // peek does not consume — leave the item for the
-                                // subsequent get/try_get.
-                                self.mailboxes
-                                    .get_mut(&handle)
-                                    .unwrap()
-                                    .push_back(v.clone());
-                            }
-                            self.deliver_to_mailbox_waiter(pid, &lvalue, v, cont, !is_peek);
-                        } else if let Some(q) = self.mailboxes.get_mut(&handle) {
-                            q.push_back(v);
-                        }
+                        self.mbx_enqueue(handle, v, kind);
+                        self.drain_mailbox_get_waiters(handle);
                     } else if let Some(count) = self.semaphores.get_mut(&handle) {
                         *count += v.to_u64().unwrap_or(1) as i64;
                         self.wake_semaphore_waiters(handle);
@@ -1623,14 +1597,7 @@ impl Simulator {
                 let arg_val = args.first().map(|a| self.eval_expr(a));
 
                 if self.mailboxes.contains_key(&handle) {
-                    let has_item = !self.mailboxes[&handle].is_empty();
-                    if has_item {
-                        let val = self
-                            .mailboxes
-                            .get_mut(&handle)
-                            .unwrap()
-                            .pop_front()
-                            .unwrap();
+                    if let Some(val) = self.mbx_dequeue(handle) {
                         if let Some(arg) = args.first() {
                             self.mbx_assign_delivered(arg, &val, true);
                         } else {
@@ -1676,8 +1643,13 @@ impl Simulator {
                 // (whose user-defined `try_get` method delegates internally)
                 // must fall through to normal method dispatch.
                 if self.mailboxes.contains_key(&handle) {
-                    let val = self.mailboxes.get_mut(&handle).and_then(|q| q.pop_front());
-                    if let Some(v) = val {
+                    // §15.4.6: a message of another type stays in the box.
+                    if let Some(arg) = args.first()
+                        && self.mbx_front_mismatch(handle, arg)
+                    {
+                        return Self::mbx_type_mismatch_result();
+                    }
+                    if let Some(v) = self.mbx_dequeue(handle) {
                         if let Some(arg) = args.first() {
                             self.mbx_assign_delivered(arg, &v, true);
                             self.admit_mailbox_put_waiter(handle);

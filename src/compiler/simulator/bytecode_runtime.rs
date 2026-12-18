@@ -2365,7 +2365,8 @@ impl Simulator {
                 let v = if let Some(cd) = self.module.classes.get(class).cloned() {
                     self.instantiate_class(&cd, &args)
                 } else if let Some(kind) = self.builtin_container_kind(class) {
-                    let h = self.alloc_builtin_container(kind, &args);
+                    let typed = class.contains('#');
+                    let h = self.alloc_typed_container(kind, &args, typed);
                     Value::from_u64(h as u64, 32)
                 } else {
                     Value::zero(32)

@@ -617,6 +617,8 @@ impl Simulator {
                     *width,
                     is_str,
                     cd.queue_property_names.contains(name),
+                    cd.prop_coll_shapes.get(name).cloned(),
+                    cd.array_prop_decl_dims.get(name).cloned(),
                     cd.queue_property_bounds.get(name).and_then(|bound| {
                         super::elaborate::const_eval_i64_with_params(
                             bound,
@@ -628,7 +630,8 @@ impl Simulator {
             }
         }
         self.register_struct_member_collections();
-        for (name, is_assoc, width, is_str, is_queue, capacity) in static_cols {
+        for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, capacity) in static_cols
+        {
             if is_queue {
                 class_metadata!(self.module.queue_vars, insert(name.clone()));
                 if let Some(capacity) = capacity {
@@ -641,6 +644,36 @@ impl Simulator {
             } else {
                 class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
                 class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));
+                if let Some(shape) = shape
+                    && let Some((_, tail)) = shape.dims.split_first()
+                    && let Some(mut dims) = tail
+                        .iter()
+                        .map(|d| match d {
+                            Dim::Fixed(bounds) => *bounds,
+                            _ => None,
+                        })
+                        .collect::<Option<Vec<_>>>()
+                    && !dims.is_empty()
+                {
+                    // §7.4.5, §8.9: static collections of fixed-size rows use
+                    // the same row layout as module collections.
+                    class_metadata!(self.module.coll_shapes, insert(name.clone(), shape));
+                    if let Some(declared) = declared_dims.filter(|d| d.len() == dims.len() + 1) {
+                        class_metadata!(
+                            self.module.unpacked_decl_dims,
+                            insert(name.clone(), declared)
+                        );
+                    }
+                    if dims.len() == 1 {
+                        class_metadata!(
+                            self.module.arrays_2d,
+                            insert(name.clone(), ((0, 63), dims[0], width))
+                        );
+                    } else {
+                        dims.insert(0, (0, 63));
+                        class_metadata!(self.module.arrays_nd, insert(name.clone(), (dims, width)));
+                    }
+                }
                 self.set_queue_size(&name, 0);
             }
         }
@@ -983,7 +1016,13 @@ impl Simulator {
                 // §15.3.1/§15.4.1: the constructor argument is the initial
                 // key count / the bound — allocating a zero-key semaphore
                 // made the first `get()` block forever.
-                let ch = self.alloc_builtin_container(kind, &ctor_args);
+                let typed = self
+                    .module
+                    .classes
+                    .get(&cn)
+                    .and_then(|cd| cd.property_types.get(&prop))
+                    .is_some_and(|dt| self.mailbox_decl_is_typed(dt));
+                let ch = self.alloc_typed_container(kind, &ctor_args, typed);
                 Value::from_u64(ch as u64, 32)
             } else if is_new {
                 // A CLASS-typed static with `= new(...)`/`= new` constructs
@@ -2443,7 +2482,13 @@ impl Simulator {
                 // §15.3.1/§15.4.1: the constructor argument is the initial
                 // key count / the bound — allocating a zero-key semaphore
                 // made the first `get()` block forever.
-                let ch = self.alloc_builtin_container(kind, &ctor_args);
+                let typed = self
+                    .module
+                    .classes
+                    .get(&cn)
+                    .and_then(|cd| cd.property_types.get(&prop))
+                    .is_some_and(|dt| self.mailbox_decl_is_typed(dt));
+                let ch = self.alloc_typed_container(kind, &ctor_args, typed);
                 Value::from_u64(ch as u64, 32)
             } else if is_new {
                 // A CLASS-typed static with `= new(...)`/`= new` constructs
@@ -2489,7 +2534,6 @@ impl Simulator {
         }
         let self_ptr = self as *mut Simulator;
         let active_sim = ActiveSimGuard::enter(self_ptr);
-        self.vpi_self_ptr = self_ptr;
 
         let saved_pid = self.current_pid;
         let saved_scope = self.current_scope.clone();

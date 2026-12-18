@@ -633,7 +633,7 @@ impl Simulator {
                         ConstraintRange::Range { lo, hi } => free(lo) && free(hi),
                     })
                     && dist_weights.iter().all(|w| match w {
-                        Some(DistWeight::Each(e) | DistWeight::Total(e)) => free(e),
+                        Some(DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e)) => free(e),
                         None => true,
                     })
             }

@@ -4651,8 +4651,7 @@ impl Simulator {
 
         // Coverage DB: skip if no data; default path used only when there IS
         // data (so unrelated runs don't drop files).
-        let db_path =
-            std::env::var("XEZIM_COV_DB").unwrap_or_else(|_| "xezim_cov.json".to_string());
+        let db_path = super::code_cov::coverage_db_path();
         let mut json = String::new();
         json.push_str("{\n");
         json.push_str(&format!("  \"sim_time\": {},\n", self.time));
@@ -4756,8 +4755,8 @@ impl Simulator {
         }
         json.push_str("\n}\n");
         match std::fs::write(&db_path, &json) {
-            Ok(()) => chatter!("[COV] wrote coverage DB to {}", db_path),
-            Err(e) => eprintln!("[COV] warning: could not write {}: {}", db_path, e),
+            Ok(()) => chatter!("[COV] wrote coverage DB to {}", db_path.display()),
+            Err(e) => eprintln!("[COV] warning: could not write {}: {}", db_path.display(), e),
         }
     }
 

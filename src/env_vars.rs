@@ -905,6 +905,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Values: elide redundant resize operations (0/1)",
     ),
     (
+        "XEZIM_RESTORE_EXTERNAL_WRITES",
+        "Permit trusted checkpoints to reopen output files outside the working directory (0/1, default 0)",
+    ),
+    (
         "XEZIM_RSS_TRACE",
         "Memory: print resident/peak RSS at each pipeline and compile phase",
     ),
@@ -1089,6 +1093,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     (
         "XEZIM_VIRTUAL_NAME_MIN_CELLS",
         "Names: arrays of at least this many cells get virtual element names (default 257; 0 = all)",
+    ),
+    (
+        "XEZIM_VPI_START_SAMPLED_DEFAULTS",
+        "Same as --vpi-start-sampled-defaults: a cbStartOfSimulation write is a default sampled value (§16.5.1; 1 enables)",
     ),
     (
         "XEZIM_WAITERS_FIRST",

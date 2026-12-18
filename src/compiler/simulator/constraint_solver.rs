@@ -750,6 +750,14 @@ impl Simulator {
         let outer_post = outer_chain
             .is_some()
             .then(|| std::mem::take(&mut self.rand_post_deferred));
+        // §18.5.3: `default :/ w` items of the inline constraints as
+        // explicit ranges, as for the class's own.
+        let expanded = Self::has_dist_default(inline).then(|| {
+            let mut items = inline.to_vec();
+            self.expand_dist_defaults(handle, &mut items);
+            items
+        });
+        let inline = expanded.as_deref().unwrap_or(inline);
         let r = self.exec_randomize_solve(handle, inline, inline_src_file);
         self.rand_solve_chain.pop();
         let ok = r.to_u64() == Some(1);
@@ -1010,6 +1018,8 @@ impl Simulator {
                         // items are stored and the solver memoizes names
                         // and widths in them.
                         let mut con = ClassConstraint::clone(con);
+                        // §18.5.3: `default :/ w` items as explicit ranges.
+                        self.expand_dist_defaults(handle, &mut con.items);
                         // §18.5.9: an item that reads a rand variable of an
                         // enclosing object of this call through a handle
                         // back to it (`item.addr`) constrains that object's
@@ -3958,7 +3968,10 @@ impl Simulator {
                     {
                         continue;
                     }
+                    let start = items.len();
                     items.extend(con.items.iter().cloned());
+                    // §18.5.3: `default :/ w` items as explicit ranges.
+                    self.expand_dist_defaults(sub, &mut items[start..]);
                 }
                 cur = cd.extends.clone();
             }

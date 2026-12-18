@@ -94,3 +94,6 @@ mod review_970_static_task_inline;
 
 #[path = "lrm/compiled_local_part_select_incdec.rs"]
 mod compiled_local_part_select_incdec;
+
+#[path = "lrm/review_declarations_and_assignments.rs"]
+mod review_declarations_and_assignments;

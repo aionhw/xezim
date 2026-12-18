@@ -2023,7 +2023,11 @@ impl Simulator {
         let cd = self.get_class_def(cname)?;
         let tn = cd.properties.get(prop)?.type_name.as_deref()?.clone();
         if let Some(kind) = self.builtin_container_kind(&tn) {
-            let h = self.alloc_builtin_container(kind, args);
+            let typed = cd
+                .property_types
+                .get(prop)
+                .is_some_and(|dt| self.mailbox_decl_is_typed(dt));
+            let h = self.alloc_typed_container(kind, args, typed);
             return Some(Value::from_u64(h as u64, 32));
         }
         let tn = self.resolve_type_param_binding(&tn).unwrap_or(tn);

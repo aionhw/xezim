@@ -643,7 +643,7 @@ impl Simulator {
                         }
                     })
                     && dist_weights.iter().flatten().all(|w| {
-                        let (DistWeight::Each(w) | DistWeight::Total(w)) = w;
+                        let (DistWeight::Each(w) | DistWeight::Total(w) | DistWeight::Default(w)) = w;
                         Self::csp_cache_expr(w, false, solver, own, consts, locals, ext)
                     })
             }

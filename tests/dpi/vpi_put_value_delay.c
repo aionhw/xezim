@@ -325,3 +325,47 @@ int enter_wait(void) {
     return await_put();
 }
 #endif
+
+static vpiHandle first_clock_watch, second_clock_watch;
+
+static PLI_INT32 second_batched_clock(p_cb_data cb) {
+    vpi_printf("T|second clock %llu %d\n", (unsigned long long)get_time(NULL),
+               cb->value->value.integer);
+    vpi_remove_cb(second_clock_watch);
+    return 0;
+}
+
+static vpiHandle watch_batched_clock(const char *name, PLI_INT32 (*fn)(p_cb_data)) {
+    vpiHandle clk = signal(name);
+    s_vpi_value val = {.format = vpiIntVal};
+    s_cb_data cb = {.reason = cbValueChange, .cb_rtn = fn, .obj = clk, .value = &val};
+    vpiHandle h = vpi_register_cb(&cb);
+    check(h != NULL, "register clock value change");
+    vpi_release_handle(clk);
+    return h;
+}
+
+static PLI_INT32 first_batched_clock(p_cb_data cb) {
+    (void)cb;
+    vpiHandle other = signal("batched_clocks.clk_b");
+    s_vpi_value current = {.format = vpiIntVal};
+    vpi_get_value(other, &current);
+    vpi_printf("T|first clock %llu %d\n", (unsigned long long)get_time(NULL),
+               current.value.integer);
+    vpi_release_handle(other);
+    second_clock_watch = watch_batched_clock("batched_clocks.clk_b", second_batched_clock);
+    vpi_remove_cb(first_clock_watch);
+    return 0;
+}
+
+static PLI_INT32 put_first_clock_edges(p_cb_data cb) {
+    (void)cb;
+    put_int("batched_clocks.clk_a", 1, 0, vpiInertialDelay);
+    put_int("batched_clocks.clk_b", 1, 0, vpiInertialDelay);
+    return 0;
+}
+
+void schedule_batched_clocks(void) {
+    first_clock_watch = watch_batched_clock("batched_clocks.clk_a", first_batched_clock);
+    post_nba_callback(cbReadWriteSynch, put_first_clock_edges, NULL);
+}

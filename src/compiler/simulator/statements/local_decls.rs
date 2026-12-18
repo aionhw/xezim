@@ -416,7 +416,8 @@ impl Simulator {
                 if let (Some(kind), Some(call_args)) =
                     (self.builtin_container_kind(cn), is_new.as_ref())
                 {
-                    let handle = self.alloc_builtin_container(kind, call_args);
+                    let typed = self.mailbox_decl_is_typed(data_type);
+                    let handle = self.alloc_typed_container(kind, call_args, typed);
                     produced = Some(Value::from_u64(handle as u64, 32));
                 }
             }

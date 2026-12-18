@@ -504,12 +504,10 @@ macro_rules! write_sig_done {
         // region of the write. One emptiness check while nothing is
         // watched. Writes that bypass this macro are caught by the poll
         // at the end of each settle and delta (`vpi_cb::vpi_checkpoint`).
-        // The dispatcher takes the raw self-pointer: this macro expands
-        // under live borrows of other fields.
         if !$self.dpi_value_change_cbs.is_empty()
             && $self.dpi_value_change_cbs.contains_key(&__wsig_id)
         {
-            vpi_cb::vpi_vc_written($self.vpi_self_ptr, __wsig_id);
+            vpi_cb::vpi_vc_written($self, __wsig_id);
         }
     }};
 }
@@ -780,6 +778,8 @@ mod inline_constraints;
 mod inspection;
 mod isolated_gates;
 mod jit_runtime;
+mod dist_default;
+mod mailbox_types;
 mod mailboxes;
 mod method_types;
 mod named_events;
@@ -810,6 +810,7 @@ mod assert_ctl;
 mod code_cov;
 mod dpi_export;
 mod dpi_task;
+pub(crate) use dpi_task::run_on_simulation_stack;
 mod event_bits;
 mod event_stamps;
 mod module_paths;
@@ -844,7 +845,7 @@ pub(crate) use code_cov::{
 };
 pub use code_cov::{
     CodeCoverage, KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE,
-    parse_kinds as parse_code_coverage_kinds, set_code_coverage,
+    parse_kinds as parse_code_coverage_kinds, set_code_coverage, set_coverage_db_path,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
@@ -2252,6 +2253,10 @@ pub struct Simulator {
     /// consumed, so the shadows are bounded by the deepest the box ever got
     /// rather than growing with every message put.
     mbx_msg_seq: u64,
+    /// Instances of parameterized mailboxes (§15.4.1).
+    typed_mailboxes: HashSet<usize>,
+    /// §15.4.6, §15.4.8: the type of each queued message, in FIFO order.
+    mbx_msg_kinds: HashMap<usize, std::collections::VecDeque<mailbox_types::MbxMsgKind>>,
     mbx_free_ids: Vec<u64>,
     /// A message `put` as an assignment pattern (`m.put('{a: 1, b: 2})`),
     /// keyed by the tagged token queued in its place. The box does not know
@@ -2339,7 +2344,7 @@ pub struct Simulator {
     /// §18.5.4/§18.10 dist schedules, keyed by (instance handle, variable):
     /// one (weight signature, item schedule, next slot) per weight set. See
     /// `pick_dist_value`.
-    dist_decks: heap_gc::ClassSlotMap<Vec<(u64, Vec<usize>, usize)>>,
+    dist_decks: heap_gc::ClassSlotMap<Vec<inline_constraints::DistDeck>>,
     /// Built-in semaphores (handle -> current count)
     semaphores: HashMap<usize, i64>,
     /// §8.30: Built-in `std::weak_reference#(T)` instances (wr_handle -> referent_handle; 0 = cleared/null).
@@ -3249,7 +3254,7 @@ pub struct Simulator {
     dpi_tasks: HashMap<u64, Box<dpi_task::DpiTask>>,
     /// Strings an exported subroutine handed to C (a `string` result or
     /// output), kept until its next call (§35.5.6).
-    dpi_export_cstrings: HashMap<usize, Vec<std::ffi::CString>>,
+    dpi_export_cstrings: HashMap<usize, Vec<Vec<u8>>>,
     /// Numbers the hidden variables of each call from C (`dpi_export.rs`).
     dpi_export_seq: u64,
     /// The time slot batches `run_events_until` is running, outermost first:
@@ -5065,12 +5070,12 @@ pub struct Simulator {
     /// register X-init values change with the seed.
     run_seed: Option<u64>,
 
-    /// Owned copies of every CLI arg as `CString`s. Required so that
+    /// Owned, NUL-terminated buffers for every CLI argument. Required so that
     /// `vpi_argv` (raw `*mut c_char` pointers into these buffers) stays
     /// valid for the lifetime of the simulator — `vpi_get_vlog_info` hands
     /// these pointers back to external C/DPI code which may store them past
     /// the duration of the VPI call.
-    vpi_arg_cstrings: Vec<CString>,
+    vpi_arg_cstrings: Vec<Vec<u8>>,
     /// Raw C-string pointers parallel to `vpi_arg_cstrings`. The first
     /// entry is the binary name (xezim), the rest are CLI args + plusargs
     /// concatenated. Pointers stay stable across the simulator lifetime.
@@ -5133,18 +5138,10 @@ pub struct Simulator {
     // Indexed by target for delay-policy cancellation. Rebuilt on restore.
     vpi_put_targets: BTreeSet<(vpi_value::PutTarget, (u64, u64))>,
     vpi_put_seq: u64,
+    vpi_committing_put_batch: bool,
     /// `$display` output written since the stdout sink was last synced, so a
     /// VPI callback's own output can be ordered after it cheaply.
     stdout_unsynced: bool,
-    /// Self-pointer, installed once at the top of `simulate()`. The
-    /// `write_sig!` macro needs a `*mut Simulator` to hand the VPI
-    /// callback dispatcher, but it expands in contexts that already hold
-    /// a mutable borrow of another field, so it cannot re-borrow `self`.
-    /// Reading this field is disjoint from those borrows. Without it the
-    /// macro used to install a NULL `ACTIVE_SIMULATOR`, so a callback that
-    /// called back into VPI aborted the process.
-    #[serde(skip)]
-    vpi_self_ptr: *mut Simulator,
     /// Open file handles for $fopen/$fwrite/$fclose, keyed by an internal
     /// channel id derived from the MCD/FD value (see `resolve_channel_key`):
     /// MCD channels use their bit number (1..=30), FD channels use the raw FD
@@ -5277,6 +5274,11 @@ pub struct Simulator {
     /// initializer, else its type's default). §16.9.3 reads it for a clock
     /// tick before the first one. Filled by `capture_sampled_defaults`.
     sampled_defaults: HashMap<usize, Value>,
+    /// `--vpi-start-sampled-defaults`: the cells VPI routines write while
+    /// the cbStartOfSimulation routines run (`Some` only then), each with
+    /// the bits written (`(lsb, width)` of a part, `None` for the whole
+    /// cell). See `adopt_start_of_simulation_writes`.
+    start_of_simulation_writes: Option<Vec<(usize, Option<(u32, u32)>)>>,
     /// The pre-process time-0 settle has run: a value read now is no longer
     /// a default sampled value.
     time0_settled: bool,

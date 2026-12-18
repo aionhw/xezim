@@ -12,9 +12,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Accept version aliases, uncapped runs, compatibility defaults, and additional coverage and preprocessor options (#2055, #2056, #2058).
 - Add an experimental VUnit adapter for Verilog and SystemVerilog (#2073).
+- `--vpi-start-sampled-defaults` (`XEZIM_VPI_START_SAMPLED_DEFAULTS=1`) makes
+  a value a VPI routine writes from `cbStartOfSimulation`, such as cocotb's
+  `Immediate` write, the default sampled value of the bits it wrote, so an
+  assertion attempt at a time-0 clock edge reads it (§16.5.1, #2109). Off by default.
 
 **Performance**
 
+- Release the handle of a one-shot VPI callback when it has fired. A client
+  that never frees them, such as cocotb, no longer grows by about 290 bytes
+  per callback (§38.36, #2094).
 - Skip blocks of delayed updates with no due entries and index single pending updates (#2068).
 - Answer common VPI queries about directly declared integral signals from
   elaborated metadata without building the whole-design object model (#1723).
@@ -22,6 +29,35 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   1,024 writers without adding an edge for every writer-reader pair (#1837).
 
 **Correctness**
+
+- Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
+- Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
+- Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
+- Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
+- Commit a batch of zero-delay inertial VPI puts before invoking its value-change callbacks (§38.34, #2106).
+
+- Preserve unpacked array types in virtual overrides and identify the first
+  static-task ref formal in declaration order (core #455, #449).
+- Keep nested global clocking and block-local names in their own scopes.
+  Check ref uses through expressions inside detached forks (core #445, #444, #448).
+- Treat input defaults as connection defaults. Evaluate and delay a
+  strength-marked concatenation driver once for all its leaves (core #450, #447).
+- Schedule writes to positional assignment-pattern targets as NBAs (#2076).
+- Capture object random state without consuming a draw or resetting its
+  distribution schedule (#2105).
+- Validate DPI export names and respect the UVM HDL formal width in the
+  bundled DPI driver (#2104).
+- Set the coverage work-area path without changing the process environment (#2100).
+- Keep read-only level-sensitive blocks in the observer pass when the
+  levelized settle is requested (#2108).
+
+- Apply default distribution weights to values outside the listed ranges,
+  including unsigned 64-bit properties (core #457, #2088).
+- Apply pull strength to strong values passed by resistive MOS switches
+  (core #459, #2089).
+- Preserve queued mailbox message types when a bounded put suspends (#2093).
+- Apply UPF power-down corruption to generated storage and instance arrays
+  (core #460).
 
 - Preserve clock filters in defaulted properties and sample past global-clock
   functions on the declared event (core #453, #2082, #2086).

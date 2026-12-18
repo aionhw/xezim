@@ -4,6 +4,10 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+pub(super) type DistDeck = (u64, Vec<usize>, usize);
+pub(super) const MAX_DIST_DECKS: usize = 8;
+pub(super) const MAX_DIST_DECK_LEN: usize = 4096;
+
 /// One item of an evaluated `dist` (a resolved `Value` or a `lo..=hi` span),
 /// paired with its mass. Built by `resolve_dist_geometry` and cached in hot
 /// foreach loops so the scalar bounds/weights are not re-evaluated per element.
@@ -11,7 +15,7 @@ use crate::{log_eprintln as eprintln, log_println as println};
 pub(super) enum DistItem {
     One(Value),
     /// lo, hi, width
-    Span(i64, i64, u32),
+    Span(i128, i128, u32),
     RealSpan(f64, f64),
 }
 
@@ -1213,7 +1217,7 @@ impl Simulator {
     /// dynamic row takes an element index, and an unregistered level (a row
     /// a whole copy made) is keyed like the root. §7.4.4: a declared level
     /// is keyed as declared, whether or not it is registered yet.
-    fn nested_level_key(&self, level: &str, root: &str, kv: &Value) -> String {
+    pub(super) fn nested_level_key(&self, level: &str, root: &str, kv: &Value) -> String {
         match self.declared_dim(level) {
             Some(Dim::Assoc(_)) => self.assoc_key_str(level, kv),
             Some(_) => kv.to_i64().unwrap_or(0).to_string(),
@@ -4140,12 +4144,14 @@ impl Simulator {
             DistItem::Span(l, h, bw) => {
                 // §18.5.4: the values inside one item are equiprobable under
                 // both `:=` and `:/`.
-                let v = if h > l {
-                    self.cur_rng().gen_range(l..=h)
+                let v = if h == l {
+                    l as u64
+                } else if let (Ok(lo), Ok(hi)) = (i64::try_from(l), i64::try_from(h)) {
+                    self.cur_rng().gen_range(lo..=hi) as u64
                 } else {
-                    l
+                    self.cur_rng().gen_range(l..=h) as u64
                 };
-                Some(Value::from_u64(v as u64, bw))
+                Some(Value::from_u64(v, bw))
             }
             DistItem::RealSpan(lo, hi) => Some(self.draw_real_span(lo, hi)),
         }
@@ -4176,7 +4182,7 @@ impl Simulator {
         for (i, r) in ranges.iter().enumerate() {
             let w_kind = weights.get(i).and_then(|w| w.as_ref());
             let w = match w_kind {
-                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) => {
+                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) | Some(DistWeight::Default(e)) => {
                     self.eval_expr(e).to_u64().unwrap_or(1)
                 }
                 None => 1,
@@ -4198,7 +4204,7 @@ impl Simulator {
                     // §18.5.3: a real span has one weight for the entire
                     // range, and the draw retains its fractional endpoints.
                     if real_target || lov.is_real || hiv.is_real {
-                        if matches!(w_kind, Some(DistWeight::Total(_)))
+                        if matches!(w_kind, Some(DistWeight::Total(_) | DistWeight::Default(_)))
                             && let Some((lo, hi)) = Self::real_span_bounds(&lov, &hiv)
                         {
                             items.push((DistItem::RealSpan(lo, hi), w as u128 * SCALER));
@@ -4208,15 +4214,23 @@ impl Simulator {
                     // An item must be as wide as its bounds: `[64'h1_0000_0000 :
                     // 64'h1_0000_00FF]` truncated to 32 bits and produced 0.
                     let bw = lov.width.max(hiv.width).max(32);
-                    let l = lov.to_i64().unwrap_or(0);
-                    let h = hiv.to_i64().unwrap_or(l);
+                    let bound = |value: &Value| {
+                        if value.is_signed {
+                            value.to_i64().map(i128::from)
+                        } else {
+                            value.to_u64().map(i128::from)
+                        }
+                    };
+                    let (Some(l), Some(h)) = (bound(&lov), bound(&hiv)) else {
+                        continue;
+                    };
                     if h < l {
                         continue;
                     }
-                    let span = (h as i128 - l as i128 + 1) as u128;
+                    let span = (h - l + 1) as u128;
                     let mass = match w_kind {
                         // `:/` — w is the weight of the whole item.
-                        Some(DistWeight::Total(_)) => w as u128 * SCALER,
+                        Some(DistWeight::Total(_) | DistWeight::Default(_)) => w as u128 * SCALER,
                         // `:=` (and the default) — w is the weight of EVERY
                         // value in the item.
                         _ => (w as u128 * SCALER).saturating_mul(span),
@@ -4249,7 +4263,7 @@ impl Simulator {
         let mut kept = Vec::with_capacity(ranges.len());
         for (i, r) in ranges.iter().enumerate() {
             let w = match weights.get(i).and_then(|w| w.as_ref()) {
-                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) => {
+                Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) | Some(DistWeight::Default(e)) => {
                     self.eval_expr(e).to_u64().unwrap_or(1)
                 }
                 None => 1,
@@ -4274,8 +4288,6 @@ impl Simulator {
         key: (usize, String),
         masses: &[u128],
     ) -> Option<usize> {
-        /// Weight sets remembered per variable.
-        const MAX_DECKS: usize = 8;
         let mut sig: u64 = 0xcbf2_9ce4_8422_2325;
         for m in masses {
             sig ^= *m as u64 ^ (*m >> 64) as u64;
@@ -4285,7 +4297,8 @@ impl Simulator {
             .dist_decks
             .get(&key)
             .and_then(|ds| ds.iter().find(|d| d.0 == sig))
-            .is_some_and(|(_, deck, pos)| *pos < deck.len());
+            .and_then(|(_, deck, pos)| deck.get(*pos))
+            .is_some_and(|&item| masses.get(item).is_some_and(|&mass| mass > 0));
         if !live {
             let mut deck = self.build_dist_deck(masses)?;
             // The schedule opens on its heaviest item: start it at a random
@@ -4299,7 +4312,7 @@ impl Simulator {
             }
             let decks = self.dist_decks.entry(key.clone()).or_default();
             decks.retain(|d| d.0 != sig);
-            if decks.len() >= MAX_DECKS {
+            if decks.len() >= MAX_DIST_DECKS {
                 decks.remove(0);
             }
             decks.push((sig, deck, 0));
@@ -4321,8 +4334,6 @@ impl Simulator {
     /// repeating pattern while any window of it stays proportional.
     pub(super) fn build_dist_deck(&mut self, masses: &[u128]) -> Option<Vec<usize>> {
         use rand::Rng;
-        /// Longest schedule dealt; finer weights are drawn independently.
-        const MAX_DECK: u128 = 4096;
         fn gcd(a: u128, b: u128) -> u128 {
             if b == 0 { a } else { gcd(b, a % b) }
         }
@@ -4334,7 +4345,7 @@ impl Simulator {
             .max(1);
         let counts: Vec<u128> = masses.iter().map(|m| m / g).collect();
         let len = counts.iter().fold(0u128, |a, c| a.saturating_add(*c));
-        if len > MAX_DECK {
+        if len > MAX_DIST_DECK_LEN as u128 {
             return None;
         }
         if len == 0 {

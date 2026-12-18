@@ -267,3 +267,41 @@ endmodule
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+#[test]
+fn restored_checkpoint_reopens_and_rewinds_its_output() {
+    let dir = subdir("checkpoint_output");
+    std::fs::write(
+        std::path::Path::new(&dir).join("top.sv"),
+        r#"
+module top;
+  timeunit 1ns;
+  timeprecision 1ns;
+  integer fd;
+  initial begin
+    fd = $fopen("run.log", "w");
+    $fdisplay(fd, "saved");
+    #2 $fdisplay(fd, "%s", $test$plusargs("restored") ? "restored" : "original");
+    $fclose(fd);
+  end
+endmodule
+"#,
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .args(["--no-cache", "top.sv"])
+            .args(args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        std::fs::read_to_string(std::path::Path::new(&dir).join("run.log")).unwrap()
+    };
+    assert_eq!(run(&["--save-at", "1ns,output.ckpt"]), "saved\noriginal\n");
+    assert_eq!(
+        run(&["--restore", "output.ckpt", "+restored"]),
+        "saved\nrestored\n"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}

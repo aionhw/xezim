@@ -261,10 +261,11 @@ fn header_dir(cache: &Path) -> Result<PathBuf, String> {
     }
     // Written beside it and renamed, so a concurrent run never reads a
     // half-written header.
-    let tmp = cache.join(format!("include-tmp-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&tmp);
+    let stage = crate::compiler::temp_build_dir::TempBuildDir::new(cache, ".xezim-headers")
+        .map_err(|e| format!("cannot stage DPI headers under {}: {e}", cache.display()))?;
+    let tmp = stage.path().join("include");
     let write = || -> std::io::Result<()> {
-        std::fs::create_dir_all(&tmp)?;
+        std::fs::create_dir(&tmp)?;
         for (name, text) in HEADERS {
             std::fs::write(tmp.join(name), text)?;
         }
@@ -278,7 +279,6 @@ fn header_dir(cache: &Path) -> Result<PathBuf, String> {
     }
     if std::fs::rename(&tmp, &dir).is_err() {
         // Another run put them there first.
-        let _ = std::fs::remove_dir_all(&tmp);
         if !intact() {
             return Err(format!("cannot write DPI headers to {}", dir.display()));
         }
@@ -303,8 +303,11 @@ pub fn build_library(
     if !inputs.needs_build() {
         return Ok(None);
     }
-    std::fs::create_dir_all(cache)
-        .map_err(|e| format!("cannot create the DPI cache {}: {}", cache.display(), e))?;
+    if let Some(parent) = cache.parent().filter(|p| !p.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
+    }
+    private_dir(cache)?;
     let include = header_dir(cache)?;
     let cc = compiler("CC", "clang", "cc");
     let cxx = compiler("CXX", "clang++", "c++");
@@ -405,23 +408,27 @@ pub fn build_library(
         return Ok(Some(lib));
     }
 
-    let build = cache.join(format!("build-{}-{}", &key[..24], std::process::id()));
-    let _ = std::fs::remove_dir_all(&build);
-    std::fs::create_dir_all(&build)
-        .map_err(|e| format!("cannot create {}: {}", build.display(), e))?;
+    let build =
+        crate::compiler::temp_build_dir::TempBuildDir::new(cache, ".xezim-dpi").map_err(|e| {
+            format!(
+                "cannot stage the DPI library under {}: {e}",
+                cache.display()
+            )
+        })?;
+    let build_path = build.path();
     let result = (|| -> Result<PathBuf, String> {
         for (i, (obj, src, lang)) in compiled.iter().enumerate() {
             if obj.is_file() {
                 continue;
             }
-            let tmp = build.join(format!("{}.o", i));
+            let tmp = build_path.join(format!("{}.o", i));
             let mut cmd = flags(*lang);
             cmd.extend(["-c".into(), (*src).into(), "-o".into(), tmp.clone().into()]);
             run(&cmd, &format!("compiling DPI source '{}'", src))?;
             std::fs::rename(&tmp, obj)
                 .map_err(|e| format!("cannot move a DPI object to {}: {}", obj.display(), e))?;
         }
-        let tmp = build.join("lib.so");
+        let tmp = build_path.join("lib.so");
         link.extend(["-o".into(), tmp.clone().into()]);
         link.extend(compiled.iter().map(|(obj, _, _)| OsString::from(obj)));
         for obj in &inputs.objects {
@@ -460,7 +467,6 @@ pub fn build_library(
             .map_err(|e| format!("cannot move the DPI library to {}: {}", lib.display(), e))?;
         Ok(lib)
     })();
-    let _ = std::fs::remove_dir_all(&build);
     result.map(Some)
 }
 

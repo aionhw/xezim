@@ -132,10 +132,19 @@ impl Simulator {
             || !self.deferred_proc_entries.is_empty()
         {
             self.settle_combinatorial_inner();
-        } else if self.bsp_shadow {
-            self.settle_combinatorial_bsp_shadow();
-        } else if self.bsp_settle {
-            self.settle_combinatorial_bsp();
+        } else if self.bsp_shadow || self.bsp_settle {
+            if self.comb_observer.len() != self.comb_entries.len() {
+                self.build_comb_observer();
+            }
+            // BSP has no observer pass. Shadow mode also cannot replay
+            // source-level observers because their side effects are visible.
+            if self.comb_has_observer {
+                self.settle_combinatorial_inner();
+            } else if self.bsp_shadow {
+                self.settle_combinatorial_bsp_shadow();
+            } else {
+                self.settle_combinatorial_bsp();
+            }
         } else {
             self.settle_combinatorial_inner();
         }
