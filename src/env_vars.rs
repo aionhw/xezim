@@ -948,6 +948,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Profiling: group compiled blocks by canonical shape; report repeated-template dynamic coverage (wants COMB_PATHS + EDGE_BLOCK_STATS)",
     ),
     (
+        "XEZIM_TIME0_ARM_ALL_ROOTS_FIRST",
+        "Same as --time0-arm-all-roots-first: every root's event-headed always processes arm before any root's other time-0 processes (§4.7, §9.2; 1 enables)",
+    ),
+    (
         "XEZIM_TOPO_JOIN",
         "Default on; =0 disables: order a comb net with a large writers x readers product through one join node instead of W x R edges",
     ),

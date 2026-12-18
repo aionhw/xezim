@@ -59,6 +59,23 @@ pub(super) fn vpi_start_sampled_defaults() -> bool {
         })
 }
 
+/// `--time0-arm-all-roots-first`: the event-headed `always` processes of
+/// every root arm before the other time-0 processes of any root (§4.7, §9.2).
+static TIME0_ARM_ALL_ROOTS_FIRST: AtomicBool = AtomicBool::new(false);
+
+pub fn set_time0_arm_all_roots_first(enabled: bool) {
+    TIME0_ARM_ALL_ROOTS_FIRST.store(enabled, Ordering::Relaxed);
+}
+
+/// `--time0-arm-all-roots-first` or `XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1`.
+pub(super) fn time0_arm_all_roots_first() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    TIME0_ARM_ALL_ROOTS_FIRST.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_TIME0_ARM_ALL_ROOTS_FIRST").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

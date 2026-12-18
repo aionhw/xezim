@@ -749,6 +749,9 @@ impl Simulator {
     /// processes arm before the ordinary start batch. Static initializers
     /// run first. Clock
     /// generators take their slot in the same order (`ClockGen::t0_rank`).
+    ///
+    /// With `--time0-arm-all-roots-first`, the event-headed always processes
+    /// of every root arm before the other processes of any root.
     pub(super) fn order_time0_processes(&mut self) {
         let pids = self.event_queue.slot_pids(0);
         let (rank, gen_ranks) = {
@@ -818,6 +821,10 @@ impl Simulator {
                 };
                 placed.push((pid, info));
             }
+            // §4.7, §9.2 leave the time-0 order open:
+            // `--time0-arm-all-roots-first` ranks the event heads of every
+            // root ahead of the other processes of any root.
+            let late = if time0_arm_all_roots_first() { 2 } else { 1 };
             type Key = (u8, usize, bool, Vec<usize>, Vec<usize>, usize);
             let key_of = |i: usize, pid: usize, info: &Option<(usize, Vec<usize>, bool)>| -> Key {
                 match info {
@@ -828,7 +835,9 @@ impl Simulator {
                         } else {
                             pos.clone()
                         };
-                        (1, *root, !self.t0_event_heads.contains(&pid), at, pos.clone(), i)
+                        let head = self.t0_event_heads.contains(&pid);
+                        let tier = if head { 1 } else { late };
+                        (tier, *root, !head, at, pos.clone(), i)
                     }
                 }
             };
@@ -843,7 +852,7 @@ impl Simulator {
                 .iter()
                 .map(|(gi, scope, span)| {
                     let (root, pos) = position(scope, *span);
-                    let k: Key = (1, root, true, pos.clone(), pos, usize::MAX);
+                    let k: Key = (late, root, true, pos.clone(), pos, usize::MAX);
                     (*gi, keyed.partition_point(|(kk, _)| *kk < k))
                 })
                 .collect();
