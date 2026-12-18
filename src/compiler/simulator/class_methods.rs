@@ -253,7 +253,7 @@ impl Simulator {
                     | crate::ast::decl::ClassMethodKind::Extern(fd)
                     | crate::ast::decl::ClassMethodKind::PureVirtual(fd) = &cm.kind
                     {
-                        if Self::is_string_data_type(&fd.return_type) {
+                        if Self::is_string_data_type(self.resolve_dt_ref(&fd.return_type)) {
                             string_methods.insert(name.clone());
                         }
                     }
