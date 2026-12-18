@@ -1699,3 +1699,6 @@ mod new_into_array_of_instance_typedef;
 
 #[path = "classes/class_param_shadows_module_param_width.rs"]
 mod class_param_shadows_module_param_width;
+
+#[path = "classes/rand_disjunction_unrelated_block.rs"]
+mod rand_disjunction_unrelated_block;

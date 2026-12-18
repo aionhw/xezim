@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Narrow a constraint disjunction to its feasible branches, so `randomize()`
+  no longer fails when a class also has an unrelated constraint block (§18.5).
+
 - Give an array of interface instances a `vpiInterfaceArray` VPI object with
   its size, elements and indexed access (§37.10).
 
