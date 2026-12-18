@@ -1687,3 +1687,6 @@ mod constraint_function_call_state_value;
 
 #[path = "classes/soft_dropped_with_conditional_bound.rs"]
 mod soft_dropped_with_conditional_bound;
+
+#[path = "classes/struct_formal_hides_same_named_property.rs"]
+mod struct_formal_hides_same_named_property;

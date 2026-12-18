@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- In a class method, an unpacked-struct formal hides a property of the same name: `s.n = 8` with a formal `s` writes the formal, not `this.s`, for `input`, `output` and `inout` formals (§13.3, §23.9).
+
 - Split a constraint relation over the arms of a conditional operator whose
   condition reads random variables, so a soft constraint that conflicts with
   `m0 >= ((lo >= 0) ? lo : 0)` is dropped instead of failing randomize()

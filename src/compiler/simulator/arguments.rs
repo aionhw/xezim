@@ -2260,6 +2260,13 @@ impl Simulator {
         } else {
             None
         };
+        // §23.9: the `<port>.` marker tells name resolution that the frame
+        // owns this struct, so the formal hides a same-named struct property
+        // of the object (`class_prop_receiver`). Without it `s.n` in a method
+        // with a formal `s` read and wrote the property `this.s`.
+        self.any_struct_formal_markers = true;
+        self.note_struct_root(port_name);
+        locals.insert(format!("{}.", port_name), Value::zero(1));
         let mut member_pos = 0usize;
         for m in &su.members {
             for md in &m.declarators {
