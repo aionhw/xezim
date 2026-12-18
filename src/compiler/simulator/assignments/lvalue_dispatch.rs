@@ -196,6 +196,10 @@ impl Simulator {
         if let Some(rewritten) = self.vif_rebase_expr(lhs) {
             return self.assign_value(&rewritten, val);
         }
+        // §23.6, §7.10.1: `$root.top.qq[$][k] = v` (see `name_select_chain`).
+        if let Some(chain) = Self::name_select_chain(lhs) {
+            return self.assign_value(&chain, val);
+        }
         // §11.4.12: `$` in an index is the last valid index of the collection
         // being indexed. The READ paths install `dollar_bound` before
         // evaluating; no lvalue path did, so `$` fell through to its

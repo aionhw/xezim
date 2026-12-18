@@ -5050,6 +5050,32 @@ impl Simulator {
         e
     }
 
+    /// §23.6, §7.10.1: in `$root.top.qq[i][k]` the parser keeps `[i]` in the
+    /// name's last segment, where the name resolver keeps only a constant, so
+    /// a `[$]`, `[n]` or `[f()]` there was dropped and `qq[k]` selected. The
+    /// select chain `e` stands for (`qq` indexed by `i`, then by `k`), where
+    /// `$` is the last index of the queue it selects from; `None` when the
+    /// name keeps no such select.
+    pub(super) fn name_select_chain(e: &Expression) -> Option<Expression> {
+        let (ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. }) =
+            &e.kind
+        else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &base.kind else {
+            return None;
+        };
+        let sels = &h.path.last()?.selects;
+        if h.path.len() < 2 || sels.iter().all(|s| Self::try_const_u64(s).is_some()) {
+            return None;
+        }
+        let mut chain = e.clone();
+        if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &mut chain.kind {
+            **expr = Self::hier_select_chain_from(h, base.span, h.path.len() - 1);
+        }
+        Some(chain)
+    }
+
     /// §7.8.6: a write through a dynamic member of an associative-array
     /// ELEMENT (`aa[k].q.push_back(v)`, `aa[k].q = {...}`) creates that
     /// element. Record the presence marker `aa[k]` (the cell `exists`,

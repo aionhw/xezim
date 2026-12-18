@@ -213,6 +213,10 @@ impl Simulator {
                 }
             }
             ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } => {
+                // §23.6, §7.10.1: `$root.top.qq[$][k]` (see `name_select_chain`).
+                if let Some(chain) = Self::name_select_chain(expr) {
+                    return self.eval_expr_ctx_inner(&chain, ctx_width, unsigned_context);
+                }
                 // §8.25: `p#(3)::SQ[2][1]` selects from that specialization's
                 // store of a multi-dimensional static array.
                 if let Some((spec, flat)) = self.spec_static_nd_chain(expr) {
