@@ -2,11 +2,11 @@ use std::fs::{self, DirBuilder};
 use std::io;
 use std::path::{Path, PathBuf};
 
-/// An exclusive directory that owns temporary compiler inputs and outputs.
-pub(super) struct TempBuildDir(PathBuf);
+/// An exclusive directory that owns temporary inputs and outputs.
+pub(crate) struct TempBuildDir(PathBuf);
 
 impl TempBuildDir {
-    pub(super) fn new(parent: &Path, prefix: &str) -> io::Result<Self> {
+    pub(crate) fn new(parent: &Path, prefix: &str) -> io::Result<Self> {
         let mut builder = DirBuilder::new();
         #[cfg(unix)]
         {
@@ -27,7 +27,16 @@ impl TempBuildDir {
         ))
     }
 
-    pub(super) fn path(&self) -> &Path {
+    /// Stage a replacement on the same filesystem as its destination.
+    pub(crate) fn beside(path: &Path, prefix: &str) -> io::Result<Self> {
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        Self::new(parent, prefix)
+    }
+
+    pub(crate) fn path(&self) -> &Path {
         &self.0
     }
 }

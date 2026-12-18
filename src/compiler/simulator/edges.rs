@@ -1329,6 +1329,53 @@ impl Simulator {
         }
     }
 
+    /// `--vpi-start-sampled-defaults` (§16.5.1): a value a VPI routine
+    /// writes from cbStartOfSimulation is in place before the time-0 slot
+    /// begins, as a declaration initializer is, so it becomes the default
+    /// sampled value (cocotb writes with `Immediate` there). `before` holds
+    /// the values of the signals with a default sampled value from before
+    /// the routines ran; `wrote`, the cells they wrote, with the bits
+    /// written (`None`: all).
+    pub(super) fn adopt_start_of_simulation_writes(
+        &mut self,
+        before: Vec<(usize, Value)>,
+        wrote: &[(usize, Option<(u32, u32)>)],
+    ) {
+        // Per cell, the parts written, or `None` once the whole cell was.
+        let mut parts: HashMap<usize, Option<Vec<(u32, u32)>>> = HashMap::default();
+        for &(id, part) in wrote {
+            let e = parts.entry(id).or_insert_with(|| Some(Vec::new()));
+            match (e.as_mut(), part) {
+                (Some(v), Some(p)) => v.push(p),
+                _ => *e = None,
+            }
+        }
+        let mut adopted = Vec::new();
+        for (id, old) in before {
+            let Some(live) = self.signal_table.get(id) else {
+                continue;
+            };
+            let new = match parts.get(&id) {
+                Some(None) => live.clone(),
+                // A write to some bits leaves the others' defaults alone: the
+                // time-0 settle may have driven them since.
+                Some(Some(ps)) => {
+                    let mut d = self.sampled_defaults.get(&id).cloned().unwrap_or(old);
+                    for &(lsb, width) in ps {
+                        d.copy_bits_from(lsb as usize, live, lsb as usize, width as usize);
+                    }
+                    d
+                }
+                // Changed through another VPI routine.
+                None if *live != old => live.clone(),
+                None => continue,
+            };
+            self.set_sampled_default(id, new);
+            adopted.push(id);
+        }
+        self.refresh_expr_defaults(&adopted);
+    }
+
     /// Re-evaluate the default of each expression watch (`$past(a | b)`)
     /// that reads one of `ids`, whose default sampled values changed, from
     /// the default sampled values of its operands.
@@ -1992,11 +2039,23 @@ impl Simulator {
                 // registers its watches after the time-0 settle (a net reads
                 // its driver's value by then), and one in a procedure after
                 // the procedure's earlier writes.
-                Some(sid) => self
-                    .sampled_defaults
-                    .get(&sid)
-                    .or(self.signal_table.get(sid))
-                    .cloned(),
+                Some(sid) => {
+                    // `--vpi-start-sampled-defaults`: kept in
+                    // `sampled_defaults` too when registered before the
+                    // time-0 settle, so a startup write to it reaches this
+                    // watch (`adopt_start_of_simulation_writes`).
+                    if !self.time0_settled
+                        && vpi_start_sampled_defaults()
+                        && !self.sampled_defaults.contains_key(&sid)
+                        && let Some(v) = self.signal_table.get(sid)
+                    {
+                        self.sampled_defaults.insert(sid, v.clone());
+                    }
+                    self.sampled_defaults
+                        .get(&sid)
+                        .or(self.signal_table.get(sid))
+                        .cloned()
+                }
                 // An expression's default is computed from its operands'
                 // defaults, kept for every operand so a later change to one
                 // (`refresh_expr_defaults`) can recompute it.
@@ -2408,6 +2467,14 @@ impl Simulator {
         let scan_stats = self.edge_scan_stats;
         let clktree_probe = self.clktree_probe;
         let batch_prefilter = armed_prefilter && !stats_on && !iff_active;
+        // §9.4.2: in the §9.2 rescan, a position written by one process only
+        // must not wake that process's own edge block — it was executing,
+        // not waiting on its event control, when the change happened.
+        let rescan_writers: &[usize] = if self.in_edge_rescan && detect_subset.is_some() {
+            &self.edge_exec_writer
+        } else {
+            &[]
+        };
         // Accumulated in registers and folded back after the loop — a `self`
         // counter incremented in the body is another store LLVM has to order
         // against the table loads.
@@ -2615,6 +2682,10 @@ impl Simulator {
             let mut woke_any = false;
             // Per-sid prefilter: only signals with a registered bit-select
             // sensitivity pay the (sid, block) tuple-hash below.
+            let self_writer = rescan_writers
+                .get(pos)
+                .copied()
+                .unwrap_or(EDGE_EXEC_WRITER_MANY);
             let sid_bitsel = bitsel_active
                 && bitsel_sid_bits
                     .get(sid >> 6)
@@ -2641,7 +2712,10 @@ impl Simulator {
                                 event_bits::wide_select_changed(bits, &signal_table[sid], previous)
                             }
                         };
+                    let own_write = self_writer != EDGE_EXEC_WRITER_MANY
+                        && blocks.get(block_idx).is_some_and(|b| b.pid == self_writer);
                     if bitsel_ok
+                        && !own_write
                         && block_idx < triggered_bitmap.len()
                         && !(iff_active && iff_denied[block_idx])
                     {
@@ -2681,7 +2755,10 @@ impl Simulator {
                 }};
             }
             if fires_pos {
-                if batch_prefilter && !fanout.posedge_batches.is_empty() {
+                if batch_prefilter
+                    && self_writer == EDGE_EXEC_WRITER_MANY
+                    && !fanout.posedge_batches.is_empty()
+                {
                     prefiltered += EdgeBatch::enqueue(
                         &fanout.posedge_batches,
                         fanout.posedge.len(),
@@ -2696,7 +2773,10 @@ impl Simulator {
                 }
             }
             if fires_neg {
-                if batch_prefilter && !fanout.negedge_batches.is_empty() {
+                if batch_prefilter
+                    && self_writer == EDGE_EXEC_WRITER_MANY
+                    && !fanout.negedge_batches.is_empty()
+                {
                     prefiltered += EdgeBatch::enqueue(
                         &fanout.negedge_batches,
                         fanout.negedge.len(),
@@ -2785,7 +2865,12 @@ impl Simulator {
                     // the canonical write hooks.
                     self.edge_block_armed[bi] &= !EDGE_ARMED;
                     if !was_armed {
-                        if self.armed_edge_shadow {
+                        // A block whose read snapshot is not valid (a read
+                        // wider than 64 bits is never snapshotted) has
+                        // nothing to cross-check: skip it as the default
+                        // mode does instead of comparing against stale
+                        // snapshot slots.
+                        if self.armed_edge_shadow && self.edge_block_snap_valid[bi] {
                             // `start`/`end` are read HERE rather than above:
                             // the dominant arm is the un-armed fast skip
                             // below, which never needs the block's read span,
@@ -3585,6 +3670,17 @@ impl Simulator {
                     );
                 }
                 let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
+                // §16.4.2 (#1997): an edge-triggered always block re-entering
+                // its body is a process RESUMPTION — a flush point. Pending
+                // deferred reports of THIS block from an earlier activation
+                // in the same time slot are dropped. (The edge-block
+                // executor bypasses run_scheduled_process_inner, where the
+                // flush otherwise lives; parallel-eligible blocks are pure —
+                // no StmtFallback — so they can never queue a deferred
+                // report and need no flush on their serial path above.)
+                // No-op on a first activation: nothing of THIS pid is
+                // pending yet, and pids are per-process.
+                self.flush_deferred_asserts(block_pid);
                 if needs_hint {
                     // §6.21: an AST fallback belongs to this always process,
                     // not to a suspended task that caused edge dispatch.

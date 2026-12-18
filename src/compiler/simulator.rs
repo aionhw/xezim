@@ -283,7 +283,7 @@ thread_local! {}
 // §6.19, §8.25: resolve declared enum members and class specializations.
 // §8.25, §13.5: honor typedef targets and evaluate arguments once.
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b0;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -298,6 +298,9 @@ type ElemStructRows = Vec<(
 /// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
 /// fast recursive path.
 const RPS_TRAMPOLINE_DEPTH: usize = 300;
+/// `edge_exec_writer` value for a position written by more than one
+/// process (or not yet written): the §9.2 rescan wakes every sensitive block.
+const EDGE_EXEC_WRITER_MANY: usize = usize::MAX;
 
 /// Internal marker retrieving a §9.4.5 intra-assignment RHS value captured in
 /// `Simulator::intra_saved` (see `make_intra_saved_expr`). Never user-visible.
@@ -495,21 +498,29 @@ macro_rules! write_sig_done {
             && (__wsig_id as usize) < $self.sig_to_edge_pos.len()
         {
             let __ep = $self.sig_to_edge_pos[__wsig_id as usize];
-            if __ep >= 0 && !$self.edge_exec_seen[__ep as usize] {
-                $self.edge_exec_seen[__ep as usize] = true;
-                $self.edge_exec_wrote.push(__ep as usize);
+            if __ep >= 0 {
+                let __ep = __ep as usize;
+                if !$self.edge_exec_seen[__ep] {
+                    $self.edge_exec_seen[__ep] = true;
+                    $self.edge_exec_wrote.push(__ep);
+                    if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                        *__w = $self.current_pid;
+                    }
+                } else if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                    if *__w != $self.current_pid {
+                        *__w = EDGE_EXEC_WRITER_MANY;
+                    }
+                }
             }
         }
         // §38.36.1 cbValueChange: report the change right away, in the
         // region of the write. One emptiness check while nothing is
         // watched. Writes that bypass this macro are caught by the poll
         // at the end of each settle and delta (`vpi_cb::vpi_checkpoint`).
-        // The dispatcher takes the raw self-pointer: this macro expands
-        // under live borrows of other fields.
         if !$self.dpi_value_change_cbs.is_empty()
             && $self.dpi_value_change_cbs.contains_key(&__wsig_id)
         {
-            vpi_cb::vpi_vc_written($self.vpi_self_ptr, __wsig_id);
+            vpi_cb::vpi_vc_written($self, __wsig_id);
         }
     }};
 }
@@ -703,7 +714,8 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB101";
+// §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB103";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -781,6 +793,8 @@ mod inline_constraints;
 mod inspection;
 mod isolated_gates;
 mod jit_runtime;
+mod dist_default;
+mod mailbox_types;
 mod mailboxes;
 mod method_types;
 mod named_events;
@@ -811,6 +825,7 @@ mod assert_ctl;
 mod code_cov;
 mod dpi_export;
 mod dpi_task;
+pub(crate) use dpi_task::run_on_simulation_stack;
 mod event_bits;
 mod event_stamps;
 mod module_paths;
@@ -846,7 +861,7 @@ pub(crate) use code_cov::{
 };
 pub use code_cov::{
     CodeCoverage, KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE,
-    parse_kinds as parse_code_coverage_kinds, set_code_coverage,
+    parse_kinds as parse_code_coverage_kinds, set_code_coverage, set_coverage_db_path,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
@@ -1772,6 +1787,9 @@ pub struct Simulator {
     /// min_field_width). `None` until `$timeformat` is called; %t then uses
     /// the design's finest precision, 0 fraction digits, no suffix.
     time_format: Option<(i32, usize, String, usize)>,
+    /// §20.4.3: the `$timeformat` units used before any `$timeformat` call,
+    /// the smallest precision of the design's timescales (exponent of 10).
+    tf_default_units: i32,
     /// Maximum iterations for combinatorial settling per cycle.
     pub settle_limit: u32,
     /// §5 diagnosability: how many settles exhausted the cap, and when last.
@@ -2254,6 +2272,10 @@ pub struct Simulator {
     /// consumed, so the shadows are bounded by the deepest the box ever got
     /// rather than growing with every message put.
     mbx_msg_seq: u64,
+    /// Instances of parameterized mailboxes (§15.4.1).
+    typed_mailboxes: HashSet<usize>,
+    /// §15.4.6, §15.4.8: the type of each queued message, in FIFO order.
+    mbx_msg_kinds: HashMap<usize, std::collections::VecDeque<mailbox_types::MbxMsgKind>>,
     mbx_free_ids: Vec<u64>,
     /// A message `put` as an assignment pattern (`m.put('{a: 1, b: 2})`),
     /// keyed by the tagged token queued in its place. The box does not know
@@ -2341,7 +2363,7 @@ pub struct Simulator {
     /// §18.5.4/§18.10 dist schedules, keyed by (instance handle, variable):
     /// one (weight signature, item schedule, next slot) per weight set. See
     /// `pick_dist_value`.
-    dist_decks: heap_gc::ClassSlotMap<Vec<(u64, Vec<usize>, usize)>>,
+    dist_decks: heap_gc::ClassSlotMap<Vec<inline_constraints::DistDeck>>,
     /// Built-in semaphores (handle -> current count)
     semaphores: HashMap<usize, i64>,
     /// §8.30: Built-in `std::weak_reference#(T)` instances (wr_handle -> referent_handle; 0 = cleared/null).
@@ -2983,6 +3005,12 @@ pub struct Simulator {
     /// `EVENT_NULL_KEY` marks a null handle. Trigger/`.triggered`/wait_order
     /// all chase this map to the canonical key first.
     event_aliases: HashMap<String, String>,
+    /// §6.17, §15.5.5: events merged by a declaration initializer
+    /// (`event done = ack;`), before any procedure starts: canonical event
+    /// -> the aliased names. A static `always @(done)` arms on `done`'s own
+    /// signal, so a trigger of the merged object toggles it too while the
+    /// alias still holds.
+    static_event_merges: HashMap<String, Vec<String>>,
     /// §15.5.5: the event OBJECT a class-member event slot `(handle,
     /// field)` holds once an assignment (`ev = other_ev`) re-bound it, as an
     /// id shared by every slot holding the same event. A slot absent here
@@ -3251,7 +3279,7 @@ pub struct Simulator {
     dpi_tasks: HashMap<u64, Box<dpi_task::DpiTask>>,
     /// Strings an exported subroutine handed to C (a `string` result or
     /// output), kept until its next call (§35.5.6).
-    dpi_export_cstrings: HashMap<usize, Vec<std::ffi::CString>>,
+    dpi_export_cstrings: HashMap<usize, Vec<Vec<u8>>>,
     /// Numbers the hidden variables of each call from C (`dpi_export.rs`).
     dpi_export_seq: u64,
     /// The time slot batches `run_events_until` is running, outermost first:
@@ -4645,6 +4673,12 @@ pub struct Simulator {
     /// follow-up delta pass instead of silently coalescing them away.
     edge_exec_wrote: Vec<usize>,
     edge_exec_seen: Vec<bool>,
+    /// Per edge position: the pid of the process whose blocking write put it
+    /// into `edge_exec_wrote`, or `EDGE_EXEC_WRITER_MANY` once a second
+    /// process wrote it too. §9.4.2: an event control sees only changes made
+    /// while its process waits, so the rescan must not wake the edge block
+    /// that made the write itself (it was running, not waiting).
+    edge_exec_writer: Vec<usize>,
     /// Nesting depth of a scheduled PROCESS activation. §4.5: a blocking write
     /// schedules the blocks sensitive to it in the ACTIVE region; the writing
     /// process keeps running until it suspends, and only then do they execute.
@@ -5067,12 +5101,12 @@ pub struct Simulator {
     /// register X-init values change with the seed.
     run_seed: Option<u64>,
 
-    /// Owned copies of every CLI arg as `CString`s. Required so that
+    /// Owned, NUL-terminated buffers for every CLI argument. Required so that
     /// `vpi_argv` (raw `*mut c_char` pointers into these buffers) stays
     /// valid for the lifetime of the simulator — `vpi_get_vlog_info` hands
     /// these pointers back to external C/DPI code which may store them past
     /// the duration of the VPI call.
-    vpi_arg_cstrings: Vec<CString>,
+    vpi_arg_cstrings: Vec<Vec<u8>>,
     /// Raw C-string pointers parallel to `vpi_arg_cstrings`. The first
     /// entry is the binary name (xezim), the rest are CLI args + plusargs
     /// concatenated. Pointers stay stable across the simulator lifetime.
@@ -5135,18 +5169,10 @@ pub struct Simulator {
     // Indexed by target for delay-policy cancellation. Rebuilt on restore.
     vpi_put_targets: BTreeSet<(vpi_value::PutTarget, (u64, u64))>,
     vpi_put_seq: u64,
+    vpi_committing_put_batch: bool,
     /// `$display` output written since the stdout sink was last synced, so a
     /// VPI callback's own output can be ordered after it cheaply.
     stdout_unsynced: bool,
-    /// Self-pointer, installed once at the top of `simulate()`. The
-    /// `write_sig!` macro needs a `*mut Simulator` to hand the VPI
-    /// callback dispatcher, but it expands in contexts that already hold
-    /// a mutable borrow of another field, so it cannot re-borrow `self`.
-    /// Reading this field is disjoint from those borrows. Without it the
-    /// macro used to install a NULL `ACTIVE_SIMULATOR`, so a callback that
-    /// called back into VPI aborted the process.
-    #[serde(skip)]
-    vpi_self_ptr: *mut Simulator,
     /// Open file handles for $fopen/$fwrite/$fclose, keyed by an internal
     /// channel id derived from the MCD/FD value (see `resolve_channel_key`):
     /// MCD channels use their bit number (1..=30), FD channels use the raw FD
@@ -5282,6 +5308,11 @@ pub struct Simulator {
     /// initializer, else its type's default). §16.9.3 reads it for a clock
     /// tick before the first one. Filled by `capture_sampled_defaults`.
     sampled_defaults: HashMap<usize, Value>,
+    /// `--vpi-start-sampled-defaults`: the cells VPI routines write while
+    /// the cbStartOfSimulation routines run (`Some` only then), each with
+    /// the bits written (`(lsb, width)` of a part, `None` for the whole
+    /// cell). See `adopt_start_of_simulation_writes`.
+    start_of_simulation_writes: Option<Vec<(usize, Option<(u32, u32)>)>>,
     /// The pre-process time-0 settle has run: a value read now is no longer
     /// a default sampled value.
     time0_settled: bool,
@@ -5320,10 +5351,6 @@ pub struct Simulator {
     /// True while pre-time-0 declaration initializers run (`compile()`),
     /// suppressing combinational settle triggers (`settle_after_proc_write`).
     in_pre_time0_init: bool,
-    /// A combinational entry is being evaluated outside the settle
-    /// (`release_time0_held`): its deferred assertion reports are the
-    /// block's, as in the settle (`queue_deferred_assert`).
-    comb_direct_eval: bool,
     /// Call-site (expression span start) → per activation scope (see
     /// `sampled_scope`) → index into `sampled_watches`. Every instance of a
     /// child module shares the call's span, so the scope tells them apart.

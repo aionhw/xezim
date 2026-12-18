@@ -610,3 +610,16 @@ fn dpi_packed_aggregates_multidim_arrays_and_export_outputs() {
         ]
     );
 }
+
+/// §35.5.3: two packages export a subroutine under the same C name. A
+/// context import declared in a package runs in that package's scope, so
+/// its C body's call reaches that package's export, and `svSetScope` on a
+/// package selects that package's. Every call reached the first package.
+#[test]
+fn dpi_package_exports_follow_the_scope() {
+    let so = compile("tests/dpi/dpi_pkg_export_same_c_name.c");
+    assert_eq!(
+        tagged(&so, "tests/dpi/dpi_pkg_export_same_c_name_test.sv"),
+        ["T|import a=1 b=2", "T|set pa=1 pb=2"]
+    );
+}

@@ -196,6 +196,13 @@ impl Simulator {
             Some(format!("{sz}'{sgn}{b}{value}"))
         }
         let base_cd = cd.extends.as_ref().and_then(|b| self.module.classes.get(b));
+        let shadowed: Vec<&str> = cd
+            .type_param_names
+            .iter()
+            .chain(cd.param_order.iter())
+            .chain(cd.typedef_names.iter())
+            .map(String::as_str)
+            .collect();
         let mut updates: Vec<(usize, String)> = Vec::new();
         for (i, (text, expr)) in cd
             .extends_type_args
@@ -213,6 +220,10 @@ impl Simulator {
                 } => x.as_ref(),
                 _ => expr,
             };
+            // §20.6.2: `extends mem #($bits(addr_t))` sizes by the width of
+            // a design typedef the class's own names do not hide.
+            let bits_folded = self.fold_spec_bits_of_types(inner, &shadowed);
+            let inner = &bits_folded;
             // Determine whether the target base parameter is a typed integral
             // parameter: untyped parameters must preserve width/signing of
             // based/sized literals (`extends cpl#(-8'd5)`, `extends cpl#('h10)`).
@@ -2017,7 +2028,11 @@ impl Simulator {
         let cd = self.get_class_def(cname)?;
         let tn = cd.properties.get(prop)?.type_name.as_deref()?.clone();
         if let Some(kind) = self.builtin_container_kind(&tn) {
-            let h = self.alloc_builtin_container(kind, args);
+            let typed = cd
+                .property_types
+                .get(prop)
+                .is_some_and(|dt| self.mailbox_decl_is_typed(dt));
+            let h = self.alloc_typed_container(kind, args, typed);
             return Some(Value::from_u64(h as u64, 32));
         }
         let tn = self.resolve_type_param_binding(&tn).unwrap_or(tn);
@@ -2767,6 +2782,30 @@ impl Simulator {
             .map(|v| self.fit_class_value_param(definition, name, v, Some(&parameters)))
     }
 
+    /// The value of `Cls::name` written as specialization text, when `Cls`
+    /// is a class with no parameter list and `name` a constant of its body
+    /// whose declared value folds to a number. None for anything else.
+    fn class_scope_const_frag(&self, frag: &str) -> Option<String> {
+        let (cls, leaf) = frag.split_once("::")?;
+        let ident = |s: &str| {
+            s.as_bytes()
+                .first()
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        };
+        if !ident(cls) || !ident(leaf) {
+            return None;
+        }
+        let cd = self.module.classes.get(cls)?;
+        if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+            return None;
+        }
+        let (_, Some(e)) = cd.param_defaults.iter().find(|(n, _)| n == leaf)? else {
+            return None;
+        };
+        super::elaborate::const_eval_class_param_i64(e, None).map(|n| n.to_string())
+    }
+
     /// §8.25: specializations match when their value arguments have the SAME
     /// VALUE, however written: `P#(2+2)`, `P#('h4)` and `P#(4)` are one
     /// specialization with one set of statics. The decimal value of a
@@ -2813,6 +2852,13 @@ impl Simulator {
         // name keeps its spelling.
         if let Some(key) = self.package_param_key(frag) {
             return self.module.parameters.get(key)?.to_i64().map(|n| n.to_string());
+        }
+        // §8.23, §8.25: a body constant of a class, `P::w` (a `localparam`
+        // or `parameter` in the body of a class with no parameter list), is
+        // the same value: `db #(P::w)` and `db #(16)` name one
+        // specialization when `P::w` is 16.
+        if let Some(n) = self.class_scope_const_frag(frag) {
+            return Some(n);
         }
         // Already canonical: a plain decimal.
         let digits = b.strip_prefix(b"-").unwrap_or(b);
@@ -3140,6 +3186,250 @@ impl Simulator {
             return None;
         }
         super::elaborate::const_eval_class_param_i64(e, Some(&ptab)).map(|n| n.to_string())
+    }
+
+    /// §20.6.2: the width of the type named in a `$bits` argument of a
+    /// specialization argument: a type written out, or a typedef of the
+    /// design that no name in `shadowed` (the enclosing class's own
+    /// parameters and typedefs) hides. None for anything else.
+    fn spec_bits_of_type(&self, a: &Expression, shadowed: &[&str]) -> Option<i64> {
+        let dt = match &a.kind {
+            ExprKind::TypeLiteral(dt) => (**dt).clone(),
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let nm = h.path[0].name.name.as_str();
+                if shadowed.contains(&nm) {
+                    return None;
+                }
+                self.module.typedef_types.get(nm)?.clone()
+            }
+            _ => return None,
+        };
+        let w = super::elaborate::resolve_type_width(
+            &dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(i64::from(w))
+    }
+
+    /// `e` with each `$bits(type)` that `spec_bits_of_type` sizes replaced
+    /// by its width as a decimal literal.
+    fn fold_spec_bits_of_types(&self, e: &Expression, shadowed: &[&str]) -> Expression {
+        if let ExprKind::SystemCall { name, args } = &e.kind
+            && name == "$bits"
+            && args.len() == 1
+            && let Some(w) = self.spec_bits_of_type(&args[0], shadowed)
+        {
+            return Expression::new(
+                ExprKind::Number(NumberLiteral::Integer {
+                    size: None,
+                    signed: true,
+                    base: NumberBase::Decimal,
+                    value: w.to_string(),
+                    cached_val: crate::ast::cache::LiteralCache::new(None),
+                }),
+                e.span,
+            );
+        }
+        let mut out = e.clone();
+        match &mut out.kind {
+            ExprKind::SystemCall { args, .. } => {
+                for a in args.iter_mut() {
+                    *a = self.fold_spec_bits_of_types(a, shadowed);
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                **x = self.fold_spec_bits_of_types(x, shadowed);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                **left = self.fold_spec_bits_of_types(left, shadowed);
+                **right = self.fold_spec_bits_of_types(right, shadowed);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                **condition = self.fold_spec_bits_of_types(condition, shadowed);
+                **then_expr = self.fold_spec_bits_of_types(then_expr, shadowed);
+                **else_expr = self.fold_spec_bits_of_types(else_expr, shadowed);
+            }
+            _ => {}
+        }
+        out
+    }
+
+    /// §8.25, §6.20.2, §23.10: a value argument written over the design's
+    /// own integral parameters (`typedef C #(DATA_W) t;`, `typedef B #(M*8)
+    /// t;` in a module), folded to the number it names. Kept as text, an
+    /// operand spelled like one of the class's own parameters (`DATA_W`) read
+    /// back as that parameter's default inside the class, and an expression
+    /// that is not a package constant was dropped, so the parameter kept its
+    /// default. Only outside any class, where no class parameter can shadow
+    /// the name. None when the argument names anything else.
+    pub(super) fn fold_design_param_expr(&self, e: &Expression) -> Option<String> {
+        if self.current_spec.is_some()
+            || self.class_context_stack.last().is_some_and(|c| c.is_some())
+        {
+            return None;
+        }
+        fn operands(sim: &Simulator, e: &Expression, named: &mut bool) -> bool {
+            use crate::ast::types::{DataType, IntegerAtomType};
+            match &e.kind {
+                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { .. }) => true,
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => operands(sim, x, named),
+                ExprKind::Binary { left, right, .. } => {
+                    operands(sim, left, named) && operands(sim, right, named)
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    operands(sim, condition, named)
+                        && operands(sim, then_expr, named)
+                        && operands(sim, else_expr, named)
+                }
+                ExprKind::SystemCall { name, args }
+                    if matches!(name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
+                {
+                    args.iter().all(|a| operands(sim, a, named))
+                }
+                // §20.6.2: `$bits` of a named type is a constant.
+                ExprKind::SystemCall { name, args } if name == "$bits" && args.len() == 1 => {
+                    let ok = sim.spec_bits_of_type(&args[0], &[]).is_some();
+                    *named |= ok;
+                    ok
+                }
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    let nm = h.path[0].name.name.as_str();
+                    let integral = match sim.module.param_decl_types.get(nm) {
+                        None => true,
+                        Some(DataType::IntegerVector { .. }) => true,
+                        Some(DataType::IntegerAtom { kind, .. }) => {
+                            !matches!(kind, IntegerAtomType::Time)
+                        }
+                        Some(_) => false,
+                    };
+                    let ok = integral
+                        && sim.module.declared_parameters.contains(nm)
+                        && sim
+                            .module
+                            .parameters
+                            .get(nm)
+                            .is_some_and(|v| !v.is_real && v.width <= 64);
+                    *named |= ok;
+                    ok
+                }
+                _ => false,
+            }
+        }
+        let mut named = false;
+        if !operands(self, e, &mut named) || !named {
+            return None;
+        }
+        let folded = self.fold_spec_bits_of_types(e, &[]);
+        super::elaborate::const_eval_class_param_i64(&folded, Some(&self.module.parameters))
+            .map(|n| n.to_string())
+    }
+
+    /// §8.25, §5.8, §23.10: a value argument of a typedef specialization
+    /// written with a time literal or over the design's `time` or real
+    /// parameters (`A #(.TT(48ns))`, `A #(.TT(6*CyclTime*0.8))` in a
+    /// module), folded to its value in the writing scope's time unit. Such an
+    /// argument was neither a number nor a parameter name, so the typedef
+    /// dropped it and the class kept its default. Only outside any class, as
+    /// `fold_design_param_expr`; None for an integral expression, which that
+    /// function folds.
+    pub(super) fn fold_design_time_expr(&self, e: &Expression) -> Option<String> {
+        if self.current_spec.is_some()
+            || self.class_context_stack.last().is_some_and(|c| c.is_some())
+        {
+            return None;
+        }
+        // §5.8, §6.12, §11.3.1: the value of a constant expression with a
+        // time literal, a real literal or a `time`/real parameter of the
+        // design in it, in the time unit of the scope that writes it.
+        fn eval(sim: &Simulator, e: &Expression, real: &mut bool) -> Option<f64> {
+            use crate::ast::expr::{BinaryOp, NumberLiteral, UnaryOp};
+            match &e.kind {
+                ExprKind::Number(NumberLiteral::Integer { .. }) => {
+                    super::elaborate::const_eval_i64_with_params(e, None).map(|n| n as f64)
+                }
+                ExprKind::Number(NumberLiteral::Real(r)) => {
+                    *real = true;
+                    Some(*r)
+                }
+                ExprKind::Number(NumberLiteral::Time(secs)) => {
+                    *real = true;
+                    let (unit_exp, prec_exp) = sim.current_timescale_exp();
+                    Some(super::elaborate::time_literal_in_units(*secs, unit_exp, prec_exp))
+                }
+                ExprKind::Paren(x) => eval(sim, x, real),
+                ExprKind::Unary {
+                    op: UnaryOp::Minus,
+                    operand,
+                } => eval(sim, operand, real).map(|v| -v),
+                ExprKind::Unary {
+                    op: UnaryOp::Plus,
+                    operand,
+                } => eval(sim, operand, real),
+                ExprKind::Binary { op, left, right } => {
+                    let (l, r) = (eval(sim, left, real)?, eval(sim, right, real)?);
+                    match op {
+                        BinaryOp::Add => Some(l + r),
+                        BinaryOp::Sub => Some(l - r),
+                        BinaryOp::Mul => Some(l * r),
+                        BinaryOp::Div if r != 0.0 => Some(l / r),
+                        _ => None,
+                    }
+                }
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    let nm = h.path[0].name.name.as_str();
+                    if !sim.module.declared_parameters.contains(nm) {
+                        return None;
+                    }
+                    let v = sim.module.parameters.get(nm)?;
+                    if v.has_xz() {
+                        return None;
+                    }
+                    let time_typed = matches!(
+                        sim.module.param_decl_types.get(nm),
+                        Some(crate::ast::types::DataType::IntegerAtom {
+                            kind: crate::ast::types::IntegerAtomType::Time,
+                            ..
+                        })
+                    );
+                    if v.is_real || time_typed {
+                        *real = true;
+                    }
+                    if v.is_real {
+                        Some(v.to_f64())
+                    } else if v.width <= 64 {
+                        v.to_i64().map(|n| n as f64)
+                    } else {
+                        None
+                    }
+                }
+                _ => None,
+            }
+        }
+        let mut real = false;
+        let v = eval(self, e, &mut real)?;
+        if !real || !v.is_finite() {
+            return None;
+        }
+        Some(if v.fract() == 0.0 && v.abs() < 9.0e15 {
+            format!("{}", v as i64)
+        } else {
+            format!("{v:?}")
+        })
     }
 
     /// §8.25, §6.20.2: a constant expression over the ACTIVE specialization's

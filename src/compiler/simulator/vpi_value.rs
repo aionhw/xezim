@@ -30,6 +30,7 @@ pub(super) struct PendingPut {
     /// `XEZIM_DEPOSIT_STICKY`: this put is a deposit onto an `inout`/net, so
     /// the applied value stays as a pull-strength contribution.
     sticky: bool,
+    batch_with_zero_delay_puts: bool,
 }
 
 impl Simulator {
@@ -56,22 +57,35 @@ impl Simulator {
         let first_new = self.vpi_put_seq;
         let mut rearmed = 0;
         while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
-            // A deposit can invoke VPI callbacks that change the pending queue.
-            let (
-                key,
-                PendingPut {
-                    target,
-                    value,
-                    sticky,
-                },
-            ) = self.vpi_puts.pop_first().unwrap();
-            self.vpi_put_targets.remove(&(target, key));
-            // A callback can keep the drain busy without returning to the
-            // scheduler's stall guard. Count its re-puts, not the initial batch.
+            let (key, put) = self.vpi_puts.pop_first().unwrap();
+            self.vpi_put_targets.remove(&(put.target, key));
+            // Callbacks may schedule another pass at the same time.
             if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                 break;
             }
-            applied |= deposit_target(self, target, value, sticky);
+            if !put.batch_with_zero_delay_puts {
+                applied |= deposit_target(self, put.target, put.value, put.sticky);
+                continue;
+            }
+
+            // A synchronisation callback can enqueue several zero-delay inertial
+            // deposits at once. Commit that group before invoking any watcher.
+            self.vpi_committing_put_batch = true;
+            applied |= deposit_target(self, put.target, put.value, put.sticky);
+            while self
+                .vpi_puts
+                .first_key_value()
+                .is_some_and(|(next, put)| next.0 == key.0 && put.batch_with_zero_delay_puts)
+            {
+                let (key, put) = self.vpi_puts.pop_first().unwrap();
+                self.vpi_put_targets.remove(&(put.target, key));
+                if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
+                    break;
+                }
+                applied |= deposit_target(self, put.target, put.value, put.sticky);
+            }
+            self.vpi_committing_put_batch = false;
+            self.vpi_vc_after_put_batch();
         }
         applied
     }
@@ -706,11 +720,15 @@ pub unsafe extern "C" fn vpi_put_value(
             let key = (due, sim.vpi_put_seq);
             sim.vpi_put_seq += 1;
             sim.vpi_put_targets.insert((target, key));
-            sim.vpi_puts.insert(key, PendingPut {
-                target,
-                value,
-                sticky,
-            });
+            sim.vpi_puts.insert(
+                key,
+                PendingPut {
+                    target,
+                    value,
+                    sticky,
+                    batch_with_zero_delay_puts: flags == vpi::INERTIAL_DELAY && due == sim.time,
+                },
+            );
             if return_event {
                 let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
                 event.kind = VpiKind::SchedEvent(key);
@@ -761,6 +779,10 @@ pub unsafe extern "C" fn vpi_put_value(
                 sim.signal_inline_bits[sig_id] = [v, x];
             }
             sim.after_signal_write(sig_id);
+            // `--vpi-start-sampled-defaults`: a write before the time-0 slot.
+            if let Some(w) = sim.start_of_simulation_writes.as_mut() {
+                w.push((sig_id, target.slice));
+            }
         }
         sim.ctl_note_external_write(sig_id);
         // §38.36.1 cbForce.
@@ -832,11 +854,15 @@ fn deposit_target(sim: &mut Simulator, target: PutTarget, value: Value, sticky: 
             sim.dirty_list.push(id);
         }
     }
+    // `--vpi-start-sampled-defaults`: a write before the time-0 slot.
+    if let Some(w) = sim.start_of_simulation_writes.as_mut() {
+        w.extend(targets.iter().map(|&id| (id, target.slice)));
+    }
     sim.dirty_any = true;
     if let Some(callbacks) = callbacks {
         sim.dpi_value_change_cbs = callbacks;
         for &id in targets {
-            vpi_cb::vpi_vc_written(sim.vpi_self_ptr, id);
+            vpi_cb::vpi_vc_written(sim, id);
         }
     }
     true

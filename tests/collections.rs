@@ -70,6 +70,8 @@ mod foreach_negative_dims;
 mod locator_item_index;
 #[path = "collections/lrm_clause7_arrays.rs"]
 mod lrm_clause7_arrays;
+#[path = "collections/mailbox_try_get_type.rs"]
+mod mailbox_try_get_type;
 #[path = "collections/mailbox_array_new.rs"]
 mod mailbox_array_new;
 #[path = "collections/mailbox_bounded.rs"]
@@ -462,3 +464,17 @@ mod collection_stream;
 mod class_collection_stream_ranges;
 #[path = "collections/stream_unpack_range_past_stream.rs"]
 mod stream_unpack_range_past_stream;
+
+#[path = "collections/unpacked_concat_neighbours.rs"]
+mod unpacked_concat_neighbours;
+#[path = "collections/push_back_function_queue_into_queue_of_queues.rs"]
+mod push_back_function_queue_into_queue_of_queues;
+
+#[path = "collections/local_queue_of_queues_row_argument.rs"]
+mod local_queue_of_queues_row_argument;
+
+#[path = "collections/struct_formal_array_member_to_dynamic.rs"]
+mod struct_formal_array_member_to_dynamic;
+
+#[path = "collections/function_return_2d_unpacked.rs"]
+mod function_return_2d_unpacked;

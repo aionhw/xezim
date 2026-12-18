@@ -5,7 +5,6 @@ use crate::harness::{Order, check};
 // §15.3, §15.4, §15.5.1, §15.5.2, §15.5.3, §15.5.5: semaphores, mailboxes, named events, triggered
 #[test]
 fn c15_interprocess_sync() {
-    // Known gap (§15.4): `15.4k` reference `-1`, xezim `1`
     check(
         "c15_sync",
         include_str!("sv/c15_sync.sv"),
@@ -27,6 +26,7 @@ fn c15_interprocess_sync() {
             "T|15.4h|tryget=0",
             r#"T|15.4i|'{"g77@11"}"#,
             r#"T|15.4j|'{"got1", "put3@15"}"#,
+            "T|15.4k|-1",
             "T|15.4l|x 1",
             "T|15.5.3a|triggered seen t=15",
             "T|15.5.3b|triggered next step=0",
@@ -34,6 +34,6 @@ fn c15_interprocess_sync() {
             "T|15.5.5b|null never fires",
             "T|15.5.1|nb trigger seen t=21",
         ],
-        &["T|15.4k|"],
+        &[],
     );
 }

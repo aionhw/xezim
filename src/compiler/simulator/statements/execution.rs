@@ -1579,6 +1579,9 @@ impl Simulator {
             }
             StatementKind::Disable(target) => {
                 let name = crate::ast::stmt::disable_name(target);
+                if self.disable_deferred_assertion(target) {
+                    return;
+                }
                 let fork_target = self.named_fork_target(target);
                 // §38.36.1 cbDisable, reported once the disable took effect.
                 if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_DISABLE) != 0 {
@@ -2744,6 +2747,22 @@ impl Simulator {
             ) && let Some(done) = unparked.pending_intra.as_deref()
             {
                 self.exec_pending_intra_write(done);
+            }
+            return;
+        }
+        // §10.9 / §10.4.2: read every value before posting the writes.
+        // Use the ordinary NBA path so ordering and lvalue capture match
+        // individual assignments.
+        if let ExprKind::AssignmentPattern(items) = &lvalue.kind {
+            let values = self.resolve_lhs_pattern_rhs_values(rvalue, items.len());
+            let d = intra_d.unwrap_or_else(|| delay.map(|e| self.eval_delay_ticks(e)).unwrap_or(0));
+            for (item, value) in items.iter().zip(values) {
+                if let AssignmentPatternItem::Ordered(target) = item {
+                    let folded = Self::lvalue_has_incdec_index(target)
+                        .then(|| self.rewrite_lvalue_index_side_effects(target))
+                        .flatten();
+                    self.exec_nba_leaf_direct(folded.as_ref().unwrap_or(target), value, d);
+                }
             }
             return;
         }

@@ -500,6 +500,8 @@ mod randomize_countones_count;
 mod randomize_countones_wide;
 #[path = "classes/randomize_dist_weights.rs"]
 mod randomize_dist_weights;
+#[path = "classes/randomize_dist_default.rs"]
+mod randomize_dist_default;
 #[path = "classes/randomize_foreach_accept.rs"]
 mod randomize_foreach_accept;
 #[path = "classes/randomize_issues_295_297.rs"]
@@ -824,6 +826,8 @@ mod enum_local_shadows_flat_maps;
 mod field_init_once_in_order;
 #[path = "classes/formal_class_type_frame_scoped.rs"]
 mod formal_class_type_frame_scoped;
+#[path = "classes/formal_meta_displaces_local_type.rs"]
+mod formal_meta_displaces_local_type;
 #[path = "classes/handle_chain_read_in_instance_task.rs"]
 mod handle_chain_read_in_instance_task;
 #[path = "classes/heap_id_collision_member_access.rs"]
@@ -1498,6 +1502,8 @@ mod typed_new_legality;
 mod ch8_legality_checks;
 #[path = "classes/lrm_ch8_inheritance_ctor_cast.rs"]
 mod lrm_ch8_inheritance_ctor_cast;
+#[path = "classes/super_new_in_begin_block.rs"]
+mod super_new_in_begin_block;
 #[path = "classes/lrm_ch8_encap_virtual_scope.rs"]
 mod lrm_ch8_encap_virtual_scope;
 #[path = "classes/lrm_ch8_vtable_cast_perf.rs"]
@@ -1674,3 +1680,36 @@ mod constraint_unique_slice_row;
 
 #[path = "classes/rand_object_array_variable_index.rs"]
 mod rand_object_array_variable_index;
+#[path = "classes/callee_property_hides_caller_local_collection.rs"]
+mod callee_property_hides_caller_local_collection;
+
+#[path = "classes/class_scope_const_spec_arg.rs"]
+mod class_scope_const_spec_arg;
+
+#[path = "classes/constraint_function_call_state_value.rs"]
+mod constraint_function_call_state_value;
+
+#[path = "classes/soft_dropped_with_conditional_bound.rs"]
+mod soft_dropped_with_conditional_bound;
+
+#[path = "classes/struct_formal_hides_same_named_property.rs"]
+mod struct_formal_hides_same_named_property;
+
+#[path = "classes/static_call_null_property_two_tops.rs"]
+mod static_call_null_property_two_tops;
+
+#[path = "classes/new_into_array_of_instance_typedef.rs"]
+mod new_into_array_of_instance_typedef;
+
+#[path = "classes/class_param_shadows_module_param_width.rs"]
+mod class_param_shadows_module_param_width;
+
+#[path = "classes/rand_disjunction_unrelated_block.rs"]
+mod rand_disjunction_unrelated_block;
+
+#[path = "classes/typedef_spec_design_param_arg.rs"]
+mod typedef_spec_design_param_arg;
+#[path = "classes/typedef_spec_bits_arg.rs"]
+mod typedef_spec_bits_arg;
+#[path = "classes/typedef_spec_time_arg.rs"]
+mod typedef_spec_time_arg;

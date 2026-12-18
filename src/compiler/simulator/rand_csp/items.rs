@@ -62,7 +62,7 @@ impl Simulator {
                     // child's `pct`); unrewritten, the joint solve read it
                     // in the enclosing object, or found nothing there.
                     && dist_weights.iter_mut().flatten().all(|w| match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => {
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => {
                             Self::csp_prefix_expr(e, prop, members, bound)
                         }
                     })
@@ -455,7 +455,7 @@ impl Simulator {
                     let mut kept = Vec::new();
                     for (k, r) in range.iter().enumerate() {
                         let w = match dist_weights.get(k).and_then(|w| w.as_ref()) {
-                            Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) => {
+                            Some(DistWeight::Each(e)) | Some(DistWeight::Total(e)) | Some(DistWeight::Default(e)) => {
                                 self.csp_const(e, env).and_then(|v| v.to_u64())
                             }
                             None => Some(1),
@@ -1002,7 +1002,9 @@ impl Simulator {
         for (k, r) in ranges.iter().enumerate() {
             let (wt, per_value) = match weights.get(k).and_then(|w| w.as_ref()) {
                 Some(DistWeight::Each(e)) => (self.csp_const(e, env), true),
-                Some(DistWeight::Total(e)) => (self.csp_const(e, env), false),
+                Some(DistWeight::Total(e) | DistWeight::Default(e)) => {
+                    (self.csp_const(e, env), false)
+                }
                 None => (Some(Value::from_u64(1, 32)), true),
             };
             let Some(wt) = wt.and_then(|x| x.to_u64()) else {
@@ -1090,7 +1092,9 @@ impl Simulator {
         for (k, r) in ranges.iter().enumerate() {
             let (wt, per_value) = match weights.get(k).and_then(|w| w.as_ref()) {
                 Some(DistWeight::Each(e)) => (self.csp_const(e, env)?.to_u64()?, true),
-                Some(DistWeight::Total(e)) => (self.csp_const(e, env)?.to_u64()?, false),
+                Some(DistWeight::Total(e) | DistWeight::Default(e)) => {
+                    (self.csp_const(e, env)?.to_u64()?, false)
+                }
                 None => (1, true),
             };
             if wt == 0 {
@@ -1160,7 +1164,7 @@ impl Simulator {
         }
     }
 
-    fn csp_if(
+    pub(super) fn csp_if(
         &mut self,
         csp: &mut Csp,
         cond: &Expression,

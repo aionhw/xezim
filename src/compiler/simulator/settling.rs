@@ -132,10 +132,19 @@ impl Simulator {
             || !self.deferred_proc_entries.is_empty()
         {
             self.settle_combinatorial_inner();
-        } else if self.bsp_shadow {
-            self.settle_combinatorial_bsp_shadow();
-        } else if self.bsp_settle {
-            self.settle_combinatorial_bsp();
+        } else if self.bsp_shadow || self.bsp_settle {
+            if self.comb_observer.len() != self.comb_entries.len() {
+                self.build_comb_observer();
+            }
+            // BSP has no observer pass. Shadow mode also cannot replay
+            // source-level observers because their side effects are visible.
+            if self.comb_has_observer {
+                self.settle_combinatorial_inner();
+            } else if self.bsp_shadow {
+                self.settle_combinatorial_bsp_shadow();
+            } else {
+                self.settle_combinatorial_bsp();
+            }
         } else {
             self.settle_combinatorial_inner();
         }
@@ -1135,6 +1144,11 @@ impl Simulator {
                 // None would inherit the last scheduled process's timescale.
                 let saved_ts = self.timescale_scope_override.take();
                 self.timescale_scope_override = Some(scope_hint.clone().unwrap_or_default());
+                if !self.deferred_asserts.is_empty() {
+                    if let Some(pid) = always_pid {
+                        self.flush_deferred_reports(pid);
+                    }
+                }
                 let saved_pid = always_pid.map(|p| std::mem::replace(&mut self.current_pid, p));
                 self.exec_statement(stmt);
                 if let Some(p) = saved_pid {
@@ -1322,6 +1336,11 @@ impl Simulator {
                 } else {
                     None
                 };
+                if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                    if let Some(pid) = entry.cold.always_pid {
+                        self.flush_deferred_reports(pid);
+                    }
+                }
                 let saved_pid = entry
                     .cold
                     .always_pid
@@ -2550,7 +2569,6 @@ impl Simulator {
                 &mut inject_bits[..words],
                 &mut inject_sum[..sum_words],
             );
-
             // Hot loop: >90% of iterations hit DC / CompiledContAssign /
             // CompiledAlwaysBlock — avoid scope_hint.clone() and Instant::now()
             // on those paths. Only the AST fallback arms pay that cost.
@@ -3328,6 +3346,11 @@ impl Simulator {
                                     .is_some_and(|p| self.is_always_pid_inactive(p))
                             {
                                 continue;
+                            }
+                            if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                                if let Some(pid) = entries[eidx].cold.always_pid {
+                                    self.flush_deferred_reports(pid);
+                                }
                             }
                             // §20.3.1, §20.3.3: native statements can also fall
                             // back to the interpreter. Only top needs an override

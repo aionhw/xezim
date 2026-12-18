@@ -1189,11 +1189,12 @@ impl Simulator {
                             if bound > 0 {
                                 let len = self.mailboxes.get(&handle).map(|q| q.len()).unwrap_or(0);
                                 if len >= bound {
+                                    let kind = self.mbx_msg_kind(&args[0]);
                                     let value = self.mbx_message(&args[0]);
                                     let cont = pc.resume_at(pc.start + i + 1);
                                     self.park_mailbox_put(
                                         handle,
-                                        MailboxPutWaiter { pid, value, cont },
+                                        MailboxPutWaiter { pid, value, kind, cont },
                                     );
                                     return;
                                 }

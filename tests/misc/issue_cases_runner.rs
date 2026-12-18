@@ -1149,3 +1149,245 @@ fn issue_1991_assert_scope_followups() {
         bad.join("\n")
     );
 }
+
+/// §16.4: verify default reports by assertion label and explicit actions
+/// by their message tag. Covers static, generated, bound and procedural
+/// assertions, report ownership and action controls.
+#[test]
+fn issue_1997_deferred_assertion_scheduling() {
+    let msgs = outputs(
+        include_str!("../issue_cases/deferred_assertion_scheduling_1997.sv"),
+        100_000,
+    );
+    let norm: Vec<&str> = msgs
+        .iter()
+        .map(|m| {
+            m.strip_prefix("** Error: ")
+                .or_else(|| m.strip_prefix("** Warning: "))
+                .or_else(|| m.strip_prefix("** Info: "))
+                .unwrap_or(m)
+        })
+        .collect();
+
+    // BARE stream: `emit_severity_text_in` records the `   Time: <t>
+    //  Scope: <hier>` context line immediately after each severity line,
+    // so every default report is that pair; the label is the last
+    // component of the scope hierarchy (`tb.g[1].p24` -> `p24`).
+    fn bare_label_of<'a>(norm: &'a [&'a str], i: usize) -> Option<&'a str> {
+        norm.get(i + 1)?
+            .strip_prefix("   Time: ")
+            .and_then(|ctx| ctx.split("  Scope: ").nth(1))
+            .and_then(|scope| scope.rsplit('.').next())
+    }
+    let bare: Vec<&str> = (0..norm.len())
+        .filter(|&i| norm[i] == "Assertion error.")
+        .filter_map(|i| bare_label_of(&norm, i))
+        .collect();
+    let bare_count = |label: &str| bare.iter().filter(|&&l| l == label).count();
+    let act_count =
+        |tag: &str| norm.iter().filter(|m| m.starts_with(&format!("{tag} "))).count();
+
+    // Expected default report count for each assertion label.
+    const BARE_EXPECTED: &[(&str, usize)] = &[
+        ("chk_eq", 1),  // A0 sub-module deferred mismatch
+        ("top_eq", 1),  // A0 top-level deferred mismatch
+        ("b1", 1),      // B1 deferred (labelled)
+        ("p5", 1),      // B2 generate-if deferred
+        ("p24", 2),     // B3 generate-for deferred (both iterations)
+        ("p1", 1),      // B4 assert final (t=9 failure reported at final)
+        ("p2", 1),      // B5 assume #0
+        ("p16", 1),     // B6 hierarchical operands
+        ("p7", 1),      // B7 function-read variable
+        ("p18", 1),     // B8 NBA-driven operand
+        ("p17", 1),     // B9 X-valued operand
+        ("p23", 1),     // B10 pass-actions stripped; the t=9 failure remains
+        ("p36", 1),     // B11 queue-time argument capture
+        ("p32", 1),     // B12 stable mismatch at t=20
+        ("p29", 2),     // B13 X-init at t=0 and re-failure at t=20
+        ("p14", 1),     // B14 interface scope
+        ("p15", 1),     // B15 checker scope
+        ("c_prop", 1),  // C1 concurrent assert property
+        ("c2", 1),      // C2 procedural assert #0 in initial
+        ("c3", 1),      // C3 static deferred failing at t=0
+        ("e1", 1),      // E1 nested generate in sub-module
+        ("e2", 1),      // E2 parameterized module
+        ("e6", 2),      // E6 NBA-driven operand (t=0 X, t=15 fail)
+        ("e7", 1),      // E7 checker with clock input
+        ("e7p", 1),     // E7P concurrent assertion in checker
+        ("f2a", 1),     // F2 assign-driven wire
+        ("f3", 1),      // F3 vector bit
+        ("f4", 2),      // F4 array element (t=0 X, t=9 fail)
+        ("f5", 1),      // F5 packed-struct field
+        ("f6", 1),      // F6 $onehot
+        ("f6b", 1),     // F6B $countones
+        ("f6c", 1),     // F6C $isunknown
+        ("f7c", 1),     // F7 == against X operand
+        ("f8", 1),      // F8 real
+        ("f9", 1),      // F9 string
+        ("f10", 1),     // F10 let
+        ("f11", 1),     // F11 function with default argument
+        ("f12", 1),     // F12 function with static local
+        ("f13", 1),     // F13 short-circuit && chain
+        ("f14", 1),     // F14 inside
+        ("f15", 1),     // F15 localparam-derived width
+        ("f16a", 1),    // F16A assert #0
+        ("f16b", 1),    // F16B assert final
+        ("f17", 1),     // F17 generate loop (failing iteration)
+        ("f18", 1),     // F18 hierarchical operand
+        ("f19", 1),     // F19 ternary operand
+        ("g3", 1),      // G3 always_latch
+        ("g4", 5),      // G4 always_ff (t=15..55)
+        ("g5", 1),      // G5 action-block-only read
+        ("h1", 3),      // H1 for loop
+        ("h2", 3),      // H2 while loop
+        ("h3", 3),      // H3 foreach loop
+        ("h4", 3),      // H4 repeat(3)
+        ("h5", 3),      // H5 class task in a loop
+        ("h6a", 1),     // H6A distinct statement 1
+        ("h6b", 1),     // H6B distinct statement 2
+        ("h6c", 1),     // H6C distinct statement 3
+        ("h7", 4),      // H7 nested for 2x2
+        ("h8a", 1),     // H8A separate initial 1
+        ("h8b", 1),     // H8B separate initial 2
+        ("h8c", 1),     // H8C separate initial 3
+        ("l1", 1),      // L1 default disable iff must not disable a deferred assertion
+        ("l2", 1),      // L2 checker with default clocking + disable iff
+        ("l3", 1),      // L3 bound checker
+        ("l4", 2),      // L4 two module instances
+        ("l5", 2),      // L5 two interface instances
+        ("l6", 2),      // L6 two checker instances
+        ("l7", 1),      // L7 generate-for assertion (failing iteration)
+        ("l8", 1),      // L8 generate-case (taken branch)
+        ("l9", 1),      // L9 module inside generate-for
+        ("l10", 1),     // L10 interface inside generate-for
+        ("l11", 1),     // L11 checker inside generate-for
+        ("l12", 1),     // L12 $assertoff then $asserton
+        ("l14", 1),     // L14 default clocking without disable iff
+        ("m1", 1),      // M1 enum
+        ("m2", 1),      // M2 packed union
+        ("m3", 1),      // M3 unpacked-struct field
+        ("m5", 1),      // M5 queue size()
+        ("m6", 1),      // M6 dynamic-array size()
+        ("m7", 1),      // M7 associative-array size()
+        ("m8", 1),      // M8 $clog2
+        ("m9", 1),      // M9 $signed
+        ("m10", 1),     // M10 $unsigned
+        ("m11", 1),     // M11 $onehot0
+        ("m12", 1),     // M12 $countbits
+        ("m13", 1),     // M13 real
+        ("m14", 1),     // M14 shortreal
+        ("m15", 1),     // M15 realtime
+        ("m16", 1),     // M16 array sum()
+        ("m17", 1),     // M17 string len()
+        ("m18", 1),     // M18 time variable
+        ("m19", 1),     // M19 $sformatf
+        ("m20", 1),     // M20 $itor
+        ("m21", 1),     // M21 $rtoi
+        ("m22", 1),     // M22 $sqrt
+        ("m23", 1),     // M23 $pow
+        ("n1", 12),     // N1 two always_comb + for + case + always_ff + initial
+        ("n2", 6),      // N2 mixed always_latch / always @* / always_comb
+        ("n3", 2),      // N3 sub-module task called twice from one always_comb
+        ("n4", 2),      // N4 parent task from parent's and child's always_comb
+        ("n9", 2),      // N9 one always_comb re-executing (t=0 and t=9)
+        ("i10", 0),     // I10 final block (no default on either tool)
+        ("l13", 0),     // L13 $assertoff without $asserton
+        ("l8b", 0),     // L8B untaken generate-case branch
+        ("n10", 0),     // N10 fail-then-pass in one slot is superseded
+        ("e3", 0),      // E3 bind target never instantiated
+        ("e4", 0),      // E4 bind monitor never instantiated
+    ];
+
+    // (tag, report count) — one row per ACTION probe (sections I/J/K).
+    const ACT_EXPECTED: &[(&str, usize)] = &[
+        ("I1", 1),         // I1 $warning severity
+        ("I2", 1),         // I2 $info severity
+        ("I3", 1),         // I3 $display severity
+        ("I4", 2),         // I4 $display + if-nested $error (both tagged I4)
+        ("I5", 1),         // I5 fork/join (fork first: nothing queued before the join)
+        ("I6", 1),         // I6 function-call expression
+        ("I8", 1),         // I8 $sampled in the action
+        ("I9B", 1),        // I9B $asserton re-enables
+        ("I-TASKCALL", 1), // I7 action = task call
+        ("J1", 5),         // J1 disable iff
+        ("J2", 5),         // J2 default disable iff
+        ("J3", 5),         // J3 assume property
+        ("J4", 5),         // J4 |->
+        ("J5", 4),         // J5 |=>
+        ("J6", 4),         // J6 $past
+        ("J7", 5),         // J7 named property
+        ("J8", 3),         // J8 ##[1:2]
+        ("J9", 5),         // J9 [*2]
+        ("J10", 2),        // J10 first_match
+        ("J12", 5),        // J12 and
+        ("J14", 5),        // J14 X-guard disable iff
+        ("J15", 5),        // J15 Z-guard disable iff
+        ("J-OFF", 2),      // J-OFF $assertoff silences a sub-instance
+        ("I9A", 0),        // I9A suppressed by $assertoff
+        ("J11", 0),        // J11 never fails
+        ("K1", 1),         // K1 deferred cover pass action
+    ];
+
+    let mut bad = Vec::new();
+    for &(label, want) in BARE_EXPECTED {
+        let got = bare_count(label);
+        if got != want {
+            bad.push(format!(
+                "{label}: expected {want} default report(s), got {got}"
+            ));
+        }
+    }
+    for &(tag, want) in ACT_EXPECTED {
+        let got = act_count(tag);
+        if got != want {
+            bad.push(format!("{tag}: expected {want} action report(s), got {got}"));
+        }
+    }
+
+    // The checker's totals: every default report and every action message
+    // accounted for.
+    let bare_total: usize = BARE_EXPECTED.iter().map(|&(_, n)| n).sum();
+    if bare.len() != bare_total {
+        bad.push(format!(
+            "total default reports: expected {bare_total}, got {}",
+            bare.len()
+        ));
+    }
+    let act_total: usize = ACT_EXPECTED.iter().map(|&(_, n)| n).sum();
+    let act_lines = norm
+        .iter()
+        .filter(|&&m| m != "Assertion error." && !m.starts_with("   Time: "))
+        .count();
+    if act_lines != act_total {
+        bad.push(format!(
+            "total action messages: expected {act_total}, got {act_lines}"
+        ));
+    }
+
+    // …and nothing beyond the tables: apart from the `   Time: …  Scope: …`
+    // context lines every severity message carries, each line must be
+    // either a default report for a known label or an action message with
+    // a known tag.
+    for (i, &m) in norm.iter().enumerate() {
+        if m.starts_with("   Time: ") {
+            continue;
+        }
+        if m == "Assertion error." {
+            match bare_label_of(&norm, i) {
+                Some(label) if BARE_EXPECTED.iter().any(|&(l, _)| l == label) => {}
+                Some(label) => bad.push(format!("unexpected default-failure label: {label:?}")),
+                None => bad.push("default report without a Scope line".to_string()),
+            }
+            continue;
+        }
+        if !ACT_EXPECTED.iter().any(|&(t, _)| m.starts_with(&format!("{t} "))) {
+            bad.push(format!("unexpected message line: {m:?}"));
+        }
+    }
+    assert!(
+        bad.is_empty(),
+        "#1997 deferred-assertion master regressions ({}):\n{}",
+        bad.len(),
+        bad.join("\n")
+    );
+}

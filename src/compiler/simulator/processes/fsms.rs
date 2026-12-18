@@ -332,7 +332,11 @@ impl Simulator {
 
     pub(in crate::compiler::simulator) fn run_proc_fsm_inner(&mut self, pid: usize) {
         self.current_pid = pid;
-        self.flush_deferred_asserts(pid);
+        if self.delay_pids.remove(&pid).is_none() {
+            self.flush_deferred_asserts(pid);
+        } else if !self.sva_proc_pending.is_empty() {
+            self.sva_proc_pending.retain(|p| p.1 != pid);
+        }
         // Same per-process zero-delay guard as `run_process_stmts` /
         // `run_fast_delay_always`: a `#0` wait parks the FSM on the inactive
         // queue, which the scheduler drains inside one delta, so the outer
@@ -383,6 +387,9 @@ impl Simulator {
                     1 => {
                         let v = Value::from_u64(out[2] & !out[3], 64);
                         let t = self.fsm_delay_ticks(&v, pd);
+                        if self.deferred_asserts.iter().any(|report| report.pid == pid) {
+                            self.delay_pids.insert(pid, t > 0);
+                        }
                         if t == 0 {
                             self.inactive_queue.push((pid, ProcCont::empty()));
                         } else {
@@ -471,6 +478,9 @@ impl Simulator {
                 f.pc = npc;
                 match kind {
                     FsmWait::Delay(t) => {
+                        if self.deferred_asserts.iter().any(|report| report.pid == pid) {
+                            self.delay_pids.insert(pid, t > 0);
+                        }
                         if t == 0 {
                             self.inactive_queue.push((pid, ProcCont::empty()));
                         } else {
@@ -538,7 +548,10 @@ impl Simulator {
 
     pub(in crate::compiler::simulator) fn run_fast_delay_always(&mut self, pid: usize) {
         self.current_pid = pid;
-        self.flush_deferred_asserts(pid);
+        // This path resumes after a delay, which preserves immediate reports.
+        if !self.sva_proc_pending.is_empty() {
+            self.sva_proc_pending.retain(|p| p.1 != pid);
+        }
 
         // Match run_process_stmts' per-process zero-delay protection. The
         // marker was removed from the timing wheel before dispatch, so park it

@@ -86,3 +86,56 @@ endmodule
     );
     assert_eq!(out, ["randstate 1"]);
 }
+
+/// §18.13.4, §18.13.5: observation preserves a partial dist schedule, and
+/// the saved state reproduces the rest of it on another object.
+#[test]
+fn reading_randstate_leaves_the_dist_schedule_in_place() {
+    let out = lines(r#"
+class C;
+  rand bit [7:0] v;
+  constraint k { v dist { [0:9] := 1, [10:255] :/ 1 }; }
+endclass
+module top;
+  C observed = new, control = new, replay = new;
+  int differences = 0;
+  initial begin
+    observed.srandom(71);
+    control.srandom(71);
+    void'(observed.randomize());
+    void'(control.randomize());
+    replay.set_randstate(observed.get_randstate());
+    repeat (24) begin
+      void'(observed.randomize());
+      void'(control.randomize());
+      void'(replay.randomize());
+      if (observed.v != control.v || replay.v != control.v) differences++;
+    end
+    $display("differences=%0d", differences);
+  end
+endmodule
+"#);
+    assert_eq!(out, ["differences=0"]);
+}
+
+/// §18.13.4: reading from an object sharing the caller's stream consumes
+/// no draw and leaves the object on that stream.
+#[test]
+fn reading_unseeded_randstate_does_not_change_the_stream() {
+    let source = r#"
+class C; rand bit [15:0] v; endclass
+module top;
+  C c = new;
+  string state;
+  initial begin
+    OBSERVE
+    void'(c.randomize());
+    $display("%0d %0d", c.v, $urandom);
+  end
+endmodule
+"#;
+    assert_eq!(
+        lines(&source.replace("OBSERVE", "state = c.get_randstate();")),
+        lines(&source.replace("OBSERVE", ""))
+    );
+}

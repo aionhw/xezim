@@ -232,6 +232,10 @@ fn design_cache_key_for(
     hash.bytes(XEZIM_BYTECODE_MAGIC);
     // §23.9, §27.4: generated continuous assignments retain the bound delay operands.
     hash.text("generate-continuous-delay-binding-v1");
+    // §7.4.1, §23.3.3: an input port whose actual presents a different
+    // packed shape keeps its own net; re-elaborate designs cached before
+    // the shape guard (core #461).
+    hash.text("port-actual-packed-shape-guard-v1");
     hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v1");
     // Re-elaborate designs validated before duplicate package/typedef/interface
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
@@ -247,6 +251,7 @@ fn design_cache_key_for(
     // §26.3: cached expressions retain the scope of imported enum members.
     hash.text("imported-enum-value-scope-v1");
     hash.text("unpacked-concat-packed-elements-v1");
+    hash.text("static-initializers-for-collections-of-fixed-rows-v1");
     // §3.12.1, §20.6.2: re-elaborate library units and implicit port widths.
     hash.text("library-unit-and-implicit-port-widths-v1");
     // §25.3, §26.3: validate interface connections and wildcard references.
@@ -437,9 +442,15 @@ fn write_design_cache(
         return;
     }
     let final_path = config.directory.join(format!("{}.xezbc", key));
-    let temp_path = config
-        .directory
-        .join(format!(".{}.{}.tmp", key, std::process::id()));
+    let stage =
+        match compiler::temp_build_dir::TempBuildDir::new(&config.directory, ".xezim-design") {
+            Ok(stage) => stage,
+            Err(err) => {
+                eprintln!("[CACHE] cannot stage {}: {}", final_path.display(), err);
+                return;
+            }
+        };
+    let temp_path = stage.path().join("design.xezbc");
     // Cache hits repopulate `source_texts` and `source_line_maps` from the
     // preprocess pass; omit them from the cache artifact to keep it compact.
     let saved_texts = std::mem::take(&mut elab.source_texts);
@@ -449,7 +460,6 @@ fn write_design_cache(
     elab.source_line_maps = saved_maps;
     if let Err(err) = write_res {
         eprintln!("[CACHE] cannot write {}: {}", temp_path.display(), err);
-        let _ = std::fs::remove_file(temp_path);
         return;
     }
     if let Err(err) = std::fs::rename(&temp_path, &final_path) {
@@ -457,7 +467,6 @@ fn write_design_cache(
         if !final_path.is_file() {
             eprintln!("[CACHE] cannot publish {}: {}", final_path.display(), err);
         }
-        let _ = std::fs::remove_file(temp_path);
         return;
     }
     chatter!("[CACHE] stored {} ({})", key, final_path.display());
@@ -1376,14 +1385,10 @@ pub const CLI_WORKER_THREAD: &str = "xezim-main";
 pub static CLI_CURRENT_THREAD: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
-/// Public entry point: runs the whole compile+simulate on a worker thread
-/// with a LARGE stack. The parser, elaborator, and statement interpreter are
-/// all deeply recursive; an embedder's thread (a 2 MiB `cargo test` thread,
-/// a debug build's frames) otherwise overflows on real designs — CI's debug
-/// UVM suites aborted with "fatal runtime error: stack overflow".
-/// XEZIM_STACK_MB overrides (0 = run on the caller's thread); the memory is
-/// virtual, committed only as used. Unlike the binary's `main()`, this does
-/// not retry smaller stacks when the worker cannot be spawned.
+/// Runs compile and simulation on the calling thread. On Unix x86_64 and
+/// aarch64, library calls use an alternate stack for deeply recursive
+/// designs. XEZIM_STACK_MB sets its reserved size (0 uses the existing stack).
+/// The CLI already provides its own stack.
 #[allow(clippy::too_many_arguments)]
 pub fn simulate_multi(
     sources: &[String],
@@ -1420,11 +1425,8 @@ pub fn simulate_multi(
     // the allocation that failed first under one was the design's, not a
     // stack's.
     let on_cli_worker = std::thread::current().name() == Some(CLI_WORKER_THREAD);
-    if stack_mb == 0
-        || on_cli_worker
-        || CLI_CURRENT_THREAD.load(std::sync::atomic::Ordering::Relaxed)
-    {
-        return simulate_multi_inner(
+    let run = || {
+        simulate_multi_inner(
             sources,
             max_time,
             top_module_name,
@@ -1447,52 +1449,16 @@ pub fn simulate_multi(
             write_profile,
             profile_input,
             collapse_islands,
-        );
+        )
+    };
+    if stack_mb == 0
+        || on_cli_worker
+        || CLI_CURRENT_THREAD.load(std::sync::atomic::Ordering::Relaxed)
+    {
+        run()
+    } else {
+        compiler::simulator::run_on_simulation_stack(stack_mb, run)?
     }
-    // `Simulator` is not auto-`Send`: it carries raw pointers into its OWN
-    // allocations (`vpi_argv` → `vpi_arg_cstrings`, leaked DPI scope boxes)
-    // and thread-local registrations that are re-established per call. A
-    // one-shot OWNERSHIP TRANSFER of the fully built value out of the worker
-    // is sound — nothing on the worker retains a reference, and the caller
-    // uses it single-threaded exactly as before this wrapper existed.
-    struct SendResult(Result<compiler::Simulator, String>);
-    // SAFETY: see above — transfer-once of a self-contained value.
-    unsafe impl Send for SendResult {}
-    std::thread::scope(|scope| {
-        std::thread::Builder::new()
-            .name("xezim-sim".to_string())
-            .stack_size(stack_mb * 1024 * 1024)
-            .spawn_scoped(scope, || {
-                SendResult(simulate_multi_inner(
-                    sources,
-                    max_time,
-                    top_module_name,
-                    include_dirs,
-                    source_paths,
-                    settle_limit,
-                    activity_mon,
-                    sdf_file,
-                    sdf_select,
-                    defines,
-                    plusargs,
-                    xtrace_file,
-                    xtrace_scopes,
-                    xtrace_from_ns,
-                    xtrace_to_ns,
-                    fst_file,
-                    fst_scopes,
-                    emit_hypergraph,
-                    load_partition,
-                    write_profile,
-                    profile_input,
-                    collapse_islands,
-                ))
-            })
-            .expect("spawn simulation worker")
-            .join()
-            .map(|r| r.0)
-            .unwrap_or_else(|_| Err("simulation worker panicked".to_string()))
-    })
 }
 
 #[allow(clippy::too_many_arguments)]

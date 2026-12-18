@@ -37,6 +37,15 @@ impl Simulator {
                         .pop_front(handle)
                         .unwrap();
                     *self.semaphores.get_mut(&handle).unwrap() = count - n;
+                    // §4.7, §9.4.3: a `wait (cond)` that an earlier write in
+                    // this time step made true is already runnable; queue it
+                    // ahead of the getter this put() hands the key to, so the
+                    // getter cannot undo the condition before the waiter
+                    // resumes. UVM's sequencer relies on this order
+                    // (item_done sets the id, then pipeline_lock.put()).
+                    if !self.ready_condition_waiters.is_empty() {
+                        self.queue_ready_condition_waiters();
+                    }
                     if w.cont.is_empty() {
                         self.child_finished(w.pid);
                     } else {
@@ -45,6 +54,19 @@ impl Simulator {
                 }
                 _ => break,
             }
+        }
+    }
+
+    /// Move every ready condition waiter to the event queue at the current
+    /// time, in pid order, the same way `drain_condition_waiters` does.
+    fn queue_ready_condition_waiters(&mut self) {
+        let ready = std::mem::take(&mut self.ready_condition_waiters);
+        let mut ready: Vec<_> = ready.into_iter().collect();
+        ready.sort_by_key(|&(p, _)| p);
+        for (cpid, cont) in ready {
+            self.unindex_cond_waiter(cpid);
+            self.cond_waiter_conditions.remove(&cpid);
+            self.event_queue.schedule(self.time, cpid, cont);
         }
     }
 
@@ -74,6 +96,38 @@ impl Simulator {
             self.record_mailbox_bound(handle, args);
         }
         handle
+    }
+
+    pub(super) fn mailbox_decl_is_typed(&self, dt: &DataType) -> bool {
+        matches!(self.resolve_dt_ref(dt), DataType::TypeReference { name, type_args, .. }
+            if name.name.name == "mailbox" && !type_args.is_empty())
+    }
+
+    /// Keep the declared parameterization with the mailbox across aliases.
+    pub(super) fn alloc_typed_container(
+        &mut self,
+        kind: &str,
+        args: &[Expression],
+        typed: bool,
+    ) -> usize {
+        let handle = self.alloc_builtin_container(kind, args);
+        if kind == "mailbox" && typed {
+            self.typed_mailboxes.insert(handle);
+        }
+        handle
+    }
+
+    pub(super) fn alloc_lvalue_container(
+        &mut self,
+        kind: &str,
+        args: &[Expression],
+        target: &Expression,
+    ) -> usize {
+        let typed = kind == "mailbox"
+            && self
+                .receiver_decl_type(target, 0)
+                .is_some_and(|(dt, _)| self.mailbox_decl_is_typed(&dt));
+        self.alloc_typed_container(kind, args, typed)
     }
 
     /// §8.30.2: register a newly constructed `std::weak_reference#(T)` instance.
@@ -214,6 +268,8 @@ impl Simulator {
     }
 
     pub(super) fn release_mailbox_storage(&mut self, handle: usize) {
+        self.mbx_msg_kinds.remove(&handle);
+        self.typed_mailboxes.remove(&handle);
         if let Some(messages) = self.mailboxes.remove(&handle) {
             for value in messages {
                 self.discard_mailbox_pattern(&value);
@@ -264,7 +320,7 @@ impl Simulator {
             if self.mailbox_put_waiters[&handle].is_empty() {
                 self.mailbox_put_waiters.remove(&handle);
             }
-            self.mailboxes.get_mut(&handle).unwrap().push_back(w.value);
+            self.mbx_enqueue(handle, w.value, w.kind);
             if w.cont.is_empty() {
                 self.child_finished(w.pid);
             } else {
@@ -293,7 +349,7 @@ impl Simulator {
                 is_peek,
             } = w;
             if !is_peek {
-                self.mailboxes.get_mut(&handle).unwrap().pop_front();
+                self.mbx_dequeue(handle);
                 // A consumed slot may admit a parked bounded-put producer.
                 self.admit_mailbox_put_waiter(handle);
             }
@@ -501,6 +557,10 @@ impl Simulator {
     /// `peek`) struct message frees its stash id; only a struct destination
     /// says the value IS one — a scalar message's value is not an id.
     pub(super) fn mbx_assign_delivered(&mut self, lvalue: &Expression, v: &Value, consume: bool) {
+        let folded = Self::lvalue_has_incdec_index(lvalue)
+            .then(|| self.rewrite_lvalue_index_side_effects(lvalue))
+            .flatten();
+        let lvalue = folded.as_ref().unwrap_or(lvalue);
         if self.mbx_deliver_pattern(lvalue, v, consume) {
             return;
         }

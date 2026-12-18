@@ -391,11 +391,30 @@ thread_local! {
     pub(super) static ACTIVE_SCOPE: std::cell::Cell<*mut libc::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
 }
 
+/// Disjoint monotonic ID sequences keep expired one-shot callbacks
+/// recognizable without retaining a record for each completed callback.
+static NEXT_VPI_HANDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+static NEXT_ONE_SHOT_HANDLE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+const ONE_SHOT_ID: usize = 1;
+
+pub(super) fn is_one_shot_id(handle: *mut libc::c_void) -> bool {
+    let id = handle.addr();
+    id & ONE_SHOT_ID != 0
+        && (1..NEXT_ONE_SHOT_HANDLE.load(std::sync::atomic::Ordering::Relaxed))
+            .contains(&(id >> 1))
+}
+
 /// The C ABI carries opaque IDs. Keeping an owned reference from lookup
 /// through use makes removal independent of any in-flight readers.
 fn live_vpi_handles() -> &'static Mutex<HashMap<usize, Arc<VpiHandle>>> {
     static LIVE_VPI_HANDLES: OnceLock<Mutex<HashMap<usize, Arc<VpiHandle>>>> = OnceLock::new();
     LIVE_VPI_HANDLES.get_or_init(|| Mutex::new(HashMap::default()))
+}
+
+/// Immediate notifications belong to the active invocation, never to
+/// a subsequently moved or returned simulator.
+pub(super) fn vpi_is_active(sim: &Simulator) -> bool {
+    ACTIVE_SIMULATOR.with(|active| std::ptr::eq(active.get().cast_const(), sim))
 }
 
 /// Restore the calling simulation and borrow state after a nested foreign routine.
@@ -562,14 +581,30 @@ impl VpiHandle {
     }
 
     pub(super) fn into_raw(self) -> *mut libc::c_void {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        static NEXT: AtomicUsize = AtomicUsize::new(1);
-        let Ok(id) = NEXT.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1)) else {
-            return std::ptr::null_mut();
-        };
+        self.register(&NEXT_VPI_HANDLE, 0)
+    }
+
+    /// Register the handle of a one-shot callback. xezim releases it when the
+    /// callback has fired; its ID stays recognizable (see [`is_one_shot_id`]).
+    pub(super) fn into_raw_one_shot(self) -> *mut libc::c_void {
+        self.register(&NEXT_ONE_SHOT_HANDLE, ONE_SHOT_ID)
+    }
+
+    fn register(
+        self,
+        counter: &std::sync::atomic::AtomicUsize,
+        tag: usize,
+    ) -> *mut libc::c_void {
+        use std::sync::atomic::Ordering;
         let Ok(mut handles) = live_vpi_handles().lock() else {
             return std::ptr::null_mut();
         };
+        let Ok(sequence) = counter.try_update(Ordering::Relaxed, Ordering::Relaxed, |id| {
+            (id <= usize::MAX >> 1).then(|| id + 1)
+        }) else {
+            return std::ptr::null_mut();
+        };
+        let id = (sequence << 1) | tag;
         handles.insert(id, Arc::new(self));
         std::ptr::without_provenance_mut(id)
     }
@@ -1076,7 +1111,7 @@ pub unsafe extern "C" fn __xezim_dpi_export_dispatch(
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_handle_by_name(
+pub(crate) extern "C" fn vpi_handle_by_name(
     name: *mut libc::c_char,
     scope: *mut libc::c_void,
 ) -> *mut libc::c_void {
@@ -1643,7 +1678,7 @@ pub extern "C" fn vpi_get_str(
 
 /// Register a system task or function implemented in a VPI module.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_register_systf(data: *mut s_vpi_systf_data) -> *mut libc::c_void {
+pub(crate) extern "C" fn vpi_register_systf(data: *mut s_vpi_systf_data) -> *mut libc::c_void {
     if data.is_null() {
         return std::ptr::null_mut();
     }
@@ -1838,7 +1873,7 @@ pub struct s_vpi_error_info {
 /// `error_info_p` may be NULL — callers often use `vpi_chk_error(NULL)` purely
 /// as a "did anything fail?" probe.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_chk_error(error_info_p: *mut s_vpi_error_info) -> libc::c_int {
+pub(crate) extern "C" fn vpi_chk_error(error_info_p: *mut s_vpi_error_info) -> libc::c_int {
     let taken = VPI_LAST_ERROR.with(|c| c.borrow_mut().take());
     let Some((level, msg)) = taken else { return 0 };
     if !error_info_p.is_null() {
@@ -1873,7 +1908,7 @@ fn vpi_err_scratch(s: &str) -> *mut libc::c_char {
 
 /// Load each `--vpi-lib` and run its `vlog_startup_routines`, the standard
 /// entry point for a VPI module (IEEE 1800-2017 §38.2).
-pub fn vpi_run_startup_routines(libs: &mut Vec<Library>, paths: &[String]) {
+pub(crate) fn vpi_run_startup_routines(libs: &mut Vec<Library>, paths: &[String]) {
     for path in paths {
         // SAFETY: loading a dynamic library is inherently unsafe; the handle
         // is kept alive for the simulator's lifetime.
@@ -1923,7 +1958,7 @@ pub extern "C" fn vpi_free_object(handle: *mut libc::c_void) -> libc::c_int {
     // every free reported failure even though the handle was released — which
     // is what made cocotb log "Attempting to free root iterator failed!" after
     // a perfectly good root scan.
-    if VpiHandle::take_raw(handle).is_some() {
+    if VpiHandle::take_raw(handle).is_some() || is_one_shot_id(handle) {
         1
     } else {
         0
@@ -2085,7 +2120,7 @@ pub(super) fn vpi_str_scratch(s: &str) -> *mut libc::c_char {
 /// - `vpiSimTime`: fill `high`/`low` and also mirror into `real`
 /// - `vpiScaledRealTime`: fill `real` and also mirror into `high`/`low`
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_vpi_time) {
+pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_vpi_time) {
     if time_p.is_null() {
         return;
     }
@@ -2132,7 +2167,7 @@ pub extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_vpi_tim
 //
 // `info_p` must be allocated by the caller; we fill it in place.
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_vlog_info(info_p: *mut s_vpi_vlog_info) -> libc::c_int {
+pub(crate) extern "C" fn vpi_get_vlog_info(info_p: *mut s_vpi_vlog_info) -> libc::c_int {
     if info_p.is_null() {
         return 0;
     }
@@ -2185,7 +2220,7 @@ pub extern "C" fn svDpiVersion() -> *const libc::c_char {
 // with a new opaque ID — synthetic scopes work for round-tripping
 // through `svGetNameFromScope`.
 #[unsafe(no_mangle)]
-pub extern "C" fn svGetScopeFromName(name: *const libc::c_char) -> *mut libc::c_void {
+pub(crate) extern "C" fn svGetScopeFromName(name: *const libc::c_char) -> *mut libc::c_void {
     if name.is_null() {
         return std::ptr::null_mut();
     }
@@ -2278,7 +2313,10 @@ fn dpi_scope_timescale(sim: &Simulator, scope: *mut libc::c_void) -> Option<(i32
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn svGetTimeUnit(scope: *mut libc::c_void, time_unit: *mut i32) -> libc::c_int {
+pub(crate) extern "C" fn svGetTimeUnit(
+    scope: *mut libc::c_void,
+    time_unit: *mut i32,
+) -> libc::c_int {
     if time_unit.is_null() {
         return -1;
     }
@@ -2292,7 +2330,7 @@ pub extern "C" fn svGetTimeUnit(scope: *mut libc::c_void, time_unit: *mut i32) -
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn svGetTimePrecision(
+pub(crate) extern "C" fn svGetTimePrecision(
     scope: *mut libc::c_void,
     time_precision: *mut i32,
 ) -> libc::c_int {
@@ -2312,7 +2350,7 @@ pub extern "C" fn svGetTimePrecision(
 /// fills `high`/`low` with simulation ticks, `vpiScaledRealTime` fills
 /// `real` in the scope's time unit.
 #[unsafe(no_mangle)]
-pub extern "C" fn svGetTime(scope: *mut libc::c_void, time: *mut s_vpi_time) -> libc::c_int {
+pub(crate) extern "C" fn svGetTime(scope: *mut libc::c_void, time: *mut s_vpi_time) -> libc::c_int {
     if time.is_null() {
         return -1;
     }
@@ -2341,7 +2379,7 @@ pub extern "C" fn svGetTime(scope: *mut libc::c_void, time: *mut s_vpi_time) -> 
 // formats the text and hands the file channels to xezim_vpi_mcd_write.
 
 #[unsafe(no_mangle)]
-pub extern "C" fn vpi_mcd_open(name: *const libc::c_char) -> u32 {
+pub(crate) extern "C" fn vpi_mcd_open(name: *const libc::c_char) -> u32 {
     if name.is_null() {
         return 0;
     }
@@ -2409,7 +2447,7 @@ pub extern "C" fn vpi_mcd_name(cd: u32) -> *mut libc::c_char {
 /// Backend of `vpi_mcd_printf` for the file channels in `mcd` (the shim
 /// prints bit 0 itself, next to `vpi_printf`).
 #[unsafe(no_mangle)]
-pub extern "C" fn xezim_vpi_mcd_write(
+pub(crate) extern "C" fn xezim_vpi_mcd_write(
     mcd: u32,
     buf: *const libc::c_char,
     len: libc::c_int,

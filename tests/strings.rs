@@ -143,6 +143,8 @@ mod uvm_dpi_user_library_wins;
 mod vpi_array_elem_range;
 #[path = "strings/vpi_array_ports.rs"]
 mod vpi_array_ports;
+#[path = "strings/vpi_interface_array.rs"]
+mod vpi_interface_array;
 #[path = "strings/vpi_assertion_controls.rs"]
 mod vpi_assertion_controls;
 #[path = "strings/vpi_callbacks.rs"]
@@ -169,6 +171,8 @@ mod vpi_routines;
 mod vpi_sva_sampling;
 #[path = "strings/vpi_sva_time0.rs"]
 mod vpi_sva_time0;
+#[path = "strings/vpi_start_sampled_defaults.rs"]
+mod vpi_start_sampled_defaults;
 #[path = "strings/vpi_typed_port_kinds.rs"]
 mod vpi_typed_port_kinds;
 #[path = "strings/wide_string2num.rs"]
@@ -226,3 +230,11 @@ mod batch22_dpi_fixes;
 
 #[path = "strings/vpi_handle_safety.rs"]
 mod vpi_handle_safety;
+
+#[path = "strings/simulation_stack.rs"]
+mod simulation_stack;
+#[path = "strings/display_null_argument.rs"]
+mod display_null_argument;
+
+#[path = "strings/percent_p_string_property.rs"]
+mod percent_p_string_property;

@@ -568,6 +568,9 @@ impl Simulator {
     /// Per-process state a killed process (`kill()`, `disable fork`,
     /// `disable <label>`) never releases through `child_finished`.
     pub(super) fn release_killed_process_state(&mut self, pid: usize) {
+        if !self.deferred_asserts.is_empty() {
+            self.flush_deferred_reports(pid);
+        }
         self.cancel_mailbox_put(pid);
         self.release_fork_process_metadata(pid);
         self.release_resume_markers(pid);

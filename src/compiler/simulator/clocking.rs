@@ -1114,7 +1114,7 @@ impl Simulator {
     /// §16.4: queue a deferred assertion's report; its action block runs
     /// when the report matures. Arguments of a subroutine-call action are
     /// evaluated now, as §16.4 requires. The outcome is counted only when
-    /// the report matures (`mature_deferred_asserts`): a report flushed
+    /// the report matures: a report flushed
     /// because its process resumed in the same time slot (§16.4.2), or
     /// superseded by a re-execution of its `always_comb`, is no attempt.
     pub(super) fn queue_deferred_assert(
@@ -1132,37 +1132,24 @@ impl Simulator {
         let src = self.current_src_file();
         let stat_key = Self::assert_stat_key(a.span.start as usize, src);
         self.note_assert_label(stat_key, label);
-        // An `always_comb` / `always @*` the settle runs as a comb entry is
-        // not the process that happens to be current (whose resumption, a
-        // §16.4.2 flush point, would drop the report): its reports belong to
-        // no process, keyed by the scope `%m` names instead. The copies of a
-        // generate loop share the statement, and can share the settle's
-        // name hint, but each has its own `%m` path.
-        let (pid, comb_scope) = if self.settling || self.comb_direct_eval {
-            (usize::MAX, Some(self.m_path()))
-        } else {
-            (self.current_pid, None)
-        };
-        // A re-executed assertion of the same activation (an always_comb
-        // evaluated twice in one slot) supersedes its earlier report.
-        self.deferred_asserts
-            .retain(|d| !(d.pid == pid && d.span == a.span && d.comb_scope == comb_scope));
         let action = if passed { &a.action } else { &a.else_action };
         let action = action.as_deref().map(|st| self.capture_deferred_action(st));
-        // §16.3: a failure without an `else` clause calls `$error` (a cover
-        // has no failure action).
-        let default_error_scope =
-            (action.is_none() && !passed && kind_tag != 2).then(|| self.m_path());
-        // A report with no action still matures, to be counted then.
+        let scope_path = self.m_path();
         let ctl = self.imm_assert_ident(a, label);
         self.deferred_asserts.push(DeferredReport {
-            pid,
+            pid: self.current_pid,
             kind,
             span: a.span,
             passed,
             action,
-            default_error_scope,
-            comb_scope,
+            scope_path,
+            instance_scope: if self.m_block_active {
+                self.m_block_scope.clone()
+            } else {
+                self.current_scope.clone()
+            },
+            named_scopes: self.m_scope_stack.clone(),
+            comb_scope: self.m_block_active,
             this_handle: self.this_stack.last().copied().flatten(),
             class_context: self.class_context_stack.last().cloned().flatten(),
             ctl,
@@ -1179,29 +1166,180 @@ impl Simulator {
         let StatementKind::Expr(e) = &st.kind else {
             return st.clone();
         };
-        let fix = |sim: &mut Self, args: &[Expression]| -> Vec<Expression> {
-            args.iter()
-                .map(|a| match &a.kind {
-                    ExprKind::StringLiteral(_) | ExprKind::Number(_) => a.clone(),
-                    _ => {
-                        let v = sim.eval_expr(a);
-                        sim.make_intra_saved_expr(v, a.span)
-                    }
-                })
-                .collect()
-        };
         let kind = match &e.kind {
             ExprKind::SystemCall { name, args } => ExprKind::SystemCall {
                 name: name.clone(),
-                args: fix(self, args),
+                args: args.iter().map(|a| self.deferred_value_arg(a)).collect(),
             },
-            ExprKind::Call { func, args } => ExprKind::Call {
-                func: func.clone(),
-                args: fix(self, args),
-            },
+            ExprKind::Call { func, args } => {
+                let ports = self.deferred_action_ports(func);
+                let args = args
+                    .iter()
+                    .enumerate()
+                    .map(|(index, arg)| {
+                        if let ExprKind::NamedArg { name, expr } = &arg.kind {
+                            let port = ports.iter().find(|p| p.name.name == name.name);
+                            return Expression::new(
+                                ExprKind::NamedArg {
+                                    name: name.clone(),
+                                    expr: expr.as_ref().map(|arg| {
+                                        Box::new(self.deferred_call_arg(arg, port))
+                                    }),
+                                },
+                                arg.span,
+                            );
+                        }
+                        self.deferred_call_arg(arg, ports.get(index))
+                    })
+                    .collect();
+                ExprKind::Call { func: func.clone(), args }
+            }
             _ => return st.clone(),
         };
         Statement::new(StatementKind::Expr(Expression::new(kind, e.span)), st.span)
+    }
+
+    fn deferred_value_arg(&mut self, arg: &Expression) -> Expression {
+        match arg.kind {
+            ExprKind::StringLiteral(_) | ExprKind::Number(_) | ExprKind::Empty => arg.clone(),
+            _ => {
+                let value = self.eval_expr(arg);
+                self.make_intra_saved_expr(value, arg.span)
+            }
+        }
+    }
+
+    fn deferred_call_arg(
+        &mut self,
+        arg: &Expression,
+        port: Option<&crate::ast::decl::FunctionPort>,
+    ) -> Expression {
+        if port.is_some_and(|p| p.direction == crate::ast::types::PortDirection::Ref) {
+            return self.freeze_lvalue_indices(arg);
+        }
+        self.deferred_value_arg(arg)
+    }
+
+    fn deferred_action_ports(
+        &mut self,
+        func: &Expression,
+    ) -> Vec<crate::ast::decl::FunctionPort> {
+        use crate::ast::decl::ClassMethodKind;
+
+        let method = match &func.kind {
+            ExprKind::MemberAccess { expr, member } => {
+                self.get_expr_type_name(expr).map(|class| (class, member.name.as_str()))
+            }
+            // At module scope an instance method can be a flattened identifier.
+            ExprKind::Ident(path) if path.path.len() > 1 => {
+                let mut receiver = path.clone();
+                receiver.path.pop();
+                let receiver = Expression::new(ExprKind::Ident(receiver), func.span);
+                self.get_expr_type_name(&receiver)
+                    .zip(path.path.last().map(|part| part.name.name.as_str()))
+            }
+            ExprKind::Ident(path) => self
+                .class_context_stack
+                .last()
+                .and_then(Clone::clone)
+                .zip(path.path.first().map(|part| part.name.name.as_str())),
+            _ => None,
+        };
+        if let Some((class, method)) = method {
+            let mut current = Some(class);
+            while let Some(name) = current {
+                let Some(decl) = self.module.classes.get(&name) else {
+                    break;
+                };
+                if let Some(method) = decl.methods.get(method) {
+                    return match &method.kind {
+                        ClassMethodKind::Task(task) => task.ports.clone(),
+                        ClassMethodKind::Function(function)
+                        | ClassMethodKind::PureVirtual(function)
+                        | ClassMethodKind::Extern(function) => function.ports.clone(),
+                    };
+                }
+                current = decl.extends.clone();
+            }
+        }
+        if let Some(task) = self.package_task_target(func) {
+            return task.ports.clone();
+        }
+        let name = self.resolve_hier_task_target(func).or_else(|| {
+            Self::flatten_member_path(func)
+                .map(|parts| parts.join("."))
+                .or_else(|| Self::call_target_name(func))
+        });
+        let Some(name) = name else {
+            return Vec::new();
+        };
+        let package_name = self
+            .pkg_scope_stack
+            .last()
+            .and_then(|scope| scope.as_ref())
+            .map(|p| format!("{p}::{name}"));
+        let scoped = self.scoped_subroutine_key(&name);
+        for key in package_name
+            .as_deref()
+            .into_iter()
+            .chain(scoped.as_deref())
+            .chain([name.as_str()])
+        {
+            if let Some(task) = self.module.tasks.get(key) {
+                return task.ports.clone();
+            }
+            if let Some(function) = self.module.functions.get(key) {
+                return function.ports.clone();
+            }
+        }
+        Vec::new()
+    }
+
+    /// §16.4.2: the resuming process owns the entire pending queue.
+    pub(super) fn flush_deferred_reports(&mut self, pid: usize) {
+        self.deferred_asserts.retain(|report| report.pid != pid);
+    }
+
+    /// §16.4.4: disabling a labeled assertion cancels its pending reports.
+    pub(super) fn disable_deferred_assertion(
+        &mut self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        if self.deferred_asserts.is_empty() {
+            return false;
+        }
+        let mut segments = Vec::with_capacity(target.path.len());
+        for part in &target.path {
+            let mut segment = part.name.name.clone();
+            for select in &part.selects {
+                let Some(index) = self.eval_expr(select).to_i64() else {
+                    return false;
+                };
+                segment.push_str(&format!("[{index}]"));
+            }
+            segments.push(segment);
+        }
+        let name = segments.join(".");
+        let scope = self.m_path();
+        let mut target = None;
+        for prefix in std::iter::successors(Some(scope.as_str()), |p| {
+            p.rsplit_once('.').map(|(outer, _)| outer)
+        }) {
+            let qualified = format!("{prefix}.{name}");
+            if self.deferred_asserts.iter().any(|d| {
+                d.ctl.label.is_some() && (d.scope_path == qualified || d.scope_path == name)
+            }) {
+                target = Some(qualified);
+                break;
+            }
+        }
+        let Some(target) = target else {
+            return false;
+        };
+        self.deferred_asserts.retain(|d| {
+            d.ctl.label.is_none() || (d.scope_path != target && d.scope_path != name)
+        });
+        true
     }
 
     /// §16.4.2 flush point: process `pid` resumed, dropping its pending
@@ -1209,7 +1347,7 @@ impl Simulator {
     #[inline]
     pub(super) fn flush_deferred_asserts(&mut self, pid: usize) {
         if !self.deferred_asserts.is_empty() {
-            self.deferred_asserts.retain(|d| d.pid != pid);
+            self.flush_deferred_reports(pid);
         }
         // §16.14.6.2: a flush point drops the process's pending procedural
         // concurrent assertion instances too.
@@ -1218,30 +1356,15 @@ impl Simulator {
         }
     }
 
-    /// Mature the pending deferred reports at the end of the time slot:
-    /// `#0` ones (Observed region) first, then `final` ones (Postponed).
-    /// After `$finish` the action blocks do not run; a failure is noted.
-    pub(super) fn mature_deferred_asserts(&mut self) {
-        let mut pending = std::mem::take(&mut self.deferred_asserts);
-        pending.sort_by_key(|d| d.kind == crate::ast::stmt::DeferredAssertion::Final);
-        // §16.4: the `#0` reports mature together in the Observed region and
-        // the `final` ones in the Postponed region, before any of their
-        // actions run, so each group is counted on reaching its region and a
-        // `$finish` in one report's action leaves the others counted. A
-        // region a `$finish` kept the slot from reaching matures nothing.
-        let at = pending
-            .iter()
-            .position(|d| d.kind == crate::ast::stmt::DeferredAssertion::Final)
-            .unwrap_or(pending.len());
-        let finals = pending.split_off(at);
-        for group in [pending, finals] {
-            if !self.finished {
-                for d in &group {
-                    self.count_deferred_report(d);
-                }
+    /// §16.4.1: only enter Postponed after the iterative regions are empty.
+    pub(super) fn mature_deferred_final(&mut self) {
+        let pending = std::mem::take(&mut self.deferred_asserts);
+        if !self.finished {
+            for report in &pending {
+                self.count_deferred_report(report);
             }
-            self.run_deferred_actions(group);
         }
+        self.run_deferred_actions(pending);
     }
 
     /// Count one matured deferred report in its statement's `assertion_stats`
@@ -1261,26 +1384,48 @@ impl Simulator {
     }
     /// The pending `#0` reports alone (Observed region), counted before any
     /// of their actions run; the `final` ones wait for the Postponed region.
-    pub(super) fn mature_deferred_observed(&mut self) {
+    pub(super) fn mature_deferred_observed(&mut self) -> bool {
         let (zero, finals): (Vec<_>, Vec<_>) = std::mem::take(&mut self.deferred_asserts)
             .into_iter()
             .partition(|d| d.kind != crate::ast::stmt::DeferredAssertion::Final);
         self.deferred_asserts = finals;
+        if zero.is_empty() {
+            return false;
+        }
         if !self.finished {
             for d in &zero {
                 self.count_deferred_report(d);
             }
         }
         self.run_deferred_actions(zero);
+        true
     }
 
-    /// The actions of matured deferred reports (see `mature_deferred_asserts`).
+    /// Enter Observed only after pending work in the Active region set.
+    pub(super) fn mature_deferred_observed_if_ready(&mut self) {
+        if !self.deferred_asserts.is_empty()
+            && !self.dirty_any
+            && !self.vpi_synch_due()
+            && !self.vpi_put_due()
+            && self.event_queue.next_time() != Some(self.time)
+            && self.nba_fast.is_empty()
+            && self.nba_queue.is_empty()
+            && self.packed_nba.is_empty()
+            && self.packed_wide_nba.is_empty()
+            && self.inactive_queue.is_empty()
+            && self.mature_deferred_observed()
+        {
+            self.late_resume_epoch += 1;
+        }
+    }
+
+    /// Execute a batch of matured reports in its region.
     fn run_deferred_actions(&mut self, group: Vec<DeferredReport>) {
         for d in group {
             if self.finished {
                 // Only a report with a failure action left to run is noted:
                 // a cover that did not match has none (§16.14.3).
-                if !d.passed && (d.action.is_some() || d.default_error_scope.is_some()) {
+                if !d.passed && (d.action.is_some() || d.stat_kind != 2) {
                     let loc = self
                         .span_file_line_in(d.span, None)
                         .unwrap_or_else(|| "?".to_string());
@@ -1304,18 +1449,34 @@ impl Simulator {
                 }
             }
             let Some(action) = d.action else {
-                if let Some(scope) = d.default_error_scope {
-                    self.emit_severity_text_in("Error", ASSERT_DEFAULT_ERROR, &scope);
+                if !d.passed && d.stat_kind != 2 {
+                    self.emit_severity_text_in("Error", ASSERT_DEFAULT_ERROR, &d.scope_path);
                 }
                 continue;
             };
-            let saved_pid = self.current_pid;
-            self.current_pid = d.pid;
+            let saved_pid = std::mem::replace(&mut self.current_pid, d.pid);
+            let saved_scope = std::mem::replace(&mut self.current_scope, d.instance_scope);
+            let saved_named = std::mem::replace(&mut self.m_scope_stack, d.named_scopes);
+            let saved_hint = self.name_resolve_hint.replace(
+                (!self.current_scope.is_empty()).then(|| self.current_scope.clone()),
+            );
+            let saved_timescale = self.timescale_scope_override.replace(self.current_scope.clone());
+            let saved_block_scope =
+                std::mem::replace(&mut self.m_block_scope, self.current_scope.clone());
+            let saved_block_active = std::mem::replace(&mut self.m_block_active, d.comb_scope);
+            let saved_block_id = std::mem::replace(&mut self.m_block_scope_id, u32::MAX);
             self.this_stack.push(d.this_handle);
             self.class_context_stack.push(d.class_context);
             self.exec_statement(&action);
             self.class_context_stack.pop();
             self.this_stack.pop();
+            self.m_block_scope_id = saved_block_id;
+            self.m_block_active = saved_block_active;
+            self.m_block_scope = saved_block_scope;
+            self.timescale_scope_override = saved_timescale;
+            self.name_resolve_hint.replace(saved_hint);
+            self.m_scope_stack = saved_named;
+            self.current_scope = saved_scope;
             self.current_pid = saved_pid;
         }
     }

@@ -1098,7 +1098,7 @@ impl Simulator {
                         }
                     })
                     || dist_weights.iter().flatten().any(|w| match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => {
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => {
                             self.expr_has_caller_ref(e, cx, bound)
                         }
                     })
@@ -1179,7 +1179,7 @@ impl Simulator {
                 *range = out;
                 for w in dist_weights.iter_mut().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => {
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => {
                             self.freeze_expr(e, cx, bound)
                         }
                     }
@@ -1586,7 +1586,7 @@ impl Simulator {
                     // the items; one naming the enclosing object keeps the
                     // whole `dist` with the enclosing solve.
                     && dist_weights.iter_mut().flatten().all(|w| match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => Self::rebase_expr(e, t, hit),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => Self::rebase_expr(e, t, hit),
                     })
             }
             ConstraintItem::Implication {
@@ -2256,7 +2256,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter_mut().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => {
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => {
                             Self::subst_ident_expr(e, name, lit)
                         }
                     }
@@ -2627,7 +2627,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => fx(e),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => fx(e),
                     }
                 }
             }
@@ -2715,7 +2715,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter_mut().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => fx(e),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => fx(e),
                     }
                 }
             }
@@ -3102,6 +3102,7 @@ impl Simulator {
                         ow.as_ref().map(|w| match w {
                             DistWeight::Each(e) => DistWeight::Each(rw_e(e, bound)),
                             DistWeight::Total(e) => DistWeight::Total(rw_e(e, bound)),
+                            DistWeight::Default(e) => DistWeight::Default(rw_e(e, bound)),
                         })
                     })
                     .collect(),

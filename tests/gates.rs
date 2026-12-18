@@ -145,3 +145,5 @@ mod sdf_nothing_annotated;
 mod sdf_port_device_netdelay;
 #[path = "gates/path_delay_output_reg.rs"]
 mod path_delay_output_reg;
+#[path = "gates/resistive_mos_strength.rs"]
+mod resistive_mos_strength;
