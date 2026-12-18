@@ -93,6 +93,37 @@ endmodule
     );
 }
 
+// §11.4.9: a constant reduction used as a select index, a part-select width
+// or a replication count folds to its one-bit result, not to its operand, in
+// a continuous assignment and in `always_comb` (`data[|4'b0010]` is
+// `data[1]`). Expected values match Verilator 5.046.
+#[test]
+fn c11_4_9_const_reduction_in_selects() {
+    check(
+        "const_reduction_in_selects",
+        r#"
+module top;
+    logic [7:0] data = 8'b0000_0011;
+    wire       w1 = data[|4'b0010];
+    wire       w2 = data[&4'b1111];
+    wire       w3 = data[^4'b0111];
+    wire       w4 = data[~|4'b0010];
+    wire       w5 = data[~&4'b1110];
+    wire       w6 = data[~^4'b0110];
+    wire [1:0] p  = data[0 +: |4'b0010];
+    wire [1:0] r  = {|4'b0010{1'b1}};
+    logic      c;
+    always_comb c = data[|4'b0010];
+    initial #1 $display("T|%b%b%b%b%b%b %b %b %b", w1, w2, w3, w4, w5, w6, p, r, c);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|111111 01 01 1"],
+        &[],
+    );
+}
+
 // §11.5.1: a const parameter part-select that runs past the declared high
 // bound keeps its in-range low bits and reads x in the overrun bits — it must
 // not zero the whole result. A `bit` (2-state) base/target coerces those x to
