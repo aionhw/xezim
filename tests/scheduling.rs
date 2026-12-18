@@ -472,6 +472,8 @@ mod or_vacuity_508;
 
 #[path = "scheduling/or_settles_early_533.rs"]
 mod or_settles_early_533;
+#[path = "scheduling/sva_or_settle_early.rs"]
+mod sva_or_settle_early;
 
 #[path = "scheduling/until_folding_510.rs"]
 mod until_folding_510;
