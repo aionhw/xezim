@@ -80,6 +80,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--relax-cross-hier-item` | Accept a hierarchical reference as a cross item (`cross vif.mode, cp;`) and in `binsof(hier)` in a cross bin select (§19.6.1), with an implicit coverpoint (§19.6), with a warning — for sources written against tools that accept it |
 | `--relax-use-before-decl` | Accept a reference to module data before its declaration (§6.5), including in call arguments, with a warning naming the module and data |
 | `--verilog-2005-initializers` | Treat module variable declaration assignments in `.v` inputs as time-zero procedures (IEEE 1364-2005 §6.2.1). Without this flag, variable declaration initialization uses SystemVerilog semantics. |
+| `--time0-arm-all-roots-first` | With several top-level modules, arm the `always` blocks that start with an event control and no `iff` guard (`always @(e) ...`) in every top before the other time-0 processes of any top, so one top's `always @(e)` sees an `initial` block in another top that writes `e` at time 0. Without the flag each top starts as one block, in elaboration order, and arms its own event-headed `always` blocks before its own other processes only. The LRM leaves this order unspecified (§4.7, §9.2). Same as `XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1` |
 | `--keywords <ver>` | Keyword set outside `` `begin_keywords `` regions (§22.14): `1364-1995`, `1364-2001`, `1364-2005`, `1800-2005` … `1800-2023`, each also with `-noconfig`; an explicit region still wins |
 | `--no-config-keywords` | Read the ten configuration keywords (`instance`, `cell`, `use`, `library`, …) as names outside `` `begin_keywords `` regions |
 | `--error-exit` | Exit nonzero if any `$error` was reported (`$fatal` always does) |
@@ -137,6 +138,7 @@ unless noted.
 | `XEZIM_NO_CONFIG_KEYWORDS=1` | Same as `--no-config-keywords` |
 | `XEZIM_VPI_START_SAMPLED_DEFAULTS=1` | Same as `--vpi-start-sampled-defaults` |
 | `XEZIM_SVA_OR_SETTLE_EARLY=1` | Same as `--sva-or-settle-early` |
+| `XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1` | Same as `--time0-arm-all-roots-first` |
 | `XEZIM_PROFILE_REPORT=1` | Same as `--profile` |
 | `XEZIM_VERBOSE=1` | Same as `--verbose` (for scripts that grep `[PHASE]`/`[PROF]` lines without adding a flag) |
 | `XEZIM_CODE_COVERAGE=<kinds>` | Same as `--code-coverage=<kinds>`; the flag wins |
