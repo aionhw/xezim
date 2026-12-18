@@ -1713,3 +1713,9 @@ mod typedef_spec_design_param_arg;
 mod typedef_spec_bits_arg;
 #[path = "classes/typedef_spec_time_arg.rs"]
 mod typedef_spec_time_arg;
+#[path = "classes/compiled_method_local_coll_compare.rs"]
+mod compiled_method_local_coll_compare;
+#[path = "classes/compiled_super_hidden_method_width.rs"]
+mod compiled_super_hidden_method_width;
+#[path = "classes/randomize_empty_dyn_foreach.rs"]
+mod randomize_empty_dyn_foreach;

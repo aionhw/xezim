@@ -128,3 +128,39 @@ endmodule
         "{lines:#?}"
     );
 }
+
+/// A bit of a concatenation (§11.4.12) reaches the port with the port's
+/// width and signedness: a 4-bit port connected to one reads it
+/// zero-extended, so `~p` is 4 bits, and a signed 1-bit port reads -1.
+#[test]
+fn bit_of_a_concatenation_reads_with_the_port_type() {
+    let src = r#"
+module kw (input logic [3:0] p);
+  initial #1 $display("%m p=%0d inv=%0d bits=%0d", p, ~p, $bits(p));
+endmodule
+module ks (input logic signed p);
+  initial #1 $display("%m p=%0d lt=%b", p, p < 0);
+endmodule
+module top;
+  logic a = 1'b1, b = 1'b0;
+  kw w_zero (.p({a, b}[0]));
+  kw w_one (.p({a, b}[1]));
+  ks s_one (.p({2{a}}[0]));
+endmodule
+"#;
+    let sim = xezim::simulate(src, 100).expect("simulate");
+    let lines: Vec<String> = sim
+        .output
+        .iter()
+        .map(|o| o.message.trim().to_string())
+        .collect();
+    assert_eq!(
+        lines,
+        [
+            "top.w_zero p=0 inv=15 bits=4",
+            "top.w_one p=1 inv=14 bits=4",
+            "top.s_one p=-1 lt=1",
+        ],
+        "{lines:#?}"
+    );
+}

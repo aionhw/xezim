@@ -1046,3 +1046,5 @@ mod self_determined_ternary_mixed_signed_width;
 mod narrow_signed_index_negative_lsb;
 #[path = "types/packed_struct_local_member_store.rs"]
 mod packed_struct_local_member_store;
+#[path = "types/submodule_struct_array_member_writes.rs"]
+mod submodule_struct_array_member_writes;
