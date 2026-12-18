@@ -643,3 +643,6 @@ mod module_class_upward_task_call;
 
 #[path = "hierarchy/generate_instance_bad_named_port.rs"]
 mod generate_instance_bad_named_port;
+
+#[path = "hierarchy/qualified_collection_selects.rs"]
+mod qualified_collection_selects;

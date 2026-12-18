@@ -2621,7 +2621,7 @@ impl Simulator {
         let lvalue: &Expression = match self
             .vif_rebase_expr(lvalue)
             .or_else(|| self.inst_array_member_canon(lvalue))
-            .or_else(|| Self::name_select_chain(lvalue))
+            .or_else(|| self.name_select_chain(lvalue))
         {
             Some(r) => {
                 lvalue_vif = r;

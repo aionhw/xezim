@@ -205,7 +205,48 @@ impl Simulator {
         result
     }
 
+    /// §7.10.2: dispatch a method on a selected qualified collection row
+    /// through the same receiver expression as its unqualified form.
+    fn qualified_collection_method(&mut self, func: &Expression) -> Option<Expression> {
+        let receiver;
+        let (recv, member) = match &func.kind {
+            ExprKind::MemberAccess { expr, member } => (&**expr, member),
+            ExprKind::Ident(name) if self.is_design_qualified_name(name) => {
+                let last = name.path.len().checked_sub(1)?;
+                let member = name.path.last().filter(|segment| segment.selects.is_empty())?;
+                let parent = name.path.get(last.checked_sub(1)?)?;
+                if parent.selects.is_empty() {
+                    return None;
+                }
+                receiver = self.method_receiver_expr(name, last);
+                (&*receiver, &member.name)
+            }
+            _ => return None,
+        };
+        let selected = self.qualified_ident_selects(recv)?;
+        let mut root = &selected;
+        while let ExprKind::Index { expr, .. } = &root.kind {
+            root = expr;
+        }
+        let ExprKind::Ident(name) = &root.kind else {
+            return None;
+        };
+        if !self.is_unpacked_array_storage(&self.resolve_hier_name(name)) {
+            return None;
+        }
+        Some(Expression::new(
+            ExprKind::MemberAccess {
+                expr: Box::new(selected),
+                member: member.clone(),
+            },
+            func.span,
+        ))
+    }
+
     pub(super) fn eval_call_inner(&mut self, func: &Expression, args: &[Expression]) -> Value {
+        if let Some(rewritten) = self.qualified_collection_method(func) {
+            return self.eval_call_inner(&rewritten, args);
+        }
         if let Some(value) = self.reduction_iterator_method_with_args(func, args) {
             return value;
         }

@@ -40,6 +40,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Settle writes from an instance's static initializers before time zero
+  (§6.21, §10.3.2, #2218).
+- Fold constant reductions to their single-bit result in compiled selects
+  and replication counts (§11.4.9, #2220).
+- Preserve dynamic and queue-end indices in root-qualified array reads and
+  writes (§23.6, §7.10.1, #2223).
+- Resolve top- and unit-qualified collection selects in reads, nonblocking
+  writes, and queue methods (§3.12.1, §7.10, §10.4.2, §23.6, #2225–#2228).
+- Let library callers set a fresh coverage output path before each
+  simulation (#2222).
+- Resolve ordinary interface tasks defined by a connected module and
+  diagnose multiple exports (§25.7, #514 in core).
+
 - Preserve single evaluation of calls and side-effect selects in unpacked
   concatenation operands, and include every element returned by a method
   called through another function (§10.10, §11.3.2, §13.4.1, #2213, #2215, #2217).

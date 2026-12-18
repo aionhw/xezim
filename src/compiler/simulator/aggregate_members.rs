@@ -5050,28 +5050,45 @@ impl Simulator {
         e
     }
 
-    /// §23.6, §7.10.1: in `$root.top.qq[i][k]` the parser keeps `[i]` in the
-    /// name's last segment, where the name resolver keeps only a constant, so
-    /// a `[$]`, `[n]` or `[f()]` there was dropped and `qq[k]` selected. The
-    /// select chain `e` stands for (`qq` indexed by `i`, then by `k`), where
-    /// `$` is the last index of the queue it selects from; `None` when the
-    /// name keeps no such select.
-    pub(super) fn name_select_chain(e: &Expression) -> Option<Expression> {
+    pub(super) fn is_design_qualified_name(
+        &self,
+        h: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        let Some(first) = h.path.first() else {
+            return false;
+        };
+        let first_name = first.name.name.as_str();
+        crate::sv_parser::strip_unit_scope_name(first_name).is_some()
+            || (h.path.len() > 1
+                && first.selects.is_empty()
+                && (first_name == "$root" || first_name == self.module.name))
+    }
+
+    /// §3.12.1, §23.6: keep the qualifier on the storage name and turn only
+    /// the last segment's selects into value operations. Scope indices on
+    /// earlier segments still name instances and generate scopes.
+    pub(super) fn qualified_ident_selects(&self, e: &Expression) -> Option<Expression> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.last()?.selects.is_empty() || !self.is_design_qualified_name(h) {
+            return None;
+        }
+        Some(Self::hier_select_chain_from(h, e.span, h.path.len() - 1))
+    }
+
+    /// §7.10.1: each `$` belongs to its own selected queue, including when
+    /// the parser stores one of the selections inside a qualified name.
+    pub(super) fn name_select_chain(&self, e: &Expression) -> Option<Expression> {
         let (ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. }) =
             &e.kind
         else {
-            return None;
+            return self.qualified_ident_selects(e);
         };
-        let ExprKind::Ident(h) = &base.kind else {
-            return None;
-        };
-        let sels = &h.path.last()?.selects;
-        if h.path[0].name.name != "$root" || sels.iter().all(|s| Self::try_const_u64(s).is_some()) {
-            return None;
-        }
+        let base = self.qualified_ident_selects(base)?;
         let mut chain = e.clone();
         if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &mut chain.kind {
-            **expr = Self::hier_select_chain_from(h, base.span, h.path.len() - 1);
+            **expr = base;
         }
         Some(chain)
     }

@@ -2228,14 +2228,14 @@ impl Simulator {
             }
         }
         // §7.6, §11.3.2: parentheses preserve an unpacked row operand.
-        // Resolve the copy before scalar probes can consume its selector.
+        // Capture side-effecting selects before the copy and scalar probes.
         let rvalue = Self::unparen(rvalue);
         let row_source = self.has_any_arrays_2d_or_nd()
             && self.is_fixed_row_select(rvalue);
         let frozen_rhs = if row_source && Self::is_effect_select_read(rvalue) {
             self.rewrite_lvalue_index_side_effects(rvalue)
         } else {
-            None
+            self.freeze_member_read_selects(rvalue)
         };
         let rvalue = frozen_rhs.as_ref().unwrap_or(rvalue);
         if row_source && self.copy_multi_dim_array(lvalue, rvalue) {

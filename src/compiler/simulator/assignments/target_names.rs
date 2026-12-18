@@ -232,6 +232,21 @@ impl Simulator {
                 if h.path.iter().any(|s| !s.selects.is_empty()) {
                     return None;
                 }
+                if let [first, ..] = h.path.as_slice()
+                    && crate::sv_parser::strip_unit_scope_name(&first.name.name).is_some()
+                {
+                    return Some(self.resolve_hier_name(h).into_owned());
+                }
+                // A top-qualified collection may use its bare storage
+                // name, but a local of the same name as the top can also
+                // own the member (§23.8). Deeper paths may name indexed
+                // class handles and keep their hierarchical spelling.
+                if let [scope, leaf] = h.path.as_slice()
+                    && scope.name.name == self.module.name
+                    && self.is_unpacked_array_storage(&leaf.name.name)
+                {
+                    return Some(self.resolve_hier_name(h).into_owned());
+                }
                 // Apply the local-dyn-array rename so callers (e.g. `%p`
                 // queue formatting, indexed writes) hit the process-unique
                 // storage key instead of the bare name. `resolve_hier_name`

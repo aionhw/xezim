@@ -917,9 +917,9 @@ impl Simulator {
         })
     }
 
-    /// Whether the member/select chain `e` reads a member (`objs[k].v`,
-    /// `objs[k].arr[j]`), not only selects of a variable.
-    fn chain_reads_member(e: &Expression) -> bool {
+    /// Whether the chain reads through a member or selects from qualified
+    /// storage. Both paths can probe more than one collection representation.
+    fn chain_reads_member_or_qualified_select(&self, e: &Expression) -> bool {
         let mut cur = e;
         loop {
             match &cur.kind {
@@ -927,34 +927,28 @@ impl Simulator {
                 ExprKind::Index { expr, .. }
                 | ExprKind::RangeSelect { expr, .. }
                 | ExprKind::Paren(expr) => cur = expr,
+                ExprKind::Ident(name) => {
+                    return (!std::ptr::eq(cur, e)
+                        || name.path.last().is_some_and(|seg| !seg.selects.is_empty()))
+                        && self.is_design_qualified_name(name);
+                }
                 _ => return false,
             }
         }
     }
 
-    /// Whether `e` reads a member through a select whose index has a side
-    /// effect (`objs[i++].v`, `qs[next()].a`, `objs[i++].arr[j++]`), in a
-    /// chain not rooted at a call. A call-rooted chain (`f().objs[i++].v`)
-    /// keeps its own path: its statement may hold the call's value by node
-    /// (`recv_call_memo`), which a copy of the chain would not find.
-    pub(in crate::compiler::simulator) fn is_effect_member_read(e: &Expression) -> bool {
-        Self::chain_reads_member(e)
-            && Self::lvalue_has_incdec_index(e)
-            && Self::recv_chain_call(e).is_none()
-    }
-
-    /// §11.4.2, §13.4: a member read of `is_effect_member_read`'s shape
-    /// evaluates each side-effect index once. The member and select arms
-    /// resolve the element several times as they try each storage shape (a
-    /// handle, a packed or an unpacked struct element), so the index ran once
-    /// per try and the read returned another element's member. As for a
-    /// method call's receiver (`eval_call_inner`), each such index becomes the
-    /// literal of its value, evaluated once, left to right.
+    /// §11.4.2, §13.4: resolve each side-effecting index once before probing
+    /// the storage for a member or qualified read. A call-rooted chain keeps
+    /// its own path: a statement can hold the receiver by node in
+    /// `recv_call_memo`, which a copy of the chain would not find.
     pub(in crate::compiler::simulator) fn freeze_member_read_selects(
         &mut self,
         e: &Expression,
     ) -> Option<Expression> {
-        if !Self::is_effect_member_read(e) {
+        if !self.chain_reads_member_or_qualified_select(e)
+            || !Self::lvalue_has_incdec_index(e)
+            || Self::recv_chain_call(e).is_some()
+        {
             return None;
         }
         self.rewrite_lvalue_index_side_effects(e)
