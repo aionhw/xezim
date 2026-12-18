@@ -256,28 +256,31 @@ pub(super) enum DpiCType {
 }
 
 impl DpiCType {
-    pub(super) fn size_align(&self) -> (usize, usize) {
-        match self {
+    pub(super) fn checked_size_align(&self) -> Option<(usize, usize)> {
+        let (size, align) = match self {
             DpiCType::Scalar(s) => (s.size(), s.size()),
             DpiCType::Vec { width, four } => {
-                let n = width.div_ceil(32).max(1) as usize;
-                (n * if *four { 8 } else { 4 }, 4)
+                let n = usize::try_from(width.div_ceil(32).max(1)).ok()?;
+                let elem = if *four { 8usize } else { 4usize };
+                (n.checked_mul(elem)?, 4)
             }
             DpiCType::Array { elem, dims } => {
-                let (s, a) = elem.size_align();
-                (s * dims_count(dims), a)
+                let (s, a) = elem.checked_size_align()?;
+                let count = dims_count(dims)?;
+                (s.checked_mul(count)?, a)
             }
             DpiCType::Struct(members) => {
                 let (mut off, mut align) = (0usize, 1usize);
                 for (_, m) in members {
-                    let (s, a) = m.size_align();
-                    off = off.next_multiple_of(a);
-                    off += s;
+                    let (s, a) = m.checked_size_align()?;
+                    off = checked_next_multiple_of(off, a)?;
+                    off = off.checked_add(s)?;
                     align = align.max(a);
                 }
-                (off.next_multiple_of(align).max(1), align)
+                (checked_next_multiple_of(off, align)?.max(1), align)
             }
-        }
+        };
+        (size <= isize::MAX as usize).then_some((size, align))
     }
 
     /// The width of a leaf's SV value (0 for a string or a real).
@@ -297,10 +300,25 @@ impl DpiCType {
     }
 }
 
-fn dims_count(dims: &[(i64, i64)]) -> usize {
-    dims.iter()
-        .map(|&(l, r)| (l - r).unsigned_abs() as usize + 1)
-        .product()
+fn checked_next_multiple_of(off: usize, align: usize) -> Option<usize> {
+    if align == 0 {
+        return None;
+    }
+    let rem = off % align;
+    if rem == 0 {
+        Some(off)
+    } else {
+        off.checked_add(align - rem)
+    }
+}
+
+fn dims_count(dims: &[(i64, i64)]) -> Option<usize> {
+    let mut count = 1usize;
+    for &(l, r) in dims {
+        let span = usize::try_from(l.abs_diff(r)).ok()?.checked_add(1)?;
+        count = count.checked_mul(span)?;
+    }
+    Some(count)
 }
 
 /// The SV index of C index `k` in a dimension `(left, right)`: C index 0
@@ -848,18 +866,31 @@ impl Simulator {
                     out.push((sfx.to_string(), Self::dpi_load_vec(p, *width, *four)))
                 }
                 DpiCType::Array { elem, dims } => {
-                    let (es, _) = elem.size_align();
+                    let Some((es, _)) = elem.checked_size_align() else {
+                        return;
+                    };
                     for (k, isfx) in dpi_array_suffixes(dims).iter().enumerate() {
-                        Self::dpi_load_leaves(elem, p.add(k * es), &format!("{sfx}{isfx}"), out);
+                        let Some(off) = k.checked_mul(es) else {
+                            return;
+                        };
+                        Self::dpi_load_leaves(elem, p.add(off), &format!("{sfx}{isfx}"), out);
                     }
                 }
                 DpiCType::Struct(members) => {
                     let mut off = 0usize;
                     for (m, t) in members {
-                        let (s, a) = t.size_align();
-                        off = off.next_multiple_of(a);
+                        let Some((s, a)) = t.checked_size_align() else {
+                            return;
+                        };
+                        let Some(aligned) = checked_next_multiple_of(off, a) else {
+                            return;
+                        };
+                        off = aligned;
                         Self::dpi_load_leaves(t, p.add(off), &format!("{sfx}.{m}"), out);
-                        off += s;
+                        let Some(next) = off.checked_add(s) else {
+                            return;
+                        };
+                        off = next;
                     }
                 }
             }
@@ -890,11 +921,16 @@ impl Simulator {
                     }
                 }
                 DpiCType::Array { elem, dims } => {
-                    let (es, _) = elem.size_align();
+                    let Some((es, _)) = elem.checked_size_align() else {
+                        return;
+                    };
                     for (k, isfx) in dpi_array_suffixes(dims).iter().enumerate() {
+                        let Some(off) = k.checked_mul(es) else {
+                            return;
+                        };
                         Self::dpi_store_leaves(
                             elem,
-                            p.add(k * es),
+                            p.add(off),
                             &format!("{sfx}{isfx}"),
                             get,
                             keep,
@@ -904,10 +940,18 @@ impl Simulator {
                 DpiCType::Struct(members) => {
                     let mut off = 0usize;
                     for (m, t) in members {
-                        let (s, a) = t.size_align();
-                        off = off.next_multiple_of(a);
+                        let Some((s, a)) = t.checked_size_align() else {
+                            return;
+                        };
+                        let Some(aligned) = checked_next_multiple_of(off, a) else {
+                            return;
+                        };
+                        off = aligned;
                         Self::dpi_store_leaves(t, p.add(off), &format!("{sfx}.{m}"), get, keep);
-                        off += s;
+                        let Some(next) = off.checked_add(s) else {
+                            return;
+                        };
+                        off = next;
                     }
                 }
             }
@@ -1340,4 +1384,42 @@ fn dpi_array_suffixes(dims: &[(i64, i64)]) -> Vec<String> {
         out = next;
     }
     out
+}
+
+#[cfg(test)]
+mod dpi_export_tests {
+    use super::*;
+
+    #[test]
+    fn checked_size_align_rejects_overflowing_array_and_struct_layouts() {
+        let huge_array = DpiCType::Array {
+            elem: Box::new(DpiCType::Scalar(DpiCScalar::I64)),
+            dims: vec![(0, 1 << 30), (0, 1 << 30)],
+        };
+        assert_eq!(huge_array.checked_size_align(), None);
+
+        let huge_struct = DpiCType::Struct(vec![
+            (
+                "a".to_string(),
+                DpiCType::Array {
+                    elem: Box::new(DpiCType::Scalar(DpiCScalar::I8)),
+                    dims: vec![(0, (isize::MAX as i64) - 1)],
+                },
+            ),
+            (
+                "b".to_string(),
+                DpiCType::Array {
+                    elem: Box::new(DpiCType::Scalar(DpiCScalar::I8)),
+                    dims: vec![(0, (isize::MAX as i64) - 1)],
+                },
+            ),
+        ]);
+        assert_eq!(huge_struct.checked_size_align(), None);
+
+        let normal = DpiCType::Array {
+            elem: Box::new(DpiCType::Scalar(DpiCScalar::I32)),
+            dims: vec![(3, 0)],
+        };
+        assert_eq!(normal.checked_size_align(), Some((16, 4)));
+    }
 }

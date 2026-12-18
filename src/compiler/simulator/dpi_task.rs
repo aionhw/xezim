@@ -249,7 +249,7 @@ impl Simulator {
         }
         task.after = pc.resume_at(pc.start + i);
         let owner = task.owner;
-        Some(self.dpi_task_switch(id) && !self.killed_pids.contains(&owner))
+        Some(Self::dpi_task_switch(self as *mut Simulator, id) && !self.killed_pids.contains(&owner))
     }
 
     /// `run_process_stmts`: when `stmt` (index `i` of `pc`) calls an imported
@@ -286,43 +286,54 @@ impl Simulator {
             export_disable: None,
         });
         let sim: *mut Simulator = self;
-        let tp: *mut DpiTask = &mut *task;
         task.fiber.set_entry(Box::new(move || {
-            // SAFETY: the simulator outlives every fiber it runs, and the
-            // task is boxed (it does not move) and stays in `dpi_tasks`
-            // until its fiber is done.
-            unsafe { (*sim).dpi_task_body(id, tp) }
+            // SAFETY: `sim` outlives every fiber it runs, and `dpi_task_switch`
+            // does not hold an active `&mut Simulator` while `Fiber::resume` runs.
+            unsafe { Simulator::dpi_task_body(sim, id) }
         }));
         self.dpi_tasks.insert(id, task);
         // A process its own task's code killed does not carry on.
-        Some(self.dpi_task_switch(id) && !self.killed_pids.contains(&pid))
+        Some(Self::dpi_task_switch(sim, id) && !self.killed_pids.contains(&pid))
     }
 
     /// The fiber's body: the import call itself.
-    fn dpi_task_body(&mut self, id: u64, tp: *mut DpiTask) {
-        self.dpi_cur_task = Some(id);
-        // SAFETY: see `dpi_task_start`; nothing writes these fields while
-        // the call runs.
-        let (name, args, via) = unsafe { (&(*tp).name, &(*tp).args, (*tp).via.as_deref()) };
-        let _ = self.exec_dpi_import_call_in(name, args, via);
+    unsafe fn dpi_task_body(sim: *mut Simulator, id: u64) {
+        let (name, args, via) = {
+            let s = unsafe { &mut *sim };
+            s.dpi_cur_task = Some(id);
+            let Some(t) = s.dpi_tasks.get(&id) else {
+                return;
+            };
+            (t.name.clone(), t.args.clone(), t.via.clone())
+        };
+        let _ = unsafe { &mut *sim }.exec_dpi_import_call_in(&name, &args, via.as_deref());
     }
 
     /// Switch into task `id` until it waits or returns. True when it
     /// returned (and is gone).
-    fn dpi_task_switch(&mut self, id: u64) -> bool {
-        let Some(task) = self.dpi_tasks.get_mut(&id) else {
-            return true;
+    fn dpi_task_switch(sim: *mut Simulator, id: u64) -> bool {
+        let (fp, mine) = {
+            let s = unsafe { &mut *sim };
+            let Some(task) = s.dpi_tasks.get_mut(&id) else {
+                return true;
+            };
+            let fp: *mut fiber::Fiber = &mut task.fiber;
+            let mine = s.dpi_ambient_save();
+            (fp, mine)
         };
-        let fp: *mut fiber::Fiber = &mut task.fiber;
-        let mine = self.dpi_ambient_save();
         // SAFETY: the fiber is boxed in `dpi_tasks` and is removed only
-        // below, once done.
+        // below, once done; no `&mut Simulator` or `&mut DpiTask` borrow is
+        // live in this frame during `resume`.
         unsafe { fiber::Fiber::resume(fp) };
-        self.dpi_ambient_restore(mine);
-        let (done, panic) = unsafe { ((*fp).done(), (*fp).take_panic()) };
-        if done {
-            self.dpi_tasks.remove(&id);
-        }
+        let (done, panic) = {
+            let s = unsafe { &mut *sim };
+            s.dpi_ambient_restore(mine);
+            let (done, panic) = unsafe { ((*fp).done(), (*fp).take_panic()) };
+            if done {
+                s.dpi_tasks.remove(&id);
+            }
+            (done, panic)
+        };
         if let Some(p) = panic {
             std::panic::resume_unwind(p);
         }
@@ -337,23 +348,30 @@ impl Simulator {
             self.return_flag = true;
             return;
         }
-        let Some(task) = self.dpi_cur_task.and_then(|id| self.dpi_tasks.get_mut(&id)) else {
-            return;
+        let (fp, mine) = {
+            let Some(task) = self.dpi_cur_task.and_then(|id| self.dpi_tasks.get_mut(&id)) else {
+                return;
+            };
+            let fp: *mut fiber::Fiber = &mut task.fiber;
+            let mine = self.dpi_ambient_save();
+            (fp, mine)
         };
-        let tp: *mut DpiTask = &mut **task;
-        let mine = self.dpi_ambient_save();
-        // SAFETY: as in `dpi_task_switch`.
-        unsafe { fiber::Fiber::suspend(&raw mut (*tp).fiber) };
+        // SAFETY: as in `dpi_task_switch`; no `&mut DpiTask` borrow is live
+        // across `suspend`.
+        unsafe { fiber::Fiber::suspend(fp) };
         self.dpi_ambient_restore(mine);
         // Other processes ran meanwhile (see `close_decl_shadow_frame`).
         self.nested_run_epoch += 1;
-        if let Some(name) = unsafe { (*tp).export_disable.take() } {
+        let Some(task) = self.dpi_cur_task.and_then(|id| self.dpi_tasks.get_mut(&id)) else {
+            return;
+        };
+        if let Some(name) = task.export_disable.take() {
             // §35.9: the exported task itself was disabled — it ends here and
             // returns 0; its imported caller is not disabled.
             self.disable_target = Some(name);
             self.break_flag = true;
         }
-        if unsafe { (*tp).disabled } {
+        if task.disabled {
             // §35.9: the rest of the exported task is skipped, and every
             // subroutine between here and the C code returns at once.
             self.dpi_unwinding = true;
@@ -535,7 +553,7 @@ impl Simulator {
         let victim = task.victim.take().unwrap_or_default();
         let saved = self.take_process_context();
         self.restore_process_context(victim);
-        self.dpi_task_switch(id);
+        Self::dpi_task_switch(self as *mut Simulator, id);
         let _ = self.take_process_context();
         self.restore_process_context(saved);
     }
@@ -727,14 +745,13 @@ mod fiber {
         // statement interpreter recurses deeply, and an imported task may
         // recurse through exports and imports, so the default is generous.
         *LEN.get_or_init(|| {
+            const DEFAULT_LEN: usize = 256 * 1024 * 1024 + GUARD;
             std::env::var("XEZIM_DPI_STACK_MB")
                 .ok()
                 .and_then(|v| v.parse::<usize>().ok())
                 .filter(|&mb| mb > 0)
-                .unwrap_or(256)
-                * 1024
-                * 1024
-                + GUARD
+                .and_then(|mb| mb.checked_mul(1024 * 1024)?.checked_add(GUARD))
+                .unwrap_or(DEFAULT_LEN)
         })
     }
 
