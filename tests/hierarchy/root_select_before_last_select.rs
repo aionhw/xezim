@@ -6,8 +6,8 @@
 //! concatenation, a comparison and `$display`, a bit- and a part-select of a
 //! packed element, a queue in an instance below the top, and blocking and
 //! nonblocking writes (§10.4.2). Expected values were checked on Verilator
-//! 5.046, except for the nonblocking writes, which it rejects on a queue
-//! element: those expect what the same writes through `qq` give.
+//! 5.046, except for nonblocking writes to a queue element, which it rejects:
+//! those expect what the same writes through `qq` give.
 
 fn run(src: &str) -> Vec<String> {
     let result = xezim::simulate(src, 100_000).unwrap();
@@ -132,6 +132,7 @@ fn root_select_before_last_select_nonblocking_writes_the_selected_row() {
 module tb;
   int qq[$][$];
   int i, calls;
+  int m[2][3];
   function automatic int next_off();
     calls++;
     return 1;
@@ -145,16 +146,23 @@ module tb;
     $root.tb.qq[i][1] <= 81;
     $root.tb.qq[$-1][$] <= 21;
     $root.tb.qq[$ - next_off()][0] <= 11;
+    $root.tb.m[i][2] <= 60;
     i = 0;
     #1;
     $display("R calls %0d", calls);
     $display("R sizes %0d %0d %0d", qq.size(), qq[0].size(), qq[1].size());
     $display("R rows %0d %0d %0d %0d %0d", qq[0][0], qq[0][1], qq[1][0], qq[1][1], qq[1][2]);
+    $display("R fixed %0d %0d", m[1][2], m[0][2]);
   end
 endmodule
 "#);
     assert_eq!(
         lines,
-        ["R calls 1", "R sizes 2 2 3", "R rows 11 21 7 81 91"]
+        [
+            "R calls 1",
+            "R sizes 2 2 3",
+            "R rows 11 21 7 81 91",
+            "R fixed 60 0",
+        ]
     );
 }
