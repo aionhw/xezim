@@ -500,6 +500,8 @@ mod randomize_countones_count;
 mod randomize_countones_wide;
 #[path = "classes/randomize_dist_weights.rs"]
 mod randomize_dist_weights;
+#[path = "classes/randomize_dist_default.rs"]
+mod randomize_dist_default;
 #[path = "classes/randomize_foreach_accept.rs"]
 mod randomize_foreach_accept;
 #[path = "classes/randomize_issues_295_297.rs"]

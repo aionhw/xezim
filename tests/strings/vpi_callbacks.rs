@@ -1044,6 +1044,105 @@ fn vpi_cb_lifecycle_and_signal() {
     assert_eq!(got, want, "{out}");
 }
 
+const ONE_SHOT_HANDLES_C: &str = r#"
+#include <stdio.h>
+#include <string.h>
+#include "vpi_user.h"
+
+enum { N = 200000, WARM = 20000 };
+static int n;
+static long base_kb;
+/* The running callback's handle, and that of the one before, which fired. */
+static vpiHandle cur, fired;
+
+static long rss_kb(void) {
+    char line[256];
+    long kb = -1;
+    FILE *f = fopen("/proc/self/status", "r");
+    if (!f) return -1;
+    while (fgets(line, sizeof line, f)) {
+        if (sscanf(line, "VmRSS: %ld", &kb) == 1) break;
+    }
+    fclose(f);
+    return kb;
+}
+
+static PLI_INT32 tick(p_cb_data cb);
+
+static vpiHandle arm(unsigned delay) {
+    s_vpi_time tm;
+    s_cb_data cb;
+    memset(&cb, 0, sizeof cb);
+    memset(&tm, 0, sizeof tm);
+    tm.type = vpiSimTime;
+    tm.low = delay;
+    cb.reason = cbAfterDelay;
+    cb.cb_rtn = tick;
+    cb.time = &tm;
+    return vpi_register_cb(&cb);
+}
+
+static PLI_INT32 tick(p_cb_data cb) {
+    (void)cb;
+    if (n == 1) {
+        vpi_printf("H|fired type=%d\n", (int)vpi_get(vpiType, fired));
+        vpi_printf("H|fired free=%d remove=%d\n", (int)vpi_free_object(fired),
+                   (int)vpi_remove_cb(fired));
+        vpiHandle pending = arm(1000000);
+        vpi_printf("H|pending type=%d\n", vpi_get(vpiType, pending) == vpiCallback);
+        vpi_printf("H|pending remove=%d\n", (int)vpi_remove_cb(pending));
+    }
+    if (n == WARM) base_kb = rss_kb();
+    if (n == N) {
+        long grown = rss_kb() - base_kb;
+        if (base_kb > 0 && grown > 10 * 1024) vpi_printf("H|grew %ld kB\n", grown);
+        vpi_printf("H|done\n");
+        return 0;
+    }
+    n++;
+    fired = cur;
+    cur = arm(1);
+    return 0;
+}
+
+static PLI_INT32 start(p_cb_data cb) {
+    (void)cb;
+    cur = arm(1);
+    return 0;
+}
+
+static void boot(void) {
+    s_cb_data cb;
+    memset(&cb, 0, sizeof cb);
+    cb.reason = cbStartOfSimulation;
+    cb.cb_rtn = start;
+    vpi_register_cb(&cb);
+}
+void (*vlog_startup_routines[])(void) = {boot, 0};
+"#;
+
+/// §38.36.2: a client that re-arms a one-shot and never frees the handles of
+/// those that fired, as cocotb does, keeps a constant memory footprint. Such a
+/// handle names nothing any more, but freeing or removing it is harmless.
+#[test]
+fn vpi_cb_one_shot_handles_are_released_when_fired() {
+    let (out, ok) = run(
+        "one_shot_handles",
+        ONE_SHOT_HANDLES_C,
+        "module top; endmodule\n",
+        &[],
+    );
+    assert!(ok, "{out}");
+    let want = vec![
+        "H|fired type=-1",
+        "H|fired free=1 remove=1",
+        "H|pending type=1",
+        "H|pending remove=1",
+        "H|done",
+    ];
+    assert_eq!(lines_with(&out, &["H|"]), want, "{out}");
+}
+
 /// §20.2 / §38.4: a callback's finish prevents delivery of the edge it drove.
 #[test]
 fn next_twelve_vpi_finish_stops_awakened_processes() {

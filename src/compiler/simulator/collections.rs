@@ -4513,9 +4513,7 @@ impl Simulator {
     }
 
     /// §18.5.4, §18.13: the `dist` schedules of an object are dealt from its
-    /// stream, so they start over whenever the stream is seeded, captured or
-    /// restored. The draws that follow are then a function of that stream
-    /// state alone, and a reseed or `set_randstate` repeats them.
+    /// stream, so they start over when the stream is seeded.
     fn restart_dist_schedules(&mut self, handle: usize) {
         self.dist_decks.remove_owner(handle, |_, _| {});
     }
@@ -4557,31 +4555,23 @@ impl Simulator {
                 }
                 Some(Value::zero(32))
             }
-            // §18.14.2: serialise the stream state. The stream must exist from
-            // now on (otherwise there would be nothing for set_randstate to
-            // restore), so materialise it lazily off the default RNG.
+            // §18.13.4: read the stream without drawing from it or changing
+            // an unseeded object from the caller's stream to a private one.
             "get_randstate" => {
                 let existing = if is_process {
                     self.proc_rng.get(&key).copied()
                 } else {
                     self.obj_rng.get(&key).copied()
                 };
-                let s = match existing {
-                    Some(s) => s,
-                    None => {
-                        let fresh = SvRng::from_seed(rand::RngCore::next_u64(&mut self.rng));
-                        if is_process {
-                            self.proc_rng.insert(key, fresh);
-                        } else {
-                            self.obj_rng.insert(key, fresh);
-                        }
-                        fresh
-                    }
+                let stream = existing.unwrap_or_else(|| {
+                    if is_process { self.rng } else { *self.cur_rng() }
+                });
+                let state = if is_process {
+                    stream.to_state_string()
+                } else {
+                    self.object_randstate_string(key, stream)
                 };
-                if !is_process {
-                    self.restart_dist_schedules(key);
-                }
-                Some(Value::from_string(&s.to_state_string()))
+                Some(Value::from_string(&state))
             }
             // §18.14.2: restore a previously captured state — the stream then
             // replays exactly the sequence it produced after the capture.
@@ -4590,12 +4580,11 @@ impl Simulator {
                     .first()
                     .map(|a| self.eval_expr(a).to_sv_string())
                     .unwrap_or_default();
-                let s = SvRng::from_state_string(&st);
                 if is_process {
-                    self.proc_rng.insert(key, s);
+                    self.proc_rng.insert(key, SvRng::from_state_string(&st));
                 } else {
-                    self.obj_rng.insert(key, s);
                     self.restart_dist_schedules(key);
+                    self.restore_object_randstate(key, &st);
                 }
                 Some(Value::zero(32))
             }
@@ -6809,7 +6798,10 @@ impl Simulator {
                         continue;
                     }
                     if seen.insert(nm.clone()) {
-                        out.push(ClassConstraint::clone(con));
+                        let mut con = ClassConstraint::clone(con);
+                        // §18.5.3: `default :/ w` items as explicit ranges.
+                        self.expand_dist_defaults(handle, &mut con.items);
+                        out.push(con);
                     }
                 }
                 cur = cd.extends.clone();

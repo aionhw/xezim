@@ -941,7 +941,8 @@ impl Simulator {
                 }
                 return String::new();
             };
-            let s = c.to_string_lossy().into_owned();
+            let bytes = c.split(|&byte| byte == 0).next().unwrap_or_default();
+            let s = String::from_utf8_lossy(bytes).into_owned();
             self.uvm_dpi.argv_idx += 1;
             if s == "-f" || s == "-F" {
                 self.uvm_dpi.argv_idx += 1;

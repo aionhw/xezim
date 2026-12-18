@@ -243,7 +243,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => ex(e, read, opaque),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => ex(e, read, opaque),
                     }
                 }
             }

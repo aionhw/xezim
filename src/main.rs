@@ -307,6 +307,11 @@ fn print_usage() {
     eprintln!("  --vpi-net-drivers  With --compile -o and no DPI/VPI library or C file named: keep each");
     eprintln!("                   net driver's own value in the image, so that a VPI deposit made when");
     eprintln!("                   the image runs holds until a driver's value changes");
+    eprintln!("  --vpi-start-sampled-defaults  A value a VPI routine writes from");
+    eprintln!("                   cbStartOfSimulation (cocotb's Immediate write) is the");
+    eprintln!("                   default sampled value of what it wrote (§16.5.1), as a");
+    eprintln!("                   declaration initializer is.");
+    eprintln!("                   Also enabled by XEZIM_VPI_START_SAMPLED_DEFAULTS=1.");
     eprintln!("  --keep-source-maps With --compile -o: retain source texts, macro line maps, and adopted");
     eprintln!("                   library records in the artifact so artifact runs can report file:line");
     eprintln!("  --x-warn         Warn when a signal holding a valid 0/1 value takes an x bit");
@@ -3367,6 +3372,10 @@ fn run_main() -> i32 {
             // Keep each net driver's own value in a compiled image that is
             // written without a foreign library (§38.34).
             "--vpi-net-drivers" => vpi_net_drivers = true,
+            // §16.5.1: a cbStartOfSimulation write is a default sampled value.
+            "--vpi-start-sampled-defaults" => {
+                xezim::compiler::simulator::set_vpi_start_sampled_defaults(true);
+            }
             // Retain source texts, macro line maps, and adopted-library records
             // in `--compile -o` artifacts so artifact runs keep `file:line`
             // resolution (#1838).
@@ -3557,9 +3566,7 @@ fn run_main() -> i32 {
                 e
             );
         }
-        // SAFETY: still argument handling: the simulator has started no
-        // thread, and the memory watchdog never reads the environment.
-        unsafe { env::set_var("XEZIM_COV_DB", &db) };
+        xezim::compiler::simulator::set_coverage_db_path(db);
     }
 
     // Opt-in statistics footer: the CLI flag wins over XEZIM_REPORT_STATS.
@@ -3900,7 +3907,8 @@ suppressed but the explicit SDF annotation still applies."
                         let total_start = xezim::WallTimer::now();
                         xezim::compiler::simulator::set_sim_debug(sim_debug);
                         xezim::compiler::simulator::set_dump_timescales(dump_timescales);
-                        xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
+                        // SAFETY: the CLI operator supplies the native libraries to load.
+                        unsafe { xezim::compiler::simulator::set_dpi_libs(&dpi_libs) };
                         // SAFETY: The caller explicitly selected these native VPI libraries.
                         unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
                         // The exclusion list applies to a compiled artifact's
@@ -4373,7 +4381,8 @@ suppressed but the explicit SDF annotation still applies."
     }
     xezim::compiler::simulator::set_sim_debug(sim_debug);
     xezim::compiler::simulator::set_dump_timescales(dump_timescales);
-    xezim::compiler::simulator::set_dpi_libs(&dpi_libs);
+    // SAFETY: the CLI operator supplies the native libraries to load.
+    unsafe { xezim::compiler::simulator::set_dpi_libs(&dpi_libs) };
     // SAFETY: The caller explicitly selected these native VPI libraries.
     unsafe { xezim::compiler::simulator::set_vpi_libs(&vpi_libs) };
 

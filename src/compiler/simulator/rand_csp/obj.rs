@@ -531,7 +531,7 @@ impl Simulator {
                                     ConstraintRange::Range { lo, hi } => reads(lo) || reads(hi),
                                 })
                                 || dist_weights.iter().flatten().any(|w| match w {
-                                    DistWeight::Each(e) | DistWeight::Total(e) => reads(e),
+                                    DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => reads(e),
                                 })
                         }
                         ConstraintItem::Implication { condition, .. }
@@ -721,7 +721,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => f(e),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => f(e),
                     }
                 }
             }
@@ -791,7 +791,7 @@ impl Simulator {
                 }
                 for w in dist_weights.iter_mut().flatten() {
                     match w {
-                        DistWeight::Each(e) | DistWeight::Total(e) => ok &= f(e),
+                        DistWeight::Each(e) | DistWeight::Total(e) | DistWeight::Default(e) => ok &= f(e),
                     }
                 }
                 ok

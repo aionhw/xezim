@@ -189,3 +189,50 @@ endmodule
             String::from_utf8_lossy(&run.stderr));
     }
 }
+
+#[test]
+fn corrupts_parameterized_generate_storage_and_instance_arrays() {
+    let src = r#"
+module leaf(input logic clk);
+  logic q = 1;
+  always @(posedge clk) q <= 1;
+endmodule
+module cluster #(parameter int N = 1)(input logic clk);
+  for (genvar i = 0; i < N; i++) begin : bank
+    logic state = 1;
+    if (i == N-1) begin : selected
+      leaf cell_array [0:i] (clk);
+    end
+  end
+endmodule
+module tb;
+  import UPF::*;
+  logic clk = 0;
+  cluster #(.N(2)) dut(clk);
+  initial begin
+    supply_on("/tb/VDD", 1.0);
+    supply_on("/tb/VSS", 0.0);
+    #1;
+    if (dut.bank[1].state !== 1 || dut.bank[1].selected.cell_array[1].q !== 1)
+      $fatal(1, "power-up state");
+    supply_off("/tb/VDD");
+    #1;
+    if (dut.bank[0].state !== 1'bx || dut.bank[1].state !== 1'bx ||
+        dut.bank[1].selected.cell_array[0].q !== 1'bx ||
+        dut.bank[1].selected.cell_array[1].q !== 1'bx)
+      $fatal(1, "generated storage stayed powered");
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let upf = "
+set_design_top tb
+create_supply_net VDD
+create_supply_net VSS
+create_power_domain PD -elements {dut}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+";
+    let log = super::isolation_root_domain::run("generated_storage", src, upf, None);
+    assert!(log.contains("TEST PASS"), "{log}");
+}

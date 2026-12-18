@@ -784,14 +784,17 @@ pub fn open_fst(
                 }
             }
         }
-        let stage_path = Staged::file_stage_path(path);
-        if let Ok(header) = fst_writer::open_fst(&stage_path, info) {
-            let stage = std::fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .open(&stage_path);
-            let _ = std::fs::remove_file(&stage_path);
-            if let Ok(stage) = stage {
+        if let Ok(dir) = super::temp_build_dir::TempBuildDir::beside(
+            std::path::Path::new(path),
+            ".xezim-fst-stage",
+        ) {
+            let stage_path = dir.path().join("stage.fst");
+            if let Ok(header) = fst_writer::open_fst(&stage_path, info)
+                && let Ok(stage) = std::fs::OpenOptions::new()
+                    .read(true)
+                    .write(true)
+                    .open(&stage_path)
+            {
                 return Ok((header, staged(stage, path)));
             }
         }
@@ -885,14 +888,6 @@ impl Staged {
         Some((stage, stage_path))
     }
 
-    /// A temporary file beside the dump (so it is on a file system the run
-    /// can write); `open_fst` unlinks it once both sides have it open.
-    fn file_stage_path(path: &str) -> std::path::PathBuf {
-        let p = std::path::Path::new(path);
-        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("dump.fst");
-        p.with_file_name(format!(".{name}.xezim-stage-{}", std::process::id()))
-    }
-
     fn new(stage: std::fs::File, path: &str) -> Self {
         Staged {
             stage,
@@ -969,14 +964,13 @@ impl Staged {
         // place.
         let p = std::path::Path::new(&self.path);
         let mut out = None;
-        if std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_file()) {
-            let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("dump.fst");
-            let tmp = p.with_file_name(format!(".{name}.xezim-{}", std::process::id()));
+        if std::fs::symlink_metadata(p).map_or(true, |m| m.file_type().is_file())
+            && let Ok(dir) = super::temp_build_dir::TempBuildDir::beside(p, ".xezim-fst")
+        {
+            let tmp = dir.path().join("dump.fst");
             if let Ok(mut f) = std::fs::File::create(&tmp) {
-                if let Err(e) = f.write_all(&data).and_then(|_| std::fs::rename(&tmp, p)) {
-                    let _ = std::fs::remove_file(&tmp);
-                    return Err(e);
-                }
+                f.write_all(&data)?;
+                std::fs::rename(&tmp, p)?;
                 out = Some(f);
             }
         }
@@ -1126,7 +1120,11 @@ pub fn repack_on_close(path: &str, level: u8) -> std::io::Result<(u64, u64)> {
     let resolved = std::fs::canonicalize(path)?;
     let path = resolved.to_str().unwrap_or(path);
     let src_len = std::fs::metadata(path)?.len();
-    let tmp = format!("{path}.repack.{}", std::process::id());
+    let stage = super::temp_build_dir::TempBuildDir::beside(
+        std::path::Path::new(path),
+        ".xezim-fst-repack",
+    )?;
+    let tmp = stage.path().join("dump.fst");
     let result = (|| -> std::io::Result<u64> {
         let mut inp = BufReader::with_capacity(1 << 20, std::fs::File::open(path)?);
         let mut out = BufWriter::with_capacity(1 << 20, std::fs::File::create(&tmp)?);
@@ -1179,13 +1177,9 @@ pub fn repack_on_close(path: &str, level: u8) -> std::io::Result<(u64, u64)> {
     })();
     // A failed rename is cleaned up like a failed compression, so repeated
     // failures do not leave dump-sized files beside the dump (#598).
-    match result.and_then(|total| std::fs::rename(&tmp, path).map(|()| total)) {
-        Ok(total) => Ok((src_len, total)),
-        Err(e) => {
-            let _ = std::fs::remove_file(&tmp);
-            Err(e)
-        }
-    }
+    let total = result?;
+    std::fs::rename(&tmp, path)?;
+    Ok((src_len, total))
 }
 
 /// CRC-32 (IEEE 802.3), as the gzip member trailer needs it.

@@ -239,3 +239,15 @@ module put_then_late_wait_finish;
     $finish;
   end
 endmodule
+
+module batched_clocks;
+  timeunit 1ns;
+  timeprecision 1ps;
+  bit clk_a, clk_b;
+  import "DPI-C" context function void schedule_batched_clocks();
+  initial begin
+    #1 schedule_batched_clocks();
+    #1 clk_b = 0;
+    #1 $finish;
+  end
+endmodule

@@ -1623,7 +1623,7 @@ impl Simulator {
                             Some(DistWeight::Each(e)) => {
                                 (self.eval_expr(e).to_u64().unwrap_or(1), false)
                             }
-                            Some(DistWeight::Total(e)) => {
+                            Some(DistWeight::Total(e) | DistWeight::Default(e)) => {
                                 (self.eval_expr(e).to_u64().unwrap_or(1), true)
                             }
                             None => (1, false),
@@ -4051,7 +4051,8 @@ impl Simulator {
                     if *is_dist && let Some(Some(w)) = dist_weights.get(i) {
                         let wexpr = match w {
                             crate::ast::decl::DistWeight::Each(e)
-                            | crate::ast::decl::DistWeight::Total(e) => e,
+                            | crate::ast::decl::DistWeight::Total(e)
+                            | crate::ast::decl::DistWeight::Default(e) => e,
                         };
                         if Self::expr_reads_var(wexpr, idx_var) {
                             return None;

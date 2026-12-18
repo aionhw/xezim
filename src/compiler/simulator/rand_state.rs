@@ -1,6 +1,52 @@
 //! Random number generator state, randomized collections and constraint helpers.
 
 use super::*;
+use super::inline_constraints::{DistDeck, MAX_DIST_DECK_LEN, MAX_DIST_DECKS};
+
+const OBJECT_STATE_PREFIX: &str = "xezim-dist-v1:";
+
+impl Simulator {
+    pub(super) fn object_randstate_string(&self, handle: usize, stream: SvRng) -> String {
+        // Keep the ordering stable even when a restored object's map was
+        // populated in a different order.
+        let decks: std::collections::BTreeMap<_, _> = self
+            .dist_decks
+            .iter()
+            .filter(|((owner, _), _)| *owner == handle)
+            .map(|((_, name), decks)| (name.as_str(), decks))
+            .collect();
+        if decks.is_empty() {
+            return stream.to_state_string();
+        }
+        match serde_json::to_string(&(stream, decks)) {
+            Ok(state) => format!("{OBJECT_STATE_PREFIX}{state}"),
+            Err(_) => stream.to_state_string(),
+        }
+    }
+
+    pub(super) fn restore_object_randstate(&mut self, handle: usize, state: &str) {
+        let restored = state.strip_prefix(OBJECT_STATE_PREFIX).and_then(|text| {
+            serde_json::from_str::<(SvRng, std::collections::BTreeMap<String, Vec<DistDeck>>)>(
+                text,
+            )
+            .ok()
+        });
+        let Some((stream, decks)) = restored else {
+            self.obj_rng.insert(handle, SvRng::from_state_string(state));
+            return;
+        };
+        self.obj_rng.insert(handle, stream);
+        for (name, mut decks) in decks {
+            decks.retain(|(_, deck, pos)| {
+                !deck.is_empty() && deck.len() <= MAX_DIST_DECK_LEN && *pos <= deck.len()
+            });
+            decks.truncate(MAX_DIST_DECKS);
+            if !decks.is_empty() {
+                self.dist_decks.insert((handle, name), decks);
+            }
+        }
+    }
+}
 
 /// A random stream (IEEE 1800-2023 §18.14 "Random stability").
 ///

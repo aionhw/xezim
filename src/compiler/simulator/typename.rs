@@ -33,6 +33,10 @@ pub(super) struct TnType {
 }
 
 impl TnType {
+    pub(super) fn integral_geometry(&self) -> Option<(u32, bool, bool)> {
+        (!self.is_string()).then_some((self.width, self.signed, self.four))
+    }
+
     fn generic(width: u32, signed: bool, four: bool) -> Self {
         TnType {
             width,
@@ -958,6 +962,14 @@ impl Simulator {
             packed_member: packed || op.packed_member,
             vec_selects: Vec::new(),
         })
+    }
+
+    /// The declared type of a scalar operand, excluding packed bit selects.
+    pub(super) fn typename_scalar_decl(&mut self, e: &Expression) -> Option<DataType> {
+        let operand = self
+            .tn_operand(e)
+            .or_else(|| self.tn_parameter_operand(e, false))?;
+        (operand.dims.is_empty() && operand.vec_selects.is_empty()).then_some(operand.dt)
     }
 
     /// §20.6.1: the `$typename` text of a variable, property or member

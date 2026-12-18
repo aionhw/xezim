@@ -1329,6 +1329,53 @@ impl Simulator {
         }
     }
 
+    /// `--vpi-start-sampled-defaults` (§16.5.1): a value a VPI routine
+    /// writes from cbStartOfSimulation is in place before the time-0 slot
+    /// begins, as a declaration initializer is, so it becomes the default
+    /// sampled value (cocotb writes with `Immediate` there). `before` holds
+    /// the values of the signals with a default sampled value from before
+    /// the routines ran; `wrote`, the cells they wrote, with the bits
+    /// written (`None`: all).
+    pub(super) fn adopt_start_of_simulation_writes(
+        &mut self,
+        before: Vec<(usize, Value)>,
+        wrote: &[(usize, Option<(u32, u32)>)],
+    ) {
+        // Per cell, the parts written, or `None` once the whole cell was.
+        let mut parts: HashMap<usize, Option<Vec<(u32, u32)>>> = HashMap::default();
+        for &(id, part) in wrote {
+            let e = parts.entry(id).or_insert_with(|| Some(Vec::new()));
+            match (e.as_mut(), part) {
+                (Some(v), Some(p)) => v.push(p),
+                _ => *e = None,
+            }
+        }
+        let mut adopted = Vec::new();
+        for (id, old) in before {
+            let Some(live) = self.signal_table.get(id) else {
+                continue;
+            };
+            let new = match parts.get(&id) {
+                Some(None) => live.clone(),
+                // A write to some bits leaves the others' defaults alone: the
+                // time-0 settle may have driven them since.
+                Some(Some(ps)) => {
+                    let mut d = self.sampled_defaults.get(&id).cloned().unwrap_or(old);
+                    for &(lsb, width) in ps {
+                        d.copy_bits_from(lsb as usize, live, lsb as usize, width as usize);
+                    }
+                    d
+                }
+                // Changed through another VPI routine.
+                None if *live != old => live.clone(),
+                None => continue,
+            };
+            self.set_sampled_default(id, new);
+            adopted.push(id);
+        }
+        self.refresh_expr_defaults(&adopted);
+    }
+
     /// Re-evaluate the default of each expression watch (`$past(a | b)`)
     /// that reads one of `ids`, whose default sampled values changed, from
     /// the default sampled values of its operands.
@@ -1992,11 +2039,23 @@ impl Simulator {
                 // registers its watches after the time-0 settle (a net reads
                 // its driver's value by then), and one in a procedure after
                 // the procedure's earlier writes.
-                Some(sid) => self
-                    .sampled_defaults
-                    .get(&sid)
-                    .or(self.signal_table.get(sid))
-                    .cloned(),
+                Some(sid) => {
+                    // `--vpi-start-sampled-defaults`: kept in
+                    // `sampled_defaults` too when registered before the
+                    // time-0 settle, so a startup write to it reaches this
+                    // watch (`adopt_start_of_simulation_writes`).
+                    if !self.time0_settled
+                        && vpi_start_sampled_defaults()
+                        && !self.sampled_defaults.contains_key(&sid)
+                        && let Some(v) = self.signal_table.get(sid)
+                    {
+                        self.sampled_defaults.insert(sid, v.clone());
+                    }
+                    self.sampled_defaults
+                        .get(&sid)
+                        .or(self.signal_table.get(sid))
+                        .cloned()
+                }
                 // An expression's default is computed from its operands'
                 // defaults, kept for every operand so a later change to one
                 // (`refresh_expr_defaults`) can recompute it.

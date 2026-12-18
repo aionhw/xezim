@@ -1000,6 +1000,9 @@ impl Simulator {
         check_rows: bool,
         first_row: Option<(&'e Expression, super::unpacked_slices::UnpackedLayout<'e>)>,
     ) {
+        if self.assign_fixed_rows_concat(lname, exprs) {
+            return;
+        }
         let is_dyn = self.has_dynamic_array(lname) || self.class_queue_prop(lname);
         let elem_is_scalar = self.foreach_dims(lname).is_none_or(|d| d.len() == 1);
         let items: Vec<_> = exprs.iter().collect();
@@ -1007,12 +1010,14 @@ impl Simulator {
         // arrays, an associative operand (`q = {src}`) is one
         // whole element: its entries are copied into it.
         // Evaluated as one value, the element kept no entries.
-        let assoc_srcs: Vec<Option<String>> =
-            if !self.has_any_assoc_arrays() {
-                Vec::new()
-            } else {
-                items.iter().map(|e| self.assoc_value_operand(e)).collect()
-            };
+        let assoc_srcs: Vec<Option<String>> = if self
+            .coll_shape_at(lname)
+            .is_some_and(|(shape, d)| matches!(shape.dims.get(d + 1), Some(Dim::Assoc(_))))
+        {
+            items.iter().map(|e| self.assoc_value_operand(e)).collect()
+        } else {
+            Vec::new()
+        };
         if assoc_srcs.iter().any(Option::is_some) {
             let lo = self.array_bounds_opt(lname).map_or(0, |t| t.0);
             for (i, (e, src)) in items.iter().zip(assoc_srcs).enumerate() {
@@ -2560,6 +2565,15 @@ impl Simulator {
         }
         // §10.10, §7.6: so does an unpacked concatenation written to a row or
         // to a fixed-array structure member, from the target's left bound.
+        if self.has_coll_rows
+            && let ExprKind::Concatenation(parts) = &rvalue.kind
+            && matches!(lvalue.kind, ExprKind::Ident(_))
+            && let Some(dest) = self.pending_coll_dst(lvalue)
+            && self.assign_fixed_rows_concat(&dest, parts)
+        {
+            self.settle_after_proc_write();
+            return;
+        }
         if matches!(rvalue.kind, ExprKind::Concatenation(_))
             && self.assign_unpacked_concat_elems(lvalue, rvalue)
         {
@@ -3088,7 +3102,7 @@ impl Simulator {
                         ExprKind::Call { args, .. } => args,
                         _ => &[],
                     };
-                    let handle = self.alloc_builtin_container(kind, cargs);
+                    let handle = self.alloc_lvalue_container(kind, cargs, lvalue);
                     self.assign_value(lvalue, &Value::from_u64(handle as u64, 32));
                     self.settle_after_proc_write();
                     return;
@@ -4492,7 +4506,7 @@ impl Simulator {
             // the argument-carrying form is handled by the container arm
             // below, which only sees `new(...)` calls.
             if let Some(kind) = self.lvalue_container_kind(lvalue) {
-                let handle = self.alloc_builtin_container(kind, ctor_args);
+                let handle = self.alloc_lvalue_container(kind, ctor_args, lvalue);
                 self.assign_value(lvalue, &Value::from_u64(handle as u64, 32).resize(w));
                 self.settle_after_proc_write();
                 return;
@@ -4834,7 +4848,7 @@ impl Simulator {
                     // misreports (it returns the enclosing class name for
                     // a property, or None for an untracked local).
                     if let Some(kind) = self.lvalue_container_kind(lvalue) {
-                        let handle = self.alloc_builtin_container(kind, args);
+                        let handle = self.alloc_lvalue_container(kind, args, lvalue);
                         self.assign_value(lvalue, &Value::from_u64(handle as u64, 32).resize(w));
                         self.settle_after_proc_write();
                         return;
@@ -4899,7 +4913,7 @@ impl Simulator {
                     });
                     if let Some(tname) = type_name {
                         if matches!(tname.as_str(), "semaphore" | "mailbox" | "weak_reference") {
-                            let handle = self.alloc_builtin_container(&tname, args);
+                            let handle = self.alloc_lvalue_container(&tname, args, lvalue);
                             Value::from_u64(handle as u64, 32)
                         } else if let Some(class_def) = self.module.classes.get(&tname).cloned() {
                             let lname_opt = if let ExprKind::Ident(lh) = &lvalue.kind {
@@ -5529,7 +5543,7 @@ impl Simulator {
     /// 4. Packed struct (member declaration order).
     /// 5. Typed RHS assignment pattern (positional items in order).
     /// 6. Packed scalar/vector (sliced MSB-to-LSB into `n` chunks).
-    fn resolve_lhs_pattern_rhs_values(
+    pub(in crate::compiler::simulator) fn resolve_lhs_pattern_rhs_values(
         &mut self,
         rvalue: &Expression,
         n: usize,
