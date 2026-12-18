@@ -77,7 +77,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arguments: the SDF values are scaled (`FROM_MTM`, `FROM_MINIMUM`,
   `FROM_TYPICAL`, `FROM_MAXIMUM`) before `mtm_spec` picks one, and the log
   file gets a line for each annotated construct. A malformed scale argument
-  is reported and ignored (§32.9).
+  is reported and ignored. Scaling and log generation avoid extra copies of
+  the SDF and its annotation log (§32.9, #2241).
 
 - Preserve continuous assignments to array elements of nested unpacked
   structs, including packed selects and module-qualified targets

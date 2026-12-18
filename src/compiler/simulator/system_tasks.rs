@@ -900,28 +900,28 @@ impl Simulator {
                             );
                             self.abort_run();
                         }
-                        Ok(sdf) => {
-                            // §32.9 Table 32-6: default scale_factors is
-                            // "1.0:1.0:1.0", so a non-default scale_type
-                            // (FROM_MINIMUM/FROM_TYPICAL/FROM_MAXIMUM) must
-                            // still rebuild all three entries even when
-                            // scale_factors is omitted.
-                            let sdf = if factors.is_some()
-                                || scale_type != super::sdf_args::ScaleType::Mtm
-                            {
-                                super::sdf_args::scale_sdf(
-                                    &sdf,
-                                    factors.unwrap_or([1.0, 1.0, 1.0]),
-                                    scale_type,
-                                )
-                            } else {
-                                sdf
-                            };
+                        Ok(mut sdf) => {
                             if delay_mode() != 1 {
+                                // §32.9: the selected source value still
+                                // applies when the three factors default to 1.
+                                if factors.is_some()
+                                    || scale_type != super::sdf_args::ScaleType::Mtm
+                                {
+                                    super::sdf_args::scale_sdf(
+                                        &mut sdf,
+                                        factors.unwrap_or([1.0; 3]),
+                                        scale_type,
+                                    );
+                                }
                                 if !log_file.trim().is_empty() {
-                                    let log =
-                                        super::sdf_args::annotation_log(&sdf, &scope, select);
-                                    if let Err(e) = std::fs::write(log_file.trim(), log) {
+                                    let result = std::fs::File::create(log_file.trim()).and_then(|file| {
+                                        let mut out = std::io::BufWriter::new(file);
+                                        super::sdf_args::write_annotation_log(
+                                            &mut out, &sdf, &scope, select,
+                                        )?;
+                                        std::io::Write::flush(&mut out)
+                                    });
+                                    if let Err(e) = result {
                                         eprintln!(
                                             "Warning: $sdf_annotate cannot write log file '{}': {}",
                                             log_file.trim(),

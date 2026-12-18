@@ -1,14 +1,14 @@
 //! IEEE 1800-2023 §32.9: the `scale_factors`, `scale_type` and `log_file`
 //! arguments of `$sdf_annotate`.
 //!
-//! `scale_factors` is a `"min:typ:max"` string of three positive reals that
+//! `scale_factors` is a `"min:typ:max"` string of three non-negative reals that
 //! multiply the SDF values before `mtm_spec` picks one. `scale_type`
 //! (Table 32-6) says which values they multiply: `FROM_MTM`, the default,
 //! scales each of the three by its own factor; `FROM_MINIMUM`,
 //! `FROM_TYPICAL` and `FROM_MAXIMUM` take that one value and build all
 //! three from it. `log_file` receives one line for each annotated construct.
 use super::sdf::{DelaySelect, DelayTriple, SdfDelay, SdfFile, SdfTimingPort};
-use std::fmt::Write as _;
+use std::io::{self, Write};
 
 /// Which SDF value the scale factors apply to (Table 32-6).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -21,17 +21,18 @@ pub(super) enum ScaleType {
 
 /// Parse `"min:typ:max"`: three finite, non-negative reals.
 pub(super) fn parse_scale_factors(text: &str) -> Option<[f64; 3]> {
-    let parts: Vec<f64> = text
-        .split(':')
-        .map(|p| {
-            p.trim()
-                .parse::<f64>()
-                .ok()
-                .filter(|v| v.is_finite() && *v >= 0.0)
-                .map(|v| if v == 0.0 { 0.0 } else { v })
-        })
-        .collect::<Option<_>>()?;
-    <[f64; 3]>::try_from(parts).ok()
+    let mut parts = text.split(':');
+    let mut factors = [1.0; 3];
+    for factor in &mut factors {
+        *factor = parts
+            .next()?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|value| value.is_finite() && *value >= 0.0)
+            .map(|value| if value == 0.0 { 0.0 } else { value })?;
+    }
+    parts.next().is_none().then_some(factors)
 }
 
 /// Parse a `scale_type` keyword, in any letter case.
@@ -59,26 +60,24 @@ fn scale_triple(t: &DelayTriple, f: [f64; 3], ty: ScaleType) -> DelayTriple {
     }
 }
 
-/// Return `sdf` with every delay and timing-check value scaled.
-pub(super) fn scale_sdf(sdf: &SdfFile, f: [f64; 3], ty: ScaleType) -> SdfFile {
-    let scale = |vs: &[DelayTriple]| vs.iter().map(|t| scale_triple(t, f, ty)).collect();
-    let mut out = sdf.clone();
-    for cell in &mut out.cells {
+/// Scale delays and timing checks in place so a large SDF stays one copy.
+pub(super) fn scale_sdf(sdf: &mut SdfFile, f: [f64; 3], ty: ScaleType) {
+    for cell in &mut sdf.cells {
         for d in &mut cell.delays {
             match d {
                 SdfDelay::IoPath { values, .. } | SdfDelay::Interconnect { values, .. } => {
-                    *values = scale(values);
+                    for value in values {
+                        *value = scale_triple(value, f, ty);
+                    }
                 }
                 SdfDelay::TimingCheck { values, .. } => {
-                    *values = values
-                        .iter()
-                        .map(|v| v.as_ref().map(|t| scale_triple(t, f, ty)))
-                        .collect();
+                    for value in values.iter_mut().flatten() {
+                        *value = scale_triple(value, f, ty);
+                    }
                 }
             }
         }
     }
-    out
 }
 
 fn port_text(p: &SdfTimingPort) -> String {
@@ -100,8 +99,12 @@ fn picked(select: DelaySelect, t: &DelayTriple) -> String {
 
 /// One line per annotated construct: the instance (under `scope`), the
 /// construct with its ports, and the values `select` picked after scaling.
-pub(super) fn annotation_log(sdf: &SdfFile, scope: &str, select: DelaySelect) -> String {
-    let mut log = String::new();
+pub(super) fn write_annotation_log(
+    out: &mut impl Write,
+    sdf: &SdfFile,
+    scope: &str,
+    select: DelaySelect,
+) -> io::Result<()> {
     for cell in &sdf.cells {
         let inst = match (scope.is_empty(), cell.instance.is_empty()) {
             (true, _) => cell.instance.clone(),
@@ -146,16 +149,16 @@ pub(super) fn annotation_log(sdf: &SdfFile, scope: &str, select: DelaySelect) ->
                         .collect(),
                 ),
             };
-            let _ = writeln!(
-                log,
+            writeln!(
+                out,
                 "{} ({}): {what} = {}",
                 inst,
                 cell.cell_type,
                 values.join(" ")
-            );
+            )?;
         }
     }
-    log
+    Ok(())
 }
 
 #[cfg(test)]
