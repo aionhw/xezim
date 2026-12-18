@@ -2771,6 +2771,30 @@ impl Simulator {
             .map(|v| self.fit_class_value_param(definition, name, v, Some(&parameters)))
     }
 
+    /// The value of `Cls::name` written as specialization text, when `Cls`
+    /// is a class with no parameter list and `name` a constant of its body
+    /// whose declared value folds to a number. None for anything else.
+    fn class_scope_const_frag(&self, frag: &str) -> Option<String> {
+        let (cls, leaf) = frag.split_once("::")?;
+        let ident = |s: &str| {
+            s.as_bytes()
+                .first()
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
+                && s.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+        };
+        if !ident(cls) || !ident(leaf) {
+            return None;
+        }
+        let cd = self.module.classes.get(cls)?;
+        if !cd.param_order.is_empty() || !cd.type_param_names.is_empty() {
+            return None;
+        }
+        let (_, Some(e)) = cd.param_defaults.iter().find(|(n, _)| n == leaf)? else {
+            return None;
+        };
+        super::elaborate::const_eval_class_param_i64(e, None).map(|n| n.to_string())
+    }
+
     /// §8.25: specializations match when their value arguments have the SAME
     /// VALUE, however written: `P#(2+2)`, `P#('h4)` and `P#(4)` are one
     /// specialization with one set of statics. The decimal value of a
@@ -2817,6 +2841,13 @@ impl Simulator {
         // name keeps its spelling.
         if let Some(key) = self.package_param_key(frag) {
             return self.module.parameters.get(key)?.to_i64().map(|n| n.to_string());
+        }
+        // §8.23, §8.25: a body constant of a class, `P::w` (a `localparam`
+        // or `parameter` in the body of a class with no parameter list), is
+        // the same value: `db #(P::w)` and `db #(16)` name one
+        // specialization when `P::w` is 16.
+        if let Some(n) = self.class_scope_const_frag(frag) {
+            return Some(n);
         }
         // Already canonical: a plain decimal.
         let digits = b.strip_prefix(b"-").unwrap_or(b);

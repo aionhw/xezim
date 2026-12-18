@@ -1678,3 +1678,6 @@ mod constraint_unique_slice_row;
 mod rand_object_array_variable_index;
 #[path = "classes/callee_property_hides_caller_local_collection.rs"]
 mod callee_property_hides_caller_local_collection;
+
+#[path = "classes/class_scope_const_spec_arg.rs"]
+mod class_scope_const_spec_arg;

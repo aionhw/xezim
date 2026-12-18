@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Fold a specialization argument that names a constant of a non-parameterized
+  class (`db #(P::w)`) to its value, so `db #(P::w)` and `db #(16)` are one
+  specialization with one set of static members (§8.23, §8.25).
+
 - A method assignment to a collection property (`data = dat;`) writes the property when the calling task has an automatic local of the same name; it wrote the caller's local and left the property empty (§23.9).
 
 - Wait on an event control whose expression combines virtual-interface
