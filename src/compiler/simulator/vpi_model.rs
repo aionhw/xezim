@@ -724,8 +724,9 @@ pub(super) enum MRef {
 }
 
 pub(super) struct VpiModel {
-    /// Address of the simulator the model describes.
-    owner: usize,
+    /// Identity of the simulator the model describes. A later simulation
+    /// on the same thread can reuse its predecessor's stack address.
+    owner: u64,
     pub scopes: Vec<MScope>,
     pub objs: Vec<MObj>,
     pub tdescs: Vec<TDesc>,
@@ -755,6 +756,12 @@ thread_local! {
     static MODEL: RefCell<Option<Box<VpiModel>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn next_owner_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Run `f` on the model of `sim`, building it first if needed. `None` when
 /// the design has no sources to build it from.
 ///
@@ -765,7 +772,7 @@ pub(super) fn with_model<R>(
     f: impl FnOnce(&mut VpiModel, &mut Simulator) -> R,
 ) -> Option<R> {
     MODEL.with(|cell| {
-        let owner = sim as *const Simulator as usize;
+        let owner = sim.vpi_model_id;
         let stale = match cell.try_borrow() {
             Ok(b) => !matches!(&*b, Some(m) if m.owner == owner),
             Err(_) => return None,
@@ -1335,7 +1342,7 @@ impl<'a> Builder<'a> {
         let mut b = Builder {
             sim,
             m: VpiModel {
-                owner: sim as *const Simulator as usize,
+                owner: sim.vpi_model_id,
                 scopes: Vec::new(),
                 objs: Vec::new(),
                 tdescs: Vec::new(),
@@ -7006,6 +7013,28 @@ pub(super) fn str_result(s: &str) -> *mut libc::c_char {
 #[cfg(test)]
 mod flat_metadata_tests {
     use super::*;
+
+    #[test]
+    fn replacing_a_simulation_rebuilds_its_object_model() {
+        let mut sim = crate::simulate("module first; bit old_signal; endmodule", 0)
+            .expect("first design");
+        let owner_slot = std::ptr::from_ref(&sim);
+        assert_eq!(
+            with_model(&mut sim, |model, _| model.by_name.contains_key("first.old_signal")),
+            Some(true)
+        );
+
+        sim = crate::simulate("module second; bit new_signal; endmodule", 0)
+            .expect("second design");
+        assert_eq!(std::ptr::from_ref(&sim), owner_slot);
+        assert_eq!(
+            with_model(&mut sim, |model, _| {
+                !model.by_name.contains_key("first.old_signal")
+                    && model.by_name.contains_key("second.new_signal")
+            }),
+            Some(true)
+        );
+    }
 
     #[test]
     fn integral_signal_properties_do_not_build_the_model() {

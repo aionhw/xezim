@@ -142,7 +142,13 @@ impl Simulator {
                     return h.map(|h| (h, prop));
                 }
             }
-            let h = self.eval_expr(&obj).to_u64()? as usize;
+            // §11.3.2: a receiver call held for this evaluation
+            // (`get().s.lo`) is found by its own node, not by a copy.
+            let recv = match &base.kind {
+                ExprKind::MemberAccess { expr, .. } => &**expr,
+                _ => &obj,
+            };
+            let h = self.eval_expr(recv).to_u64()? as usize;
             if h == 0 || self.heap.get(h).and_then(|o| o.as_ref()).is_none() {
                 return None;
             }
@@ -2896,6 +2902,11 @@ impl Simulator {
         // MemberAccess/Index chain — get the element's bits.
         if let Some(r) = self.class_member_select_ref(e) {
             return Some(r);
+        }
+        // Pass the receiver itself, so `class_prop_receiver` finds a held
+        // receiver call (`get().s.lo`, §11.3.2).
+        if let ExprKind::MemberAccess { expr, member } = &e.kind {
+            return self.class_agg_member_parts(expr, &member.name);
         }
         let (base, field) = Self::split_trailing_member(e)?;
         self.class_agg_member_parts(&base, &field)

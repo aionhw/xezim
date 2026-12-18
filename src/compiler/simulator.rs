@@ -881,6 +881,8 @@ mod erased_size {
 #[derive(serde::Serialize)]
 pub struct Simulator {
     pub signals: SignalMap,
+    #[serde(skip)]
+    vpi_model_id: u64,
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
     /// Signals currently under force/release control (LRM §9.3.1). This is
     /// the EFFECTIVE override layer — the value that drives the target right

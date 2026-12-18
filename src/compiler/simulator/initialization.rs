@@ -5585,6 +5585,7 @@ impl Simulator {
             local_dyn: Vec::new(),
             formal_dyn: Vec::new(),
             next_dyn_id: 0,
+            vpi_model_id: super::vpi_model::next_owner_id(),
             string_signals: HashSet::default(),
             queue_frame_saves: Vec::new(),
             mailboxes: HashMap::default(),

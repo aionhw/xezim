@@ -2560,9 +2560,9 @@ impl Simulator {
             }
             return Some((key, String::new(), None));
         }
-        // §7.9.9, §13.5: a row of a multidimensional associative array
-        // (`f(m[k])`) is an associative actual of its own.
-        let caller = match self.assoc_row_operand(arg) {
+        // §7.4.5, §7.9.9, §13.5: a selected row such as `q[i]` or
+        // `m[k]` can be the associative actual, rather than its parent.
+        let caller = match self.assoc_value_operand(arg) {
             Some(row) => row,
             None => self.array_actual_storage(arg)?,
         };
