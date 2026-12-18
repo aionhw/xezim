@@ -625,3 +625,6 @@ mod case_enum_label_instance_scope;
 
 #[path = "hierarchy/array_query_instance_param_range.rs"]
 mod array_query_instance_param_range;
+
+#[path = "hierarchy/module_class_upward_task_call.rs"]
+mod module_class_upward_task_call;
