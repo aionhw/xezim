@@ -35,6 +35,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
 - Run an `always_comb` once at time zero also when no other event is
   scheduled at time zero (§9.2.2.2.2).
+- Read and write `$root.top.q[$][k]`, `$root.top.q[i][k]` and
+  `$root.top.q[f()][k]` from the queue the first select names, with `$` its
+  last index and `f` called once; they read and wrote `q[k]` (§23.6, §7.10.1).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).

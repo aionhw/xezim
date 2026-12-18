@@ -3238,6 +3238,12 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
             }
+            // A select kept in a name's last segment (`name_select_chain`).
+            ExprKind::Ident(h) if h.path.len() > 1 => h.path.last().is_some_and(|s| {
+                s.selects
+                    .iter()
+                    .any(|e| !Self::cond_expr_is_effect_free(e, false))
+            }),
             _ => false,
         }
     }
@@ -3250,6 +3256,9 @@ impl Simulator {
         &mut self,
         lhs: &Expression,
     ) -> Option<Expression> {
+        if let Some(chain) = Self::name_select_chain(lhs) {
+            return self.rewrite_lvalue_index_side_effects(&chain);
+        }
         match &lhs.kind {
             ExprKind::Index { expr, index } => {
                 let inner = self.rewrite_lvalue_index_side_effects(expr);
