@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resume a `wait (cond)` that a write made true before the process a
+  later `semaphore.put()` of the same process hands the key to, so
+  UVM's pipelined sequencer hand-off no longer loses the wakeup
+  (§4.7, §9.4.3, §15.3).
+
 - Print a class property declared `string`, by the keyword or a typedef,
   selected through a handle (`$display("%p", o.s)`) as a quoted string, not
   as the integer of its bytes (§21.2.1.7).

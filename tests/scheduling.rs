@@ -722,3 +722,6 @@ mod final_block_m_scope;
 
 #[path = "scheduling/vif_operator_event_expr.rs"]
 mod vif_operator_event_expr;
+
+#[path = "scheduling/semaphore_put_after_wait_wakeup.rs"]
+mod semaphore_put_after_wait_wakeup;
