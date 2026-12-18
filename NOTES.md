@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Accept `super.new()` as the first statement of a `begin ... end` block
+  that opens a constructor body; it is still the first statement executed
+  (§8.15).
+
 - Do not run an `always` block with an explicit event list again for a
   change made by its own blocking write while it ran (§9.4.2).
 
