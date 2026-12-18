@@ -233,3 +233,55 @@ endmodule
     );
     assert_eq!(out, ["R typed PASS"]);
 }
+
+/// §15.4.9: `put` converts its argument to a parameterized mailbox's type,
+/// so `try_get` and `try_peek` deliver an integer put to `mailbox #(real)`,
+/// a real or enum put to `mailbox #(int)` and a string literal put to a
+/// packed mailbox. They returned -1 and left the message in the box.
+#[test]
+fn typed_mailbox_delivers_a_converted_message() {
+    let out = lines(
+        r#"
+class holder;
+  mailbox #(real) box = new;
+endclass
+module t;
+  typedef enum {A, B, C} abc_t;
+  mailbox #(real) reals = new;
+  mailbox #(int) ints = new, enums = new;
+  mailbox #(bit [7:0]) bytes = new;
+  holder h = new;
+  abc_t e = C;
+  real r, rp, rh;
+  int i, ip, ie;
+  bit [7:0] b;
+  int rc[7];
+  initial begin
+    reals.put(1);
+    rc[0] = reals.try_peek(rp);
+    rc[1] = reals.try_get(r);
+    ints.put(2.5);
+    rc[2] = ints.try_peek(ip);
+    rc[3] = ints.try_get(i);
+    bytes.put("A");
+    rc[4] = bytes.try_get(b);
+    enums.put(e);
+    rc[5] = enums.try_get(ie);
+    h.box.put(7);
+    rc[6] = h.box.try_get(rh);
+    $display("R rc=%0d %0d %0d %0d %0d %0d %0d", rc[0], rc[1], rc[2], rc[3], rc[4], rc[5], rc[6]);
+    $display("R r=%0.1f rp=%0.1f i=%0d ip=%0d b=%s ie=%0d rh=%0.1f num=%0d%0d%0d%0d%0d",
+             r, rp, i, ip, b, ie, rh, reals.num(), ints.num(), enums.num(), bytes.num(),
+             h.box.num());
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "R rc=1 1 1 1 1 1 1",
+            "R r=1.0 rp=1.0 i=3 ip=3 b=A ie=2 rh=7.0 num=00000",
+        ]
+    );
+}
