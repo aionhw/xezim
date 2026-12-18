@@ -6,7 +6,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 # What's new in 0.11
 
-### Unreleased
+### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
+
+UPF power-down resets unretained collections on every transition. Class
+array bounds follow each specialization, and interface task exports support
+`extern forkjoin`. SDF annotation handles more delay constructs and applies
+runtime scale and log arguments. The simulator also reduces delayed-update
+work and supports VPI calls from a worker thread during a callback.
+
+Recompile `.xez` and `.xzc` designs saved with earlier releases. A
+`-v` or `-y` library file starts with command-line defines. Use
+`--carry-src-macros` if it needs macros from source files, and
+`--carry-lib-macros` if it needs macros from earlier library files.
 
 **Command line**
 

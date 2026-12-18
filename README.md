@@ -96,7 +96,7 @@
 
 **Open**
 - Apache 2.0 licensed, developed in the open
-- More than 8,000 regression tests, including comparisons against a
+- More than 9,900 regression tests, including comparisons against a
   reference simulator
 - Built with AI assistance as part of the engineering workflow
 
@@ -106,24 +106,22 @@
 
 The [feature list](docs/features.md) has the details.
 
-## What's new in 0.11.7
+## What's new in 0.11.8
 
-- Lower elaboration memory on large designs: compilation-unit declarations,
-  prepared module bodies, declared types, constraint blocks and scope paths
-  are shared instead of copied per instance, and parser tokens take 8 bytes.
-- Faster event scheduling: a process parked on `@(...)` over signals is
-  examined only when one of them is written, and queue `pop_front`,
-  `push_front`, `insert` and `delete(i)` no longer take time proportional to
-  the queue.
-- C and C++ [DPI sources in the file list](docs/dpi-guide.md#c-and-c-sources-in-the-file-list),
-  [memory files](docs/user-guide.md#memory-files) for associative and
-  multidimensional arrays, waveform exclusion with `--wave-suppress`, VPI
-  [assertion callbacks and controls](docs/user-guide.md#vpi-assertion-integration),
-  and cocotb 2.1.
-- Many fixes for unpacked arrays and assignment patterns, `real` and
-  `shortreal` values, simulation time above 2^53 ticks, and port connections.
+- UPF clears unretained queues, dynamic arrays and associative arrays on
+  every power-down. Power switches, input isolation and retention selections
+  cover more configurations. See the [UPF guide](docs/upf-guide.md).
+- Fixed unpacked class properties, including arrays of queues, use each
+  object's specialized bounds and declared index order. Interface tasks can
+  be defined by a connected module, including `extern forkjoin` tasks.
+- SDF annotations support more delay constructs, and `$sdf_annotate` applies
+  its scale and log arguments. VPI routines can use worker-thread calls
+  while the simulator waits for the routine to return.
+- Delayed-update processing skips work with no due events. Toggle coverage
+  records time at `1` and at `x` or `z` for SAIF statistics.
 
-See the [release notes](NOTES.md) for the complete changes.
+Recompile previously saved compiled designs when upgrading. See the
+[release notes](NOTES.md) for library macro options and the complete changes.
 
 ## What Xezim does
 
@@ -183,16 +181,16 @@ See the [user guide](docs/user-guide.md) and the
 ## Performance
 
 Whole-run wall-clock time on one machine (Intel Core i7-9800X, six logical
-CPUs, Linux). The Xezim 0.11.3 figures were measured with a plain release
+CPUs, Linux). The Xezim 0.11.8 figures were measured with a plain release
 build and cold caches. Reference figures are from earlier verified runs on
-the same machine in optimized mode, without debug visibility. Both
-simulators produce the same results on every row.
+the same machine in optimized mode, without debug visibility. Both SoC
+checks passed, and the AXI4 UVM messages matched the stored reference run.
 
 | Workload | Xezim | Reference simulator |
 |---|---|---|
-| XuanTie C906 SoC, CoreMark ×1 (295,294 cycles) | 82 s, 0.62 GiB peak | 82 s, 44 s of it simulating |
-| XuanTie C910 dual-core SoC, memcpy ×200, cold start | 121 s, about 12 s of it compiling | 136 s, 97 s of it simulating |
-| AXI4 AVIP, UVM base test | 7.8 s | 97 s, 51 s of it simulating |
+| XuanTie C906 SoC, CoreMark ×1 (295,294 cycles) | 96 s, 0.51 GiB peak | 82 s, 44 s of it simulating |
+| XuanTie C910 dual-core SoC, memcpy ×200, cold start | 126 s, about 15 s of it compiling | 136 s, 97 s of it simulating |
+| AXI4 AVIP, UVM base test | 7.7 s | 97 s, 51 s of it simulating |
 
 AXI4 is the median of five runs; each SoC figure is one run. Host load affects
 elapsed time, so these figures describe the measured workloads rather than a
@@ -234,11 +232,10 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
 - **UVM:** the mbits-mirafra AVIP base tests for AXI4, APB, I3C, SPI and
   AXI4-Lite print the same UVM messages as a commercial reference simulator,
   and 32 of 35 UVM 1800.2-2017 example testbenches pass.
-- **Regression suite:** the default release suite of Xezim 0.11.7 passes 8,159
-  tests, with five ignored tests that pin known differences; CI also runs two
-  JIT smoke tests. Many are
-  differential tests whose expected values were measured on a
-  commercial reference simulator; see [CONTRIBUTING.md](CONTRIBUTING.md#test-suites).
+- **Regression suite:** the 0.11.8 default suite passes 9,906 tests, with
+  three ignored. CI also runs two JIT smoke tests. Many expected results
+  were checked against a reference simulator. See
+  [CONTRIBUTING.md](CONTRIBUTING.md#test-suites).
 
 ## Documentation
 
