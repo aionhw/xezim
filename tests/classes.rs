@@ -1704,3 +1704,10 @@ mod class_param_shadows_module_param_width;
 
 #[path = "classes/rand_disjunction_unrelated_block.rs"]
 mod rand_disjunction_unrelated_block;
+
+#[path = "classes/typedef_spec_design_param_arg.rs"]
+mod typedef_spec_design_param_arg;
+#[path = "classes/typedef_spec_bits_arg.rs"]
+mod typedef_spec_bits_arg;
+#[path = "classes/typedef_spec_time_arg.rs"]
+mod typedef_spec_time_arg;
