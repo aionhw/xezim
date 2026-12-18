@@ -719,3 +719,6 @@ mod release_always_comb_variable_holds;
 
 #[path = "scheduling/final_block_m_scope.rs"]
 mod final_block_m_scope;
+
+#[path = "scheduling/vif_operator_event_expr.rs"]
+mod vif_operator_event_expr;

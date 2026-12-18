@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Wait on an event control whose expression combines virtual-interface
+  members with operators (`@(posedge vif.clk && vif.en)`) instead of
+  returning at once (§9.4.2, §25.9).
+
 - A hierarchical task call in a method of a class declared inside a module (`b.get(x)`) runs the task of the instance that holds the class when the method is started from a process outside that instance; it returned at once without running (§23.8, §8.3).
 
 - Print the scope of the block that holds a `final` procedure for `%m`,
