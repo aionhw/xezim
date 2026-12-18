@@ -7015,6 +7015,28 @@ mod flat_metadata_tests {
     use super::*;
 
     #[test]
+    fn replacing_a_simulation_rebuilds_its_object_model() {
+        let mut sim = crate::simulate("module first; bit old_signal; endmodule", 0)
+            .expect("first design");
+        let owner_slot = std::ptr::from_ref(&sim);
+        assert_eq!(
+            with_model(&mut sim, |model, _| model.by_name.contains_key("first.old_signal")),
+            Some(true)
+        );
+
+        sim = crate::simulate("module second; bit new_signal; endmodule", 0)
+            .expect("second design");
+        assert_eq!(std::ptr::from_ref(&sim), owner_slot);
+        assert_eq!(
+            with_model(&mut sim, |model, _| {
+                !model.by_name.contains_key("first.old_signal")
+                    && model.by_name.contains_key("second.new_signal")
+            }),
+            Some(true)
+        );
+    }
+
+    #[test]
     fn integral_signal_properties_do_not_build_the_model() {
         let mut sim = crate::simulate(
             "module t; logic signed [8:0] data; wire [3:0] bus = data[3:0]; endmodule",
