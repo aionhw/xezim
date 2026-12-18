@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Bind a virtual-interface variable assigned through a hierarchical name
+  (`top.vif = a;`) and resolve members reached through one (`hb.v.d`)
+  (§23.6, §25.9).
+
 - Keep every bit of a member written into a packed-struct local in a
   compiled process or inlined function (`T ret; ret.data = x.data;` with a
   64-bit `data`); the value was cut to 32 bits (§7.2.1, §6.20.3, §13.4).

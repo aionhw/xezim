@@ -1330,6 +1330,104 @@ impl Simulator {
         !self.module.interfaces.is_empty()
     }
 
+    /// §23.6, §25.9: the storage name of the module-scope variable that the
+    /// hierarchical name `segs` (`top.vif`, `$root.top.vif`, `hb.v`,
+    /// `top.hb.v`) names, when that variable is a virtual interface. The
+    /// design's variables are stored under their instance-relative dotted
+    /// names (`hb.v`), and a hierarchical name reaches any of them. A frame
+    /// local named like the head keeps the name its own, and a member of a
+    /// structure variable (`b.link`) is not such a name.
+    pub(super) fn hier_vif_var_name(&self, segs: &[&str]) -> Option<String> {
+        let mut segs = segs;
+        if segs.first() == Some(&"$root") {
+            segs = &segs[1..];
+        }
+        if segs.len() >= 2 && segs[0] == self.module.name.as_str() {
+            segs = &segs[1..];
+        }
+        let head = *segs.first()?;
+        if self.local_stack.last().is_some_and(|f| f.contains_key(head)) {
+            return None;
+        }
+        // A prefix that is itself a variable makes this a member select of
+        // that variable (`b.link` of a structure `b`), not a hierarchical
+        // name; those keep their own handling.
+        if (1..segs.len()).any(|i| {
+            self.module
+                .var_decl_types
+                .contains_key(&segs[..i].join("."))
+        }) {
+            return None;
+        }
+        let flat = segs.join(".");
+        self.module
+            .var_decl_types
+            .get(&flat)
+            .filter(|dt| self.is_virtual_iface_type(dt))?;
+        Some(flat)
+    }
+
+    /// §23.6, §25.9: a member reached through a virtual-interface variable
+    /// that is named hierarchically (`hb.v.d`, `top.vif.d`,
+    /// `$root.top.vif.d`): the longest prefix that names a bound variable is
+    /// replaced by its interface instance (`x.d`).
+    pub(super) fn hier_vif_member_name(&self, hier: &HierarchicalIdentifier) -> Option<String> {
+        if self.viface_var_aliases.is_empty()
+            || hier.root.is_some()
+            || hier.path.len() < 3
+            || hier.path.iter().any(|s| !s.selects.is_empty())
+        {
+            return None;
+        }
+        let segs: Vec<&str> = hier.path.iter().map(|s| s.name.name.as_str()).collect();
+        (2..segs.len()).rev().find_map(|k| {
+            let bound = self
+                .hier_vif_var_name(&segs[..k])
+                .and_then(|v| self.viface_var_aliases.get(&v))?;
+            Some(format!("{}.{}", bound, segs[k..].join(".")))
+        })
+    }
+
+    /// §23.6, §25.9: `top.vif = a;` (from any instance) and `hb.v = a;` name
+    /// a virtual-interface variable hierarchically; the assignment binds it
+    /// exactly as the bare `vif = a;` in its own module does. Returns the
+    /// lvalue with the hierarchical name replaced by the variable's storage
+    /// name (an element select on it is kept), or `None` when the lvalue is
+    /// not such a name. Before this, the plain value store wrote the
+    /// interface's bits into the variable: `top.vif == null` read x and
+    /// `vif.d` reached nothing.
+    pub(super) fn hier_vif_lvalue(&self, lvalue: &Expression) -> Option<Expression> {
+        match &lvalue.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() >= 2
+                    && h.path[..h.path.len() - 1].iter().all(|s| s.selects.is_empty()) =>
+            {
+                let segs: Vec<&str> = h.path.iter().map(|s| s.name.name.as_str()).collect();
+                let flat = self.hier_vif_var_name(&segs)?;
+                let mut bare = h.clone();
+                let last = bare.path.pop()?;
+                bare.path.clear();
+                bare.path.push(last);
+                bare.path[0].name.name = flat;
+                bare.cached_resolved_name = crate::ast::cache::NameCache::new();
+                bare.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                Some(Expression::new(ExprKind::Ident(bare), lvalue.span))
+            }
+            ExprKind::Index { expr, index } => {
+                let inner = self.hier_vif_lvalue(expr)?;
+                Some(Expression::new(
+                    ExprKind::Index {
+                        expr: Box::new(inner),
+                        index: index.clone(),
+                    },
+                    lvalue.span,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     pub(super) fn bind_vif_member(&mut self, lvalue: &Expression, rvalue: &Expression) -> bool {
         if !self.any_vif_possible() {
             return false;

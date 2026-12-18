@@ -709,6 +709,14 @@ impl Simulator {
                 }
             }
         }
+        // §23.6, §25.9: a member through a virtual-interface variable named
+        // hierarchically (`hb.v.d`) names the instance the variable is bound
+        // to now, so it is not memoized on the node.
+        if hier.path.len() >= 3
+            && let Some(name) = self.hier_vif_member_name(hier)
+        {
+            return name;
+        }
         // §23.8: a name in a method of a class declared inside a (non-top)
         // module resolves in the instance the method runs for (the resolve
         // hint). Every instance shares the class body's AST nodes, so the
@@ -1151,6 +1159,9 @@ impl Simulator {
                     .collect::<Vec<_>>()
                     .join(".");
                 return format!("{}.{}", bound, rest);
+            }
+            if let Some(name) = self.hier_vif_member_name(hier) {
+                return name;
             }
         }
         // LRM §25.8 virtual-interface late-dispatch. When the inner
