@@ -30,6 +30,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A method assignment to a collection property (`data = dat;`) writes the property when the calling task has an automatic local of the same name; it wrote the caller's local and left the property empty (§23.9).
+
 - Wait on an event control whose expression combines virtual-interface
   members with operators (`@(posedge vif.clk && vif.en)`) instead of
   returning at once (§9.4.2, §25.9).
