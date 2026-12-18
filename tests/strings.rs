@@ -143,6 +143,8 @@ mod uvm_dpi_user_library_wins;
 mod vpi_array_elem_range;
 #[path = "strings/vpi_array_ports.rs"]
 mod vpi_array_ports;
+#[path = "strings/vpi_interface_array.rs"]
+mod vpi_interface_array;
 #[path = "strings/vpi_assertion_controls.rs"]
 mod vpi_assertion_controls;
 #[path = "strings/vpi_callbacks.rs"]

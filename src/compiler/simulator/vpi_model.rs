@@ -131,6 +131,7 @@ pub(super) mod c {
     pub const PACKAGE: c_int = 600;
     pub const INTERFACE: c_int = 601;
     pub const PROGRAM: c_int = 602;
+    pub const INTERFACE_ARRAY: c_int = 603;
     pub const TYPESPEC: c_int = 605;
     pub const MODPORT: c_int = 606;
     /// A name the model cannot resolve to a declared object.
@@ -392,6 +393,7 @@ pub(super) fn type_name(code: c_int) -> Option<&'static str> {
         c::GEN_SCOPE => "vpiGenScope",
         c::PACKAGE => "vpiPackage",
         c::INTERFACE => "vpiInterface",
+        c::INTERFACE_ARRAY => "vpiInterfaceArray",
         c::PROGRAM => "vpiProgram",
         c::TYPESPEC => "vpiTypespec",
         c::MODPORT => "vpiModport",
@@ -3566,18 +3568,63 @@ impl<'a> Builder<'a> {
                     .map(|&InstIdx(i)| (i, self.sim.module.instances[i].path.to_string()))
                     .collect();
             }
+            let array = hi.dimensions.len() == 1 && !found.is_empty();
+            let mut elems: Vec<(u32, i64)> = Vec::new();
             for (i, p) in found {
-                if self.attached[i] {
-                    continue;
+                let s = if self.attached[i] {
+                    self.m.inst_scope.get(&(i as isize)).copied()
+                } else {
+                    let full = self.sim.hier_path(&p);
+                    Some(self.instance_scope(
+                        i as isize,
+                        &full,
+                        &p,
+                        ctx.scope,
+                        Some((hi.span, ctx.file)),
+                        Some((&hi.connections, ctx.scope)),
+                    ))
+                };
+                if array
+                    && let Some(s) = s
+                    && let Some(ix) = p
+                        .strip_prefix(path.as_str())
+                        .and_then(|r| r.strip_prefix('['))
+                        .and_then(|r| r.strip_suffix(']'))
+                        .and_then(|r| r.parse::<i64>().ok())
+                {
+                    elems.push((s, ix));
                 }
-                let full = self.sim.hier_path(&p);
-                self.instance_scope(
-                    i as isize,
-                    &full,
-                    &p,
-                    ctx.scope,
-                    Some((hi.span, ctx.file)),
-                    Some((&hi.connections, ctx.scope)),
+            }
+            // §37.10, §25.3: an array of interface instances is a
+            // vpiInterfaceArray object whose elements are the vpiInterface
+            // instances `a[0]`, `a[1]`, ...; `top.a` had no handle, so a
+            // walk by name (cocotb's `dut.a`) stopped there.
+            if array
+                && !elems.is_empty()
+                && elems
+                    .iter()
+                    .all(|&(s, _)| self.m.scopes[s as usize].kind == SKind::Interface)
+            {
+                for &(s, ix) in &elems {
+                    self.m.scopes[s as usize].index = ix;
+                }
+                let psc_full = self.m.scopes[ctx.scope as usize].full.clone();
+                let (file, line) = self.loc(hi.span, ctx.file);
+                self.m.add_obj(
+                    MObj {
+                        type_code: c::INTERFACE_ARRAY,
+                        name: hi.name.name.clone(),
+                        full: format!("{}.{}", psc_full, hi.name.name),
+                        scope: ctx.scope,
+                        parent: NONE,
+                        file,
+                        line,
+                        d: OData::GenArray {
+                            elems: elems.iter().map(|&(s, _)| s).collect(),
+                        },
+                    },
+                    true,
+                    true,
                 );
             }
         }
@@ -5789,6 +5836,7 @@ fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Opti
         }),
         c::CONT_ASSIGN
         | c::GEN_SCOPE_ARRAY
+        | c::INTERFACE_ARRAY
         | c::MOD_PATH
         | c::TCHK
         | c::IO_DECL
@@ -5853,7 +5901,7 @@ fn obj_iter(
                 }
             }
         }
-        c::GEN_SCOPE => {
+        c::GEN_SCOPE | c::INTERFACE => {
             if let OData::GenArray { elems } = &m.objs[o as usize].d {
                 let e = elems.clone();
                 v = e.into_iter().map(|s| scope_handle(m, s)).collect();

@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Give an array of interface instances a `vpiInterfaceArray` VPI object with
+  its size, elements and indexed access (§37.10).
+
 - Size a class's packed properties and method locals written with its own
   value parameter (`logic [DATA_W-1:0] p;`) from each specialization when
   the module that uses the class declares a parameter of the same name; the
