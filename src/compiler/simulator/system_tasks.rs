@@ -435,40 +435,41 @@ impl Simulator {
             // §21.2.1.4 $printtimescale [(hier)]. Reports the calling scope's
             // time unit and precision.
             "$printtimescale" => {
-                // §20.11: an instance argument selects THAT instance's
+                // §20.4.1: an instance argument selects THAT instance's
                 // module timescale; no argument means the calling scope.
-                let arg_inst: Option<std::borrow::Cow<str>> = args.first().and_then(|a| {
-                    if let ExprKind::Ident(h) = &a.kind {
-                        Some(self.resolve_hier_name(h))
-                    } else {
-                        None
-                    }
-                });
-                let (unit_exp, prec_exp, scope) = if let Some(inst) = arg_inst {
-                    let rel = inst
-                        .strip_prefix(&format!("{}.", self.module.name))
-                        .unwrap_or(&inst);
-                    // Prefix the caller's own instance scope for a relative
-                    // path ($printtimescale(m1) inside tb_top.sub).
-                    let hint = self
+                // The argument names a scope by its path, not a variable.
+                let arg_path = args.first().and_then(|a| self.instance_arg_path(a));
+                let (unit_exp, prec_exp, scope) = if let Some(path) = arg_path {
+                    // A root-relative path, or the root module itself.
+                    let root = &self.module.name;
+                    let rel = path
+                        .strip_prefix(root.as_str())
+                        .and_then(|r| if r.is_empty() { Some("") } else { r.strip_prefix('.') });
+                    // §23.8: a relative path is looked up in the caller's
+                    // instance, then in each enclosing one.
+                    let mut hint = self
                         .process_scope_hint
                         .get(&self.current_pid)
-                        .cloned()
-                        .unwrap_or_default();
-                    let candidates = if hint.is_empty() {
-                        vec![rel.to_string()]
-                    } else {
-                        vec![format!("{}.{}", hint, rel), rel.to_string()]
-                    };
+                        .map_or("", String::as_str);
+                    let mut candidates = Vec::new();
+                    while !hint.is_empty() {
+                        candidates.push(format!("{hint}.{path}"));
+                        hint = hint.rsplit_once('.').map_or("", |(outer, _)| outer);
+                    }
+                    candidates.push(path.clone());
+                    candidates.extend(rel.map(str::to_string));
                     let mut found: Option<(i32, i32, String)> = None;
                     for cand in candidates {
-                        if let Some(def) = self
-                            .module
-                            .instances
-                            .iter()
-                            .find(|i| i.path == cand)
-                            .map(|i| i.def_name.clone())
-                        {
+                        let def = if cand.is_empty() {
+                            Some(self.module.name.to_string())
+                        } else {
+                            self.module
+                                .instances
+                                .iter()
+                                .find(|i| i.path == cand)
+                                .map(|i| i.def_name.to_string())
+                        };
+                        if let Some(def) = def {
                             let ts = self.reported_timescale_exp(&def);
                             found = Some((ts.0, ts.1, self.hier_path(&cand)));
                             break;
@@ -479,7 +480,7 @@ impl Simulator {
                         None => {
                             let def = self.current_module_def().to_string();
                             let (u, p) = self.reported_timescale_exp(&def);
-                            (u, p, self.hier_path(rel))
+                            (u, p, self.hier_path(rel.unwrap_or(&path)))
                         }
                     }
                 } else {
@@ -1351,6 +1352,36 @@ impl Simulator {
     pub(super) fn severity_scope(&self) -> String {
         // The reference reports the same scope `%m` names.
         self.m_path()
+    }
+
+    /// The path an instance argument spells (§20.4.1): `u`, `u.v`, `top.u`
+    /// or an element of an instance array, `u[1].v`, each select a constant.
+    fn instance_arg_path(&mut self, e: &Expression) -> Option<String> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.instance_arg_path(inner),
+            ExprKind::Ident(h) => {
+                let mut path = String::new();
+                for seg in &h.path {
+                    if !path.is_empty() {
+                        path.push('.');
+                    }
+                    path.push_str(&seg.name.name);
+                    for sel in &seg.selects {
+                        path.push_str(&format!("[{}]", self.eval_expr(sel).to_i64()?));
+                    }
+                }
+                Some(path)
+            }
+            ExprKind::Index { expr, index } => {
+                let base = self.instance_arg_path(expr)?;
+                Some(format!("{base}[{}]", self.eval_expr(index).to_i64()?))
+            }
+            ExprKind::MemberAccess(ma) => {
+                let base = self.instance_arg_path(&ma.expr)?;
+                Some(format!("{base}.{}", ma.member.name))
+            }
+            _ => None,
+        }
     }
 
     /// Split `$fatal` arguments into `(message_args, finish_number)` per LRM
