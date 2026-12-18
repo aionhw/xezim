@@ -30,6 +30,21 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve single evaluation of calls and side-effect selects in unpacked
+  concatenation operands, and include every element returned by a method
+  called through another function (§10.10, §11.3.2, §13.4.1, #2213, #2215, #2217).
+- Copy associative-array concatenation operands before writing any rows,
+  in the destination's declared order (§7.6, §7.8, §10.10, #2210, #2211).
+- Build a fresh VPI object model for each library simulation, including
+  sequential calls on the same thread (§37, §38, #2212).
+- Use converted parameter values and generate-block local declarations to
+  choose UPF corruption targets (§6.20.2, §23.9, §27.4, §27.5,
+  core #510 and #511).
+- Retain the NUL byte of an empty string inside nested integral constant
+  concatenations (§11.10.3, core #512).
+- Initialize packed typedef and packed struct checker free variables with
+  an unconstrained draw (§17.7.2, core #513).
+
 - Keep an input port's declared packed shape when its actual is a
   multi-dimensional packed element select; the formal keeps its own net
   driven by the connection assign instead of substituting the actual

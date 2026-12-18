@@ -999,12 +999,22 @@ impl Simulator {
         if let Some(src) = self.pop_row_operand(arg) {
             return Some(Some(src));
         }
-        if !self.call_returns_collection(func) {
-            return None;
-        }
-        let data_type = self
-            .call_return_type(func)
-            .or_else(|| self.static_call_return_type(func))?;
+        let data_type = if matches!(&func.kind, ExprKind::MemberAccess { expr, .. }
+            if matches!(expr.kind, ExprKind::Call { .. }))
+        {
+            // §13.4.1: resolve a call receiver from its declared return
+            // type without executing it during the collection probe.
+            let decl = self.call_return_type(func)?;
+            self.fn_ret_coll_dims(&decl)
+                .or_else(|| self.fn_ret_fixed_nd_dims(&decl))?;
+            decl
+        } else {
+            if !self.call_returns_collection(func) {
+                return None;
+            }
+            self.call_return_type(func)
+                .or_else(|| self.static_call_return_type(func))?
+        };
         Some(self.eval_ret_collection(arg, data_type))
     }
 
@@ -1092,29 +1102,8 @@ impl Simulator {
         // arrays, an associative operand (`q = {src}`) is one
         // whole element: its entries are copied into it.
         // Evaluated as one value, the element kept no entries.
-        let assoc_srcs: Vec<Option<String>> = if self
-            .coll_shape_at(lname)
-            .is_some_and(|(shape, d)| matches!(shape.dims.get(d + 1), Some(Dim::Assoc(_))))
-        {
-            items.iter().map(|e| self.assoc_value_operand(e)).collect()
-        } else {
-            Vec::new()
-        };
-        if assoc_srcs.iter().any(Option::is_some) {
-            let lo = self.array_bounds_opt(lname).map_or(0, |t| t.0);
-            for (i, (e, src)) in items.iter().zip(assoc_srcs).enumerate() {
-                let elem = format!("{}[{}]", lname, lo + i as i64);
-                match src {
-                    Some(src) => self.store_assoc_elem(&elem, &src),
-                    None => {
-                        let v = self.eval_expr(e);
-                        self.set_signal_value_by_name(&elem, v);
-                    }
-                }
-            }
-            if is_dyn {
-                self.set_queue_size(lname, items.len() as u64);
-            }
+        if self.concat_has_assoc_rows(lname) {
+            self.assign_assoc_rows_concat(lname, &items, is_dyn);
             return;
         }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
@@ -1149,6 +1138,68 @@ impl Simulator {
                 v
             };
             self.set_signal_value_by_name(&format!("{}[{}]", lname, idx), v);
+        }
+        if is_dyn {
+            self.set_queue_size(lname, write_n as u64);
+        }
+    }
+
+    pub(super) fn concat_has_assoc_rows(&self, lname: &str) -> bool {
+        self.coll_shape_at(lname)
+            .is_some_and(|(shape, d)| matches!(shape.dims.get(d + 1), Some(Dim::Assoc(_))))
+    }
+
+    /// §10.10: evaluate and copy every associative operand before touching
+    /// the destination. A selected row or a ref formal can alias it.
+    pub(super) fn assign_assoc_rows_concat(
+        &mut self,
+        lname: &str,
+        items: &[&Expression],
+        is_dyn: bool,
+    ) {
+        enum Operand {
+            Assoc(String),
+            Scalar(Value),
+        }
+        let mut operands = Vec::with_capacity(items.len());
+        for expr in items {
+            let expr = Self::unparen(expr);
+            if let Some(source) = self.assoc_value_operand(expr) {
+                let snapshot = format!("@concat_assoc#{}", self.next_dyn_id);
+                self.next_dyn_id += 1;
+                self.copy_assoc_entries(&snapshot, &source);
+                operands.push(Operand::Assoc(snapshot));
+            } else {
+                operands.push(Operand::Scalar(self.eval_expr(expr)));
+            }
+        }
+        let (lo, hi, _) = self.array_bounds_opt(lname).unwrap_or((0, -1, 32));
+        let descending = self.is_descending_array(lname)
+            || self
+                .unpacked_decl_dims_opt(lname)
+                .and_then(|dims| dims.first())
+                .is_some_and(|&(left, right)| left > right);
+        let write_n = self.bounded_write_len(lname, operands.len());
+        for (i, operand) in operands.into_iter().enumerate() {
+            let idx = if descending {
+                hi - i as i64
+            } else {
+                lo + i as i64
+            };
+            let in_bounds = i < write_n && (is_dyn || (lo..=hi).contains(&idx));
+            match operand {
+                Operand::Assoc(snapshot) => {
+                    if in_bounds {
+                        self.store_assoc_elem(&format!("{lname}[{idx}]"), &snapshot);
+                    }
+                    self.cleanup_dyn_storage(&snapshot);
+                }
+                Operand::Scalar(value) => {
+                    if in_bounds {
+                        self.set_signal_value_by_name(&format!("{lname}[{idx}]"), value);
+                    }
+                }
+            }
         }
         if is_dyn {
             self.set_queue_size(lname, write_n as u64);

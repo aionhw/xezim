@@ -724,8 +724,9 @@ pub(super) enum MRef {
 }
 
 pub(super) struct VpiModel {
-    /// Address of the simulator the model describes.
-    owner: usize,
+    /// Identity of the simulator the model describes. A later simulation
+    /// on the same thread can reuse its predecessor's stack address.
+    owner: u64,
     pub scopes: Vec<MScope>,
     pub objs: Vec<MObj>,
     pub tdescs: Vec<TDesc>,
@@ -755,6 +756,12 @@ thread_local! {
     static MODEL: RefCell<Option<Box<VpiModel>>> = const { RefCell::new(None) };
 }
 
+pub(super) fn next_owner_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
 /// Run `f` on the model of `sim`, building it first if needed. `None` when
 /// the design has no sources to build it from.
 ///
@@ -765,7 +772,7 @@ pub(super) fn with_model<R>(
     f: impl FnOnce(&mut VpiModel, &mut Simulator) -> R,
 ) -> Option<R> {
     MODEL.with(|cell| {
-        let owner = sim as *const Simulator as usize;
+        let owner = sim.vpi_model_id;
         let stale = match cell.try_borrow() {
             Ok(b) => !matches!(&*b, Some(m) if m.owner == owner),
             Err(_) => return None,
@@ -1335,7 +1342,7 @@ impl<'a> Builder<'a> {
         let mut b = Builder {
             sim,
             m: VpiModel {
-                owner: sim as *const Simulator as usize,
+                owner: sim.vpi_model_id,
                 scopes: Vec::new(),
                 objs: Vec::new(),
                 tdescs: Vec::new(),

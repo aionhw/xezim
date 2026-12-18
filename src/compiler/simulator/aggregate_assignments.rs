@@ -1184,6 +1184,14 @@ impl Simulator {
                 true
             }
             ExprKind::Concatenation(exprs) if !is_assoc => {
+                if self.concat_has_assoc_rows(name) {
+                    self.assign_assoc_rows_concat(
+                        name,
+                        &exprs.iter().collect::<Vec<_>>(),
+                        self.has_dynamic_array(name),
+                    );
+                    return true;
+                }
                 if self.assign_fixed_rows_concat(name, exprs) {
                     return true;
                 }
@@ -4108,8 +4116,17 @@ impl Simulator {
     /// its storage name.
     pub(super) fn assoc_value_operand(&mut self, e: &Expression) -> Option<String> {
         if matches!(e.kind, ExprKind::Index { .. }) {
-            // §7.9.9: a row of a multidimensional associative array.
-            return self.assoc_row_operand(e);
+            // §7.4.5, §7.9.9: a row selected from a fixed array, queue,
+            // or associative parent may itself be an associative array.
+            let name = self.assoc_row_operand(e)
+                .or_else(|| self.indexed_coll_name_gated(e))?;
+            return self.is_associative_array(&name).then_some(name);
+        }
+        if let ExprKind::Ident(h) = &e.kind
+            && h.path.iter().any(|part| !part.selects.is_empty())
+        {
+            let name = self.selected_ident_coll_name(e)?;
+            return self.is_associative_array(&name).then_some(name);
         }
         if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
             return None;
