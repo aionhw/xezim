@@ -204,6 +204,12 @@ pub(super) struct VpiCbState {
     /// The statement the process loop just reported to cbStmt, so the
     /// `exec_statement` it falls through to does not report it again.
     stmt_reported: usize,
+    /// Nesting depth of active VPI callbacks on this simulator. Stored on
+    /// `Simulator` (not in thread-local storage) so a worker thread calling
+    /// `vpi_put_value` while the simulator waits in a callback still sees
+    /// `depth > 0` and defers `cbValueChange` instead of re-entering a
+    /// routine on the worker thread.
+    depth: u32,
 }
 
 impl Drop for VpiCbState {
@@ -303,7 +309,6 @@ impl Fire<'_> {
 }
 
 thread_local! {
-    static CB_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Inside a cbPLIError routine: its own VPI errors do not re-enter it.
     static IN_PLI_ERROR_CB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PENDING_PLI_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -315,6 +320,7 @@ thread_local! {
 }
 
 struct CallbackContext {
+    simulator: *mut Simulator,
     previous_simulator: *mut Simulator,
     previous_borrowed: bool,
     previous_depth: u32,
@@ -324,8 +330,9 @@ impl CallbackContext {
     fn enter(simulator: *mut Simulator, depth: u32) -> Self {
         let previous_simulator = ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator));
         let previous_borrowed = ACTIVE_SIM_BORROWED.with(|cell| cell.replace(false));
-        CB_DEPTH.with(|cell| cell.set(depth + 1));
+        unsafe { (*simulator).vpi_cb.depth = depth + 1 };
         Self {
+            simulator,
             previous_simulator,
             previous_borrowed,
             previous_depth: depth,
@@ -335,7 +342,10 @@ impl CallbackContext {
 
 impl Drop for CallbackContext {
     fn drop(&mut self) {
-        CB_DEPTH.with(|cell| cell.set(self.previous_depth));
+        // SAFETY: `SimLoan` is declared after `CallbackContext` and therefore
+        // drops first, waiting until no other thread holds a borrow of
+        // `self.simulator`.
+        unsafe { (*self.simulator).vpi_cb.depth = self.previous_depth };
         ACTIVE_SIMULATOR.with(|cell| cell.set(self.previous_simulator));
         ACTIVE_SIM_BORROWED.with(|cell| cell.set(self.previous_borrowed));
     }
@@ -348,7 +358,8 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     if sp.is_null() {
         return false;
     }
-    let depth = CB_DEPTH.with(|d| d.get());
+    let sim = unsafe { &mut *sp };
+    let depth = sim.vpi_cb.depth;
     if depth >= MAX_CB_DEPTH {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -359,7 +370,6 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
         }
         return false;
     }
-    let sim = unsafe { &mut *sp };
     let (reason, rtn, user_data, reg_obj, time_type, value_format, tpu, one_shot) =
         match sim.vpi_cb.entries.get_mut(&id) {
             Some(e) if e.live => {
@@ -1101,7 +1111,7 @@ impl Simulator {
 
     pub(super) fn vpi_vc_after_put_batch(&mut self) {
         if !self.dpi_value_change_cbs.is_empty()
-            && CB_DEPTH.with(|depth| depth.get()) == 0
+            && self.vpi_cb.depth == 0
             && vpi_is_active(self)
         {
             self.vpi_vc_poll();
@@ -1508,7 +1518,7 @@ pub(super) fn vpi_flush_pli_error() {
 #[cold]
 #[inline(never)]
 pub(super) fn vpi_vc_written(sim: &mut Simulator, sig: usize) {
-    if sim.vpi_committing_put_batch || CB_DEPTH.with(|d| d.get()) > 0 || !vpi_is_active(sim) {
+    if sim.vpi_committing_put_batch || sim.vpi_cb.depth > 0 || !vpi_is_active(sim) {
         return;
     }
     let ids = sim

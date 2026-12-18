@@ -505,9 +505,14 @@ impl SimLoan {
 
 impl Drop for SimLoan {
     fn drop(&mut self) {
+        let me = std::thread::current().id();
         let mut held = loans();
         while let Some(k) = held.iter().rposition(|l| l.id == self.0) {
-            if held[k].user.is_none() {
+            let sim = held[k].sim;
+            let other_using_sim = held
+                .iter()
+                .any(|l| l.sim == sim && l.user.is_some_and(|u| u != me));
+            if held[k].user.is_none() && !other_using_sim {
                 held.remove(k);
                 break;
             }
@@ -524,17 +529,24 @@ impl LoanUse {
     /// exclude: it is not lent, or this thread has the use of it already.
     fn own(simulator: *mut Simulator) -> Option<Self> {
         let me = std::thread::current().id();
+        let sim = simulator.addr();
         let mut held = loans();
         loop {
-            let loan = held.iter_mut().rfind(|l| l.sim == simulator.addr())?;
-            match loan.user {
-                None => {
-                    loan.user = Some(me);
-                    return Some(Self(loan.id));
-                }
-                Some(user) if user == me => return None,
-                Some(_) => held = wait_for_loan(held),
+            if !held.iter().any(|l| l.sim == sim) {
+                return None;
             }
+            if held.iter().any(|l| l.sim == sim && l.user == Some(me)) {
+                return None;
+            }
+            if !held
+                .iter()
+                .any(|l| l.sim == sim && l.user.is_some_and(|u| u != me))
+            {
+                let loan = held.iter_mut().rfind(|l| l.sim == sim)?;
+                loan.user = Some(me);
+                return Some(Self(loan.id));
+            }
+            held = wait_for_loan(held);
         }
     }
 
@@ -545,8 +557,8 @@ impl LoanUse {
         let mut held = loans();
         loop {
             let sim = single_lent_sim(&held)?;
-            let loan = held.last_mut()?;
-            if loan.user.is_none() {
+            if !held.iter().any(|l| l.sim == sim && l.user.is_some()) {
+                let loan = held.last_mut()?;
                 loan.user = Some(me);
                 return Some((Self(loan.id), std::ptr::with_exposed_provenance_mut(sim)));
             }
