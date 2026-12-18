@@ -96,6 +96,12 @@ fn from_one_value_builds_all_three_from_it() {
         .0,
         "R rise=16"
     );
+    // §32.9 Table 32-6: omitted scale_factors defaults to "1.0:1.0:1.0", so
+    // FROM_MINIMUM with mtm_spec MAXIMUM still selects min (1 * 1.0 = 1).
+    assert_eq!(
+        run("from_min_default_factors", ", \"\", \"\", \"MAXIMUM\", \"\", \"FROM_MINIMUM\"").0,
+        "R rise=11"
+    );
 }
 
 #[test]
