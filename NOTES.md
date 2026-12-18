@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Treat a function call in a constraint as a state value that depends only on
+  its arguments, so a bound like `m1 <= f(hi)` no longer makes a satisfiable
+  constraint set fail to randomize (§18.5.12).
+
 - Wake a static event control on either name of an event merged by a
   declaration initializer (`event done = ack;`) when the other name is
   triggered (§6.17, §15.5.5).

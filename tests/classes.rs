@@ -1681,3 +1681,6 @@ mod callee_property_hides_caller_local_collection;
 
 #[path = "classes/class_scope_const_spec_arg.rs"]
 mod class_scope_const_spec_arg;
+
+#[path = "classes/constraint_function_call_state_value.rs"]
+mod constraint_function_call_state_value;
