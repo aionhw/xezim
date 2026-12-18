@@ -6,9 +6,10 @@
 
 use crate::harness::{Order, check};
 
-// §7.10: Bounded queues (int q[$:3])
+// §7.10.1, §7.10.5: normalized slices and the bounded-queue limit.
+// §7.10.5 discards the highest index after push_front on a full queue.
 #[test]
-fn c7_10_bounded_queue() {
+fn c7_10_bounded_queue_and_slice_bounds() {
     check(
         "7.10_bounded_queue",
         include_str!("sv/7.10_bounded_queue.sv"),
@@ -16,26 +17,10 @@ fn c7_10_bounded_queue() {
         Order::Exact,
         &[
             "T|r1|'{}",
+            "T|slice|'{1, 2} '{4, 5} '{} '{5}",
             "T|r2|'{1, 2, 3, 4} 4",
             "T|r3|'{1, 2, 3, 4}",
-            "T|r4|'{0, 1, 2, 3}",
-        ],
-        &[],
-    );
-}
-
-// §7.10: Queue slice with reversed bounds q[3:1]
-#[test]
-fn c7_10_queue_slice_bounds() {
-    check(
-        "7.10_queue_slice_bounds",
-        include_str!("sv/7.10_queue_slice_bounds.sv"),
-        "rq",
-        Order::Exact,
-        &[
-            "T|r1|'{}",
-            "T|r2|'{1, 2, 3, 4} 4",
-            "T|r3|'{1, 2, 3, 4}",
+            "T|bounded-index|'{1, 2, 3, 4}",
             "T|r4|'{0, 1, 2, 3}",
         ],
         &[],

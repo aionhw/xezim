@@ -948,6 +948,9 @@ impl Simulator {
             self.csp_note_mask(csp, whole, left, right, env);
             self.csp_note_mask(csp, whole, right, left, env);
         }
+        if !wide && let Some(n) = self.csp_cond_rel(csp, op, left, right, env, neg) {
+            return Some(n);
+        }
         let (Some(a), Some(b)) = (self.csp_ae(csp, left, env), self.csp_ae(csp, right, env)) else {
             return fallback(self, csp);
         };
@@ -1061,6 +1064,68 @@ impl Simulator {
             sneg: neg,
             wrap,
         })
+    }
+
+    /// §11.4.11: a relation with a conditional operand whose condition reads
+    /// solver variables, `m0 >= ((lo >= 0) ? lo : 0)`, is the relation on
+    /// the arm the condition selects: `if (c) m0 >= lo else m0 >= 0`.
+    /// Translated so, both arms propagate, and a hard set that refutes them
+    /// is proved infeasible, which lets a soft constraint against it be
+    /// dropped (§18.5.14.1). Left to the evaluator it is judged only once
+    /// every variable is fixed, and the search ran out of its budget
+    /// trying values of `lo` one at a time. Only arms of one width and
+    /// signedness are split, so each arm's relation reads its operands as
+    /// the conditional does (§11.8.2). None when neither side qualifies.
+    fn csp_cond_rel(
+        &mut self,
+        csp: &mut Csp,
+        op: BinaryOp,
+        left: &Expression,
+        right: &Expression,
+        env: &Env,
+        neg: bool,
+    ) -> Option<Node> {
+        let (cond_left, side) = match (&Self::unparen(left).kind, &Self::unparen(right).kind) {
+            (_, ExprKind::Conditional { .. }) => (false, Self::unparen(right)),
+            (ExprKind::Conditional { .. }, _) => (true, Self::unparen(left)),
+            _ => return None,
+        };
+        let ExprKind::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } = &side.kind
+        else {
+            return None;
+        };
+        if self.csp_free(csp, condition, env) {
+            return None;
+        }
+        let ta = self.csp_ae(csp, then_expr, env)?;
+        let ea = self.csp_ae(csp, else_expr, env)?;
+        if Self::csp_ws(&ta) != Self::csp_ws(&ea) {
+            return None;
+        }
+        let arm = |x: &Expression| {
+            let (l, r) = if cond_left {
+                (x.clone(), right.clone())
+            } else {
+                (left.clone(), x.clone())
+            };
+            Expression::new(
+                ExprKind::Binary {
+                    op,
+                    left: Box::new(l),
+                    right: Box::new(r),
+                },
+                side.span,
+            )
+        };
+        let (then_rel, else_rel) = (arm(then_expr), arm(else_expr));
+        let arm_env = env.optional_mask();
+        let then = self.csp_bool(csp, &then_rel, &arm_env, neg)?;
+        let els = self.csp_bool(csp, &else_rel, &arm_env, neg)?;
+        self.csp_if(csp, condition, then, els, env)
     }
 
     /// `x OP e` (either way round) with `x` a solver variable and `e` an

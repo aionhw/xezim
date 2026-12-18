@@ -6869,6 +6869,35 @@ impl Simulator {
         i64::from(w > 1)
     }
 
+    fn fixed_collection_bound_query(
+        &self,
+        sn: &str,
+        name: &str,
+        index: usize,
+        (lo, hi): (i64, i64),
+    ) -> Value {
+        // §20.7: collection shapes normalize bounds for index checks.
+        // The declared range supplies the direction for the query.
+        let (left, right) = self
+            .unpacked_decl_dims_opt(name)
+            .and_then(|bounds| bounds.get(index))
+            .copied()
+            .filter(|&(left, right)| (left.min(right), left.max(right)) == (lo, hi))
+            .unwrap_or((lo, hi));
+        let result = match sn {
+            "$left" => left,
+            "$right" => right,
+            "$low" => lo,
+            "$high" => hi,
+            "$size" => hi - lo + 1,
+            "$increment" => {
+                if left >= right { 1 } else { -1 }
+            }
+            _ => 0,
+        };
+        Self::signed_int32(result)
+    }
+
     fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
         let arg = Self::unwrap_type_op(raw_arg);
         // §8.25, §20.7: `p#(3)::SQ` is that specialization's array.
@@ -6909,22 +6938,14 @@ impl Simulator {
             } else {
                 None
             };
-            if let Some((_bname, shape)) = base_coll_dim {
+            if let Some((bname, shape)) = base_coll_dim {
                 let target_idx = k + dim - 1;
                 if target_idx < shape.dims.len() {
                     match &shape.dims[target_idx] {
-                        Dim::Fixed(Some((l, r))) => {
-                            let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                            let result = match sn {
-                                "$left" => *l,
-                                "$right" => *r,
-                                "$low" => lo,
-                                "$high" => hi,
-                                "$size" => hi - lo + 1,
-                                "$increment" => if *l >= *r { 1 } else { -1 },
-                                _ => 0,
-                            };
-                            return Self::signed_int32(result);
+                        Dim::Fixed(Some(bounds)) => {
+                            return self.fixed_collection_bound_query(
+                                sn, &bname, target_idx, *bounds,
+                            );
                         }
                         Dim::Dyn | Dim::Queue => {
                             if dim == 1 {
@@ -7053,18 +7074,8 @@ impl Simulator {
                         && self.extra_fixed_dims_for(aname).is_some();
                     if !unresolved_fixed {
                         return match &shape.dims[dim - 1] {
-                            Dim::Fixed(Some((l, r))) => {
-                                let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                                let result = match sn {
-                                    "$left" => *l,
-                                    "$right" => *r,
-                                    "$low" => lo,
-                                    "$high" => hi,
-                                    "$size" => hi - lo + 1,
-                                    "$increment" => if *l >= *r { 1 } else { -1 },
-                                    _ => 0,
-                                };
-                                Self::signed_int32(result)
+                            Dim::Fixed(Some(bounds)) => {
+                                self.fixed_collection_bound_query(sn, aname, dim - 1, *bounds)
                             }
                             Dim::Dyn | Dim::Queue => {
                                 if dim == 1 {

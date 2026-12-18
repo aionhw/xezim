@@ -37,6 +37,15 @@ impl Simulator {
                         .pop_front(handle)
                         .unwrap();
                     *self.semaphores.get_mut(&handle).unwrap() = count - n;
+                    // §4.7, §9.4.3: a `wait (cond)` that an earlier write in
+                    // this time step made true is already runnable; queue it
+                    // ahead of the getter this put() hands the key to, so the
+                    // getter cannot undo the condition before the waiter
+                    // resumes. UVM's sequencer relies on this order
+                    // (item_done sets the id, then pipeline_lock.put()).
+                    if !self.ready_condition_waiters.is_empty() {
+                        self.queue_ready_condition_waiters();
+                    }
                     if w.cont.is_empty() {
                         self.child_finished(w.pid);
                     } else {
@@ -45,6 +54,19 @@ impl Simulator {
                 }
                 _ => break,
             }
+        }
+    }
+
+    /// Move every ready condition waiter to the event queue at the current
+    /// time, in pid order, the same way `drain_condition_waiters` does.
+    fn queue_ready_condition_waiters(&mut self) {
+        let ready = std::mem::take(&mut self.ready_condition_waiters);
+        let mut ready: Vec<_> = ready.into_iter().collect();
+        ready.sort_by_key(|&(p, _)| p);
+        for (cpid, cont) in ready {
+            self.unindex_cond_waiter(cpid);
+            self.cond_waiter_conditions.remove(&cpid);
+            self.event_queue.schedule(self.time, cpid, cont);
         }
     }
 

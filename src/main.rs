@@ -255,6 +255,10 @@ fn print_usage() {
         eprintln!("                   Also enabled by {}=1.", f.env);
     }
     eprintln!("  --verilog-2005-initializers  Run .v module variable declaration assignments at time zero.");
+    eprintln!("  --time0-arm-all-roots-first  With several top-level modules, arm the");
+    eprintln!("                   event-headed always blocks of every top before any");
+    eprintln!("                   top's other time-0 processes (§4.7, §9.2).");
+    eprintln!("                   Also enabled by XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1.");
     eprintln!("  --keywords <ver> Keyword set outside `begin_keywords` regions (§22.14):");
     eprintln!("                   1364-1995 ... 1800-2023, each also with -noconfig.");
     eprintln!("                   Also XEZIM_KEYWORDS=<ver>.");
@@ -312,6 +316,12 @@ fn print_usage() {
     eprintln!("                   default sampled value of what it wrote (§16.5.1), as a");
     eprintln!("                   declaration initializer is.");
     eprintln!("                   Also enabled by XEZIM_VPI_START_SAMPLED_DEFAULTS=1.");
+    eprintln!("  --sva-or-settle-early  Settle a property `or` as soon as one operand holds");
+    eprintln!("                   vacuously while the other is pending: a nonvacuous success");
+    eprintln!("                   if the pending operand is already known to be nonvacuous,");
+    eprintln!("                   else a vacuous one. By default the attempt waits for the");
+    eprintln!("                   pending operand, whose result decides the vacuity (§16.14.8).");
+    eprintln!("                   Also enabled by XEZIM_SVA_OR_SETTLE_EARLY=1.");
     eprintln!("  --keep-source-maps With --compile -o: retain source texts, macro line maps, and adopted");
     eprintln!("                   library records in the artifact so artifact runs can report file:line");
     eprintln!("  --x-warn         Warn when a signal holding a valid 0/1 value takes an x bit");
@@ -3375,6 +3385,14 @@ fn run_main() -> i32 {
             // §16.5.1: a cbStartOfSimulation write is a default sampled value.
             "--vpi-start-sampled-defaults" => {
                 xezim::compiler::simulator::set_vpi_start_sampled_defaults(true);
+            }
+            // §16.14.8: settle a property `or` beside a pending operand.
+            "--sva-or-settle-early" => {
+                xezim::compiler::simulator::set_sva_or_settle_early(true);
+            }
+            // §4.7, §9.2: every top's event-headed always blocks arm first.
+            "--time0-arm-all-roots-first" => {
+                xezim::compiler::simulator::set_time0_arm_all_roots_first(true);
             }
             // Retain source texts, macro line maps, and adopted-library records
             // in `--compile -o` artifacts so artifact runs keep `file:line`

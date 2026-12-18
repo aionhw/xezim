@@ -8459,7 +8459,14 @@ module top;
     if (out_lch[0] !== 8'hff) chk = chk + 32;
     release gc[0].u.out_lch;
     #1;
-    if (out_lch[0] !== 8'hbb) chk = chk + 64;
+    // §10.6.2: the released variable keeps the forced value until the
+    // block assigns it again, here when hold_val changes.
+    if (out_lch[0] !== 8'hff) chk = chk + 64;
+    hold_val = 8'hcc;
+    #1;
+    if (out_lch[0] !== 8'hcc) chk = chk + 64;
+    hold_val = 8'hbb;
+    #1;
     // Selector X must stay unmasked and evaluate default accurately.
     en0[0] = 1'bx;
     #1;

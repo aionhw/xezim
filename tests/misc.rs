@@ -765,3 +765,15 @@ mod sreadmem_strings;
 
 #[path = "misc/timing_scope_issue_regressions.rs"]
 mod timing_scope_issue_regressions;
+#[path = "misc/part_select_cast_bounds_lhs.rs"]
+mod part_select_cast_bounds_lhs;
+
+#[path = "misc/elided_port_task_local_no_warning.rs"]
+mod elided_port_task_local_no_warning;
+
+#[path = "misc/percent_t_default_units.rs"]
+mod percent_t_default_units;
+#[path = "misc/sdf_receiver_bits_hdl_delay.rs"]
+mod sdf_receiver_bits_hdl_delay;
+#[path = "misc/continuous_assign_time_scope.rs"]
+mod continuous_assign_time_scope;

@@ -142,7 +142,13 @@ impl Simulator {
                     return h.map(|h| (h, prop));
                 }
             }
-            let h = self.eval_expr(&obj).to_u64()? as usize;
+            // §11.3.2: a receiver call held for this evaluation
+            // (`get().s.lo`) is found by its own node, not by a copy.
+            let recv = match &base.kind {
+                ExprKind::MemberAccess { expr, .. } => &**expr,
+                _ => &obj,
+            };
+            let h = self.eval_expr(recv).to_u64()? as usize;
             if h == 0 || self.heap.get(h).and_then(|o| o.as_ref()).is_none() {
                 return None;
             }
@@ -167,8 +173,13 @@ impl Simulator {
         // queue / dynamic / associative array (kept under its own storage
         // key, not in the frame) included.
         let nm = &h.path[0].name.name;
-        if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
-            || self.dyn_name_lookup(nm).is_some()
+        if self.local_stack.last().is_some_and(|l| {
+            l.contains_key(nm)
+                // An unpacked-struct formal keeps only its leaves and a
+                // `<name>.` marker in the frame (§13.5.2), and it hides a
+                // same-named property just the same (§23.9).
+                || (self.any_struct_formal_markers && l.contains_key(&format!("{nm}.")))
+        }) || self.dyn_name_lookup(nm).is_some()
         {
             return None;
         }
@@ -2892,6 +2903,11 @@ impl Simulator {
         if let Some(r) = self.class_member_select_ref(e) {
             return Some(r);
         }
+        // Pass the receiver itself, so `class_prop_receiver` finds a held
+        // receiver call (`get().s.lo`, §11.3.2).
+        if let ExprKind::MemberAccess { expr, member } = &e.kind {
+            return self.class_agg_member_parts(expr, &member.name);
+        }
         let (base, field) = Self::split_trailing_member(e)?;
         self.class_agg_member_parts(&base, &field)
     }
@@ -5032,6 +5048,49 @@ impl Simulator {
             }
         }
         e
+    }
+
+    pub(super) fn is_design_qualified_name(
+        &self,
+        h: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        let Some(first) = h.path.first() else {
+            return false;
+        };
+        let first_name = first.name.name.as_str();
+        crate::sv_parser::strip_unit_scope_name(first_name).is_some()
+            || (h.path.len() > 1
+                && first.selects.is_empty()
+                && (first_name == "$root" || first_name == self.module.name))
+    }
+
+    /// §3.12.1, §23.6: keep the qualifier on the storage name and turn only
+    /// the last segment's selects into value operations. Scope indices on
+    /// earlier segments still name instances and generate scopes.
+    pub(super) fn qualified_ident_selects(&self, e: &Expression) -> Option<Expression> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.last()?.selects.is_empty() || !self.is_design_qualified_name(h) {
+            return None;
+        }
+        Some(Self::hier_select_chain_from(h, e.span, h.path.len() - 1))
+    }
+
+    /// §7.10.1: each `$` belongs to its own selected queue, including when
+    /// the parser stores one of the selections inside a qualified name.
+    pub(super) fn name_select_chain(&self, e: &Expression) -> Option<Expression> {
+        let (ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. }) =
+            &e.kind
+        else {
+            return self.qualified_ident_selects(e);
+        };
+        let base = self.qualified_ident_selects(base)?;
+        let mut chain = e.clone();
+        if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &mut chain.kind {
+            **expr = base;
+        }
+        Some(chain)
     }
 
     /// §7.8.6: a write through a dynamic member of an associative-array

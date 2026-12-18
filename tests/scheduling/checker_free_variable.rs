@@ -54,3 +54,32 @@ endmodule
     };
     assert!(high(a[0]) != 0 || high(b[0]) != 0, "{out:?}");
 }
+
+/// IEEE 1800-2023 §17.7.2: checker free variables use the full width
+/// of a declared alias or packed aggregate.
+#[test]
+fn aliases_and_packed_struct_free_variables_receive_a_draw() {
+    let out = lines(r#"
+typedef bit [63:0] word_t;
+typedef struct packed { bit [31:0] a; bit [31:0] b; } pair_t;
+checker ck(event clk);
+  rand const word_t rt;
+  rand const bit [63:0] rd;
+  rand word_t ft;
+  rand bit [63:0] fd;
+  rand const pair_t pt;
+  always_ff @clk $display("R rt=%0h rd=%0h ft=%0h fd=%0h pt=%0h", rt, rd, ft, fd, pt);
+endchecker
+module t;
+  bit clk = 0;
+  always #5 clk = ~clk;
+  ck c1(posedge clk);
+  initial #12 $finish;
+endmodule
+"#);
+    assert_eq!(out.len(), 1, "{out:?}");
+    for field in out[0].split_whitespace().skip(1) {
+        let (_, hex) = field.split_once('=').expect("name and value");
+        assert_ne!(u64::from_str_radix(hex, 16).expect("64 bits"), 0, "{out:?}");
+    }
+}

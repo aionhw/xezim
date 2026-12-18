@@ -205,7 +205,48 @@ impl Simulator {
         result
     }
 
+    /// §7.10.2: dispatch a method on a selected qualified collection row
+    /// through the same receiver expression as its unqualified form.
+    fn qualified_collection_method(&mut self, func: &Expression) -> Option<Expression> {
+        let receiver;
+        let (recv, member) = match &func.kind {
+            ExprKind::MemberAccess { expr, member } => (&**expr, member),
+            ExprKind::Ident(name) if self.is_design_qualified_name(name) => {
+                let last = name.path.len().checked_sub(1)?;
+                let member = name.path.last().filter(|segment| segment.selects.is_empty())?;
+                let parent = name.path.get(last.checked_sub(1)?)?;
+                if parent.selects.is_empty() {
+                    return None;
+                }
+                receiver = self.method_receiver_expr(name, last);
+                (&*receiver, &member.name)
+            }
+            _ => return None,
+        };
+        let selected = self.qualified_ident_selects(recv)?;
+        let mut root = &selected;
+        while let ExprKind::Index { expr, .. } = &root.kind {
+            root = expr;
+        }
+        let ExprKind::Ident(name) = &root.kind else {
+            return None;
+        };
+        if !self.is_unpacked_array_storage(&self.resolve_hier_name(name)) {
+            return None;
+        }
+        Some(Expression::new(
+            ExprKind::MemberAccess {
+                expr: Box::new(selected),
+                member: member.clone(),
+            },
+            func.span,
+        ))
+    }
+
     pub(super) fn eval_call_inner(&mut self, func: &Expression, args: &[Expression]) -> Value {
+        if let Some(rewritten) = self.qualified_collection_method(func) {
+            return self.eval_call_inner(&rewritten, args);
+        }
         if let Some(value) = self.reduction_iterator_method_with_args(func, args) {
             return value;
         }
@@ -3513,8 +3554,30 @@ impl Simulator {
                         ) {
                             return v;
                         }
-                        // A virtual method: an illegal access (§8.4).
                         let base = decl.split('#').next().unwrap_or(&decl).to_string();
+                        // §8.10, §8.23: a STATIC method needs no object, so a
+                        // null receiver runs it on the declared class. With a
+                        // second top-level module the classes of `tb` are
+                        // instance-keyed (`tb.item`) and the call came here
+                        // instead of the member-access arm; it fell through
+                        // to the bare-name lookup and ran the ENCLOSING
+                        // class's same-named static (`seq::get_type`).
+                        if self.is_static_method(&base, &mname) {
+                            let saved = self
+                                .spec_for_null_receiver(
+                                    (hier.path.len() == 2).then(|| hier.path[0].name.name.as_str()),
+                                    &decl,
+                                )
+                                .map(|s| std::mem::replace(&mut self.current_spec, Some(s)));
+                            let res = self.exec_static_method_via_object(&base, &mname, args, 0);
+                            if let Some(prev) = saved {
+                                self.current_spec = prev;
+                            }
+                            if let Some(v) = res {
+                                return v;
+                            }
+                        }
+                        // A virtual method: an illegal access (§8.4).
                         if hier.path.len() == 2
                             && self.class_has_method(&base, &mname)
                             && !self.is_static_method(&base, &mname)

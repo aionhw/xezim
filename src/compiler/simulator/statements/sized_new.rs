@@ -17,7 +17,15 @@ impl Simulator {
         mut first_row: Option<(&'e Expression, super::unpacked_slices::UnpackedLayout<'e>)>,
     ) -> Vec<Value> {
         let mut all_vals: Vec<Value> = Vec::new();
+        let held = self.recv_call_memo.len();
         for (position, expr) in items.into_iter().enumerate() {
+            // §11.3.2: an operand is evaluated once. The arms below look it
+            // up several ways before reading it; hold its receiver call
+            // (`get().q`, `get().v[7:4]`) until the next operand.
+            self.recv_call_memo.truncate(held);
+            let frozen = self.freeze_member_read_selects(expr);
+            let expr = frozen.as_ref().unwrap_or(expr);
+            self.pin_stmt_recv_calls(&[expr]);
             // §10.10, §13.4.1: a call returning an unpacked array contributes
             // the elements it returns, in order (the call runs once).
             if matches!(expr.kind, ExprKind::Call { .. })
@@ -132,6 +140,7 @@ impl Simulator {
             }
             all_vals.push(self.eval_expr(expr));
         }
+        self.recv_call_memo.truncate(held);
         all_vals
     }
 

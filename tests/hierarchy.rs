@@ -117,6 +117,8 @@ mod implicit_net_name_collision;
 mod implicit_net_submodule;
 #[path = "hierarchy/imported_name_hier_ref.rs"]
 mod imported_name_hier_ref;
+#[path = "hierarchy/inout_concat_port_selects.rs"]
+mod inout_concat_port_selects;
 #[path = "hierarchy/inout_port_default.rs"]
 mod inout_port_default;
 #[path = "hierarchy/instance_var_init_signedness.rs"]
@@ -127,6 +129,10 @@ mod interface_array_element_ports;
 mod interface_array_whole_ports;
 #[path = "hierarchy/interface_default_clocking.rs"]
 mod interface_default_clocking;
+#[path = "hierarchy/interface_exported_tasks.rs"]
+mod interface_exported_tasks;
+#[path = "hierarchy/interface_forkjoin_tasks.rs"]
+mod interface_forkjoin_tasks;
 #[path = "hierarchy/ivtest_port_cluster.rs"]
 mod ivtest_port_cluster;
 #[path = "hierarchy/local_method_static_binding.rs"]
@@ -199,6 +205,8 @@ mod percent_m_scope;
 mod pkg_subroutines_and_unit_scope;
 #[path = "hierarchy/port_actual_legality.rs"]
 mod port_actual_legality;
+#[path = "hierarchy/port_actual_packed_shape.rs"]
+mod port_actual_packed_shape;
 #[path = "hierarchy/port_default_child_scope.rs"]
 mod port_default_child_scope;
 #[path = "hierarchy/port_net_driven_from_inside.rs"]
@@ -369,6 +377,8 @@ mod package_virtual_interfaces;
 
 #[path = "hierarchy/vif_associative_bindings.rs"]
 mod vif_associative_bindings;
+#[path = "hierarchy/vif_hierarchical_variable.rs"]
+mod vif_hierarchical_variable;
 
 #[path = "hierarchy/vif_returned_receivers.rs"]
 mod vif_returned_receivers;
@@ -544,6 +554,8 @@ mod bind_instance_names_core_201;
 mod instance_struct_members_root_1046;
 #[path = "hierarchy/root_member_after_element_select.rs"]
 mod root_member_after_element_select;
+#[path = "hierarchy/root_select_before_last_select.rs"]
+mod root_select_before_last_select;
 #[path = "hierarchy/shared_net_initializer_targets.rs"]
 mod shared_net_initializer_targets;
 #[path = "hierarchy/negative_genvar_cached.rs"]
@@ -617,3 +629,20 @@ mod sibling_wildcard_import_enum_318;
 mod nested_generate_scope_read_sensitivity;
 #[path = "hierarchy/generate_implicit_port_connections.rs"]
 mod generate_implicit_port_connections;
+#[path = "hierarchy/outside_top_generate_branch_unchecked.rs"]
+mod outside_top_generate_branch_unchecked;
+
+#[path = "hierarchy/case_enum_label_instance_scope.rs"]
+mod case_enum_label_instance_scope;
+
+#[path = "hierarchy/array_query_instance_param_range.rs"]
+mod array_query_instance_param_range;
+
+#[path = "hierarchy/module_class_upward_task_call.rs"]
+mod module_class_upward_task_call;
+
+#[path = "hierarchy/generate_instance_bad_named_port.rs"]
+mod generate_instance_bad_named_port;
+
+#[path = "hierarchy/qualified_collection_selects.rs"]
+mod qualified_collection_selects;

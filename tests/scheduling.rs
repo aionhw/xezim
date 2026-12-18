@@ -472,6 +472,8 @@ mod or_vacuity_508;
 
 #[path = "scheduling/or_settles_early_533.rs"]
 mod or_settles_early_533;
+#[path = "scheduling/sva_or_settle_early.rs"]
+mod sva_or_settle_early;
 
 #[path = "scheduling/until_folding_510.rs"]
 mod until_folding_510;
@@ -713,3 +715,45 @@ mod global_clocking_sampled_functions;
 mod checker_free_variable;
 #[path = "scheduling/always_comb_time0_no_events.rs"]
 mod always_comb_time0_no_events;
+
+#[path = "scheduling/release_always_comb_variable_holds.rs"]
+mod release_always_comb_variable_holds;
+
+#[path = "scheduling/final_block_m_scope.rs"]
+mod final_block_m_scope;
+
+#[path = "scheduling/vif_operator_event_expr.rs"]
+mod vif_operator_event_expr;
+
+#[path = "scheduling/semaphore_put_after_wait_wakeup.rs"]
+mod semaphore_put_after_wait_wakeup;
+
+#[path = "scheduling/armed_shadow_wide_read.rs"]
+mod armed_shadow_wide_read;
+
+#[path = "scheduling/sva_local_var_sampled_rhs.rs"]
+mod sva_local_var_sampled_rhs;
+
+#[path = "scheduling/event_alias_decl_init.rs"]
+mod event_alias_decl_init;
+
+#[path = "scheduling/always_own_write_no_retrigger.rs"]
+mod always_own_write_no_retrigger;
+
+#[path = "scheduling/program_zero_delay_reinactive.rs"]
+mod program_zero_delay_reinactive;
+
+#[path = "scheduling/time0_arm_all_roots_first.rs"]
+mod time0_arm_all_roots_first;
+#[path = "scheduling/comb_whole_struct_read_sensitivity.rs"]
+mod comb_whole_struct_read_sensitivity;
+#[path = "scheduling/function_callee_read_beside_formal.rs"]
+mod function_callee_read_beside_formal;
+#[path = "scheduling/observer_runs_after_settle.rs"]
+mod observer_runs_after_settle;
+#[path = "scheduling/star_suspending_body.rs"]
+mod star_suspending_body;
+#[path = "scheduling/lazy_initial_order.rs"]
+mod lazy_initial_order;
+#[path = "scheduling/lazy_initial_unrolled_1056.rs"]
+mod lazy_initial_unrolled_1056;

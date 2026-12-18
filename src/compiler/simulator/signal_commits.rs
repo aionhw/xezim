@@ -604,6 +604,23 @@ impl Simulator {
         }
     }
 
+    /// Record a blocking write to edge position `p` made while an edge
+    /// block or an edge continuation ran (§9.2 rescan), with its writer.
+    #[inline(always)]
+    pub(super) fn note_edge_exec_write(&mut self, p: usize) {
+        if !self.edge_exec_seen[p] {
+            self.edge_exec_seen[p] = true;
+            self.edge_exec_wrote.push(p);
+            if let Some(w) = self.edge_exec_writer.get_mut(p) {
+                *w = self.current_pid;
+            }
+        } else if let Some(w) = self.edge_exec_writer.get_mut(p) {
+            if *w != self.current_pid {
+                *w = EDGE_EXEC_WRITER_MANY;
+            }
+        }
+    }
+
     #[inline(always)]
     pub(super) fn note_edge_write(&mut self, id: usize) {
         // Parked-waiter index — see the write_sig! twin. The in-place write
@@ -613,11 +630,7 @@ impl Simulator {
         if self.in_edge_block || self.in_edge_cont {
             if let Some(&p) = self.sig_to_edge_pos.get(id) {
                 if p >= 0 {
-                    let p = p as usize;
-                    if !self.edge_exec_seen[p] {
-                        self.edge_exec_seen[p] = true;
-                        self.edge_exec_wrote.push(p);
-                    }
+                    self.note_edge_exec_write(p as usize);
                 }
             }
         }

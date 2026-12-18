@@ -571,6 +571,26 @@ impl Simulator {
             } else if let Some(id) = id {
                 self.forced_signals.remove(&id);
                 self.ctl_note_external_write(id);
+                // §10.6.2: a variable written only by procedural blocks
+                // (`always_comb`, `always @*`) keeps the forced value until
+                // the next procedural assignment to it; it is not
+                // recomputed by the release itself.
+                let writers = self.comb_writers_of(id);
+                let procedural_only = !writers.is_empty()
+                    && !self.cont_driven.contains(&id)
+                    && writers.iter().all(|&e| {
+                        let entry = &self.comb_entries[e];
+                        entry.cold.always_pid.is_some()
+                            || matches!(
+                                entry.item,
+                                CombItem::AlwaysBlock { .. } | CombItem::CompiledAlwaysBlock { .. }
+                            )
+                    });
+                if procedural_only {
+                    self.invalidate_edge_blocks_for_release(Some(id));
+                    self.dirty_any = true;
+                    return;
+                }
                 // Re-evaluate continuous drivers (nets). For a variable no
                 // comb entry writes it, so the scan finds nothing and the
                 // value is retained.

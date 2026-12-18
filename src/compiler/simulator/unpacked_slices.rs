@@ -111,7 +111,10 @@ impl Simulator {
                     None
                 };
                 if let Some((mut dims, ew)) = layout {
-                    if let Some(declared) = cd.array_prop_decl_dims.get(member) {
+                    if let Some(declared) = self
+                        .unpacked_decl_dims_opt(name)
+                        .or_else(|| cd.array_prop_decl_dims.get(member).map(Vec::as_slice))
+                    {
                         for (dim, &(l, r)) in dims.iter_mut().zip(declared) {
                             if l > r {
                                 *dim = (dim.1, dim.0);

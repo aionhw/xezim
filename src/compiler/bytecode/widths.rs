@@ -8,6 +8,13 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn infer_lhs_width(&self, lhs: &Expression) -> u32 {
+        // §7.2.1: a member of a register-backed packed-struct local, formal
+        // or return variable (`r.data = v`) is as wide as the member. It is
+        // no signal, so the lookups below fell to the 32-bit default and the
+        // right-hand side was cut to 32 bits before the member store.
+        if let Some((_, m)) = self.formal_struct_member(lhs) {
+            return m.width;
+        }
         match &lhs.kind {
             ExprKind::Ident(hier) => {
                 // Register-backed locals FIRST — they shadow any same-named

@@ -1395,6 +1395,7 @@ impl Simulator {
             }
         }
         self.edge_exec_seen = vec![false; self.edge_signal_ids.len()];
+        self.edge_exec_writer = vec![EDGE_EXEC_WRITER_MANY; self.edge_signal_ids.len()];
         if self.dirty_edge || self.dirty_edge_shadow {
             self.edge_pos_seen = vec![false; self.edge_signal_ids.len()];
         }
@@ -1634,6 +1635,9 @@ impl Simulator {
         }
         pre_inits.extend(std::mem::take(&mut self.module.static_init_blocks));
         self.exec_pre_time0_init_blocks(pre_inits, false);
+        // §6.17: `event done = ack;` merged the two events before any
+        // procedure starts; record it for the static event controls.
+        self.record_static_event_merges();
         // §10.5/§8.9: class static property initializers (call-based, `= new`,
         // and plain expressions like `static int sc = pk::p2 + 1;`) must run
         // AFTER the package/module non-constant decl inits, exactly once at
@@ -2596,6 +2600,16 @@ impl Simulator {
                     }
                 }
             }
+            // §6.21, §10.3.2: these initializers run after the time-0 settle,
+            // so carry their writes into continuous assignments and
+            // `always_comb` here. As in that settle, a plain `always` is not
+            // waiting on its event control yet (§9.2.2.1) and the time-0
+            // entries, which already ran, are not seeded again.
+            let fired = std::mem::replace(&mut self.comb_time0_fired, false);
+            let time0 = std::mem::take(&mut self.comb_time0_idx);
+            self.settle_combinatorial();
+            self.comb_time0_idx = time0;
+            self.comb_time0_fired = fired;
         }
         for id in self.dirty_list.drain(..) {
             if id < self.dirty_signals.len() {

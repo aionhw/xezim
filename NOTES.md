@@ -16,6 +16,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a value a VPI routine writes from `cbStartOfSimulation`, such as cocotb's
   `Immediate` write, the default sampled value of the bits it wrote, so an
   assertion attempt at a time-0 clock edge reads it (§16.5.1, #2109). Off by default.
+- `--sva-or-settle-early` (`XEZIM_SVA_OR_SETTLE_EARLY=1`) settles a property
+  `or` as soon as one operand holds vacuously while the other is pending: a
+  nonvacuous success if the pending operand is already known to be
+  nonvacuous, else a vacuous one. By default the attempt waits for the
+  pending operand, whose result decides the vacuity (§16.12.4, §16.14.8, #2232).
+- `--time0-arm-all-roots-first` (`XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1`) arms
+  the event-headed `always` blocks of every top-level module before the other
+  time-0 processes of any top, so an `always @(e)` in one top sees an
+  `initial` block in another top write `e` at time 0 (§4.7, §9.2, #2235). Off by
+  default: each top still starts as one block.
 
 **Performance**
 
@@ -46,16 +56,231 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Keep a bus that is written bit by bit and read whole by many entries on the
   legacy join instead of expanding it into the writer x reader product
   (§10.3, §11.5.1); invalidate prepared ordering caches again.
+- Use the object's specialized bounds and declared order for fixed unpacked
+  class properties, including fixed arrays of queues and array queries
+  (§7.4.2, §8.25, §20.7, core #504).
+- Empty unretained queues, dynamic arrays and associative arrays on each UPF
+  power-down, including rows in fixed arrays (IEEE 1801 §4.4, #2234).
+- Run every exported definition of an `extern forkjoin` interface task
+  (§25.7.4, core #518).
+- Settle writes from an instance's static initializers before time zero
+  (§6.21, §10.3.2, #2218).
+- Fold constant reductions to their single-bit result in compiled selects
+  and replication counts (§11.4.9, #2220).
+- Preserve dynamic and queue-end indices in root-qualified array reads and
+  writes (§23.6, §7.10.1, #2223).
+- Resolve top- and unit-qualified collection selects in reads, nonblocking
+  writes, and queue methods (§3.12.1, §7.10, §10.4.2, §23.6, #2225–#2228).
+- Let library callers set a fresh coverage output path before each
+  simulation (#2222).
+- Resolve ordinary interface tasks defined by a connected module and
+  diagnose multiple exports (§25.7, #514 in core).
+
+- Preserve single evaluation of calls and side-effect selects in unpacked
+  concatenation operands, and include every element returned by a method
+  called through another function (§10.10, §11.3.2, §13.4.1, #2213, #2215, #2217).
+- Copy associative-array concatenation operands before writing any rows,
+  in the destination's declared order (§7.6, §7.8, §10.10, #2210, #2211).
+- Build a fresh VPI object model for each library simulation, including
+  sequential calls on the same thread (§37, §38, #2212).
+- Use converted parameter values and generate-block local declarations to
+  choose UPF corruption targets (§6.20.2, §23.9, §27.4, §27.5,
+  core #510 and #511).
+- Retain the NUL byte of an empty string inside nested integral constant
+  concatenations (§11.10.3, core #512).
+- Initialize packed typedef and packed struct checker free variables with
+  an unconstrained draw (§17.7.2, core #513).
+
+- Keep an input port's declared packed shape when its actual is a
+  multi-dimensional packed element select; the formal keeps its own net
+  driven by the connection assign instead of substituting the actual
+  (§7.4.1, §23.3.3, core #461).
+
+- `$sdf_annotate` honours its `scale_factors`, `scale_type` and `log_file`
+  arguments: the SDF values are scaled (`FROM_MTM`, `FROM_MINIMUM`,
+  `FROM_TYPICAL`, `FROM_MAXIMUM`) before `mtm_spec` picks one, and the log
+  file gets a line for each annotated construct. A malformed scale argument
+  is reported and ignored. Scaling and log generation avoid extra copies of
+  the SDF and its annotation log (§32.9, #2241).
+
+- Preserve continuous assignments to array elements of nested unpacked
+  structs, including packed selects and module-qualified targets
+  (§7.4.2, §10.3.2, §23.8).
+
+- Run a program's `#0` continuations and event wakeups before the program's
+  nonblocking updates, as the Re-Inactive region requires (§4.5, §24.3.1).
+
+- Accept `super.new()` as the first statement of a `begin ... end` block
+  that opens a constructor body; it is still the first statement executed
+  (§8.15).
+
+- Do not run an `always` block with an explicit event list again for a
+  change made by its own blocking write while it ran (§9.4.2).
+
+- Fold a time literal or a real constant expression over module parameters
+  in a class specialization typedef (`typedef A #(.TT(48ns)) a_t;`,
+  `.TT(6*CyclTime*0.8)`) to the scaled value instead of the class's default
+  (§8.25, §5.8, §23.10).
+- Fold a class specialization's value argument written over module
+  parameters or `$bits` of a type (`typedef B #(M*8) t;`, `typedef C
+  #(DATA_W) t;` with a class parameter also named `DATA_W`, `extends mem
+  #($bits(addr_t))`) instead of giving the class its default or sizing its
+  types wrong (§8.25, §20.6.2, §23.10).
+
+- Return every element of a multi-dimensional fixed unpacked array from a
+  function (`typedef int arr_t [2][3]; function arr_t f();`), to procedural
+  and continuous assignments; the caller read zeros (§13.4, §7.6).
+
+- Keep an automatic task local's declared type while another process waits
+  in a task whose formal has the same name (§6.21, §13.3).
+
+- Narrow a constraint disjunction to its feasible branches, so `randomize()`
+  no longer fails when a class also has an unrelated constraint block (§18.5).
+
+- Give an array of interface instances a `vpiInterfaceArray` VPI object with
+  its size, elements and indexed access (§37.10).
+
+- Size a class's packed properties and method locals written with its own
+  value parameter (`logic [DATA_W-1:0] p;`) from each specialization when
+  the module that uses the class declares a parameter of the same name; the
+  module's value was taken (§8.25, §6.20.2).
+
+- Construct the element in `arr[i] = new(...)` when the array's element type
+  is a typedef or type parameter of a module instance (`typedef P#(W) lp;
+  lp d[2];`); the element stayed null (§8.7, §6.18, §23.10).
+
+- Bind a virtual-interface variable assigned through a hierarchical name
+  (`top.vif = a;`) and resolve members reached through one (`hb.v.d`)
+  (§23.6, §25.9).
+
+- Keep every bit of a member written into a packed-struct local in a
+  compiled process or inlined function (`T ret; ret.data = x.data;` with a
+  64-bit `data`); the value was cut to 32 bits (§7.2.1, §6.20.3, §13.4).
+
+- Drive the nets of a concatenation connected to an inout port from bit- and
+  part-selects of the port; those drivers were lost (§11.5.1, §23.3.3.3).
+
+- Keep a VPI deposit on a net of a concatenated assign target, or on a net
+  connected to an element of an instance array, until the driver of that net
+  changes value (§23.3.3.5, §38.34).
+
+- A static method called through a null class property (`own.get_type()`) runs the static of the property's declared class when the design has more than one top module; it ran the enclosing class's same-named static, or returned an empty value (§8.10, §8.23).
+
+- A fixed-size array member of an unpacked-struct formal assigned to a dynamic array (`loc = i.sd;`, `o.d = i.sd;`) copies every element and sizes the target; it gave one element or none (§7.6, §13.5.1).
+
+- In a class method, an unpacked-struct formal hides a property of the same name: `s.n = 8` with a formal `s` writes the formal, not `this.s`, for `input`, `output` and `inout` formals (§13.3, §23.9).
+
+- Split a constraint relation over the arms of a conditional operator whose
+  condition reads random variables, so a soft constraint that conflicts with
+  `m0 >= ((lo >= 0) ? lo : 0)` is dropped instead of failing randomize()
+  (§11.4.11, §18.5.14.1).
+
+- Treat a function call in a constraint as a state value that depends only on
+  its arguments, so a bound like `m1 <= f(hi)` no longer makes a satisfiable
+  constraint set fail to randomize (§18.5.12).
+
+- Wake a static event control on either name of an event merged by a
+  declaration initializer (`event done = ack;`) when the other name is
+  triggered (§6.17, §15.5.5).
+
+- Evaluate the right-hand side of a sequence match item's local variable
+  assignment with sampled values (§16.10, §16.5.1).
+
+- A named connection to a port the module does not have is reported for an
+  instance inside a generate loop or generate `if` too; the connection was
+  dropped and the design ran (§23.3.2.2).
+
+- Print `%t` in the design's smallest time precision when no
+  `$timeformat` call set the units, also when that precision is coarser
+  than 1 ns (§20.4.3, §21.2.1.3).
+
+- Skip the armed-edge shadow check of a flop whose read snapshot is not
+  valid (a read wider than 64 bits), so `XEZIM_ARMED_EDGE_SHADOW=1` no
+  longer stops a correct run with a false miss (§9.4.2).
+
+- A task or function local named like an input port that was left out as
+  unobserved (`for (int i = ...)` next to an elided port `i`) no longer prints
+  the warning that results depending on the port may be wrong (§13.3, §23.3.3).
+
+- A row of a subroutine-local queue of queues passed by value (`show(lq[0])`) now reaches the callee as that row; the callee saw an empty queue while `foreach` ran over the bits of its element type (§13.5.1, §7.10).
+
+- `qq.push_back(f())` into a queue of queues, where `f` returns a queue, appends a copy of the returned queue; it appended an empty queue (§7.10.2.4, §13.4.1).
+
+- When two packages export a subroutine under the same C name, a call from C reaches the export of the current scope: the package of the context import that called C, or the package `svSetScope` selected; it always reached the first package (§35.5.3).
+
+- Resume a `wait (cond)` that a write made true before the process a
+  later `semaphore.put()` of the same process hands the key to, so
+  UVM's pipelined sequencer hand-off no longer loses the wakeup
+  (§4.7, §9.4.3, §15.3).
+
+- Print a class property declared `string`, by the keyword or a typedef,
+  selected through a handle (`$display("%p", o.s)`) as a quoted string, not
+  as the integer of its bytes (§21.2.1.7).
+
+- Fold a specialization argument that names a constant of a non-parameterized
+  class (`db #(P::w)`) to its value, so `db #(P::w)` and `db #(16)` are one
+  specialization with one set of static members (§8.23, §8.25).
+
+- A method assignment to a collection property (`data = dat;`) writes the property when the calling task has an automatic local of the same name; it wrote the caller's local and left the property empty (§23.9).
+
+- Wait on an event control whose expression combines virtual-interface
+  members with operators (`@(posedge vif.clk && vif.en)`) instead of
+  returning at once (§9.4.2, §25.9).
+
+- A hierarchical task call in a method of a class declared inside a module (`b.get(x)`) runs the task of the instance that holds the class when the method is started from a process outside that instance; it returned at once without running (§23.8, §8.3).
+
+- Print the scope of the block that holds a `final` procedure for `%m`,
+  not the scope of the process that called `$finish` (§9.2.3, §21.2.1.7).
+
+- `$high(d)`, `$left(d)` and the other array queries of a parameter-sized
+  variable in a module below the top fold in a continuous assignment or an
+  always_comb; a bit select `d[$high(d)]` there read x (§20.7, §23.10).
+
+- An enum label in a case item of a module below the top names that module's
+  constant again; with another module declaring a label of the same name, the
+  compiled case compared against the other module's value (§6.19, §12.5).
+
+- A part-select target whose bounds are casts (`a[unsigned'(63):unsigned'(0)] = ...`,
+  `c[int'(63):0]`) in a continuous assignment or an always_comb writes every bit
+  again; the compiled store took a 32-bit default width and wrote only the low
+  32 bits (§11.5.1, §6.24.1).
+
+- Print a single space for a null argument in a display task
+  (`$display("a", , "b")` prints `a b`, not `a0b`) (§21.2.1).
+
+- Keep the forced value of a released variable that only procedural
+  blocks (`always_comb`, `always @*`) write until the next procedural
+  assignment, instead of recomputing it at the release (§10.6.2).
+
+- With a top chosen by `-s`, the conditional generate branches of a module the
+  top does not reach are not checked against the module's parameter defaults; a
+  branch legal only under an instantiation's overrides stopped the run with
+  "is not a member of the struct or union" (§23.3.1, §27.5).
+
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
 - Run an `always_comb` once at time zero also when no other event is
   scheduled at time zero (§9.2.2.2.2).
+- Select row `a[i]` in `$root.top.a[i][k]` when `i` is `$`, a variable or a
+  call (made once), in reads and in blocking and nonblocking writes; the row
+  select was dropped, so `a[k]` was read or written (§23.6, §7.10.1).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
+- Deliver a parameterized mailbox's message to `try_get` and `try_peek`
+  whatever the type of the `put` argument it was converted from. An integer
+  put to `mailbox #(real)`, a real or enum put to `mailbox #(int)` and a
+  string literal put to a packed mailbox stayed in the box, and the call
+  returned -1 (§15.4.9).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
 - Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
 - Commit a batch of zero-delay inertial VPI puts before invoking its value-change callbacks (§38.34, #2106).
+- Update the continuous assignments and `always_comb` blocks that read a
+  module variable written by a static variable initializer in an instance's
+  `initial` block before time zero, as for the top module (§6.21, §10.3.2).
+- Fold a constant reduction used as a select index, part-select width or
+  replication count in a continuous assignment or `always_comb` to its
+  one-bit result, not to its operand (§11.4.9).
 
 - Preserve unpacked array types in virtual overrides and identify the first
   static-task ref formal in declaration order (core #455, #449).
@@ -71,6 +296,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Set the coverage work-area path without changing the process environment (#2100).
 - Keep read-only level-sensitive blocks in the observer pass when the
   levelized settle is requested (#2108).
+- Accept VPI calls from another thread while the simulator waits in a VPI
+  routine, as cocotb's `bridge` makes them. Since 68b74813 they failed: the
+  time read as 0, and reading a signal crashed cocotb (§38, #2096).
 
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).

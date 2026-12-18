@@ -773,7 +773,7 @@ impl Simulator {
                 match n_open {
                     0 => false,
                     1 => self.csp_enforce(csp, open.unwrap(), st),
-                    _ => true,
+                    _ => self.csp_or_enforce(csp, ns, st),
                 }
             }
             Node::If {
@@ -827,6 +827,74 @@ impl Simulator {
                     }
                 }
             },
+        }
+    }
+
+    /// A disjunction with two or more open alternatives (§18.5): enforce
+    /// each alternative on its own (`csp_probe`); one that fails is dropped,
+    /// a single survivor is enforced, and a variable every survivor narrows
+    /// keeps only the union of what they leave it. Without this,
+    /// `(k < 1) || (k == 0)` left a 32-bit `k` its whole range, and the
+    /// search refuted it one value at a time until it gave up. Not nested
+    /// (a probe takes no probes) and only for a few alternatives.
+    fn csp_or_enforce(&mut self, csp: &Csp, ns: &[Node], st: &mut St) -> bool {
+        const OR_PROBE_MAX: usize = 8;
+        if st.probing {
+            return true;
+        }
+        // `a || b || c` nests: probe its leaves (a probe takes no probes).
+        fn leaves<'n>(ns: &'n [Node], out: &mut Vec<&'n Node>) {
+            for m in ns {
+                match m {
+                    Node::Or(inner) => leaves(inner, out),
+                    _ => out.push(m),
+                }
+            }
+        }
+        let mut alts: Vec<&Node> = Vec::new();
+        leaves(ns, &mut alts);
+        if alts.len() > OR_PROBE_MAX {
+            return true;
+        }
+        let mut alive: Vec<(&Node, Vec<(usize, Dom)>)> = Vec::new();
+        for m in alts {
+            if self.csp_status(csp, m, st) == Some(false) {
+                continue;
+            }
+            if let Some(d) = self.csp_probe(csp, &[m], st) {
+                alive.push((m, d));
+            }
+        }
+        match alive.len() {
+            0 => false,
+            1 => {
+                let m = alive[0].0;
+                self.csp_enforce(csp, m, st)
+            }
+            _ => {
+                let (first, rest) = alive.split_first().unwrap();
+                for (v, d0) in &first.1 {
+                    let mut all: Vec<(i128, i128)> = d0.clone();
+                    let mut every = true;
+                    for (_, ds) in rest {
+                        match ds.iter().find(|(u, _)| u == v) {
+                            Some((_, d)) => all.extend(d.iter().copied()),
+                            None => {
+                                every = false;
+                                break;
+                            }
+                        }
+                    }
+                    if !every {
+                        continue;
+                    }
+                    let nd = dom_meet(&st.d[*v], &dom_norm(all));
+                    if !st.set(*v, nd) {
+                        return false;
+                    }
+                }
+                true
+            }
         }
     }
 

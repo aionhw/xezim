@@ -295,6 +295,29 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<Vec<(String, FormalMember)>> {
         use crate::compiler::elaborate as el;
         let types = self.typedef_types?;
+        // §6.20.3, §13.4: a local declared with a type parameter (`T ret;`
+        // in a function of `child #(type T)`) names the instance's binding,
+        // kept under the instance's scope; the bare name found none, so the
+        // local had no member layout and a member store fell to the 32-bit
+        // default width, cutting a 64-bit member in half.
+        let scoped;
+        let dt = match dt {
+            crate::ast::types::DataType::TypeReference {
+                name,
+                dimensions,
+                type_args,
+                ..
+            } if dimensions.is_empty() && type_args.is_empty() && !name.has_scope() => {
+                match self.typedef_type_entry(name, None) {
+                    Some((_, t)) => {
+                        scoped = t.clone();
+                        &scoped
+                    }
+                    None => dt,
+                }
+            }
+            _ => dt,
+        };
         let fields = el::packed_struct_field_layout(dt, self.params?, self.typedefs?, types)?;
         if fields.is_empty() || fields.iter().any(|&(_, off, w)| w == 0 || off + w > width) {
             return None;

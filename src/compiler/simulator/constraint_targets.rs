@@ -1080,9 +1080,10 @@ impl Simulator {
             };
             if let Some((shape, _, _)) = cd.array_of_coll_properties.get(&member) {
                 let bounds = fixed_only.then(|| {
-                    cd.array_prop_decl_dims
-                        .get(&member)
-                        .cloned()
+                    let scoped = format!("{handle}#{member}");
+                    self.unpacked_decl_dims_opt(&scoped)
+                        .map(<[_]>::to_vec)
+                        .or_else(|| cd.array_prop_decl_dims.get(&member).cloned())
                         .unwrap_or_else(|| shape.clone())
                 });
                 return Some((handle, member, shape.len(), bounds));

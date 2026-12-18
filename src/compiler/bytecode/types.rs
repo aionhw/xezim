@@ -70,7 +70,16 @@ impl<'a> BytecodeCompiler<'a> {
         };
         if let Some(owner) = scope.or_else(|| self.inlining_stack.last().map(String::as_str)) {
             // A callee/alias belongs to this scope, not its caller's class.
+            // §6.20.3, §13.4: a module function registered under its bare
+            // name (`copy`) is the instance's, so a type parameter it names
+            // (`T ret;`) is the instance's binding, kept under its scope.
+            let module_fn = !owner.contains('.') && !owner.contains("::");
             return in_scope(owner)
+                .or_else(|| {
+                    module_fn
+                        .then(|| self.scope_hint.as_deref().and_then(in_scope))
+                        .flatten()
+                })
                 .or_else(|| other.and_then(|t| t.get_key_value(bare)))
                 .or_else(|| table.get_key_value(bare));
         }

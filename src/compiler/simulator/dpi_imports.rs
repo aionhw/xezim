@@ -1994,7 +1994,22 @@ impl Simulator {
                     };
                     let ty =
                         port.and_then(|p| self.dpi_c_type(&p.data_type, &p.dimensions, false).ok());
-                    let size = ty.as_ref().map_or(8, |t| t.size_align().0);
+                    let size = match ty.as_ref() {
+                        Some(t) => match t.checked_size_align() {
+                            Some((s, _)) => s,
+                            None => {
+                                self.emit_severity_text(
+                                    "Error",
+                                    &format!(
+                                        "DPI import '{}' struct/array argument layout overflows",
+                                        sv_name
+                                    ),
+                                );
+                                return None;
+                            }
+                        },
+                        None => 8,
+                    };
                     let mut buf = vec![0u64; size.div_ceil(8).max(1)];
                     let mut flat = None;
                     if let (Some(t), Some(p), Some(arg)) = (&ty, port, args.get(i)) {

@@ -4685,7 +4685,7 @@ impl Simulator {
         let (tf_units, tf_prec, tf_suffix, tf_width) = self
             .time_format
             .clone()
-            .unwrap_or_else(|| (Self::secs_to_exp(self.tick_s), 0, String::new(), 20));
+            .unwrap_or_else(|| (self.tf_default_units, 0, String::new(), 20));
         let shift = scope_unit_exp - tf_units;
         if (-19..=19).contains(&shift)
             && !value.is_real
@@ -4716,7 +4716,7 @@ impl Simulator {
         let (tf_units, tf_prec, tf_suffix, tf_width) = self
             .time_format
             .clone()
-            .unwrap_or_else(|| (tick_exp, 0, String::new(), 20));
+            .unwrap_or_else(|| (self.tf_default_units, 0, String::new(), 20));
         let shift = tick_exp - tf_units;
         if (-19..=19).contains(&shift) {
             return (

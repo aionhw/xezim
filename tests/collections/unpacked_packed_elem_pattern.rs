@@ -163,3 +163,46 @@ endmodule",
         "c1=00000000000000000005 c2=00000000060000000006 st=5a5a,5a5a ca=fefe,fefe cv=1234 pk=1234",
     );
 }
+
+#[test]
+fn continuous_named_pattern_on_array_element_under_indexed_generate_scope() {
+    let msgs = messages(
+        r#"package pkg;
+  typedef struct packed { logic [61:0] data; } payld_t;
+  typedef logic [6:0] dest_t;
+  typedef struct packed {
+    payld_t trq_payld;
+    dest_t  dest;
+  } srb_trq_payld_t;
+endpackage
+
+module sub import pkg::*; #(parameter NUM_SRBS = 32) (
+  input  wire payld_t         ret_payld_i,
+  input  wire dest_t          dest_i,
+  output srb_trq_payld_t      out_o
+);
+  srb_trq_payld_t rspo_payld [NUM_SRBS:0];
+  assign rspo_payld[NUM_SRBS] = '{trq_payld: ret_payld_i, dest: dest_i};
+  assign out_o = rspo_payld[NUM_SRBS];
+endmodule
+
+module top;
+  import pkg::*;
+  payld_t         payld;
+  srb_trq_payld_t out;
+  for (genvar slc = 0; slc < 2; slc++) begin : g_per_slc
+    sub u_srb (
+      .ret_payld_i(payld),
+      .dest_i(7'h01),
+      .out_o()
+    );
+  end
+  assign out = g_per_slc[1].u_srb.out_o;
+  initial begin
+    payld = 62'h2000007f00000000;
+    #1 $display("rspo=%h out=%h", g_per_slc[1].u_srb.rspo_payld[32], out);
+  end
+endmodule"#,
+    );
+    assert_line(&msgs, "rspo=1000003f8000000001 out=1000003f8000000001");
+}
