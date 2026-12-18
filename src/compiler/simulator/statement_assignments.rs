@@ -5162,6 +5162,25 @@ impl Simulator {
             }
             return;
         }
+        // §7.6, §13.5.1: a fixed-size array MEMBER of an unpacked-struct
+        // formal or local (`d = i.sd`) has no array of its own; its elements
+        // are leaves of the subroutine frame (`i.sd[0]`...). Copy them into a
+        // dynamic-array destination, which takes their count. It was read as
+        // one scalar, leaving a one-element array or none.
+        if let Some(dst) = l_dyn.clone()
+            && r_dyn.is_none()
+            && let Some(vals) = self.frame_struct_member_elems(rvalue)
+        {
+            let n = vals.len() as u64;
+            for (i, v) in vals.into_iter().enumerate() {
+                self.set_signal_value_by_name(&format!("{}[{}]", dst, i), v);
+            }
+            self.set_queue_size(&dst, n);
+            if !self.in_edge_block {
+                self.settle_combinatorial();
+            }
+            return;
+        }
         // LHS fixed array  ←  RHS dynamic array/prop
         // Multi-dimensional unpacked arrays: whole copy (`w = v`) and
         // row copy (`r = v[1]`, `v[1] = r`) go element-wise by suffix;

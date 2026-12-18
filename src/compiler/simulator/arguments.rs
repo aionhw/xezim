@@ -1931,6 +1931,45 @@ impl Simulator {
             .then_some(flat)
     }
 
+    /// §7.2, §7.6: the elements, in declared left-to-right order, of a
+    /// one-dimensional fixed-size array MEMBER of an unpacked struct the
+    /// innermost frame owns (`i.sd` of a struct formal `i`): each element is
+    /// a frame leaf `i.sd[k]`. `None` unless `e` names such a member.
+    pub(super) fn frame_struct_member_elems(&mut self, e: &Expression) -> Option<Vec<Value>> {
+        if !self.any_struct_formal_markers {
+            return None;
+        }
+        let root = match &e.kind {
+            ExprKind::Ident(h) if h.path.len() >= 2 => h.path[0].name.name.as_str(),
+            ExprKind::MemberAccess { .. } => Self::expr_root_ident(e)?,
+            _ => return None,
+        };
+        let marker = format!("{root}.");
+        let frame = self.local_stack.last()?;
+        if !frame.contains_key(&marker) {
+            return None;
+        }
+        let flat = self.flat_member_name(e)?;
+        let frame = self.local_stack.last()?;
+        if frame.contains_key(&flat) {
+            return None; // a scalar leaf, not an array member
+        }
+        let pre = format!("{flat}[");
+        let mut idx: Vec<i64> = frame
+            .keys()
+            .filter_map(|k| k.strip_prefix(&pre)?.strip_suffix(']')?.parse::<i64>().ok())
+            .collect();
+        if idx.is_empty() {
+            return None;
+        }
+        // The leaves are keyed by element position, left bound first.
+        idx.sort_unstable();
+        let frame = self.local_stack.last()?;
+        idx.iter()
+            .map(|i| frame.get(&format!("{flat}[{i}]")).cloned())
+            .collect()
+    }
+
     /// IEEE 1800-2017 §7.2/§7.4.2: the stored leaf that `base[index]` names
     /// when `base` is itself an element select below a struct member —
     /// `s.mm[i][j]`, `arr[k].mm[i][j]`, `s.inner.m3[i][j][k]`. Every element
