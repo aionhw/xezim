@@ -28,6 +28,7 @@ pub(super) fn parse_scale_factors(text: &str) -> Option<[f64; 3]> {
                 .parse::<f64>()
                 .ok()
                 .filter(|v| v.is_finite() && *v >= 0.0)
+                .map(|v| if v == 0.0 { 0.0 } else { v })
         })
         .collect::<Option<_>>()?;
     <[f64; 3]>::try_from(parts).ok()

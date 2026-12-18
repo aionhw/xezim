@@ -901,21 +901,34 @@ impl Simulator {
                             self.abort_run();
                         }
                         Ok(sdf) => {
-                            let sdf = match factors {
-                                Some(f) => super::sdf_args::scale_sdf(&sdf, f, scale_type),
-                                None => sdf,
+                            // §32.9 Table 32-6: default scale_factors is
+                            // "1.0:1.0:1.0", so a non-default scale_type
+                            // (FROM_MINIMUM/FROM_TYPICAL/FROM_MAXIMUM) must
+                            // still rebuild all three entries even when
+                            // scale_factors is omitted.
+                            let sdf = if factors.is_some()
+                                || scale_type != super::sdf_args::ScaleType::Mtm
+                            {
+                                super::sdf_args::scale_sdf(
+                                    &sdf,
+                                    factors.unwrap_or([1.0, 1.0, 1.0]),
+                                    scale_type,
+                                )
+                            } else {
+                                sdf
                             };
-                            if !log_file.trim().is_empty() {
-                                let log = super::sdf_args::annotation_log(&sdf, &scope, select);
-                                if let Err(e) = std::fs::write(log_file.trim(), log) {
-                                    eprintln!(
-                                        "Warning: $sdf_annotate cannot write log file '{}': {}",
-                                        log_file.trim(),
-                                        e
-                                    );
-                                }
-                            }
                             if delay_mode() != 1 {
+                                if !log_file.trim().is_empty() {
+                                    let log =
+                                        super::sdf_args::annotation_log(&sdf, &scope, select);
+                                    if let Err(e) = std::fs::write(log_file.trim(), log) {
+                                        eprintln!(
+                                            "Warning: $sdf_annotate cannot write log file '{}': {}",
+                                            log_file.trim(),
+                                            e
+                                        );
+                                    }
+                                }
                                 self.sdf_annotation =
                                     Some(self.resolve_sdf(sdf, select, Some(&scope)));
                                 self.apply_sdf_annotation_late();
