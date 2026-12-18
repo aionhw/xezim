@@ -695,28 +695,31 @@ impl Simulator {
     pub(super) fn lrm_self_width(&mut self, expr: &Expression) -> Option<u32> {
         match &expr.kind {
             ExprKind::Paren(i) => self.lrm_self_width(i),
-            ExprKind::SystemCall { name, args }
-                if super::bytecode::system_function_carries_arg(name) && !args.is_empty() =>
-            {
+            ExprKind::SystemCall(bx_system_call)
+                if super::bytecode::system_function_carries_arg(&bx_system_call.name) && !bx_system_call.args.is_empty() =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args); 
                 self.lrm_self_width(&args[0])
             }
-            ExprKind::SystemCall { name, .. }
-                if super::bytecode::system_function_result(name).is_some() =>
-            {
+            ExprKind::SystemCall(bx_system_call1)
+                if super::bytecode::system_function_result(&bx_system_call1.name).is_some() =>
+            {let name = &bx_system_call1.name; 
                 super::bytecode::system_function_result(name).map(|(w, _)| w)
             }
-            ExprKind::Number(NumberLiteral::Integer { size: Some(sz), .. }) => Some(*sz),
-            ExprKind::Number(
+            ExprKind::Number(bx_number) => match &**bx_number {
+                NumberLiteral::Integer {
+                    size: Some(sz), ..
+                } => Some(*sz),
                 n @ NumberLiteral::Integer {
                     size: None,
                     cached_val,
                     ..
-                },
-            ) => Some(cached_val.get().map_or_else(
-                || super::elaborate::number_literal_width(n),
-                |(_, _, width)| width,
-            )),
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => Some(1),
+                } => Some(cached_val.get().map_or_else(
+                    || super::elaborate::number_literal_width(n),
+                    |(_, _, width)| width,
+                )),
+                NumberLiteral::UnbasedUnsized(_) => Some(1),
+                _ => None,
+            },
             ExprKind::Ident(h) => {
                 // §23.6: sized as the select chain it reads as.
                 if h.path.len() >= 3 && h.path[0].name.name == "$root" {
@@ -774,6 +777,12 @@ impl Simulator {
                 // the owning statement owns that one, so only a call-free
                 // operand may be probed here.
                 if !Self::expr_contains_call(expr) {
+                    if h.path.len() >= 2
+                        && h.root.is_none()
+                        && let Some(w) = self.struct_member_declared_width(expr)
+                    {
+                        return Some(w);
+                    }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
                             return Some(w);
@@ -853,7 +862,7 @@ impl Simulator {
                 op if Self::binary_yields_one_bit(*op) => Some(1),
                 _ => None,
             },
-            ExprKind::Inside { .. } => Some(1),
+            ExprKind::Inside(_bx_inside) => { Some(1) },
             ExprKind::Conditional {
                 then_expr,
                 else_expr,
@@ -865,7 +874,7 @@ impl Simulator {
             // A signal read in a concurrent assertion (`sva_resolve_signals`):
             // the signal's width, kept on the node, or a local variable's
             // (§16.10).
-            ExprKind::SystemCall { name, args } if name == SVA_SIG_MARKER => {
+            ExprKind::SystemCall(bx_system_call2) if bx_system_call2.name == SVA_SIG_MARKER => {let (_name, args) = (&bx_system_call2.name, &bx_system_call2.args); 
                 if let Some(w) = expr.cached_width.get() {
                     return Some(w);
                 }
@@ -879,9 +888,7 @@ impl Simulator {
             // that says. Else, in a concurrent assertion, the width of its
             // value: evaluating it for that runs once a tick, and is safe
             // when nothing in it has an effect (a call would run again).
-            ExprKind::Index { .. }
-            | ExprKind::RangeSelect { .. }
-            | ExprKind::MemberAccess { .. } => {
+            ExprKind::Index { .. } => {
                 // §11.4.2: a read through a side-effect select is sized by a
                 // copy that runs none (`member_read_width_probe`).
                 if Self::is_effect_select_read(expr) {
@@ -902,6 +909,9 @@ impl Simulator {
                 // owning statement holds that one, so only a call-free operand
                 // may be probed here.
                 if !Self::expr_contains_call(expr) {
+                    if let Some(w) = self.struct_member_declared_width(expr) {
+                        return Some(w);
+                    }
                     if let Some((handle, prop)) = self.class_prop_receiver(expr) {
                         if let Some(w) = self.class_prop_width_of(handle, &prop) {
                             return Some(w);
@@ -927,17 +937,117 @@ impl Simulator {
                 }
                 (self.active_sva_site.is_some() && Self::cond_expr_is_effect_free(expr, false))
                     .then(|| self.eval_expr(expr).width)
-            }
+             },
+            ExprKind::RangeSelect(_bx_range_select) => {
+                // §11.4.2: a read through a side-effect select is sized by a
+                // copy that runs none (`member_read_width_probe`).
+                if Self::is_effect_select_read(expr) {
+                    let probe = self.member_read_width_probe(expr);
+                    return self.lrm_self_width(&probe);
+                }
+                if let Some(w) = self.select_width(expr) {
+                    return Some(w);
+                }
+                // A CLASS-MEMBER operand (`c.a`, `this.x`, `arg.a`) is not a
+                // module signal, so `select_width` misses it and the comparison
+                // used to fall to None — i.e. never widen. Size it from the
+                // property's DECLARATION through the live receiver, as the
+                // Ident arm above does for a bare class field.
+                // `class_prop_receiver` resolves the receiver to a heap handle,
+                // which for a call-rooted chain (`w.me().x`) would RUN the
+                // callee. §13.4 allows a call ONE evaluation per operand and the
+                // owning statement holds that one, so only a call-free operand
+                // may be probed here.
+                if !Self::expr_contains_call(expr) {
+                    if let Some(w) = self.struct_member_declared_width(expr) {
+                        return Some(w);
+                    }
+                    if let Some((handle, prop)) = self.class_prop_receiver(expr) {
+                        if let Some(w) = self.class_prop_width_of(handle, &prop) {
+                            return Some(w);
+                        }
+                    }
+                }
+                // Still unresolved: a packed-struct field, an array element, a
+                // class STATIC, a package variable or a virtual-interface
+                // member. All of those size from a DECLARATION table.
+                if let Some(w) = self.declared_select_width(expr) {
+                    return Some(w);
+                }
+                // §11.6.1 (#564): an element of an array, queue or
+                // associative property reached from a class VARIABLE
+                // (`e.arr[0]`), sized from the declared property.
+                if let ExprKind::Index { expr: base, .. } = &expr.kind
+                    && let ExprKind::Ident(h) = &base.kind
+                    && h.root.is_none()
+                    && h.path.len() > 1
+                    && let Some(w) = self.class_var_path_width_impl(h, true)
+                {
+                    return Some(w);
+                }
+                (self.active_sva_site.is_some() && Self::cond_expr_is_effect_free(expr, false))
+                    .then(|| self.eval_expr(expr).width)
+             },
+            ExprKind::MemberAccess(_bx_member_access) => {
+                // §11.4.2: a read through a side-effect select is sized by a
+                // copy that runs none (`member_read_width_probe`).
+                if Self::is_effect_select_read(expr) {
+                    let probe = self.member_read_width_probe(expr);
+                    return self.lrm_self_width(&probe);
+                }
+                if let Some(w) = self.select_width(expr) {
+                    return Some(w);
+                }
+                // A CLASS-MEMBER operand (`c.a`, `this.x`, `arg.a`) is not a
+                // module signal, so `select_width` misses it and the comparison
+                // used to fall to None — i.e. never widen. Size it from the
+                // property's DECLARATION through the live receiver, as the
+                // Ident arm above does for a bare class field.
+                // `class_prop_receiver` resolves the receiver to a heap handle,
+                // which for a call-rooted chain (`w.me().x`) would RUN the
+                // callee. §13.4 allows a call ONE evaluation per operand and the
+                // owning statement holds that one, so only a call-free operand
+                // may be probed here.
+                if !Self::expr_contains_call(expr) {
+                    if let Some(w) = self.struct_member_declared_width(expr) {
+                        return Some(w);
+                    }
+                    if let Some((handle, prop)) = self.class_prop_receiver(expr) {
+                        if let Some(w) = self.class_prop_width_of(handle, &prop) {
+                            return Some(w);
+                        }
+                    }
+                }
+                // Still unresolved: a packed-struct field, an array element, a
+                // class STATIC, a package variable or a virtual-interface
+                // member. All of those size from a DECLARATION table.
+                if let Some(w) = self.declared_select_width(expr) {
+                    return Some(w);
+                }
+                // §11.6.1 (#564): an element of an array, queue or
+                // associative property reached from a class VARIABLE
+                // (`e.arr[0]`), sized from the declared property.
+                if let ExprKind::Index { expr: base, .. } = &expr.kind
+                    && let ExprKind::Ident(h) = &base.kind
+                    && h.root.is_none()
+                    && h.path.len() > 1
+                    && let Some(w) = self.class_var_path_width_impl(h, true)
+                {
+                    return Some(w);
+                }
+                (self.active_sva_site.is_some() && Self::cond_expr_is_effect_free(expr, false))
+                    .then(|| self.eval_expr(expr).width)
+             }
             // A function-call operand: the callee's DECLARED return width,
             // never by running the call (`call_return_width` is what
             // `infer_width` uses for exactly this reason). Without it
             // `f8a() + f8b()` sized as None and the comparison against a
             // 9-bit RHS stayed 8-bit, so 200+100 wrapped to 44.
-            ExprKind::Call { func, .. } => self.call_return_width(func),
+            ExprKind::Call(bx_call) => { let func = &bx_call.func; self.call_return_width(func) },
             // §6.24.1: a size cast `N'(x)` is N bits wide.
-            ExprKind::SystemCall { name, args }
-                if name == "$__xz_size_cast" || name == "$__xz_named_cast" =>
-            {
+            ExprKind::SystemCall(bx_system_call3)
+                if bx_system_call3.name == "$__xz_size_cast" || bx_system_call3.name == "$__xz_named_cast" =>
+            {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); 
                 self.size_cast_width(name, args)
             }
             // §11.4.12: the operands of a concatenation side by side, `count`
@@ -945,9 +1055,9 @@ impl Simulator {
             ExprKind::Concatenation(parts) => parts
                 .iter()
                 .try_fold(0, |w, p| Some(w + self.lrm_self_width(p)?)),
-            ExprKind::Replication { count, exprs }
-                if Self::cond_expr_is_effect_free(count, false) =>
-            {
+            ExprKind::Replication(bx_replication)
+                if Self::cond_expr_is_effect_free(&bx_replication.count, false) =>
+            {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                 let n = u32::try_from(self.eval_expr(count).to_u64()?).ok()?;
                 let w = exprs
                     .iter()
@@ -975,6 +1085,166 @@ impl Simulator {
     /// element of an array, queue or associative property (§11.6.1).
     fn class_var_path_width(&mut self, h: &HierarchicalIdentifier) -> Option<u32> {
         self.class_var_path_width_impl(h, false)
+    }
+
+    /// Borrow the declared `(DataType, unpacked_dims_count)` of a root name
+    /// (local, `this` class property, or module variable) without cloning.
+    fn root_dt_and_unpacked_dims<'a>(&'a self, name: &str) -> Option<(&'a DataType, usize)> {
+        let storage_dims = || -> usize {
+            if let Some((dims, _)) = self.array_nd_opt(name) {
+                dims.len()
+            } else if self.has_array_2d(name) {
+                2
+            } else if self.has_array_entry(name)
+                || self.has_queue_var(name)
+                || self.has_dynamic_array(name)
+                || self.is_associative_array(name)
+            {
+                1
+            } else {
+                0
+            }
+        };
+        if let Some(t) = self.local_typedef_type_of_ref(name) {
+            let dt = self.module.typedef_types.get(t)?;
+            return Some((dt, storage_dims()));
+        }
+        let frames = match self.method_local_base.last() {
+            Some(&base) => self.local_stack.get(base..).unwrap_or(&[]),
+            None => &self.local_stack[..],
+        };
+        let in_frame = frames.iter().rev().any(|m| m.contains_key(name))
+            || self.local_class_type_of(name).is_some();
+        if in_frame {
+            return None;
+        }
+        if let Some(h) = self.this_stack.last().copied().flatten()
+            && let Some(cn) = self
+                .heap
+                .get(h)
+                .and_then(|o| o.as_ref())
+                .map(|i| i.class_name.as_str())
+        {
+            let mut cur = Some(cn);
+            let mut guard = 0;
+            while let Some(c) = cur {
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(c) else {
+                    break;
+                };
+                if let Some(dt) = cd.property_types.get(name) {
+                    let dims = if let Some((d, _)) = cd.array_nd_properties.get(name) {
+                        d.len()
+                    } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(name) {
+                        d.len() + 1
+                    } else if cd.array_properties.contains_key(name)
+                        || cd.queue_properties.contains_key(name)
+                        || cd.assoc_properties.contains_key(name)
+                    {
+                        1
+                    } else {
+                        0
+                    };
+                    return Some((dt, dims));
+                }
+                cur = cd.extends.as_deref();
+            }
+        }
+        let dt = self.module.var_decl_types.get(name)?;
+        Some((dt, storage_dims()))
+    }
+
+    /// Borrow the declared `(DataType, unpacked_dims_count)` of a variable,
+    /// indexed collection element, or struct-member chain without evaluating
+    /// or cloning any struct type.
+    pub(super) fn expr_declared_dt_ref<'a>(
+        &'a self,
+        expr: &Expression,
+    ) -> Option<(&'a DataType, usize)> {
+        let mut cur = Self::peel_parens(expr);
+        let mut indices = 0usize;
+        while let ExprKind::Index { expr: base, .. } = &cur.kind {
+            indices += 1;
+            cur = Self::peel_parens(base);
+        }
+        let (dt, dims) = match &cur.kind {
+            ExprKind::Ident(h) => {
+                if h.root.is_some()
+                    || h.path.is_empty()
+                    || h.path.iter().any(|s| !s.selects.is_empty())
+                {
+                    return None;
+                }
+                let (mut dt, mut dims) = self.root_dt_and_unpacked_dims(&h.path[0].name.name)?;
+                for seg in &h.path[1..] {
+                    if dims != 0 {
+                        return None;
+                    }
+                    let DataType::Struct(su) = self.resolve_dt_ref(dt) else {
+                        return None;
+                    };
+                    let (mdt, md_dims) = su.members.iter().find_map(|m| {
+                        m.declarators
+                            .iter()
+                            .find(|md| md.name.name == seg.name.name)
+                            .map(|md| (&m.data_type, md.dimensions.len()))
+                    })?;
+                    dt = mdt;
+                    dims = md_dims;
+                }
+                (dt, dims)
+            }
+            ExprKind::MemberAccess(bx_member_access1) => {let (base, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
+                let (bdt, bdims) = self.expr_declared_dt_ref(base)?;
+                if bdims != 0 {
+                    return None;
+                }
+                let DataType::Struct(su) = self.resolve_dt_ref(bdt) else {
+                    return None;
+                };
+                su.members.iter().find_map(|m| {
+                    m.declarators
+                        .iter()
+                        .find(|md| md.name.name == member.name)
+                        .map(|md| (&m.data_type, md.dimensions.len()))
+                })?
+            }
+            _ => return None,
+        };
+        if indices > 0 {
+            if dims != indices {
+                return None;
+            }
+            return Some((dt, 0));
+        }
+        Some((dt, dims))
+    }
+
+    /// Declared bit width of a scalar struct-member expression (e.g.
+    /// `garr[i].m0`, `gq[i].m0`, `p.m0`, `l.m0`) by borrow, without
+    /// evaluating the receiver or cloning the struct type.
+    fn struct_member_declared_width(&self, expr: &Expression) -> Option<u32> {
+        let (dt, dims) = self.expr_declared_dt_ref(expr)?;
+        if dims != 0 {
+            return None;
+        }
+        match self.resolve_dt_ref(dt) {
+            DataType::Struct(su) if su.packed => {}
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_) => {}
+            _ => return None,
+        }
+        let w = super::elaborate::resolve_type_width_env(
+            dt,
+            Some(&self.module.parameters),
+            Some(&self.module.typedefs),
+        );
+        (w > 0).then_some(w)
     }
 
     /// `class_var_path_width` for a path whose last segment is indexed by
@@ -1084,7 +1354,7 @@ impl Simulator {
         }
         // (a) `base.member`: the field width comes from the packed layout of
         //     the property that `base` names.
-        if let ExprKind::MemberAccess { expr: base, member } = &expr.kind {
+        if let ExprKind::MemberAccess(bx_member_access2) = &expr.kind {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
             if let Some((_cls, _prop, _h, dt)) = self.declared_prop_chain_type(base) {
                 if let Some(fields) = xezim_core::elaborate::packed_struct_field_layout(
                     &dt,
@@ -1165,9 +1435,12 @@ impl Simulator {
         }
         // (b) `base[i]` / `base[a:b]`: the element width of the collection
         //     that `base` names.
-        if let ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } =
-            &expr.kind
-        {
+        let base = match &expr.kind {
+            ExprKind::Index { expr: b, .. } => Some(b),
+            ExprKind::RangeSelect(__z) => Some(&__z.expr),
+            _ => None,
+        };
+        if let Some(base) = base {
             if let Some((cls, prop, _h, dt)) = self.declared_prop_chain_type(base) {
                 if let Some(cd) = self.module.classes.get(&cls) {
                     let hit = cd
@@ -1236,7 +1509,7 @@ impl Simulator {
         }
         // (d) Virtual-interface member: `vif.data` sizes from the interface
         //     instance the handle's `vif` property is bound to.
-        if let ExprKind::MemberAccess { expr: base, member } = &expr.kind {
+        if let ExprKind::MemberAccess(bx_member_access3) = &expr.kind {let (base, member) = (&bx_member_access3.expr, &bx_member_access3.member); 
             // The receiver of a virtual-interface member is the property that
             // HOLDS the vif (`vif` in `vif.data`); it is declared in
             // `virtual_iface_properties`, not `property_types`, so the class is
@@ -1251,7 +1524,7 @@ impl Simulator {
             // member being read.
             let recv_prop = match &base.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
-                ExprKind::MemberAccess { member, .. } => Some(member.name.clone()),
+                ExprKind::MemberAccess(bx_member_access4) => { let member = &bx_member_access4.member; Some(member.name.clone()) },
                 _ => None,
             };
             if let Some(recv_prop) = recv_prop {
@@ -1294,7 +1567,7 @@ impl Simulator {
     ) -> Option<(String, String, Option<usize>, crate::ast::types::DataType)> {
         use crate::ast::expr::ExprKind;
         let (base, prop) = match &expr.kind {
-            ExprKind::MemberAccess { expr, member } => (Some(&**expr), member.name.as_str()),
+            ExprKind::MemberAccess(bx_member_access5) => { let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); (Some(&**expr), member.name.as_str()) },
             ExprKind::Ident(name) => (None, name.path.last()?.name.name.as_str()),
             _ => return None,
         };
@@ -1346,9 +1619,12 @@ impl Simulator {
     fn declared_prop_chain_class(&mut self, expr: &Expression) -> Option<String> {
         use crate::ast::expr::ExprKind;
         let inner = match &expr.kind {
-            ExprKind::MemberAccess { expr: base, .. } | ExprKind::Index { expr: base, .. } => {
+            ExprKind::MemberAccess(bx_member_access6) => {let base = &bx_member_access6.expr; 
                 base.clone()
-            }
+             },
+            ExprKind::Index { expr: base, .. } => {
+                base.clone()
+             }
             ExprKind::Ident(_) => Box::new(expr.clone()),
             _ => return None,
         };
@@ -1376,7 +1652,7 @@ impl Simulator {
                         .join("."),
                 )
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member); 
                 let base = self.declared_dotted_name(expr)?;
                 Some(format!("{base}.{}", member.name))
             }
@@ -1398,22 +1674,24 @@ impl Simulator {
         // An unsized decimal literal is its digits. A sized one can be
         // truncated (`3'd15` is 7), so it is left to the caller.
         let lit = |e: &Expression| match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(bx_number1) if matches!(
+                &**bx_number1,
+                NumberLiteral::Integer {
+                    size: None,
+                    base: NumberBase::Decimal,
+                    ..
+                }
+            ) => { let NumberLiteral::Integer { 
                 size: None,
                 base: NumberBase::Decimal,
                 value,
                 ..
-            }) => value.replace('_', "").parse::<i64>().ok(),
+             } = &**bx_number1 else { unreachable!() }; value.replace('_', "").parse::<i64>().ok() },
             _ => None,
         };
         let (base, bits) = match &expr.kind {
             ExprKind::Index { expr: base, .. } => (base, None),
-            ExprKind::RangeSelect {
-                expr: base,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(bx_range_select1) => {let (base, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
                 let w = match kind {
                     RangeKind::Constant => lit(left)?.abs_diff(lit(right)?) + 1,
                     RangeKind::IndexedUp | RangeKind::IndexedDown => lit(right)?.unsigned_abs(),
@@ -1465,22 +1743,17 @@ impl Simulator {
     /// kept on the node (`frame_var_width_static`).
     pub(super) fn frame_select_width(&self, expr: &Expression) -> Option<(u32, bool)> {
         let lit = |e: &Expression| match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(bx_number2) => { let NumberLiteral::Integer { 
                 size: None,
                 base: NumberBase::Decimal,
                 value,
                 ..
-            }) => value.replace('_', "").parse::<i64>().ok(),
+             } = &**bx_number2 else { unreachable!() }; value.replace('_', "").parse::<i64>().ok() },
             _ => None,
         };
         let (base, w) = match &expr.kind {
             ExprKind::Index { expr: base, .. } => (base, 1),
-            ExprKind::RangeSelect {
-                expr: base,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(bx_range_select2) => {let (base, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); 
                 let w = match kind {
                     RangeKind::Constant => lit(left)?.abs_diff(lit(right)?) + 1,
                     RangeKind::IndexedUp | RangeKind::IndexedDown => {
@@ -1695,7 +1968,7 @@ impl Simulator {
         let fill_item = inside && patterns.clone().any(|p| {
             matches!(
                 Self::unparen(p).kind,
-                ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
+                ExprKind::Number(ref __n) if matches!(&**__n, crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
             )
         });
         let width = if fill_item || op(expr) || (!inside && patterns.clone().any(op)) {
@@ -1774,20 +2047,20 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() >= 3 && h.path[0].name.name == "$root" => {
                 self.root_member_select_shape(h)
             }
+            ExprKind::Number(__n) if matches!(&**__n, NumberLiteral::Integer { .. }) => false,
             ExprKind::Ident(_)
-            | ExprKind::Number(NumberLiteral::Integer { .. })
             | ExprKind::Concatenation(_)
             | ExprKind::Paren(_)
             | ExprKind::AssignExpr { .. }
             | ExprKind::Binary { .. }
             | ExprKind::Unary { .. }
             | ExprKind::Conditional { .. } => false,
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(bx_system_call4) => {let (name, args) = (&bx_system_call4.name, &bx_system_call4.args); 
                 !(self.vpi_systf_is_func(name)
                     || (super::bytecode::system_function_carries_arg(name) && !args.is_empty())
                     || super::bytecode::system_function_result(name).is_some())
             }
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(bx_call1) => {let func = &bx_call1.func; 
                 if let Some(w) = self.call_return_width(func) {
                     return (w, None);
                 }
@@ -1795,14 +2068,14 @@ impl Simulator {
             }
             // A streaming concatenation pads to the CONTEXT width on the
             // right; a value taken here would be extended on the left.
-            ExprKind::StreamOp { .. } => false,
+            ExprKind::StreamOp(_bx_stream_op) => { false },
             // §11.4.2: a read through a side-effect select (`a[k++]`,
             // `objs[i++].v`) is sized without evaluating it, and then
             // evaluated in its operand order: taken here, `objs[i++].v * 10 +
             // objs[i++].v` read its right operand first.
-            ExprKind::Index { .. }
-            | ExprKind::RangeSelect { .. }
-            | ExprKind::MemberAccess { .. } => !Self::is_effect_select_read(expr),
+            ExprKind::Index { .. } => !Self::is_effect_select_read(expr),
+            ExprKind::RangeSelect(_bx_range_select3) => !Self::is_effect_select_read(expr),
+            ExprKind::MemberAccess(_bx_member_access8) => !Self::is_effect_select_read(expr),
             _ => true,
         };
         if evaluates {
@@ -1917,7 +2190,7 @@ impl Simulator {
                 }
                 (1, false)
             }
-            ExprKind::Number(n @ NumberLiteral::Integer { .. }) => {
+            ExprKind::Number(n) if matches!(&**n, NumberLiteral::Integer { .. }) => {
                 (super::elaborate::number_literal_width(n), true)
             }
             ExprKind::Concatenation(p) => {
@@ -1943,13 +2216,33 @@ impl Simulator {
             // read 5'b11110 and the branch was taken.
             ExprKind::Binary { op, .. } if Self::binary_yields_one_bit(*op) => (1, true),
             ExprKind::Unary { op, .. } if Self::unary_yields_one_bit(*op) => (1, true),
-            ExprKind::Inside { .. } => (1, true),
-            ExprKind::Binary { left, right, .. } => {
-                let w = self.infer_width(left).max(self.infer_width(right));
-                (
-                    w,
-                    left.cached_width.get().is_some() && right.cached_width.get().is_some(),
-                )
+            ExprKind::Inside(_bx_inside1) => { (1, true) },
+            ExprKind::Binary { op, left, right, .. } => {
+                // §11.6.1: the `**` result and a shift result are sized from
+                // the LEFT operand only (the exponent / shift amount is
+                // self-determined and does not widen the result). Without
+                // this `**` sized `max(left, right)`, so `a ** e` with a 4-bit
+                // base and 16-bit exponent probed 16 bits, widened the
+                // computed power and leaked the exponent width into the
+                // operation — issue #2028 #7.
+                if matches!(
+                    op,
+                    BinaryOp::ShiftLeft
+                        | BinaryOp::ShiftRight
+                        | BinaryOp::ArithShiftLeft
+                        | BinaryOp::ArithShiftRight
+                        | BinaryOp::Power
+                ) {
+                    let w = self.infer_width(left);
+                    (w, left.cached_width.get().is_some())
+                } else {
+                    let w = self.infer_width(left).max(self.infer_width(right));
+                    (
+                        w,
+                        left.cached_width.get().is_some()
+                            && right.cached_width.get().is_some(),
+                    )
+                }
             }
             ExprKind::Unary { operand, .. } => (
                 self.infer_width(operand),
@@ -1970,24 +2263,24 @@ impl Simulator {
             // A VPI system function has a declared return width. The fallback
             // below infers a width by EVALUATING, which for a `$systf` means
             // running its calltf — twice, once here and once for the value.
-            ExprKind::SystemCall { name, .. } if self.vpi_systf_is_func(name) => {
+            ExprKind::SystemCall(bx_system_call5) if self.vpi_systf_is_func(&bx_system_call5.name) => {let name = &bx_system_call5.name; 
                 (self.vpi_sysfunc_ret_width(name), true)
             }
             // A built-in system function's width comes from its LRM result
             // type. Sizing it by EVALUATING (the fallback below) ran the
             // call twice — `$urandom % n` advanced the generator twice and
             // `$fgetc(fd) & mask` consumed two bytes.
-            ExprKind::SystemCall { name, args }
-                if super::bytecode::system_function_carries_arg(name) && !args.is_empty() =>
-            {
+            ExprKind::SystemCall(bx_system_call6)
+                if super::bytecode::system_function_carries_arg(&bx_system_call6.name) && !bx_system_call6.args.is_empty() =>
+            {let (_name, args) = (&bx_system_call6.name, &bx_system_call6.args); 
                 (
                     self.infer_width(&args[0]),
                     args[0].cached_width.get().is_some(),
                 )
             }
-            ExprKind::SystemCall { name, .. }
-                if super::bytecode::system_function_result(name).is_some() =>
-            {
+            ExprKind::SystemCall(bx_system_call7)
+                if super::bytecode::system_function_result(&bx_system_call7.name).is_some() =>
+            {let name = &bx_system_call7.name; 
                 (
                     super::bytecode::system_function_result(name)
                         .map(|(w, _)| w)
@@ -1999,7 +2292,7 @@ impl Simulator {
             // return type, never from calling it. `f() + 1` used to call `f`
             // once for the width and once for the value, so any function with
             // a side effect ran twice.
-            ExprKind::Call { func, .. } => {
+            ExprKind::Call(bx_call2) => {let func = &bx_call2.func; 
                 if let Some(w) = self.call_return_width(func) {
                     (w, false)
                 } else {
@@ -2022,7 +2315,7 @@ impl Simulator {
             // nothing on the node, nor did any operator above it, so every
             // level of a chain `d[3] ^ d[9] ^ ...` evaluated every select
             // under it again: n(n+1)/2 evaluations for n selects.
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } => {
+            ExprKind::Index { .. } => {
                 if !self.local_stack.is_empty()
                     && let Some(sized) = self.frame_select_width(expr)
                 {
@@ -2035,7 +2328,21 @@ impl Simulator {
                     return (w, true);
                 }
                 (self.eval_expr(expr).width, false)
-            }
+             },
+            ExprKind::RangeSelect(_bx_range_select4) => {
+                if !self.local_stack.is_empty()
+                    && let Some(sized) = self.frame_select_width(expr)
+                {
+                    return sized;
+                }
+                // A design signal's select keeps its width on the node.
+                if self.select_width(expr).is_some()
+                    && let Some(w) = expr.cached_width.get()
+                {
+                    return (w, true);
+                }
+                (self.eval_expr(expr).width, false)
+             }
             _ => (self.eval_expr(expr).width, false),
         }
     }
@@ -2050,7 +2357,7 @@ impl Simulator {
         pred: F,
     ) -> bool {
         match &func.kind {
-            ExprKind::MemberAccess { member, .. } => pred(&member.name),
+            ExprKind::MemberAccess(bx_member_access9) => { let member = &bx_member_access9.member; pred(&member.name) },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 pred(&h.path.last().expect("len>=2").name.name)
             }

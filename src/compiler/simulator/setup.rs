@@ -44,12 +44,7 @@ impl Simulator {
         for cb in self.compiled_edge_blocks.iter().flatten() {
             for i in &cb.instructions {
                 match i {
-                    BI::NbaAssign(id, _, _)
-                    | BI::NbaAssignConst(id, _, _)
-                    | BI::NbaAssignRange(id, _, _, _)
-                    | BI::NbaAssignRangeDyn(id, _, _, _)
-                    | BI::NbaAssignBitDyn(id, _, _)
-                    | BI::NbaAssignArrayRead(id, _, _, _) => ids.push(*id),
+                    BI::NbaAssign(id, _, _) => ids.push(*id), BI::NbaAssignConst(b_nba_assign_const) => { let (id, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); ids.push(*id) }, BI::NbaAssignRange(b_nba_assign_range) => { let (id, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); ids.push(*id) }, BI::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (id, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); ids.push(*id) }, BI::NbaAssignBitDyn(id, _, _) => ids.push(*id), BI::NbaAssignArrayRead(b_nba_assign_array_read) => { let (id, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); ids.push(*id) },
                     _ => {}
                 }
             }
@@ -913,9 +908,9 @@ impl Simulator {
         fn base_of(e: &Expression) -> Option<&str> {
             match &e.kind {
                 ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => base_of(expr),
+                ExprKind::Index { expr, .. } => { base_of(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; base_of(expr) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; base_of(expr) },
                 _ => None,
             }
         }
@@ -940,20 +935,18 @@ impl Simulator {
                 ExprKind::Index { expr, index } => {
                     reads_name(expr, target) || reads_name(index, target)
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right); 
                     reads_name(expr, target)
                         || reads_name(left, target)
                         || reads_name(right, target)
                 }
-                ExprKind::MemberAccess { expr, .. } => reads_name(expr, target),
+                ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; reads_name(expr, target) },
                 ExprKind::Concatenation(parts) => parts.iter().any(|p| reads_name(p, target)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); 
                     reads_name(count, target) || exprs.iter().any(|p| reads_name(p, target))
                 }
-                ExprKind::Call { args, .. } => args.iter().any(|a| reads_name(a, target)),
-                ExprKind::SystemCall { args, .. } => args.iter().any(|a| reads_name(a, target)),
+                ExprKind::Call(bx_call) => { let args = &bx_call.args; args.iter().any(|a| reads_name(a, target)) },
+                ExprKind::SystemCall(bx_system_call) => { let args = &bx_system_call.args; args.iter().any(|a| reads_name(a, target)) },
                 _ => false,
             }
         }
@@ -1056,8 +1049,8 @@ impl Simulator {
             e = inner;
         }
         match &e.kind {
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. }
-                if matches!(expr.kind, ExprKind::Ident(_)) => {}
+            ExprKind::Index { expr, .. } if matches!(expr.kind, ExprKind::Ident(_)) => {}
+            ExprKind::RangeSelect(__z) if matches!(__z.expr.kind, ExprKind::Ident(_)) => {}
             _ => return None,
         }
         Some(event_bits::EventMask::from_bits(
@@ -1082,17 +1075,12 @@ impl Simulator {
                 let k = self.event_const_index(index, scope)?;
                 (expr, RangeKind::Constant, k, k)
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => (
+            ExprKind::RangeSelect(bx_range_select2) => { let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); (
                 expr,
                 *kind,
                 self.event_const_index(left, scope)?,
                 self.event_const_index(right, scope)?,
-            ),
+            ) },
             _ => return None,
         };
         let mut b = &**base;
@@ -1206,18 +1194,17 @@ impl Simulator {
                     else_expr,
                 } => ok(condition) && ok(then_expr) && ok(else_expr),
                 ExprKind::Concatenation(parts) => parts.iter().all(ok),
-                ExprKind::Replication { count, exprs } => ok(count) && exprs.iter().all(ok),
-                ExprKind::Inside { expr, ranges } => ok(expr) && ranges.iter().all(ok),
+                ExprKind::Replication(bx_replication1) => { let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs); ok(count) && exprs.iter().all(ok) },
+                ExprKind::Inside(bx_inside) => { let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges); ok(expr) && ranges.iter().all(ok) },
                 ExprKind::Range(l, r) => ok(l) && ok(r),
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. } => {
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) => {
                     // A select chain rooted at a listed signal may read only
                     // listed bits; any other select is an ordinary read.
                     let mut root = e;
                     loop {
                         match &root.kind {
-                            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
-                                root = expr
-                            }
+                            ExprKind::Index { expr, .. } => root = expr,
+                            ExprKind::RangeSelect(__z) => root = &__z.expr,
                             ExprKind::Paren(x) => root = x,
                             _ => break,
                         }
@@ -1232,14 +1219,16 @@ impl Simulator {
                         }
                         _ => match &e.kind {
                             ExprKind::Index { expr, index } => ok(expr) && ok(index),
-                            ExprKind::RangeSelect {
-                                expr, left, right, ..
-                            } => ok(expr) && ok(left) && ok(right),
+                            ExprKind::RangeSelect(bx_range_select3) => {
+                                let (expr, left, right) =
+                                    (&bx_range_select3.expr, &bx_range_select3.left, &bx_range_select3.right);
+                                ok(expr) && ok(left) && ok(right)
+                            }
                             _ => false,
                         },
                     }
                 }
-                ExprKind::SystemCall { name, args } => {
+                ExprKind::SystemCall(bx_system_call1) => {let (name, args) = (&bx_system_call1.name, &bx_system_call1.args); 
                     matches!(
                         name.as_str(),
                         "$signed"
@@ -1278,9 +1267,7 @@ impl Simulator {
                             idx.push(index);
                             base_and_indices(expr, idx)
                         }
-                        ExprKind::RangeSelect {
-                            expr, left, right, ..
-                        } => {
+                        ExprKind::RangeSelect(bx_range_select4) => {let (expr, left, right) = (&bx_range_select4.expr, &bx_range_select4.left, &bx_range_select4.right); 
                             idx.push(left);
                             idx.push(right);
                             base_and_indices(expr, idx)
@@ -1413,9 +1400,13 @@ impl Simulator {
             // A multi-term `or`/`iff` control is the same (`#1717`).
             StatementKind::BlockingAssign { rvalue, .. } => matches!(
                 &rvalue.kind,
-                ExprKind::SystemCall { name, .. }
-                    if name == crate::intra_delay::INTRA_EVENT_MARKER
-                        || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
+                ExprKind::SystemCall(__z)
+                    if matches!(
+                        &**__z,
+                        SystemCallData { name, .. }
+                            if name == crate::intra_delay::INTRA_EVENT_MARKER
+                                || name == crate::intra_delay::INTRA_EVENT_LIST_MARKER
+                    )
             ),
             StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
                 stmts.iter().any(Self::stmt_contains_event_control)
@@ -1468,7 +1459,7 @@ impl Simulator {
                 // Postponed-region observers keep the AST path: its
                 // per-statement propagation is what their pinned traces
                 // (UDP edge tables with two inputs changing) rely on.
-                if let ExprKind::SystemCall { name, .. } = &e.kind {
+                if let ExprKind::SystemCall(bx_system_call2) = &e.kind {let name = &bx_system_call2.name; 
                     if matches!(
                         name.as_str(),
                         "$monitor" | "$strobe" | "$monitoron" | "$monitoroff"
@@ -1563,10 +1554,10 @@ impl Simulator {
     fn collect_task_enable_names(stmt: &Statement, out: &mut Vec<String>) {
         match &stmt.kind {
             StatementKind::Expr(e) => {
-                if let ExprKind::Call { func, .. } = &e.kind
-                    && let ExprKind::Ident(h) = &func.kind
+                if let ExprKind::Call(bx_call1) = &e.kind
+                    && let ExprKind::Ident(h) = &bx_call1.func.kind
                     && h.path.len() == 1
-                {
+                {let _func = &bx_call1.func; 
                     out.push(h.path[0].name.name.clone());
                 }
             }
@@ -1903,7 +1894,7 @@ impl Simulator {
         };
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
-                ExprKind::Call { func, .. } => match &func.kind {
+                ExprKind::Call(bx_call2) => { let func = &bx_call2.func; match &func.kind {
                     ExprKind::Ident(h) => {
                         let raw: String = h
                             .path
@@ -1931,9 +1922,9 @@ impl Simulator {
                     // sibling block's $time/NBA commit on that edge (the
                     // class-method variant of the cv8s blocking-task skew;
                     // audit case c).
-                    ExprKind::MemberAccess { .. } => self.callee_transitively_blocks(e),
+                    ExprKind::MemberAccess(_bx_member_access2) => { self.callee_transitively_blocks(e) },
                     _ => false,
-                },
+                } },
                 _ => false,
             },
             StatementKind::TimingControl { stmt: inner, .. } => {
@@ -3935,52 +3926,62 @@ impl Simulator {
         for insn in cb.instructions.iter() {
             super::bytecode::insn_opcode_name(insn).hash(&mut h);
             match insn {
-                Insn::LoadSignal(d, sig) | Insn::LoadSignalSigned(d, sig) => {
+                Insn::LoadSignal(d, sig) => {
+                    (d, canon(&mut sig_map, *sig)).hash(&mut h)
+                }, Insn::LoadSignalSigned(d, sig) => {
                     (d, canon(&mut sig_map, *sig)).hash(&mut h)
                 }
                 Insn::LoadSignalBit(d, sig, b) => (d, canon(&mut sig_map, *sig), b).hash(&mut h),
-                Insn::LoadSignalRange(d, sig, l, r) => {
+                Insn::LoadSignalRange(b_load_signal_range) => {let (d, sig, l, r) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); 
                     (d, canon(&mut sig_map, *sig), l, r).hash(&mut h)
                 }
                 Insn::BranchIfSignalFalse(sig, t, b) => {
                     (canon(&mut sig_map, *sig), t, b).hash(&mut h)
                 }
-                Insn::BlockingAssign(sig, r, w) | Insn::NbaAssign(sig, r, w) => {
+                Insn::BlockingAssign(sig, r, w) => {
+                    (canon(&mut sig_map, *sig), r, w).hash(&mut h)
+                }, Insn::NbaAssign(sig, r, w) => {
                     (canon(&mut sig_map, *sig), r, w).hash(&mut h)
                 }
-                Insn::NbaAssignConst(sig, k, w) => {
+                Insn::NbaAssignConst(b_nba_assign_const1) => {let (sig, k, w) = (&b_nba_assign_const1.signal_id, &b_nba_assign_const1.val, &b_nba_assign_const1.width); 
                     (canon(&mut sig_map, *sig), w).hash(&mut h);
                     hv(&mut h, k);
                 }
-                Insn::BlockingAssignRange(sig, hi, lo, r)
-                | Insn::NbaAssignRange(sig, hi, lo, r) => {
+                Insn::BlockingAssignRange(b_blocking_assign_range) => { let (sig, hi, lo, r) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); {
                     (canon(&mut sig_map, *sig), hi, lo, r).hash(&mut h)
-                }
-                Insn::BlockingAssignRangeDyn(sig, a, b, r)
-                | Insn::NbaAssignRangeDyn(sig, a, b, r) => {
+                } }, Insn::NbaAssignRange(b_nba_assign_range1) => { let (sig, hi, lo, r) = (&b_nba_assign_range1.signal_id, &b_nba_assign_range1.hi, &b_nba_assign_range1.lo, &b_nba_assign_range1.value_reg); {
+                    (canon(&mut sig_map, *sig), hi, lo, r).hash(&mut h)
+                } }
+                Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (sig, a, b, r) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); {
                     (canon(&mut sig_map, *sig), a, b, r).hash(&mut h)
-                }
-                Insn::BlockingAssignBitDyn(sig, i, r) | Insn::NbaAssignBitDyn(sig, i, r) => {
+                } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (sig, a, b, r) = (&b_nba_assign_range_dyn1.signal_id, &b_nba_assign_range_dyn1.hi_reg, &b_nba_assign_range_dyn1.lo_reg, &b_nba_assign_range_dyn1.value_reg); {
+                    (canon(&mut sig_map, *sig), a, b, r).hash(&mut h)
+                } }
+                Insn::BlockingAssignBitDyn(sig, i, r) => {
+                    (canon(&mut sig_map, *sig), i, r).hash(&mut h)
+                }, Insn::NbaAssignBitDyn(sig, i, r) => {
                     (canon(&mut sig_map, *sig), i, r).hash(&mut h)
                 }
-                Insn::LoadArrayElem(d, arr, i) => {
+                Insn::LoadArrayElem(b_load_array_elem) => {let (d, arr, i) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg); 
                     (d, canon_arr(&mut arr_map, &mut sig_map, arr), i).hash(&mut h)
                 }
-                Insn::BlockingAssignArray(arr, i, r, w) | Insn::NbaAssignArray(arr, i, r, w) => {
+                Insn::BlockingAssignArray(b_blocking_assign_array) => { let (arr, i, r, w) = (&b_blocking_assign_array.array, &b_blocking_assign_array.index_reg, &b_blocking_assign_array.value_reg, &b_blocking_assign_array.width); {
                     (canon_arr(&mut arr_map, &mut sig_map, arr), i, r, w).hash(&mut h)
-                }
-                Insn::NbaAssignArrayRead(dst, arr, idx_sig, w) => (
+                } }, Insn::NbaAssignArray(b_nba_assign_array) => { let (arr, i, r, w) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); {
+                    (canon_arr(&mut arr_map, &mut sig_map, arr), i, r, w).hash(&mut h)
+                } }
+                Insn::NbaAssignArrayRead(b_nba_assign_array_read1) => { let (dst, arr, idx_sig, w) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width); (
                     canon(&mut sig_map, *dst),
                     canon_arr(&mut arr_map, &mut sig_map, arr),
                     canon(&mut sig_map, *idx_sig),
                     w,
                 )
-                    .hash(&mut h),
+                    .hash(&mut h)},
                 Insn::LoadConst(d, v) => {
                     d.hash(&mut h);
                     hv(&mut h, v);
                 }
-                Insn::BinOpConst(d, sr, k, kind) => {
+                Insn::BinOpConst(b_bin_op_const) => {let (d, sr, k, kind) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); 
                     (d, sr, *kind as u8).hash(&mut h);
                     hv(&mut h, k);
                 }
@@ -4682,32 +4683,43 @@ impl Simulator {
             | CombItem::CompiledAlwaysBlock { compiled, .. } => {
                 for insn in &compiled.instructions {
                     match insn {
-                        Insn::LoadSignal(_, sg)
-                        | Insn::LoadSignalSigned(_, sg)
-                        | Insn::BranchIfSignalFalse(sg, _, _) => {
+                        Insn::LoadSignal(_, sg) => {
+                            add(&mut r, *sg as usize, 0, u32::MAX)
+                        }, Insn::LoadSignalSigned(_, sg) => {
+                            add(&mut r, *sg as usize, 0, u32::MAX)
+                        }, Insn::BranchIfSignalFalse(sg, _, _) => {
                             add(&mut r, *sg as usize, 0, u32::MAX)
                         }
-                        Insn::LoadSignalRange(_, sg, l, rr) => {
+                        Insn::LoadSignalRange(b_load_signal_range1) => {let (_, sg, l, rr) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right); 
                             add(&mut r, *sg as usize, (*l).min(*rr), (*l).max(*rr))
                         }
                         Insn::LoadSignalBit(_, sg, bit) => add(&mut r, *sg as usize, *bit, *bit),
-                        Insn::NbaAssignArrayRead(dst, _, src, _) => {
+                        Insn::NbaAssignArrayRead(b_nba_assign_array_read2) => {let (dst, _, src, _) = (&b_nba_assign_array_read2.dst_sig, &b_nba_assign_array_read2.array, &b_nba_assign_array_read2.idx_sig, &b_nba_assign_array_read2.width); 
                             add(&mut r, *src as usize, 0, u32::MAX);
                             w.push((*dst as usize, 0, u32::MAX));
                         }
-                        Insn::BlockingAssignRange(sg, hi, lo, _)
-                        | Insn::NbaAssignRange(sg, hi, lo, _) => {
+                        Insn::BlockingAssignRange(b_blocking_assign_range1) => { let (sg, hi, lo, _) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg); {
                             w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
-                        }
-                        Insn::BlockingAssign(sg, _, _)
-                        | Insn::BlockingAssignDelayed(sg, _, _)
-                        | Insn::NbaAssign(sg, _, _)
-                        | Insn::NbaAssignConst(sg, _, _)
-                        | Insn::BlockingAssignString(sg, _)
-                        | Insn::NbaAssignRangeDyn(sg, _, _, _)
-                        | Insn::NbaAssignBitDyn(sg, _, _)
-                        | Insn::BlockingAssignRangeDyn(sg, _, _, _)
-                        | Insn::BlockingAssignBitDyn(sg, _, _) => {
+                        } }, Insn::NbaAssignRange(b_nba_assign_range2) => { let (sg, hi, lo, _) = (&b_nba_assign_range2.signal_id, &b_nba_assign_range2.hi, &b_nba_assign_range2.lo, &b_nba_assign_range2.value_reg); {
+                            w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
+                        } }
+                        Insn::BlockingAssign(sg, _, _) => {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        }, Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (sg, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        } }, Insn::NbaAssign(sg, _, _) => {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        }, Insn::NbaAssignConst(b_nba_assign_const2) => { let (sg, _, _) = (&b_nba_assign_const2.signal_id, &b_nba_assign_const2.val, &b_nba_assign_const2.width); {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        } }, Insn::BlockingAssignString(sg, _) => {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn2) => { let (sg, _, _, _) = (&b_nba_assign_range_dyn2.signal_id, &b_nba_assign_range_dyn2.hi_reg, &b_nba_assign_range_dyn2.lo_reg, &b_nba_assign_range_dyn2.value_reg); {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        } }, Insn::NbaAssignBitDyn(sg, _, _) => {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn1) => { let (sg, _, _, _) = (&b_blocking_assign_range_dyn1.signal_id, &b_blocking_assign_range_dyn1.hi_reg, &b_blocking_assign_range_dyn1.lo_reg, &b_blocking_assign_range_dyn1.value_reg); {
+                            w.push((*sg as usize, 0, u32::MAX))
+                        } }, Insn::BlockingAssignBitDyn(sg, _, _) => {
                             w.push((*sg as usize, 0, u32::MAX))
                         }
                         Insn::StmtFallback(..)

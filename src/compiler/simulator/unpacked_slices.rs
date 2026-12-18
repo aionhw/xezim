@@ -58,7 +58,7 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::RangeSelect { .. } => return true,
+                ExprKind::RangeSelect(_bx_range_select) => { return true },
                 ExprKind::Index { expr, .. } => cur = expr,
                 _ => return false,
             }
@@ -325,12 +325,7 @@ impl Simulator {
                     }
                     cur = expr;
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } if !FIXED_ROW => {
+                ExprKind::RangeSelect(bx_range_select1) if !FIXED_ROW => {let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right); 
                     steps.push(Step::Range(*kind, left, right));
                     cur = expr;
                 }
@@ -341,9 +336,9 @@ impl Simulator {
         if FIXED_ROW {
             match &cur.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|seg| seg.selects.is_empty()) => {}
-                ExprKind::MemberAccess { expr, .. }
-                    if matches!(expr.kind, ExprKind::This)
-                        || Self::cond_expr_is_effect_free(cur, false) => {}
+                ExprKind::MemberAccess(bx_member_access)
+                    if matches!(bx_member_access.expr.kind, ExprKind::This)
+                        || Self::cond_expr_is_effect_free(cur, false) => {let _expr = &bx_member_access.expr; }
                 _ => return None,
             }
         }
@@ -696,11 +691,16 @@ impl Simulator {
     }
 
     /// `unpacked_operand_elems` when every in-range element is a value
-    /// signal.
+    /// signal. When the select is COMPLETELY out of bounds every name is
+    /// `None`; that still identifies a value array whose elements read as
+    /// the default, so it is not treated as "not a value operand" —
+    /// otherwise `dst = a[oob +: 2]` skipped the write and left `dst`
+    /// stale (§7.4.6, issue #2028 #4).
     fn unpacked_value_elems(&mut self, e: &Expression) -> Option<UnpackedElems> {
         let el = self.unpacked_operand_elems(e)?;
-        let first = el.names.iter().flatten().next()?;
-        self.get_signal_value_by_name(first)?;
+        if let Some(first) = el.names.iter().flatten().next() {
+            self.get_signal_value_by_name(first)?;
+        }
         Some(el)
     }
 
@@ -724,8 +724,8 @@ impl Simulator {
     /// neither side has an explicit range select (§7.6, §13.4).
     fn selected_array_call(&self, lhs: &Expression, rhs: &Expression) -> bool {
         matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })
-            && matches!(&Self::unparen(rhs).kind, ExprKind::Call { func, .. }
-                if self.call_returns_collection(func))
+            && matches!(&Self::unparen(rhs).kind, ExprKind::Call(__c)
+                if self.call_returns_collection(&__c.func))
     }
 
     /// §7.6: `lhs = rhs` when either side is a slice of an unpacked array:
@@ -837,9 +837,9 @@ impl Simulator {
         };
         // A row needs a multidimensional array; a member, a structure or an
         // object.
-        match lvalue.kind {
+        match &lvalue.kind {
             ExprKind::Index { .. } if self.has_any_arrays_2d_or_nd() => {}
-            ExprKind::MemberAccess { .. } => {}
+            ExprKind::MemberAccess(_) => {}
             _ => return false,
         }
         let Some(layout) = self
@@ -1059,15 +1059,10 @@ impl Simulator {
     /// §20.7: declared `(left, right)` bounds of a slice of an unpacked array
     /// (`a[2:4]`, `a[b +: w]`, `a[b -: w]`), or `None` when `e` is no such slice.
     pub(super) fn unpacked_slice_bounds(&mut self, e: &Expression) -> Option<(i64, i64)> {
-        let ExprKind::RangeSelect {
-            kind,
-            left,
-            right,
-            ..
-        } = &e.kind
+        let ExprKind::RangeSelect(bx_range_select2) = &e.kind
         else {
             return None;
-        };
+        };let (kind, left, right) = (&bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); 
         let layout = self.unpacked_operand_layout::<false>(e)?;
         if !matches!(layout.steps.last(), Some(Step::Range(..)))
             || layout.steps.len() != layout.dims.len()

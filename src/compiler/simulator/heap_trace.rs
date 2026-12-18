@@ -585,26 +585,26 @@ mod tests {
     use super::*;
     use crate::ast::{
         decl::ConstraintItem,
-        expr::{AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral},
+        expr::{AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RandomizeWithData, SvaClockedData},
         stmt::Pattern,
         Span,
     };
     fn lit(n: u64) -> Expression {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(64),
                 signed: false,
                 base: NumberBase::Decimal,
                 value: n.to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             Span::new(600, 601),
         )
     }
     #[test]
     fn traces_captures_in_nested_ast_alternatives_without_evaluation() {
         let expr = Expression::new(
-            ExprKind::RandomizeWith {
+            ExprKind::RandomizeWith(Box::new(RandomizeWithData {
                 call: Box::new(lit(101)),
                 constraints: vec![ConstraintItem::Expr(Expression::new(
                     ExprKind::Matches {
@@ -619,10 +619,10 @@ mod tests {
                             ExprKind::AssignmentPattern(vec![AssignmentPatternItem::Keyed(
                                 lit(104),
                                 Expression::new(
-                                    ExprKind::SvaClocked {
+                                    ExprKind::SvaClocked(Box::new(SvaClockedData {
                                         events: vec![],
                                         body: Box::new(lit(105)),
-                                    },
+                                    })),
                                     Span::dummy(),
                                 ),
                             )]),
@@ -631,7 +631,7 @@ mod tests {
                     },
                     Span::dummy(),
                 ))],
-            },
+            })),
             Span::dummy(),
         );
         let mut trace = HandleTrace::new(1000);

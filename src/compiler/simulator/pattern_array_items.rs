@@ -135,14 +135,12 @@ impl Simulator {
     pub(super) fn operand_chain_effect_free(e: &Expression) -> bool {
         match &Self::unparen(e).kind {
             ExprKind::This => true,
-            ExprKind::MemberAccess { expr, .. } => Self::operand_chain_effect_free(expr),
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; Self::operand_chain_effect_free(expr) },
             ExprKind::Index { expr, index } => {
                 Self::cond_expr_is_effect_free(index, false)
                     && Self::operand_chain_effect_free(expr)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right); 
                 Self::cond_expr_is_effect_free(left, false)
                     && Self::cond_expr_is_effect_free(right, false)
                     && Self::operand_chain_effect_free(expr)
@@ -233,7 +231,7 @@ impl Simulator {
         }
         let mut cur = e;
         let mut sliced = false;
-        if let ExprKind::RangeSelect { expr, .. } = &cur.kind {
+        if let ExprKind::RangeSelect(bx_range_select1) = &cur.kind {let expr = &bx_range_select1.expr; 
             sliced = true;
             cur = expr;
         }
