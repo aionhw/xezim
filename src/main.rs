@@ -312,6 +312,12 @@ fn print_usage() {
     eprintln!("                   default sampled value of what it wrote (§16.5.1), as a");
     eprintln!("                   declaration initializer is.");
     eprintln!("                   Also enabled by XEZIM_VPI_START_SAMPLED_DEFAULTS=1.");
+    eprintln!("  --sva-or-settle-early  Settle a property `or` as soon as one operand holds");
+    eprintln!("                   vacuously while the other is pending: a nonvacuous success");
+    eprintln!("                   if the pending operand is already known to be nonvacuous,");
+    eprintln!("                   else a vacuous one. By default the attempt waits for the");
+    eprintln!("                   pending operand, whose result decides the vacuity (§16.14.8).");
+    eprintln!("                   Also enabled by XEZIM_SVA_OR_SETTLE_EARLY=1.");
     eprintln!("  --keep-source-maps With --compile -o: retain source texts, macro line maps, and adopted");
     eprintln!("                   library records in the artifact so artifact runs can report file:line");
     eprintln!("  --x-warn         Warn when a signal holding a valid 0/1 value takes an x bit");
@@ -3375,6 +3381,10 @@ fn run_main() -> i32 {
             // §16.5.1: a cbStartOfSimulation write is a default sampled value.
             "--vpi-start-sampled-defaults" => {
                 xezim::compiler::simulator::set_vpi_start_sampled_defaults(true);
+            }
+            // §16.14.8: settle a property `or` beside a pending operand.
+            "--sva-or-settle-early" => {
+                xezim::compiler::simulator::set_sva_or_settle_early(true);
             }
             // Retain source texts, macro line maps, and adopted-library records
             // in `--compile -o` artifacts so artifact runs keep `file:line`
