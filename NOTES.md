@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A task or function local named like an input port that was left out as
+  unobserved (`for (int i = ...)` next to an elided port `i`) no longer prints
+  the warning that results depending on the port may be wrong (§13.3, §23.3.3).
+
 - A row of a subroutine-local queue of queues passed by value (`show(lq[0])`) now reaches the callee as that row; the callee saw an empty queue while `foreach` ran over the bits of its element type (§13.5.1, §7.10).
 
 - `qq.push_back(f())` into a queue of queues, where `f` returns a queue, appends a copy of the returned queue; it appended an empty queue (§7.10.2.4, §13.4.1).

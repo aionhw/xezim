@@ -767,3 +767,6 @@ mod sreadmem_strings;
 mod timing_scope_issue_regressions;
 #[path = "misc/part_select_cast_bounds_lhs.rs"]
 mod part_select_cast_bounds_lhs;
+
+#[path = "misc/elided_port_task_local_no_warning.rs"]
+mod elided_port_task_local_no_warning;
