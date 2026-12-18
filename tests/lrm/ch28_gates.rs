@@ -100,7 +100,6 @@ fn c28_3_6_trireg() {
 #[test]
 fn c28_7_mos_switches() {
     // Known gap (§28.7): `28.7`: 14 reference lines differ from xezim's 14, e.g. reference `d=0 g=0 nmos=z/HiZ pmos=0/St0 cmos=z/HiZ rnmos=HiZ rpmos=Pu0 rcmos=HiZ`, xezim `d=0 g=0 nmos=z/HiZ pmos=0/St0 cmos=z/HiZ rnmos=HiZ rpmos=St0 rcmos=HiZ`
-    // Known gap (§28.8): `28.8`: 12 reference lines differ from xezim's 12, e.g. reference `d=0 en=0 tran=0/St0 tif1=z/HiZ tif0=0/St0 rtran=Pu0`, xezim `d=0 en=0 tran=0/St0 tif1=z/HiZ tif0=0/St0 rtran=St0`
     check(
         "c28_mos",
         include_str!("sv/c28_mos.sv"),
@@ -109,6 +108,14 @@ fn c28_7_mos_switches() {
         &[
             "T|28.7|d=z g=0 nmos=z/HiZ pmos=z/HiZ cmos=z/HiZ rnmos=HiZ rpmos=HiZ rcmos=HiZ",
             "T|28.7|d=z g=1 nmos=z/HiZ pmos=z/HiZ cmos=z/HiZ rnmos=HiZ rpmos=HiZ rcmos=HiZ",
+            "T|28.8|d=0 en=0 tran=0/St0 tif1=z/HiZ tif0=0/St0 rtran=Pu0",
+            "T|28.8|d=0 en=1 tran=0/St0 tif1=0/St0 tif0=z/HiZ rtran=Pu0",
+            "T|28.8|d=1 en=0 tran=1/St1 tif1=z/HiZ tif0=1/St1 rtran=Pu1",
+            "T|28.8|d=1 en=1 tran=1/St1 tif1=1/St1 tif0=z/HiZ rtran=Pu1",
+            "T|28.8|d=x en=0 tran=x/StX tif1=z/HiZ tif0=x/StX rtran=PuX",
+            "T|28.8|d=x en=1 tran=x/StX tif1=x/StX tif0=z/HiZ rtran=PuX",
+            "T|28.8|d=x en=x tran=x/StX tif1=x/StX tif0=x/StX rtran=PuX",
+            "T|28.8|d=x en=z tran=x/StX tif1=x/StX tif0=x/StX rtran=PuX",
             "T|28.8|d=z en=0 tran=z/HiZ tif1=z/HiZ tif0=z/HiZ rtran=HiZ",
             "T|28.8|d=z en=1 tran=z/HiZ tif1=z/HiZ tif0=z/HiZ rtran=HiZ",
             "T|28.8|d=z en=x tran=z/HiZ tif1=z/HiZ tif0=z/HiZ rtran=HiZ",
@@ -129,18 +136,10 @@ fn c28_7_mos_switches() {
             "T|28.7|d=x g=z nmos=x/StX pmos=x/StX cmos=x/StX rnmos=",
             "T|28.7|d=z g=x nmos=",
             "T|28.7|d=z g=z nmos=",
-            "T|28.8|d=0 en=0 tran=0/St0 tif1=z/HiZ tif0=0/St0 rtran=",
-            "T|28.8|d=0 en=1 tran=0/St0 tif1=0/St0 tif0=z/HiZ rtran=",
             "T|28.8|d=0 en=x tran=0/St0 tif1=x/St",
             "T|28.8|d=0 en=z tran=0/St0 tif1=x/St",
-            "T|28.8|d=1 en=0 tran=1/St1 tif1=z/HiZ tif0=1/St1 rtran=",
-            "T|28.8|d=1 en=1 tran=1/St1 tif1=1/St1 tif0=z/HiZ rtran=",
             "T|28.8|d=1 en=x tran=1/St1 tif1=x/St",
             "T|28.8|d=1 en=z tran=1/St1 tif1=x/St",
-            "T|28.8|d=x en=0 tran=x/StX tif1=z/HiZ tif0=x/StX rtran=",
-            "T|28.8|d=x en=1 tran=x/StX tif1=x/StX tif0=z/HiZ rtran=",
-            "T|28.8|d=x en=x tran=x/StX tif1=x/StX tif0=x/StX rtran=",
-            "T|28.8|d=x en=z tran=x/StX tif1=x/StX tif0=x/StX rtran=",
         ],
     );
 }

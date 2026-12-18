@@ -145,3 +145,5 @@ mod sdf_port_device_netdelay;
 mod path_delay_output_reg;
 #[path = "gates/resistive_mos_strength.rs"]
 mod resistive_mos_strength;
+#[path = "gates/resistive_tran_strength.rs"]
+mod resistive_tran_strength;
