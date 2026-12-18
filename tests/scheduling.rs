@@ -716,3 +716,6 @@ mod always_comb_time0_no_events;
 
 #[path = "scheduling/release_always_comb_variable_holds.rs"]
 mod release_always_comb_variable_holds;
+
+#[path = "scheduling/final_block_m_scope.rs"]
+mod final_block_m_scope;

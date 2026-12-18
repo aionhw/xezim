@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print the scope of the block that holds a `final` procedure for `%m`,
+  not the scope of the process that called `$finish` (§9.2.3, §21.2.1.7).
+
 - `$high(d)`, `$left(d)` and the other array queries of a parameter-sized
   variable in a module below the top fold in a continuous assignment or an
   always_comb; a bit select `d[$high(d)]` there read x (§20.7, §23.10).
