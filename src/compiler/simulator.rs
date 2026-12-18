@@ -283,7 +283,8 @@ thread_local! {}
 // §6.19, §8.25: resolve declared enum members and class specializations.
 // §8.25, §13.5: honor typedef targets and evaluate arguments once.
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b1;
+// §11.4.9: a constant reduction in a select or replication count folds to its result.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b2;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -715,7 +716,8 @@ macro_rules! write_sig {
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
 // §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB103";
+// §11.4.9: a constant reduction in a select or replication count folds to its result.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB104";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

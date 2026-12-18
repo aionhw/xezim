@@ -217,6 +217,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Update the continuous assignments and `always_comb` blocks that read a
   module variable written by a static variable initializer in an instance's
   `initial` block before time zero, as for the top module (§6.21, §10.3.2).
+- Fold a constant reduction used as a select index, part-select width or
+  replication count in a continuous assignment or `always_comb` to its
+  one-bit result, not to its operand (§11.4.9).
 
 - Preserve unpacked array types in virtual overrides and identify the first
   static-task ref formal in declaration order (core #455, #449).
