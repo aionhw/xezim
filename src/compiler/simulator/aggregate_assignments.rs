@@ -6070,6 +6070,26 @@ impl Simulator {
                 return;
             }
         }
+        // §13.4.1, §7.10: so does a CALL returning a queue or dynamic array
+        // (`qq.push_back(mk(3))`): it is evaluated once and its returned
+        // elements become the new row. Evaluated as one scalar it pushed an
+        // empty row.
+        if matches!(Self::unparen(arg).kind, ExprKind::Call { .. })
+            && let Some(ret) = self.ret_collection_operand(arg)
+        {
+            let n = ret.as_deref().map_or(0, |src| self.get_queue_size(src));
+            if let Some(src) = ret {
+                for j in 0..n {
+                    let v = self
+                        .get_signal_value_by_name(&format!("{}[{}]", src, j))
+                        .unwrap_or_else(|| Value::zero(32));
+                    let v = self.fit_queue_push_elem(elem, v);
+                    self.set_signal_value_by_name(&format!("{}[{}]", elem, j), v);
+                }
+            }
+            self.set_queue_size(elem, n);
+            return;
+        }
         // §7.10: pushing a QUEUE/dynamic-array VALUE (queue-of-queue) copies
         // the source's elements into the new row's compound storage —
         // evaluating the row to one scalar dropped the contents entirely

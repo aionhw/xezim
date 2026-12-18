@@ -470,6 +470,7 @@ impl Simulator {
         // design typedef loses that width when the bound was a class constant.
         if let Some(dims) = dims
             && dims.iter().all(|d| range_ok(d, None))
+            && !self.packed_dims_name_class_param(&declaring_class, dims)
         {
             return is_class_typedef.then(|| resolve_type_width(dt, None, None));
         }
@@ -487,6 +488,42 @@ impl Simulator {
             Some(&self.module.typedefs),
         ))
         .filter(|w| *w > 0)
+    }
+
+    /// §8.25: whether a packed range in `dims` names a value parameter of
+    /// `class` or of a class it extends. A bound that folds without a
+    /// parameter table is not proof that it is constant: the fold also reads
+    /// the design's global parameters, where a top module's parameter of the
+    /// same name (`DATA_W`) stands in for the class's own.
+    pub(super) fn packed_dims_name_class_param(
+        &self,
+        class: &str,
+        dims: &[crate::ast::types::PackedDimension],
+    ) -> bool {
+        let mut names: HashSet<&str> = HashSet::default();
+        let mut cur = Some(class);
+        for _ in 0..64 {
+            let Some(c) = cur.and_then(|cn| self.module.classes.get(cn)) else {
+                break;
+            };
+            names.extend(c.param_defaults.iter().map(|(n, _)| n.as_str()));
+            cur = c.extends.as_deref();
+        }
+        if names.is_empty() {
+            return false;
+        }
+        let mut hit = false;
+        for d in dims {
+            if let crate::ast::types::PackedDimension::Range { left, right, .. } = d {
+                for e in [left, right] {
+                    super::elaborate::for_each_sub_expr(e, &mut |x| {
+                        hit |= matches!(&x.kind, ExprKind::Ident(h)
+                            if h.path.len() == 1 && names.contains(h.path[0].name.name.as_str()));
+                    });
+                }
+            }
+        }
+        hit
     }
 
     /// Whether the type named by a type-parameter binding is 2-state.

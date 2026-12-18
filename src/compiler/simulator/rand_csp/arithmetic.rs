@@ -229,6 +229,20 @@ impl Simulator {
                 self.csp_refs(csp, expr, env, out)
             }
             ExprKind::Call { func, args } => {
+                // §18.5.12: a function in a constraint is called before the
+                // constraints are solved and its value is a state value; the
+                // rand variables it reads are the ones its arguments read,
+                // which are solved first. A call of a function of the class
+                // or the design (`f(hi)`, `this.f()`) therefore depends on
+                // its arguments alone, not on every rand member: with no
+                // rand argument it is a constant (UVM's `pick_sequence`
+                // reads `num_sequences()`), and with one it is evaluated
+                // once that argument is fixed.
+                if Self::csp_plain_function(func) {
+                    return args
+                        .iter()
+                        .fold(true, |ok, a| self.csp_refs(csp, a, env, out) && ok);
+                }
                 let mut ok = match &func.kind {
                     ExprKind::MemberAccess { expr, .. } => self.csp_refs(csp, expr, env, out),
                     _ => false,
@@ -384,6 +398,31 @@ impl Simulator {
             ConstraintItem::Unique { exprs, .. } => exprs
                 .iter()
                 .fold(true, |ok, e| self.csp_refs(csp, e, env, out) && ok),
+        }
+    }
+
+    /// The callee of a call is a function named directly (`f`, `this.f`,
+    /// `super.f`), not a method of a handle or a collection (`a.size()`,
+    /// `obj.f()`), whose receiver the solver may own.
+    fn csp_plain_function(func: &Expression) -> bool {
+        let bare = |h: &crate::ast::expr::HierarchicalIdentifier| {
+            h.root.is_none()
+                && h.path.iter().all(|s| s.selects.is_empty())
+                && match h.path.as_slice() {
+                    [_] => true,
+                    [head, _] => matches!(head.name.name.as_str(), "this" | "super"),
+                    _ => false,
+                }
+        };
+        match &Self::unparen(func).kind {
+            ExprKind::Ident(h) => bare(h),
+            ExprKind::MemberAccess { expr, .. } => {
+                matches!(&expr.kind, ExprKind::Ident(h) if h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && matches!(h.path[0].name.name.as_str(), "this" | "super"))
+            }
+            _ => false,
         }
     }
 
