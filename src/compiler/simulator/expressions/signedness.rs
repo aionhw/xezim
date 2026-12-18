@@ -266,9 +266,22 @@ impl super::elaborate::TypeEnv for Simulator {
     /// sees an operator shape.
     fn leaf_signedness(&mut self, expr: &Expression) -> Option<bool> {
         match &expr.kind {
-            ExprKind::Number(n) => Some(self.eval_number(n).is_signed),
+            ExprKind::Number(n) => Some(match &**n {
+                // Signedness is a TYPE attribute of the literal itself; no
+                // `Value` need be materialized just to read the 1-bit flag
+                // `eval_number` would stamp on it (issue #2028 #3).
+                NumberLiteral::Integer { signed, .. } => *signed,
+                // Real/time literals load as `is_real` f64 values (unsigned
+                // flag); an unbased-unsized literal is a 1-bit fill (unsigned).
+                NumberLiteral::Real(_)
+                | NumberLiteral::Time(_)
+                | NumberLiteral::UnbasedUnsized(_) => false,
+            }),
             ExprKind::Ident(h) => {
-                let hint = self.plain_ident_read(h).map(|v| v.is_signed).or_else(|| {
+                // Cheap borrow-only signedness probe (no `Value` is built or
+                // cloned); the declared-signedness fallbacks below run only
+                // when the name is not a plain local/property read.
+                let hint = self.plain_ident_signed_hint(h).or_else(|| {
                     let name = self.resolve_hier_name(h);
                     self.signal_name_to_id
                         .get(name.as_ref())

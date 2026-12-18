@@ -351,6 +351,72 @@ impl Simulator {
             .cloned()
     }
 
+    /// §11.8.1 hot-path signedness probe. `plain_ident_read` materialises a
+    /// whole `Value` (cloning a local or class property) only to answer one
+    /// `is_signed` bit; this mirrors its guard chain but reads the stored
+    /// value's bit by reference (issue #2028 #3). `None` matches every case
+    /// where `plain_ident_read` itself returns `None`, so the caller feeds the
+    /// same declared-signedness fallbacks exactly as before.
+    pub(in crate::compiler::simulator) fn plain_ident_signed_hint(
+        &self,
+        h: &HierarchicalIdentifier,
+    ) -> Option<bool> {
+        if h.path.len() != 1 || h.root.is_some() || self.ref_redirect_hot || self.name_stats_on {
+            return None;
+        }
+        if h.module_scoped {
+            return None;
+        }
+        let seg = &h.path[0];
+        if !seg.selects.is_empty() {
+            return None;
+        }
+        let name = seg.name.name.as_str();
+        let names = self.class_member_names();
+        let slow_first = names.ident_slow_first.get_or_init(|| {
+            let mut first = [false; 256];
+            for name in &names.ident_slow {
+                if let Some(&byte) = name.as_bytes().first() {
+                    first[byte as usize] = true;
+                }
+            }
+            first
+        });
+        if name.as_bytes().first().is_none_or(|&b| slow_first[b as usize])
+            && names.ident_slow.contains(name)
+        {
+            return None;
+        }
+        if !self.in_const_param_eval
+            && !self.static_local_names.is_empty()
+            && name
+                .as_bytes()
+                .first()
+                .is_some_and(|&b| self.static_local_first[b as usize])
+            && self.static_local_names.contains(name)
+        {
+            return None;
+        }
+        if let Some(locals) = self.local_stack.last() {
+            if let Some(v) = locals.get(name) {
+                // An event handle decodes to a 1-bit zero/one — both unsigned.
+                if Self::decode_event_handle_value(v).is_some() {
+                    return Some(false);
+                }
+                return Some(v.is_signed);
+            }
+        }
+        if !self.shadowed_prop_names.is_empty() && self.shadowed_prop_names.contains(name) {
+            return None;
+        }
+        let handle = self.this_stack.last().copied().flatten()?;
+        self.heap
+            .get(handle)?
+            .as_ref()?
+            .read_prop(name)
+            .map(|v| v.is_signed)
+    }
+
     fn cached_known_integer(expr: &Expression) -> Option<Value> {
         let ExprKind::Number(__n) = &expr.kind else {
             return None;
