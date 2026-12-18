@@ -308,6 +308,20 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::SystemCall { name, args } if name == "$clog2" && args.len() == 1 => {
                 Some(i64::from(self.fold_clog2(&args[0])?))
             }
+            // §6.24.1, §11.2.1: a cast of a constant is a constant
+            // (`a[unsigned'(lane)*W +: W]`, `c[int'(63):0]`). A bound the
+            // cast leaves unchanged folds to its operand: a nonnegative value
+            // under `unsigned'`, one that fits the target under an integer
+            // type cast. A bound that did not fold sized the target as 32
+            // bits, so `assign a[unsigned'(63):0] = v` wrote half of `a`.
+            ExprKind::SystemCall { name, args } if name == "$unsigned" && args.len() == 1 => {
+                self.eval_const_bound(&args[0]).filter(|&v| v >= 0)
+            }
+            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
+                let bits = cast_target_int_bits(&args[0])?;
+                let v = self.eval_const_bound(&args[1])?;
+                (v >= 0 && (bits >= 64 || v < (1i64 << (bits - 1)))).then_some(v)
+            }
             _ => self.eval_const_expr(e).map(|v| v as i64),
         }
     }
@@ -502,6 +516,18 @@ impl<'a> BytecodeCompiler<'a> {
                     self.eval_const_expr(else_expr)
                 }
             }
+            // §6.24.1: `unsigned'(e)` / `signed'(e)` keep the operand's bits,
+            // and an integer type cast keeps the bits the type holds.
+            ExprKind::SystemCall { name, args }
+                if (name == "$unsigned" || name == "$signed") && args.len() == 1 =>
+            {
+                self.eval_const_expr(&args[0])
+            }
+            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
+                let bits = cast_target_int_bits(&args[0])?;
+                let v = self.eval_const_expr(&args[1])?;
+                Some(if bits >= 32 { v } else { v & ((1u32 << bits) - 1) })
+            }
             _ => None,
         }
     }
@@ -565,5 +591,23 @@ impl<'a> BytecodeCompiler<'a> {
             // binary ops and resize replicate it to the consuming context.
             NumberLiteral::UnbasedUnsized(c) => Some(Value::fill_of(*c)),
         }
+    }
+}
+
+/// §6.11, §6.24.1: the width of the integer atom type a cast names
+/// (`int'(e)`, `byte'(e)`); `None` for any other cast target.
+fn cast_target_int_bits(t: &Expression) -> Option<u32> {
+    use crate::ast::types::{DataType, IntegerAtomType};
+    let ExprKind::TypeLiteral(dt) = &t.kind else {
+        return None;
+    };
+    match &**dt {
+        DataType::IntegerAtom { kind, .. } => Some(match kind {
+            IntegerAtomType::Byte => 8,
+            IntegerAtomType::ShortInt => 16,
+            IntegerAtomType::Int | IntegerAtomType::Integer => 32,
+            IntegerAtomType::LongInt | IntegerAtomType::Time => 64,
+        }),
+        _ => None,
     }
 }

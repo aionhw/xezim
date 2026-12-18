@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A part-select target whose bounds are casts (`a[unsigned'(63):unsigned'(0)] = ...`,
+  `c[int'(63):0]`) in a continuous assignment or an always_comb writes every bit
+  again; the compiled store took a 32-bit default width and wrote only the low
+  32 bits (§11.5.1, §6.24.1).
+
 - Print a single space for a null argument in a display task
   (`$display("a", , "b")` prints `a b`, not `a0b`) (§21.2.1).
 
