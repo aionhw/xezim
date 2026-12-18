@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Drive the nets of a concatenation connected to an inout port from bit- and
+  part-selects of the port; those drivers were lost (§11.5.1, §23.3.3.3).
+
 - Keep a VPI deposit on a net of a concatenated assign target, or on a net
   connected to an element of an instance array, until the driver of that net
   changes value (§23.3.3.5, §38.34).
