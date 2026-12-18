@@ -628,3 +628,6 @@ mod array_query_instance_param_range;
 
 #[path = "hierarchy/module_class_upward_task_call.rs"]
 mod module_class_upward_task_call;
+
+#[path = "hierarchy/generate_instance_bad_named_port.rs"]
+mod generate_instance_bad_named_port;

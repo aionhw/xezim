@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A named connection to a port the module does not have is reported for an
+  instance inside a generate loop or generate `if` too; the connection was
+  dropped and the design ran (§23.3.2.2).
+
 - Print `%t` in the design's smallest time precision when no
   `$timeformat` call set the units, also when that precision is coarser
   than 1 ns (§20.4.3, §21.2.1.3).
