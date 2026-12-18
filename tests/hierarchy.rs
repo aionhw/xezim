@@ -129,6 +129,8 @@ mod interface_array_whole_ports;
 mod interface_default_clocking;
 #[path = "hierarchy/interface_exported_tasks.rs"]
 mod interface_exported_tasks;
+#[path = "hierarchy/interface_forkjoin_tasks.rs"]
+mod interface_forkjoin_tasks;
 #[path = "hierarchy/ivtest_port_cluster.rs"]
 mod ivtest_port_cluster;
 #[path = "hierarchy/local_method_static_binding.rs"]
