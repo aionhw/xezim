@@ -742,3 +742,6 @@ mod always_own_write_no_retrigger;
 
 #[path = "scheduling/program_zero_delay_reinactive.rs"]
 mod program_zero_delay_reinactive;
+
+#[path = "scheduling/time0_arm_all_roots_first.rs"]
+mod time0_arm_all_roots_first;
