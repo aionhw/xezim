@@ -199,6 +199,8 @@ mod percent_m_scope;
 mod pkg_subroutines_and_unit_scope;
 #[path = "hierarchy/port_actual_legality.rs"]
 mod port_actual_legality;
+#[path = "hierarchy/port_actual_packed_shape.rs"]
+mod port_actual_packed_shape;
 #[path = "hierarchy/port_default_child_scope.rs"]
 mod port_default_child_scope;
 #[path = "hierarchy/port_net_driven_from_inside.rs"]
