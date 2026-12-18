@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep a VPI deposit on a net of a concatenated assign target, or on a net
+  connected to an element of an instance array, until the driver of that net
+  changes value (§23.3.3.5, §38.34).
+
 - A static method called through a null class property (`own.get_type()`) runs the static of the property's declared class when the design has more than one top module; it ran the enclosing class's same-named static, or returned an empty value (§8.10, §8.23).
 
 - A fixed-size array member of an unpacked-struct formal assigned to a dynamic array (`loc = i.sd;`, `o.d = i.sd;`) copies every element and sizes the target; it gave one element or none (§7.6, §13.5.1).
