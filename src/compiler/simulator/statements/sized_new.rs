@@ -18,6 +18,11 @@ impl Simulator {
     ) -> Vec<Value> {
         let mut all_vals: Vec<Value> = Vec::new();
         for (position, expr) in items.into_iter().enumerate() {
+            // §11.3.2: an operand is evaluated once. The probes below each
+            // resolve a member read's selects (`objs[$ - f()].v`), so capture
+            // a side-effect select first, `$` taken from its own queue (§7.10.1).
+            let frozen = self.freeze_member_read_selects(expr);
+            let expr = frozen.as_ref().unwrap_or(expr);
             // §10.10, §13.4.1: a call returning an unpacked array contributes
             // the elements it returns, in order (the call runs once).
             if matches!(expr.kind, ExprKind::Call { .. })

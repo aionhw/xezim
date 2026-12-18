@@ -37,6 +37,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   scheduled at time zero (§9.2.2.2.2).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
+- Evaluate a side-effect select of an unpacked array concatenation operand
+  that reads a member once (`{objs[$ - f()].v}`, `{objs[k++].v}`), with `$`
+  the last index of the queue it selects from (§7.10.1, §10.10).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
 - Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
 - Commit a batch of zero-delay inertial VPI puts before invoking its value-change callbacks (§38.34, #2106).
