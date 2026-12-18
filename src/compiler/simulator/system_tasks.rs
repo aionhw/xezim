@@ -1597,6 +1597,14 @@ impl Simulator {
         let mut i = 0usize;
         while i < args.len() {
             let a = &args[i];
+            // §21.2.1: a null argument (two adjacent commas, or a comma
+            // next to a parenthesis) that no format specifier consumes
+            // displays a single space: `$display("a", , "b")` prints `a b`.
+            if matches!(a.kind, ExprKind::Empty) {
+                result.push(' ');
+                i += 1;
+                continue;
+            }
             if let ExprKind::StringLiteral(fmt) = &a.kind {
                 let fmt = fmt.clone();
                 let (s, used) = self.format_string_consumed(&fmt, &args[i + 1..], tn);

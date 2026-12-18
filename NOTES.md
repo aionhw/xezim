@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print a single space for a null argument in a display task
+  (`$display("a", , "b")` prints `a b`, not `a0b`) (§21.2.1).
+
 - Keep the forced value of a released variable that only procedural
   blocks (`always_comb`, `always @*`) write until the next procedural
   assignment, instead of recomputing it at the release (§10.6.2).
