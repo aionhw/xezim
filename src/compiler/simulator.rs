@@ -298,6 +298,9 @@ type ElemStructRows = Vec<(
 /// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
 /// fast recursive path.
 const RPS_TRAMPOLINE_DEPTH: usize = 300;
+/// `edge_exec_writer` value for a position written by more than one
+/// process (or not yet written): the §9.2 rescan wakes every sensitive block.
+const EDGE_EXEC_WRITER_MANY: usize = usize::MAX;
 
 /// Internal marker retrieving a §9.4.5 intra-assignment RHS value captured in
 /// `Simulator::intra_saved` (see `make_intra_saved_expr`). Never user-visible.
@@ -495,9 +498,19 @@ macro_rules! write_sig_done {
             && (__wsig_id as usize) < $self.sig_to_edge_pos.len()
         {
             let __ep = $self.sig_to_edge_pos[__wsig_id as usize];
-            if __ep >= 0 && !$self.edge_exec_seen[__ep as usize] {
-                $self.edge_exec_seen[__ep as usize] = true;
-                $self.edge_exec_wrote.push(__ep as usize);
+            if __ep >= 0 {
+                let __ep = __ep as usize;
+                if !$self.edge_exec_seen[__ep] {
+                    $self.edge_exec_seen[__ep] = true;
+                    $self.edge_exec_wrote.push(__ep);
+                    if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                        *__w = $self.current_pid;
+                    }
+                } else if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                    if *__w != $self.current_pid {
+                        *__w = EDGE_EXEC_WRITER_MANY;
+                    }
+                }
             }
         }
         // §38.36.1 cbValueChange: report the change right away, in the
@@ -4657,6 +4670,12 @@ pub struct Simulator {
     /// follow-up delta pass instead of silently coalescing them away.
     edge_exec_wrote: Vec<usize>,
     edge_exec_seen: Vec<bool>,
+    /// Per edge position: the pid of the process whose blocking write put it
+    /// into `edge_exec_wrote`, or `EDGE_EXEC_WRITER_MANY` once a second
+    /// process wrote it too. §9.4.2: an event control sees only changes made
+    /// while its process waits, so the rescan must not wake the edge block
+    /// that made the write itself (it was running, not waiting).
+    edge_exec_writer: Vec<usize>,
     /// Nesting depth of a scheduled PROCESS activation. §4.5: a blocking write
     /// schedules the blocks sensitive to it in the ACTIVE region; the writing
     /// process keeps running until it suspends, and only then do they execute.

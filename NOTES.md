@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Do not run an `always` block with an explicit event list again for a
+  change made by its own blocking write while it ran (§9.4.2).
+
 - Fold a time literal or a real constant expression over module parameters
   in a class specialization typedef (`typedef A #(.TT(48ns)) a_t;`,
   `.TT(6*CyclTime*0.8)`) to the scaled value instead of the class's default

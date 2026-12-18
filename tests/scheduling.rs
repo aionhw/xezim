@@ -734,3 +734,6 @@ mod sva_local_var_sampled_rhs;
 
 #[path = "scheduling/event_alias_decl_init.rs"]
 mod event_alias_decl_init;
+
+#[path = "scheduling/always_own_write_no_retrigger.rs"]
+mod always_own_write_no_retrigger;
