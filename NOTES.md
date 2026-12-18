@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Run a call that returns an operand's object once per unpacked array
+  concatenation operand (`{get().data}`, `{q.pop_front().v}`), and once for
+  a packed struct member or part-select read through it (`get().s.lo`,
+  `get().v[7:4]`) (§11.3.2).
 - Re-evaluate static deferred assertions when their inputs change, start them
   at time zero, and preserve report ownership, action scope, and reference
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
