@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Return every element of a multi-dimensional fixed unpacked array from a
+  function (`typedef int arr_t [2][3]; function arr_t f();`), to procedural
+  and continuous assignments; the caller read zeros (§13.4, §7.6).
+
 - Keep an automatic task local's declared type while another process waits
   in a task whose formal has the same name (§6.21, §13.3).
 

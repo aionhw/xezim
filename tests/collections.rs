@@ -475,3 +475,6 @@ mod local_queue_of_queues_row_argument;
 
 #[path = "collections/struct_formal_array_member_to_dynamic.rs"]
 mod struct_formal_array_member_to_dynamic;
+
+#[path = "collections/function_return_2d_unpacked.rs"]
+mod function_return_2d_unpacked;
