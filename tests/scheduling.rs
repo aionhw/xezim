@@ -748,3 +748,7 @@ mod function_callee_read_beside_formal;
 mod observer_runs_after_settle;
 #[path = "scheduling/star_suspending_body.rs"]
 mod star_suspending_body;
+#[path = "scheduling/lazy_initial_order.rs"]
+mod lazy_initial_order;
+#[path = "scheduling/lazy_initial_unrolled_1056.rs"]
+mod lazy_initial_unrolled_1056;

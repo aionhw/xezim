@@ -240,5 +240,3 @@ mod display_null_argument;
 mod percent_p_string_property;
 #[path = "strings/vpi_put_batch.rs"]
 mod vpi_put_batch;
-#[path = "strings/vpi_sva_start_writes.rs"]
-mod vpi_sva_start_writes;
