@@ -588,6 +588,22 @@ impl Simulator {
         // types. An indexed scope or an unpacked struct member instead names
         // a separately stored leaf, which a delayed write needs to address.
         let (owner, _) = stored.rsplit_once('.')?;
+        if stored.ends_with(']') && !self.module.struct_members.contains_key(owner) {
+            let mut base = stored;
+            while let Some(open) = base.rfind('[') {
+                if !base.ends_with(']') {
+                    break;
+                }
+                base = &base[..open];
+                if (self.module.arrays.contains_key(base)
+                    || self.module.arrays_2d.contains_key(base)
+                    || self.module.arrays_nd.contains_key(base))
+                    && !self.module.struct_members.contains_key(base)
+                {
+                    return None;
+                }
+            }
+        }
         (owner.contains(']') || self.module.struct_members.contains_key(owner))
             .then(|| stored.to_string())
     }
