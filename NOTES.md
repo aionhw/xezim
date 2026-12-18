@@ -30,6 +30,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Re-evaluate static deferred assertions when their inputs change, start them
+  at time zero, and preserve report ownership, action scope, and reference
+  arguments through Observed, Reactive, and Postponed (§16.4, #1997).
 - Run an `always_comb` once at time zero also when no other event is
   scheduled at time zero (§9.2.2.2.2).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).

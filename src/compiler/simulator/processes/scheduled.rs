@@ -340,9 +340,14 @@ impl Simulator {
         // assertion instances; a same-time trampoline entry of the running
         // activation (`continue_stmts_or_trampoline`) does not.
         if self.cont_pids.is_empty() || !self.cont_pids.remove(&pid) {
-            self.flush_deferred_asserts(pid);
+            let delay_resume = self.delay_pids.remove(&pid);
+            if delay_resume.is_none() {
+                self.flush_deferred_asserts(pid);
+            } else if !self.sva_proc_pending.is_empty() {
+                self.sva_proc_pending.retain(|p| p.1 != pid);
+            }
             // A `#0` leaves the activation in its time step.
-            match self.delay_pids.remove(&pid) {
+            match delay_resume {
                 Some(true) => {
                     self.delay_resumed.insert(pid);
                 }

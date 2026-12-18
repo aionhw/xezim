@@ -3644,6 +3644,17 @@ impl Simulator {
                     );
                 }
                 let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
+                // §16.4.2 (#1997): an edge-triggered always block re-entering
+                // its body is a process RESUMPTION — a flush point. Pending
+                // deferred reports of THIS block from an earlier activation
+                // in the same time slot are dropped. (The edge-block
+                // executor bypasses run_scheduled_process_inner, where the
+                // flush otherwise lives; parallel-eligible blocks are pure —
+                // no StmtFallback — so they can never queue a deferred
+                // report and need no flush on their serial path above.)
+                // No-op on a first activation: nothing of THIS pid is
+                // pending yet, and pids are per-process.
+                self.flush_deferred_asserts(block_pid);
                 if needs_hint {
                     // §6.21: an AST fallback belongs to this always process,
                     // not to a suspended task that caused edge dispatch.

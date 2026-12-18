@@ -762,16 +762,8 @@ impl Simulator {
         // program or clocking waiter its clock woke runs (and may `$finish`).
         // A callback the routine registered for this slot runs first: its
         // writes may still flush a report.
-        if self.vpi_slot_maturing
-            && !self.deferred_asserts.is_empty()
-            && !self.vpi_synch_due()
-            && !self.dirty_any
-            && self.event_queue.next_time() != Some(self.time)
-            && self.nba_fast.is_empty()
-            && self.nba_queue.is_empty()
-            && self.inactive_queue.is_empty()
-        {
-            self.mature_deferred_observed();
+        if self.vpi_slot_maturing {
+            self.mature_deferred_observed_if_ready();
         }
         // The Reactive work waits while `sva_post_nba` finishes the slot
         // before an assertion clock event (§4.4.2).
