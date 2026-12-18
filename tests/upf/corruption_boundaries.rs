@@ -236,3 +236,60 @@ set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
     let log = super::isolation_root_domain::run("generated_storage", src, upf, None);
     assert!(log.contains("TEST PASS"), "{log}");
 }
+
+/// IEEE 1801 §4.4 and IEEE 1800 §6.20.2 and §27.5.
+#[test]
+fn corrupts_generate_branch_selected_by_converted_parameter() {
+    let src = r#"
+module dut;
+  parameter bit P = 2;  // bit: 2 converts to 0
+  if (P) begin : g1
+    logic a;
+  end else begin : g0
+    logic b;
+  end
+endmodule
+module tb;
+  import UPF::*;
+  dut u_dut();
+  initial begin
+    void'(supply_on("/tb/VDD", 1.0)); void'(supply_on("/tb/VSS", 0.0));
+    #1 u_dut.g0.b = 1'b1;
+    #1 void'(supply_off("/tb/VDD"));
+    #1 $display("P=%0d g0.b=%b", u_dut.P, u_dut.g0.b);
+    $finish;
+  end
+endmodule
+"#;
+    let text = run("corrupts_generate_branch_selected_by_converted_parameter", src, SUPPLIES, None);
+    assert!(text.contains("P=0 g0.b=x"), "{text}");
+}
+
+/// IEEE 1801 §4.4 and IEEE 1800 §23.9 and §27.4.
+#[test]
+fn corrupts_rows_bounded_by_a_shadowing_generate_parameter() {
+    let src = r#"
+module dut;
+  localparam int N = 1;
+  if (1) begin : blk
+    localparam int N = 2;
+    for (genvar i = 0; i < N; i++) begin : g
+      logic s;
+    end
+  end
+endmodule
+module tb;
+  import UPF::*;
+  dut u_dut();
+  initial begin
+    void'(supply_on("/tb/VDD", 1.0)); void'(supply_on("/tb/VSS", 0.0));
+    #1 u_dut.blk.g[0].s = 1'b1; u_dut.blk.g[1].s = 1'b1;
+    #1 void'(supply_off("/tb/VDD"));
+    #1 $display("g[0].s=%b g[1].s=%b", u_dut.blk.g[0].s, u_dut.blk.g[1].s);
+    $finish;
+  end
+endmodule
+"#;
+    let text = run("corrupts_rows_bounded_by_a_shadowing_generate_parameter", src, SUPPLIES, None);
+    assert!(text.contains("g[0].s=x g[1].s=x"), "{text}");
+}

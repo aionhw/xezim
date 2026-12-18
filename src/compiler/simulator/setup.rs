@@ -332,6 +332,14 @@ impl Simulator {
                 };
                 let pid = self.next_pid;
                 self.next_pid += 1;
+                // §9.2.3, §21.2.1.7: a final procedure is not a comb/edge
+                // block. `$finish` called from an always block leaves that
+                // block's `%m` scope recorded (and active); it must not
+                // name the scope of every final block.
+                self.m_block_scope.clear();
+                self.m_block_scope_id = u32::MAX;
+                self.m_block_active = false;
+                self.m_scope_stack.clear();
                 // A submodule's final must resolve names, %m, and $time/%t
                 // under ITS instance scope, like initial blocks do.
                 if !fb.scope.is_empty() {

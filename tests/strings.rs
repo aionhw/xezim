@@ -143,6 +143,8 @@ mod uvm_dpi_user_library_wins;
 mod vpi_array_elem_range;
 #[path = "strings/vpi_array_ports.rs"]
 mod vpi_array_ports;
+#[path = "strings/vpi_interface_array.rs"]
+mod vpi_interface_array;
 #[path = "strings/vpi_assertion_controls.rs"]
 mod vpi_assertion_controls;
 #[path = "strings/vpi_callbacks.rs"]
@@ -231,3 +233,8 @@ mod vpi_handle_safety;
 
 #[path = "strings/simulation_stack.rs"]
 mod simulation_stack;
+#[path = "strings/display_null_argument.rs"]
+mod display_null_argument;
+
+#[path = "strings/percent_p_string_property.rs"]
+mod percent_p_string_property;

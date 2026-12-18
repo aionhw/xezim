@@ -115,7 +115,7 @@ impl Simulator {
             matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
                 if super::elaborate::const_eval_i64_with_params(left, None).is_none()
                     || super::elaborate::const_eval_i64_with_params(right, None).is_none())
-        });
+        }) || self.packed_dims_name_class_param(&cdef.name, dims);
         if !param_dependent && !is_packed_struct && !via_typedef {
             return None;
         }

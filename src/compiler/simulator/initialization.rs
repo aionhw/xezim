@@ -2437,6 +2437,16 @@ impl Simulator {
         // elaboration. `max_time` is supplied in nanoseconds, so convert it to
         // ticks here (no change when tick_s == 1 ns).
         let tick_s = module.tick_s;
+        // §20.4.3: with no `$timeformat` call, `%t` prints in the smallest
+        // time precision of the design's timescales. The tick (`tick_s`) is
+        // never coarser than 1 ns, so it is not that unit in a design whose
+        // finest precision is coarser (`timescale 1us/1us).
+        let tf_default_units = module
+            .module_timescale_exp
+            .values()
+            .map(|&(_, p)| p)
+            .min()
+            .unwrap_or_else(|| Self::secs_to_exp(tick_s));
         let max_time = {
             let scale = (1e-9_f64 / tick_s).round();
             (max_time as f64 * scale.max(1.0)) as u64
@@ -5384,6 +5394,7 @@ impl Simulator {
             max_time,
             tick_s,
             time_format: None,
+            tf_default_units,
             // Zero-delay settle iteration cap. 100 was too low for real
             // RTL: a RIPPLE chain of continuous assigns needs one iteration
             // per stage, and the C910 SoC's PLIC builds a 128-stage prefix-OR
@@ -5572,6 +5583,7 @@ impl Simulator {
             local_dyn: Vec::new(),
             formal_dyn: Vec::new(),
             next_dyn_id: 0,
+            vpi_model_id: super::vpi_model::next_owner_id(),
             string_signals: HashSet::default(),
             queue_frame_saves: Vec::new(),
             mailboxes: HashMap::default(),
@@ -5745,6 +5757,7 @@ impl Simulator {
             pending_nba_instance_triggers: Vec::new(),
             active_task_pids: HashMap::default(),
             event_aliases: HashMap::default(),
+            static_event_merges: HashMap::default(),
             event_obj_ids: Default::default(),
             event_obj_slots: HashMap::default(),
             next_event_obj_id: 0,
@@ -6242,6 +6255,7 @@ impl Simulator {
             edge_pos_seen: Vec::new(),
             edge_exec_wrote: Vec::new(),
             edge_exec_seen: Vec::new(),
+            edge_exec_writer: Vec::new(),
             proc_depth: 0,
             stmts_depth: 0,
             deferred_comb: Vec::new(),

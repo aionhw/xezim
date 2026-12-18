@@ -1242,6 +1242,14 @@ impl Simulator {
                 true
             }
             ExprKind::Concatenation(exprs) if !is_assoc => {
+                if self.concat_has_assoc_rows(name) {
+                    self.assign_assoc_rows_concat(
+                        name,
+                        &exprs.iter().collect::<Vec<_>>(),
+                        self.has_dynamic_array(name),
+                    );
+                    return true;
+                }
                 if self.assign_fixed_rows_concat(name, exprs) {
                     return true;
                 }
@@ -4171,8 +4179,17 @@ impl Simulator {
     /// its storage name.
     pub(super) fn assoc_value_operand(&mut self, e: &Expression) -> Option<String> {
         if matches!(e.kind, ExprKind::Index { .. }) {
-            // §7.9.9: a row of a multidimensional associative array.
-            return self.assoc_row_operand(e);
+            // §7.4.5, §7.9.9: a row selected from a fixed array, queue,
+            // or associative parent may itself be an associative array.
+            let name = self.assoc_row_operand(e)
+                .or_else(|| self.indexed_coll_name_gated(e))?;
+            return self.is_associative_array(&name).then_some(name);
+        }
+        if let ExprKind::Ident(h) = &e.kind
+            && h.path.iter().any(|part| !part.selects.is_empty())
+        {
+            let name = self.selected_ident_coll_name(e)?;
+            return self.is_associative_array(&name).then_some(name);
         }
         if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
             return None;
@@ -6133,6 +6150,26 @@ impl Simulator {
                 }
                 return;
             }
+        }
+        // §13.4.1, §7.10: so does a CALL returning a queue or dynamic array
+        // (`qq.push_back(mk(3))`): it is evaluated once and its returned
+        // elements become the new row. Evaluated as one scalar it pushed an
+        // empty row.
+        if matches!(Self::unparen(arg).kind, ExprKind::Call { .. })
+            && let Some(ret) = self.ret_collection_operand(arg)
+        {
+            let n = ret.as_deref().map_or(0, |src| self.get_queue_size(src));
+            if let Some(src) = ret {
+                for j in 0..n {
+                    let v = self
+                        .get_signal_value_by_name(&format!("{}[{}]", src, j))
+                        .unwrap_or_else(|| Value::zero(32));
+                    let v = self.fit_queue_push_elem(elem, v);
+                    self.set_signal_value_by_name(&format!("{}[{}]", elem, j), v);
+                }
+            }
+            self.set_queue_size(elem, n);
+            return;
         }
         // §7.10: pushing a QUEUE/dynamic-array VALUE (queue-of-queue) copies
         // the source's elements into the new row's compound storage —

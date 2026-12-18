@@ -376,7 +376,7 @@ impl Simulator {
                     .unwrap_or_else(|| {
                         cur.as_ref()
                             .map(|c| c.0)
-                            .unwrap_or_else(|| Self::secs_to_exp(self.tick_s))
+                            .unwrap_or(self.tf_default_units)
                     });
                 let prec = args
                     .get(1)
@@ -1601,6 +1601,14 @@ impl Simulator {
         let mut i = 0usize;
         while i < args.len() {
             let a = &args[i];
+            // §21.2.1: a null argument (two adjacent commas, or a comma
+            // next to a parenthesis) that no format specifier consumes
+            // displays a single space: `$display("a", , "b")` prints `a b`.
+            if matches!(a.kind, ExprKind::Empty) {
+                result.push(' ');
+                i += 1;
+                continue;
+            }
             if let ExprKind::StringLiteral(fmt) = &a.kind {
                 let fmt = fmt.clone();
                 let (s, used) = self.format_string_consumed(&fmt, &args[i + 1..], tn);
@@ -3692,8 +3700,9 @@ impl Simulator {
                                 // string.
                                 if !self.no_class_objects()
                                     && let Some((handle, prop)) = self.class_prop_receiver(arg)
-                                    && self.class_prop_type_name(handle, &prop).as_deref()
+                                    && (self.class_prop_type_name(handle, &prop).as_deref()
                                         == Some("string")
+                                        || self.class_prop_declared_string(handle, &prop))
                                 {
                                     if let Some(v) = self
                                         .heap
@@ -4431,6 +4440,11 @@ impl Simulator {
         for pid in ended {
             self.child_finished(pid);
         }
+        // A program initial that ran into `#0` resumes in Re-Inactive, still
+        // within this Reactive region set.
+        if self.take_program_wakeups() || self.take_program_reinactive() {
+            self.drain_reactive_conts();
+        }
     }
 
     /// §24.3 / §4.4: run the program-process continuations woken this slot
@@ -4440,7 +4454,11 @@ impl Simulator {
     pub(super) fn drain_reactive_conts(&mut self) {
         let mut guard = 0u32;
         let mut guard_state = 0;
-        while !self.reactive_conts.is_empty() && !self.finished {
+        while (!self.reactive_conts.is_empty()
+            || self.take_program_wakeups()
+            || self.take_program_reinactive())
+            && !self.finished
+        {
             let conts = std::mem::take(&mut self.reactive_conts);
             self.late_resume_epoch += conts.len() as u64;
             let saved = std::mem::replace(&mut self.in_reactive_drain, true);
@@ -4462,6 +4480,62 @@ impl Simulator {
                 break;
             }
         }
+    }
+
+    /// §4.4.2.6 / §4.5: a program process woken by what the Reactive region
+    /// just did (`-> e` from another program process) is a Reactive event of
+    /// the same region set: it runs before the Re-Inactive and Re-NBA
+    /// regions and before control returns to the Active region set, not
+    /// after this slot's next NBA commit. Module processes woken here are
+    /// Active events: they run in the Active region, after the Reactive
+    /// region set. True when a program process was queued.
+    pub(super) fn take_program_wakeups(&mut self) -> bool {
+        if self.event_waiters.is_empty() || self.program_pids.is_empty() {
+            return false;
+        }
+        let mut conts = self.drain_triggered_event_waiters();
+        let mut any = false;
+        for (pid, cont) in conts.drain(..) {
+            if self.program_pids.contains(&pid) {
+                self.reactive_conts.push((pid, cont));
+                any = true;
+            } else {
+                self.event_queue.schedule(self.time, pid, cont);
+            }
+        }
+        self.recycle_conts(conts);
+        if any {
+            self.late_resume_epoch += 1;
+        }
+        any
+    }
+
+    /// §4.4.2.7 / §4.5 Re-Inactive region: a `#0` made by a program
+    /// process parks it in the Inactive queue, but its region is
+    /// Re-Inactive, which is drained (back into Reactive) before the
+    /// Re-NBA region and before control returns to the Active region set.
+    /// Move such continuations into the Reactive queue; true when any was
+    /// moved. Left in the Inactive queue, they resumed only after this
+    /// slot's NBA commit, so a program `#0` saw a program NBA made before
+    /// it, and a program process waiting on that NBA (`nba <= x; @(nba)`,
+    /// UVM's `uvm_wait_for_nba_region`) resumed before another program
+    /// process's `#0; #0;` chain had run.
+    pub(super) fn take_program_reinactive(&mut self) -> bool {
+        if self.inactive_queue.is_empty() || self.program_pids.is_empty() {
+            return false;
+        }
+        let marked: Vec<bool> = self
+            .inactive_queue
+            .iter()
+            .map(|(pid, _)| self.program_pids.contains(pid))
+            .collect();
+        if !marked.contains(&true) {
+            return false;
+        }
+        let moved = self.inactive_queue.take_marked(&marked);
+        self.late_resume_epoch += moved.len() as u64;
+        self.reactive_conts.extend(moved);
+        true
     }
 
     /// Resume processes waiting on NBA-region completion (such as

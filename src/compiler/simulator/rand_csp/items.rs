@@ -1162,7 +1162,7 @@ impl Simulator {
         }
     }
 
-    fn csp_if(
+    pub(super) fn csp_if(
         &mut self,
         csp: &mut Csp,
         cond: &Expression,

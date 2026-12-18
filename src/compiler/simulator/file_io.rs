@@ -389,7 +389,7 @@ impl Simulator {
             return raw;
         }
         let (tf_units, tf_prec) = self.time_format.as_ref().map_or_else(
-            || (Self::secs_to_exp(self.tick_s), 0),
+            || (self.tf_default_units, 0),
             |&(units, prec, _, _)| (units, prec),
         );
         let (scope_unit_exp, _) = self.current_timescale_exp();

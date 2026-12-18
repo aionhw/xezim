@@ -517,6 +517,9 @@ struct Ck<'a> {
     /// The conditional generate branches the elaborated design selects
     /// (§27.5); a branch no instance selects is not checked.
     gen_sel: Option<&'a GenerateSelection<'a>>,
+    /// The definition is outside the hierarchy of the selected top, so no
+    /// conditional generate branch of it is elaborated (§23.3.1, §27.5).
+    outside_hierarchy: bool,
     /// The instances that elaborate the generate branch being walked (see
     /// `GenReach`); a nested construct is decided for those only.
     gen_reach: GenReach,
@@ -557,6 +560,7 @@ impl<'a> Ck<'a> {
             params_fixed: false,
             gen_depth: 0,
             gen_sel: None,
+            outside_hierarchy: false,
             gen_reach: None,
             body_depth: usize::MAX,
             unpacked_concat: None,
@@ -5852,6 +5856,9 @@ impl<'a> Ck<'a> {
     /// A conditional generate branch, walked only when some instance in
     /// `reach` elaborates it (§27.5), with its constructs decided for those.
     fn walk_branch(&mut self, items: &[ModuleItem], reach: GenReach) {
+        if self.outside_hierarchy {
+            return;
+        }
         if reach.as_ref().is_some_and(|r| r.is_empty()) {
             return;
         }
@@ -6479,6 +6486,11 @@ pub(crate) fn check_with_selection(
     let reach_known = inst_graph.contains_key(&elab.name);
     let params_fixed_for =
         |n: &String| !instantiated.contains(n) && (!reach_known || reached.contains(n));
+    // §23.3.1, §27.5: a definition the selected top does not reach is not
+    // elaborated, so none of its conditional generate branches is either;
+    // one may hold code that is legal only under the overrides of an
+    // instantiation outside the hierarchy (or under none at all).
+    let outside_hierarchy = |n: &String| reach_known && !reached.contains(n);
 
     // Phase 3: walk every body.
     let mut errs = Vec::new();
@@ -6496,6 +6508,7 @@ pub(crate) fn check_with_selection(
                 ck = Ck::new(env(), elab, &m.name.name);
                 ck.default_auto = m.lifetime == Some(Lifetime::Automatic);
                 ck.params_fixed = params_fixed_for(&m.name.name);
+                ck.outside_hierarchy = outside_hierarchy(&m.name.name);
                 ck.push();
                 for p in &m.params {
                     ck.declare_param(p);
@@ -6514,6 +6527,7 @@ pub(crate) fn check_with_selection(
                 ck = Ck::new(env(), elab, &m.name.name);
                 ck.default_auto = m.lifetime == Some(Lifetime::Automatic);
                 ck.params_fixed = params_fixed_for(&m.name.name);
+                ck.outside_hierarchy = outside_hierarchy(&m.name.name);
                 ck.push();
                 for p in &m.params {
                     ck.declare_param(p);
@@ -6532,6 +6546,7 @@ pub(crate) fn check_with_selection(
                 ck = Ck::new(env(), elab, &m.name.name);
                 ck.default_auto = m.lifetime == Some(Lifetime::Automatic);
                 ck.params_fixed = params_fixed_for(&m.name.name);
+                ck.outside_hierarchy = outside_hierarchy(&m.name.name);
                 ck.push();
                 for p in &m.params {
                     ck.declare_param(p);

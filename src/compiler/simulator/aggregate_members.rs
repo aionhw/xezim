@@ -145,10 +145,13 @@ impl Simulator {
                     return h.map(|h| (h, prop));
                 }
             }
-            if self.expr_declared_is_struct(&obj) {
-                return None;
-            }
-            let h = self.eval_expr(&obj).to_u64()? as usize;
+            // §11.3.2: a receiver call held for this evaluation
+            // (`get().s.lo`) is found by its own node, not by a copy.
+            let recv = match &base.kind {
+                ExprKind::MemberAccess(__b12) => &*__b12.expr,
+                _ => &obj,
+            };
+            let h = self.eval_expr(recv).to_u64()? as usize;
             if h == 0 || self.heap.get(h).and_then(|o| o.as_ref()).is_none() {
                 return None;
             }
@@ -173,8 +176,13 @@ impl Simulator {
         // queue / dynamic / associative array (kept under its own storage
         // key, not in the frame) included.
         let nm = &h.path[0].name.name;
-        if self.local_stack.last().is_some_and(|l| l.contains_key(nm))
-            || self.dyn_name_lookup(nm).is_some()
+        if self.local_stack.last().is_some_and(|l| {
+            l.contains_key(nm)
+                // An unpacked-struct formal keeps only its leaves and a
+                // `<name>.` marker in the frame (§13.5.2), and it hides a
+                // same-named property just the same (§23.9).
+                || (self.any_struct_formal_markers && l.contains_key(&format!("{nm}.")))
+        }) || self.dyn_name_lookup(nm).is_some()
         {
             return None;
         }
@@ -2906,6 +2914,12 @@ impl Simulator {
         // MemberAccess/Index chain — get the element's bits.
         if let Some(r) = self.class_member_select_ref(e) {
             return Some(r);
+        }
+        // Pass the receiver itself, so `class_prop_receiver` finds a held
+        // receiver call (`get().s.lo`, §11.3.2).
+        if let ExprKind::MemberAccess(__b0) = &e.kind {
+            let (expr, member) = (&__b0.expr, &__b0.member);
+            return self.class_agg_member_parts(expr, &member.name);
         }
         let (base, field) = Self::split_trailing_member(e)?;
         self.class_agg_member_parts(&base, &field)

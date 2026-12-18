@@ -1397,6 +1397,7 @@ impl Simulator {
             }
         }
         self.edge_exec_seen = vec![false; self.edge_signal_ids.len()];
+        self.edge_exec_writer = vec![EDGE_EXEC_WRITER_MANY; self.edge_signal_ids.len()];
         if self.dirty_edge || self.dirty_edge_shadow {
             self.edge_pos_seen = vec![false; self.edge_signal_ids.len()];
         }
@@ -1636,6 +1637,9 @@ impl Simulator {
         }
         pre_inits.extend(std::mem::take(&mut self.module.static_init_blocks));
         self.exec_pre_time0_init_blocks(pre_inits, false);
+        // §6.17: `event done = ack;` merged the two events before any
+        // procedure starts; record it for the static event controls.
+        self.record_static_event_merges();
         // §10.5/§8.9: class static property initializers (call-based, `= new`,
         // and plain expressions like `static int sc = pk::p2 + 1;`) must run
         // AFTER the package/module non-constant decl inits, exactly once at

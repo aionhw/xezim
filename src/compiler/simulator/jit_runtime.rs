@@ -1223,16 +1223,6 @@ impl Simulator {
         Some((dt, dims))
     }
 
-    /// True when `expr` is known from declarations alone to have a struct
-    /// value type (0 remaining unpacked dimensions), so it can never be a
-    /// class handle.
-    pub(super) fn expr_declared_is_struct(&self, expr: &Expression) -> bool {
-        self.expr_declared_dt_ref(expr)
-            .is_some_and(|(dt, dims)| {
-                dims == 0 && matches!(self.resolve_dt_ref(dt), DataType::Struct(_))
-            })
-    }
-
     /// Declared bit width of a scalar struct-member expression (e.g.
     /// `garr[i].m0`, `gq[i].m0`, `p.m0`, `l.m0`) by borrow, without
     /// evaluating the receiver or cloning the struct type.

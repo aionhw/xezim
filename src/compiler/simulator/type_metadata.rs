@@ -2,6 +2,10 @@
 
 use super::*;
 
+/// `local_meta_owner` value for a name whose installed metadata a
+/// subroutine formal wrote (see `Simulator::displace_local_meta`).
+const FORMAL_META_OWNER: u32 = u32::MAX;
+
 impl Simulator {
     /// Resolve a VarDecl's declared `DataType` to the class (or class TYPE
     /// parameter) it names — the same resolution the interpreted VarDecl
@@ -524,12 +528,40 @@ impl Simulator {
         }
         match self.local_meta_owner.get(name).copied() {
             Some(o) if o == id => {}
+            // A formal's registration displaced the last local: what is
+            // installed is no local's, so there is nothing to save.
+            Some(FORMAL_META_OWNER) => {
+                self.local_meta_owner.insert(name.to_string(), id);
+            }
             Some(o) => {
                 self.save_installed_meta(name, o);
                 self.local_meta_owner.insert(name.to_string(), id);
             }
             None => {
                 self.local_meta_owner.insert(name.to_string(), id);
+            }
+        }
+    }
+
+    /// A subroutine formal `name` is about to register (or restore) its own
+    /// type metadata under the name, in the tables every process shares.
+    /// When a frame-local declaration's metadata is installed there, cache
+    /// it first and mark the name as displaced by a formal, so the process
+    /// that owns the local installs it again when it resumes
+    /// (`reapply_local_meta`). Without this, a task parked with a formal `t`
+    /// (`get_next_item(output REQ t)`) left its class type on another
+    /// process's `txn_t t;` local: that local still counted as installed and
+    /// read as the class (§6.21, §13.3).
+    pub(super) fn displace_local_meta(&mut self, name: &str) {
+        if self.local_meta_owner.is_empty() {
+            return;
+        }
+        match self.local_meta_owner.get(name).copied() {
+            None | Some(FORMAL_META_OWNER) => {}
+            Some(o) => {
+                self.save_installed_meta(name, o);
+                self.local_meta_owner
+                    .insert(name.to_string(), FORMAL_META_OWNER);
             }
         }
     }
@@ -572,7 +604,14 @@ impl Simulator {
         else {
             return;
         };
-        let out = self.save_installed_meta(name, cur);
+        // A formal's entries are installed (see `displace_local_meta`): they
+        // belong to the formal's call, which restores its own on return, so
+        // they are only cleared here, not cached.
+        let out = if cur == FORMAL_META_OWNER {
+            self.capture_local_meta(name, None)
+        } else {
+            self.save_installed_meta(name, cur)
+        };
         let list = self.local_meta_cache.get_mut(name).expect("checked above");
         let meta = std::mem::take(&mut list[at].1);
         self.apply_local_meta(name, &meta, &out);

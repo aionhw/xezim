@@ -1044,3 +1044,8 @@ mod block_local_param_dims;
 mod self_determined_ternary_mixed_signed_width;
 #[path = "types/narrow_signed_index_negative_lsb.rs"]
 mod narrow_signed_index_negative_lsb;
+#[path = "types/packed_struct_local_member_store.rs"]
+mod packed_struct_local_member_store;
+
+#[path = "types/nested_string_concat_param.rs"]
+mod nested_string_concat_param;

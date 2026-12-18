@@ -4196,6 +4196,72 @@ impl Simulator {
         self.unpacked_struct_sens.get(&element).map(Vec::as_slice)
     }
 
+    /// §9.4.2, §25.9: rebase each virtual-interface member that is an
+    /// operand of an operator expression (`@(posedge vif.clk && vif.en)`),
+    /// so the event waits on the bound instance's signals. `None` when no
+    /// operand changed.
+    fn vif_rebase_operands(&self, e: &Expression) -> Option<Expression> {
+        let sub = |x: &Expression| -> (Expression, bool) {
+            match self
+                .vif_rebase_expr(x)
+                .or_else(|| self.vif_rebase_operands(x))
+            {
+                Some(r) => (r, true),
+                None => (x.clone(), false),
+            }
+        };
+        let kind = match &e.kind {
+            ExprKind::Paren(inner) => {
+                let (i, c) = sub(inner);
+                if !c {
+                    return None;
+                }
+                ExprKind::Paren(Box::new(i))
+            }
+            ExprKind::Unary { op, operand } => {
+                let (o, c) = sub(operand);
+                if !c {
+                    return None;
+                }
+                ExprKind::Unary {
+                    op: *op,
+                    operand: Box::new(o),
+                }
+            }
+            ExprKind::Binary { op, left, right } => {
+                let (l, cl) = sub(left);
+                let (r, cr) = sub(right);
+                if !cl && !cr {
+                    return None;
+                }
+                ExprKind::Binary {
+                    op: *op,
+                    left: Box::new(l),
+                    right: Box::new(r),
+                }
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                let (c0, a) = sub(condition);
+                let (t, b) = sub(then_expr);
+                let (f, d) = sub(else_expr);
+                if !(a || b || d) {
+                    return None;
+                }
+                ExprKind::Conditional {
+                    condition: Box::new(c0),
+                    then_expr: Box::new(t),
+                    else_expr: Box::new(f),
+                }
+            }
+            _ => return None,
+        };
+        Some(Expression::new(kind, e.span))
+    }
+
     pub(super) fn event_to_sens(&self, event: &EventControl) -> Vec<Sensitivity> {
         // §13.5.2: inside a task, an event control on a `ref` formal waits
         // on the ACTUAL (see `ref_event_control`).
@@ -4285,7 +4351,10 @@ impl Simulator {
                     // interface (`@(cfg.vif.data)`, `@(posedge d.vif.clk)`,
                     // `@(c.vif.cb)`) waits on the bound instance's signal.
                     let ee_vif;
-                    let ee = match self.vif_rebase_expr(&ee.expr) {
+                    let ee = match self
+                        .vif_rebase_expr(&ee.expr)
+                        .or_else(|| self.vif_rebase_operands(&ee.expr))
+                    {
                         Some(expr) => {
                             ee_vif = crate::ast::stmt::EventExpr {
                                 edge: ee.edge,

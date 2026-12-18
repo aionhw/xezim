@@ -742,7 +742,20 @@ impl Simulator {
             return false;
         }
         let Some((lo, hi, _)) = self.array_bounds_opt(name) else {
-            return false;
+            // §7.4.5, §13.4.1: a multi-dimensional fixed return hands over
+            // its leaves, left to right in every dimension.
+            let Some(leaves) = self.ret_fixed_leaf_names(name) else {
+                return false;
+            };
+            const RET_SNAP: &str = "__xz_ret_coll__";
+            for (pos, leaf) in leaves.iter().enumerate() {
+                if let Some(v) = self.get_signal_value_by_name(leaf) {
+                    self.set_signal_value_by_name(&format!("{RET_SNAP}[{pos}]"), v);
+                }
+            }
+            self.set_queue_size(RET_SNAP, leaves.len() as u64);
+            self.pending_ret_collection = Some(RET_SNAP.to_string());
+            return true;
         };
         let descending = self.is_descending_array(name);
         // §7.2, §13.4.1: an unpacked-struct element has member leaves and no
@@ -767,6 +780,63 @@ impl Simulator {
         self.set_queue_size(RET_SNAP, (hi - lo + 1) as u64);
         self.pending_ret_collection = Some(RET_SNAP.to_string());
         true
+    }
+
+    /// The element names of the multi-dimensional fixed unpacked array
+    /// `name` of scalar elements, left to right in every dimension (§7.4.5,
+    /// §7.6); `None` for a one-dimensional, dynamic or struct-element array.
+    pub(super) fn ret_fixed_leaf_names(&self, name: &str) -> Option<Vec<String>> {
+        if !self.has_array_2d_or_nd(name)
+            || self.has_dynamic_array(name)
+            || self.queue_elem_struct(name).is_some()
+        {
+            return None;
+        }
+        let (dims, _) = self.unpacked_decl_shape(name)?;
+        if dims.len() < 2
+            || dims
+                .iter()
+                .try_fold(1u64, |n, &(l, r)| n.checked_mul(l.abs_diff(r) + 1))
+                .is_none_or(|n| n > 1 << 20)
+        {
+            return None;
+        }
+        let lists: Vec<Vec<i64>> = dims
+            .iter()
+            .map(|&(l, r)| if l <= r { (l..=r).collect() } else { (r..=l).rev().collect() })
+            .collect();
+        Some(
+            Self::cartesian_indices(&lists)
+                .into_iter()
+                .map(|t| {
+                    let mut leaf = name.to_string();
+                    for i in t {
+                        leaf.push('[');
+                        leaf.push_str(&i.to_string());
+                        leaf.push(']');
+                    }
+                    leaf
+                })
+                .collect(),
+        )
+    }
+
+    /// The multi-dimensional fixed array a call's returned elements are
+    /// copied into (`A = f(..)` with `A` declared `int A[2][3]`); `None` for
+    /// any other destination, which `pending_coll_dst` resolves.
+    fn pending_coll_dst_nd(&self, lvalue: &Expression) -> Option<String> {
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return None;
+        };
+        if h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return None;
+        }
+        let bare = h.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
+        let n = self
+            .dyn_name_lookup(bare)
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
+        self.has_array_2d_or_nd(&n).then_some(n)
     }
 
     /// §7.4.6 Table 7-1: assign declared member defaults when reading an
@@ -833,7 +903,9 @@ impl Simulator {
             self.settle_after_proc_write();
             return true;
         }
-        let dst: Option<String> = self.pending_coll_dst(lvalue);
+        let dst: Option<String> = self
+            .pending_coll_dst(lvalue)
+            .or_else(|| self.pending_coll_dst_nd(lvalue));
         let Some(dst) = dst else {
             return false;
         };
@@ -864,6 +936,16 @@ impl Simulator {
                         if let Some(v) = self.get_signal_value_by_name(&format!("{src}[{pos}]")) {
                             self.set_signal_value_by_name(&format!("{dst}[{idx}]"), v);
                         }
+                    }
+                }
+            } else if let Some(leaves) = self.ret_fixed_leaf_names(&dst)
+                && self.get_queue_size(&src) == leaves.len() as u64
+            {
+                // §7.6: a multi-dimensional fixed destination takes the
+                // returned elements left to right in every dimension.
+                for (pos, leaf) in leaves.iter().enumerate() {
+                    if let Some(v) = self.get_signal_value_by_name(&format!("{src}[{pos}]")) {
+                        self.set_signal_value_by_name(leaf, v);
                     }
                 }
             } else {
@@ -915,12 +997,22 @@ impl Simulator {
         if let Some(src) = self.pop_row_operand(arg) {
             return Some(Some(src));
         }
-        if !self.call_returns_collection(func) {
-            return None;
-        }
-        let data_type = self
-            .call_return_type(func)
-            .or_else(|| self.static_call_return_type(func))?;
+        let data_type = if matches!(&func.kind, ExprKind::MemberAccess(__b3)
+            if matches!(__b3.expr.kind, ExprKind::Call { .. }))
+        {
+            // §13.4.1: resolve a call receiver from its declared return
+            // type without executing it during the collection probe.
+            let decl = self.call_return_type(func)?;
+            self.fn_ret_coll_dims(&decl)
+                .or_else(|| self.fn_ret_fixed_nd_dims(&decl))?;
+            decl
+        } else {
+            if !self.call_returns_collection(func) {
+                return None;
+            }
+            self.call_return_type(func)
+                .or_else(|| self.static_call_return_type(func))?
+        };
         Some(self.eval_ret_collection(arg, data_type))
     }
 
@@ -1008,29 +1100,8 @@ impl Simulator {
         // arrays, an associative operand (`q = {src}`) is one
         // whole element: its entries are copied into it.
         // Evaluated as one value, the element kept no entries.
-        let assoc_srcs: Vec<Option<String>> = if self
-            .coll_shape_at(lname)
-            .is_some_and(|(shape, d)| matches!(shape.dims.get(d + 1), Some(Dim::Assoc(_))))
-        {
-            items.iter().map(|e| self.assoc_value_operand(e)).collect()
-        } else {
-            Vec::new()
-        };
-        if assoc_srcs.iter().any(Option::is_some) {
-            let lo = self.array_bounds_opt(lname).map_or(0, |t| t.0);
-            for (i, (e, src)) in items.iter().zip(assoc_srcs).enumerate() {
-                let elem = format!("{}[{}]", lname, lo + i as i64);
-                match src {
-                    Some(src) => self.store_assoc_elem(&elem, &src),
-                    None => {
-                        let v = self.eval_expr(e);
-                        self.set_signal_value_by_name(&elem, v);
-                    }
-                }
-            }
-            if is_dyn {
-                self.set_queue_size(lname, items.len() as u64);
-            }
+        if self.concat_has_assoc_rows(lname) {
+            self.assign_assoc_rows_concat(lname, &items, is_dyn);
             return;
         }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
@@ -1065,6 +1136,68 @@ impl Simulator {
                 v
             };
             self.set_signal_value_by_name(&format!("{}[{}]", lname, idx), v);
+        }
+        if is_dyn {
+            self.set_queue_size(lname, write_n as u64);
+        }
+    }
+
+    pub(super) fn concat_has_assoc_rows(&self, lname: &str) -> bool {
+        self.coll_shape_at(lname)
+            .is_some_and(|(shape, d)| matches!(shape.dims.get(d + 1), Some(Dim::Assoc(_))))
+    }
+
+    /// §10.10: evaluate and copy every associative operand before touching
+    /// the destination. A selected row or a ref formal can alias it.
+    pub(super) fn assign_assoc_rows_concat(
+        &mut self,
+        lname: &str,
+        items: &[&Expression],
+        is_dyn: bool,
+    ) {
+        enum Operand {
+            Assoc(String),
+            Scalar(Value),
+        }
+        let mut operands = Vec::with_capacity(items.len());
+        for expr in items {
+            let expr = Self::unparen(expr);
+            if let Some(source) = self.assoc_value_operand(expr) {
+                let snapshot = format!("@concat_assoc#{}", self.next_dyn_id);
+                self.next_dyn_id += 1;
+                self.copy_assoc_entries(&snapshot, &source);
+                operands.push(Operand::Assoc(snapshot));
+            } else {
+                operands.push(Operand::Scalar(self.eval_expr(expr)));
+            }
+        }
+        let (lo, hi, _) = self.array_bounds_opt(lname).unwrap_or((0, -1, 32));
+        let descending = self.is_descending_array(lname)
+            || self
+                .unpacked_decl_dims_opt(lname)
+                .and_then(|dims| dims.first())
+                .is_some_and(|&(left, right)| left > right);
+        let write_n = self.bounded_write_len(lname, operands.len());
+        for (i, operand) in operands.into_iter().enumerate() {
+            let idx = if descending {
+                hi - i as i64
+            } else {
+                lo + i as i64
+            };
+            let in_bounds = i < write_n && (is_dyn || (lo..=hi).contains(&idx));
+            match operand {
+                Operand::Assoc(snapshot) => {
+                    if in_bounds {
+                        self.store_assoc_elem(&format!("{lname}[{idx}]"), &snapshot);
+                    }
+                    self.cleanup_dyn_storage(&snapshot);
+                }
+                Operand::Scalar(value) => {
+                    if in_bounds {
+                        self.set_signal_value_by_name(&format!("{lname}[{idx}]"), value);
+                    }
+                }
+            }
         }
         if is_dyn {
             self.set_queue_size(lname, write_n as u64);
@@ -2080,6 +2213,19 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §23.6, §25.9: a virtual-interface variable named hierarchically
+        // (`top.vif = a;`) is assigned as its bare name is.
+        let hier_lvalue = match &lvalue.kind {
+            ExprKind::Ident(h) => h.path.len() >= 2,
+            ExprKind::Index { .. } => true,
+            _ => false,
+        };
+        if hier_lvalue && self.any_vif_possible() {
+            if let Some(lv) = self.hier_vif_lvalue(lvalue) {
+                self.exec_stmt_blocking_assign_body(stmt, &lv, rvalue);
+                return;
+            }
+        }
         // §11.4.1: an lvalue index with a side effect (`x[i++] = v`)
         // is evaluated exactly ONCE. The assign_value machinery
         // re-evaluates the index in several candidate branches, so
@@ -3475,6 +3621,14 @@ impl Simulator {
                     } else {
                         None
                     };
+                    // §6.18, §6.20.3, §23.10: an element type that is a
+                    // typedef or type parameter of a module INSTANCE
+                    // (`typedef P#(W) lp; lp d[2];` in instance `u`) is
+                    // recorded under its bare name, which names nothing at
+                    // the design level once the instance is elaborated: the
+                    // type lives under the instance scope (`u.lp`). Try that
+                    // name before the bare one.
+                    let elem_cls = self.instance_scoped_elem_type(bh, elem_cls);
                     if let Some(t) = elem_cls.as_deref()
                         && self.construct_covergroup_into(t, lvalue, rvalue)
                     {
@@ -5272,6 +5426,25 @@ impl Simulator {
             }
             return;
         }
+        // §7.6, §13.5.1: a fixed-size array MEMBER of an unpacked-struct
+        // formal or local (`d = i.sd`) has no array of its own; its elements
+        // are leaves of the subroutine frame (`i.sd[0]`...). Copy them into a
+        // dynamic-array destination, which takes their count. It was read as
+        // one scalar, leaving a one-element array or none.
+        if let Some(dst) = l_dyn.clone()
+            && r_dyn.is_none()
+            && let Some(vals) = self.frame_struct_member_elems(rvalue)
+        {
+            let n = vals.len() as u64;
+            for (i, v) in vals.into_iter().enumerate() {
+                self.set_signal_value_by_name(&format!("{}[{}]", dst, i), v);
+            }
+            self.set_queue_size(&dst, n);
+            if !self.in_edge_block {
+                self.settle_combinatorial();
+            }
+            return;
+        }
         // LHS fixed array  ←  RHS dynamic array/prop
         // Multi-dimensional unpacked arrays: whole copy (`w = v`) and
         // row copy (`r = v[1]`, `v[1] = r`) go element-wise by suffix;
@@ -5769,5 +5942,44 @@ impl Simulator {
         } else {
             vec![whole; n]
         }
+    }
+
+    /// The element type of an array of class handles declared in a module
+    /// instance, under the instance scope when the bare recorded name is
+    /// not a type at the design level (§6.18, §6.20.3, §23.10). `elem` is
+    /// the bare name found for the array; the array's own resolved name
+    /// (`u.d`) gives the scope, and the array's recorded element type (or
+    /// its declared type) is read under that name when no bare name was
+    /// found.
+    pub(super) fn instance_scoped_elem_type(
+        &self,
+        bh: &HierarchicalIdentifier,
+        elem: Option<String>,
+    ) -> Option<String> {
+        let full = self.resolve_hier_name(bh).into_owned();
+        let elem = elem
+            .or_else(|| self.module.array_elem_class.get(&full).cloned())
+            .or_else(|| match self.module.var_decl_types.get(&full) {
+                // A fixed array inlined from an instance records only its
+                // declared type.
+                Some(DataType::TypeReference { name, type_args, .. })
+                    if name.scopes.is_empty() && type_args.is_empty() =>
+                {
+                    Some(name.name.name.clone())
+                }
+                _ => None,
+            })?;
+        let Some((scope, _)) = full.rsplit_once('.') else {
+            return Some(elem);
+        };
+        if self.module.classes.contains_key(&elem) || elem.contains('.') || elem.contains("::") {
+            return Some(elem);
+        }
+        // The instance's own typedef shadows a same-named one elsewhere.
+        let scoped = format!("{scope}.{elem}");
+        if self.lookup_typedef_target(&scoped).is_some() {
+            return Some(scoped);
+        }
+        Some(elem)
     }
 }

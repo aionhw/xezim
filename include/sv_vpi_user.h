@@ -34,6 +34,7 @@
 #define vpiPackage           600
 #define vpiInterface         601
 #define vpiProgram           602
+#define vpiInterfaceArray    603   /* an array of interface instances */
 #define vpiTypespec          605   /* also the vpi_handle relation */
 #define vpiModport           606   /* an interface's modport; vpiIODecl iterates its ports */
 #define vpiRefObj            608   /* a name the object model cannot resolve */

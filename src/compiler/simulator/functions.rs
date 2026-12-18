@@ -882,8 +882,10 @@ impl Simulator {
         // snapshotted as a whole collection (same snapshot the Ident-return
         // path uses). Popped with `func_call_stack` below; nesting stays
         // ordered.
-        self.fn_ret_collection_stack
-            .push(self.fn_returns_collection(&fd.return_type));
+        self.fn_ret_collection_stack.push(
+            self.fn_returns_collection(&fd.return_type)
+                || self.fn_ret_fixed_nd_dims(&fd.return_type).is_some(),
+        );
         let ret_ctx = self
             .scalar_formal_integral(&fd.return_type)
             .map_or(0, |(w, _)| w);
@@ -895,7 +897,9 @@ impl Simulator {
         // body may fill it in place (`f.push_back(v)`, `f[k] = v`, `f = new[n]`,
         // `f = {a, b}`). Declare it as a collection local; falling off the end
         // returns it like `return f;`.
-        let ret_coll = self.fn_ret_coll_dims(&fd.return_type);
+        let ret_coll = self
+            .fn_ret_coll_dims(&fd.return_type)
+            .or_else(|| self.fn_ret_fixed_nd_dims(&fd.return_type));
         let ret_is_assoc = matches!(
             ret_coll.as_ref().and_then(|d| d.first()),
             Some(crate::ast::types::UnpackedDimension::Associative { .. })
@@ -1692,6 +1696,37 @@ impl Simulator {
         }
         let fd = self.module.functions.get(&seg.name.name)?;
         self.fn_ret_coll_dims(&fd.return_type)
+            .or_else(|| self.fn_ret_fixed_nd_dims(&fd.return_type))
+    }
+
+    /// §7.4.5, §13.4.1: the dimensions of a module function's return type
+    /// that names a fixed unpacked array of two or more dimensions (`typedef
+    /// int arr_t [2][3];`); `None` otherwise. Such a return is handed over
+    /// leaf by leaf, as a one-dimensional fixed return is element by element.
+    pub(super) fn fn_ret_fixed_nd_dims(
+        &self,
+        dt: &DataType,
+    ) -> Option<Vec<crate::ast::types::UnpackedDimension>> {
+        use crate::ast::types::UnpackedDimension as UD;
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+        else {
+            return None;
+        };
+        if !dimensions.is_empty()
+            || !name.scopes.is_empty()
+            || self.module.classes.contains_key(&name.name.name)
+            || self.class_context_stack.last().is_some_and(|c| c.is_some())
+        {
+            return None;
+        }
+        let dims = Self::typedef_dims_via_tables(&self.module, "", &name.name.name)?;
+        (dims.len() >= 2
+            && dims
+                .iter()
+                .all(|d| matches!(d, UD::Range { .. } | UD::Expression { .. })))
+        .then_some(dims)
     }
 
     /// The collection dimensions of what the method `name` that `cls`'s
@@ -2286,6 +2321,7 @@ impl Simulator {
     /// `restore_formal_metadata` for a snapshot taken by
     /// `snapshot_formal_parts`.
     pub(super) fn restore_formal_parts(&mut self, name: &str, saved: FormalMetaParts) {
+        self.displace_local_meta(name);
         self.meta_note(name);
         // Each table ends up holding exactly the snapshot's entry for the
         // name: overwritten in place or removed, without the clear pass.
@@ -2397,6 +2433,7 @@ impl Simulator {
         no_unpacked_dims: bool,
     ) {
         // `clear_formal_metadata` notes `name` before any write.
+        self.displace_local_meta(name);
         self.clear_formal_metadata(name);
         // §8.25, §13.5: a formal of a packed struct named through a class
         // specialization (`box#(PX)::item_t x`) is that specialization's

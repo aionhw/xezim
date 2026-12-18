@@ -283,7 +283,7 @@ thread_local! {}
 // §6.19, §8.25: resolve declared enum members and class specializations.
 // §8.25, §13.5: honor typedef targets and evaluate arguments once.
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b0;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -298,6 +298,9 @@ type ElemStructRows = Vec<(
 /// ~2800; 300 leaves a wide margin while keeping normal (shallow) loops on the
 /// fast recursive path.
 const RPS_TRAMPOLINE_DEPTH: usize = 300;
+/// `edge_exec_writer` value for a position written by more than one
+/// process (or not yet written): the §9.2 rescan wakes every sensitive block.
+const EDGE_EXEC_WRITER_MANY: usize = usize::MAX;
 
 /// Internal marker retrieving a §9.4.5 intra-assignment RHS value captured in
 /// `Simulator::intra_saved` (see `make_intra_saved_expr`). Never user-visible.
@@ -495,9 +498,19 @@ macro_rules! write_sig_done {
             && (__wsig_id as usize) < $self.sig_to_edge_pos.len()
         {
             let __ep = $self.sig_to_edge_pos[__wsig_id as usize];
-            if __ep >= 0 && !$self.edge_exec_seen[__ep as usize] {
-                $self.edge_exec_seen[__ep as usize] = true;
-                $self.edge_exec_wrote.push(__ep as usize);
+            if __ep >= 0 {
+                let __ep = __ep as usize;
+                if !$self.edge_exec_seen[__ep] {
+                    $self.edge_exec_seen[__ep] = true;
+                    $self.edge_exec_wrote.push(__ep);
+                    if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                        *__w = $self.current_pid;
+                    }
+                } else if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
+                    if *__w != $self.current_pid {
+                        *__w = EDGE_EXEC_WRITER_MANY;
+                    }
+                }
             }
         }
         // §38.36.1 cbValueChange: report the change right away, in the
@@ -701,7 +714,8 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB101";
+// §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB103";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -867,6 +881,8 @@ mod erased_size {
 #[derive(serde::Serialize)]
 pub struct Simulator {
     pub signals: SignalMap,
+    #[serde(skip)]
+    vpi_model_id: u64,
     vpi_port_directions: HashMap<Arc<str>, PortDirection>,
     /// Signals currently under force/release control (LRM §9.3.1). This is
     /// the EFFECTIVE override layer — the value that drives the target right
@@ -1771,6 +1787,9 @@ pub struct Simulator {
     /// min_field_width). `None` until `$timeformat` is called; %t then uses
     /// the design's finest precision, 0 fraction digits, no suffix.
     time_format: Option<(i32, usize, String, usize)>,
+    /// §20.4.3: the `$timeformat` units used before any `$timeformat` call,
+    /// the smallest precision of the design's timescales (exponent of 10).
+    tf_default_units: i32,
     /// Maximum iterations for combinatorial settling per cycle.
     pub settle_limit: u32,
     /// §5 diagnosability: how many settles exhausted the cap, and when last.
@@ -2986,6 +3005,12 @@ pub struct Simulator {
     /// `EVENT_NULL_KEY` marks a null handle. Trigger/`.triggered`/wait_order
     /// all chase this map to the canonical key first.
     event_aliases: HashMap<String, String>,
+    /// §6.17, §15.5.5: events merged by a declaration initializer
+    /// (`event done = ack;`), before any procedure starts: canonical event
+    /// -> the aliased names. A static `always @(done)` arms on `done`'s own
+    /// signal, so a trigger of the merged object toggles it too while the
+    /// alias still holds.
+    static_event_merges: HashMap<String, Vec<String>>,
     /// §15.5.5: the event OBJECT a class-member event slot `(handle,
     /// field)` holds once an assignment (`ev = other_ev`) re-bound it, as an
     /// id shared by every slot holding the same event. A slot absent here
@@ -4648,6 +4673,12 @@ pub struct Simulator {
     /// follow-up delta pass instead of silently coalescing them away.
     edge_exec_wrote: Vec<usize>,
     edge_exec_seen: Vec<bool>,
+    /// Per edge position: the pid of the process whose blocking write put it
+    /// into `edge_exec_wrote`, or `EDGE_EXEC_WRITER_MANY` once a second
+    /// process wrote it too. §9.4.2: an event control sees only changes made
+    /// while its process waits, so the rescan must not wake the edge block
+    /// that made the write itself (it was running, not waiting).
+    edge_exec_writer: Vec<usize>,
     /// Nesting depth of a scheduled PROCESS activation. §4.5: a blocking write
     /// schedules the blocks sensitive to it in the ACTIVE region; the writing
     /// process keeps running until it suspends, and only then do they execute.

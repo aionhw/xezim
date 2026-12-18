@@ -125,7 +125,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, &mut errs);
+                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -174,7 +174,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, &mut errs);
+                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -224,7 +224,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, &mut errs);
+                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -2516,29 +2516,34 @@ fn is_leading_nonexec(s: &Statement) -> bool {
     )
 }
 
+/// The `super.new(...)` call that §8.15 allows: the first executable
+/// statement of the constructor. A sequential `begin ... end` block (named
+/// or not) runs its first statement first, so the search looks through
+/// leading blocks (`function new(); begin super.new(); ... end`).
+fn leading_super_new(stmts: &[Statement]) -> Option<&Statement> {
+    let first = stmts.iter().find(|s| !is_leading_nonexec(s))?;
+    match &first.kind {
+        StatementKind::SeqBlock { stmts, .. } => leading_super_new(stmts),
+        _ if stmt_is_super_new(first) => Some(first),
+        _ => None,
+    }
+}
+
 /// §8.15: if a constructor calls `super.new(...)`, it must be the first
-/// executable statement at top level (not nested in conditionals/loops, and
-/// only local declarations may precede it).
+/// executable statement (not nested in conditionals/loops/forks, and only
+/// local declarations may precede it; leading `begin ... end` blocks are
+/// looked through).
 fn check_super_new_first(stmts: &[Statement], errs: &mut Vec<String>) {
-    let mut saw_nested = false;
+    let allowed = leading_super_new(stmts);
+    let mut misplaced = false;
     for s in stmts {
         for_each_stmt(s, &mut |sub| {
-            if !std::ptr::eq(s, sub) && stmt_is_super_new(sub) {
-                saw_nested = true;
+            if stmt_is_super_new(sub) && !allowed.is_some_and(|a| std::ptr::eq(a, sub)) {
+                misplaced = true;
             }
         });
     }
-    if saw_nested {
-        errs.push(
-            "super.new(...) must be the first statement in the constructor (LRM 1800-2017 §8.15)"
-                .to_string(),
-        );
-        return;
-    }
-    let Some(idx) = stmts.iter().position(stmt_is_super_new) else {
-        return;
-    };
-    if stmts[..idx].iter().any(|s| !is_leading_nonexec(s)) {
+    if misplaced {
         errs.push(
             "super.new(...) must be the first statement in the constructor (LRM 1800-2017 §8.15)"
                 .to_string(),
@@ -3600,19 +3605,58 @@ fn elaborated_definitions(
 
 /// §23.3.2: a `.name(...)` (or `.name` implicit) connection in an instantiation
 /// must refer to a port that the target module actually declares.
+///
+/// §27: an instance inside a generate construct is checked the same way when
+/// it was elaborated (`in_generate`): a bad `.name(...)` there went
+/// unreported and the connection was silently dropped. A branch that was not
+/// generated holds no instance and is not checked.
 fn check_instantiations(
     items: &[ModuleItem],
     port_map: &HashMap<String, HashSet<String>>,
+    elab: &ElaboratedModule,
+    in_generate: bool,
     errs: &mut Vec<String>,
 ) {
     for it in items {
-        let ModuleItem::ModuleInstantiation(inst) = it else {
-            continue;
+        let inst = match it {
+            ModuleItem::ModuleInstantiation(inst) => inst,
+            ModuleItem::GenerateRegion(g) => {
+                check_instantiations(&g.items, port_map, elab, in_generate, errs);
+                continue;
+            }
+            ModuleItem::GenerateIf(g) => {
+                for (_, branch) in &g.branches {
+                    check_instantiations(branch, port_map, elab, true, errs);
+                }
+                continue;
+            }
+            ModuleItem::GenerateFor(g) => {
+                check_instantiations(&g.items, port_map, elab, true, errs);
+                continue;
+            }
+            ModuleItem::GenerateCase(g) => {
+                for arm in &g.arms {
+                    check_instantiations(&arm.items, port_map, elab, true, errs);
+                }
+                continue;
+            }
+            _ => continue,
         };
         let Some(ports) = port_map.get(&inst.module_name.name) else {
             continue; // unknown target (primitive, library cell, ...) — skip
         };
         for instance in &inst.instances {
+            if in_generate {
+                let iname = instance.name.name.as_str();
+                let generated = elab.instances.iter().any(|ei| {
+                    ei.def_name.as_str() == inst.module_name.name.as_str()
+                        && ei.path.as_str().rsplit('.').next().and_then(|leaf| leaf.split('[').next())
+                            == Some(iname)
+                });
+                if !generated {
+                    continue;
+                }
+            }
             for conn in &instance.connections {
                 if let Some(name) = conn.named_port() {
                     if !ports.contains(&name.name) {

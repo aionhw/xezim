@@ -2116,7 +2116,10 @@ impl Simulator {
                 },
                 NumberLiteral::Real(r) => Some(format!("{}", r)),
                 NumberLiteral::UnbasedUnsized(c) => Some(c.to_string()),
-                _ => None,
+                // §5.8: a time literal (`48ns`) is the number of time units
+                // of the scope that writes it, like the value it gives a
+                // `time` parameter there.
+                NumberLiteral::Time(_) => self.fold_design_time_expr(e),
             },
             ExprKind::Specialization(__b4) => {let (base, type_args_text) = (&__b4.base, &__b4.type_args_text); 
                 let (b_name, b_sig) = self
@@ -2152,12 +2155,15 @@ impl Simulator {
             // §8.25: a value argument matches by value. A constant expression
             // of literals and package parameters (`pkg::N + pkg::K`) is
             // keyed by the number it folds to, like the literal itself.
-            ExprKind::Binary { .. } => self.fold_package_const_expr(e),
-            ExprKind::Unary { .. } => self.fold_package_const_expr(e),
-            ExprKind::Paren(_) => self.fold_package_const_expr(e),
-            ExprKind::Conditional { .. } => self.fold_package_const_expr(e),
-            ExprKind::SystemCall(__b6) => self.fold_package_const_expr(e),
-            ExprKind::MemberAccess(__b7) => self.fold_package_const_expr(e),
+            ExprKind::Binary { .. }
+            | ExprKind::Unary { .. }
+            | ExprKind::Paren(_)
+            | ExprKind::Conditional { .. }
+            | ExprKind::SystemCall { .. }
+            | ExprKind::MemberAccess { .. } => self
+                .fold_package_const_expr(e)
+                .or_else(|| self.fold_design_param_expr(e))
+                .or_else(|| self.fold_design_time_expr(e)),
             ExprKind::Ident(hier)
                 if hier.path.len() == 2
                     && self
@@ -2237,6 +2243,12 @@ impl Simulator {
                     {
                         return Some(resolved);
                     }
+                }
+                // A parameter of the design, outside any class: its value.
+                // Kept as a name, `C #(DATA_W)` read `DATA_W` back as the
+                // class's own parameter of that name (§8.25, §23.10).
+                if let Some(v) = self.fold_design_param_expr(e) {
+                    return Some(v);
                 }
                 // Otherwise keep the name verbatim (an enum member, resolved
                 // downstream).
@@ -5426,7 +5438,12 @@ impl Simulator {
             // once per frame (this probe runs for every bare-name resolve).
             for e in frame.iter().rev() {
                 if e.0 == bare {
-                    if depth > 0 && self.frame_scalar_shadows(bare) {
+                    // §23.9: a caller's local is out of scope in the callee:
+                    // the callee's own scalar, or (in a method) a property of
+                    // its object, owns the name. `data = dat` in a method
+                    // whose caller had a local `data[]` wrote that local and
+                    // left the property empty.
+                    if depth > 0 && (self.frame_scalar_shadows(bare) || self.this_prop_hides(bare)) {
                         return None;
                     }
                     return Some(e);

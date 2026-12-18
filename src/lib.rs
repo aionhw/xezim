@@ -232,6 +232,10 @@ fn design_cache_key_for(
     hash.bytes(XEZIM_BYTECODE_MAGIC);
     // §23.9, §27.4: generated continuous assignments retain the bound delay operands.
     hash.text("generate-continuous-delay-binding-v1");
+    // §7.4.1, §23.3.3: an input port whose actual presents a different
+    // packed shape keeps its own net; re-elaborate designs cached before
+    // the shape guard (core #461).
+    hash.text("port-actual-packed-shape-guard-v1");
     hash.text("constant-enum-cast-width-and-lazy-nettype-array-drivers-v1");
     // Re-elaborate designs validated before duplicate package/typedef/interface
     // diagnostics (§3.13, §6.18, §25.3, §26.2) were added.
