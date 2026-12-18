@@ -1696,3 +1696,6 @@ mod static_call_null_property_two_tops;
 
 #[path = "classes/new_into_array_of_instance_typedef.rs"]
 mod new_into_array_of_instance_typedef;
+
+#[path = "classes/class_param_shadows_module_param_width.rs"]
+mod class_param_shadows_module_param_width;

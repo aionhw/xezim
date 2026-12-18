@@ -30,6 +30,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a class's packed properties and method locals written with its own
+  value parameter (`logic [DATA_W-1:0] p;`) from each specialization when
+  the module that uses the class declares a parameter of the same name; the
+  module's value was taken (§8.25, §6.20.2).
+
 - Construct the element in `arr[i] = new(...)` when the array's element type
   is a typedef or type parameter of a module instance (`typedef P#(W) lp;
   lp d[2];`); the element stayed null (§8.7, §6.18, §23.10).
