@@ -5066,7 +5066,7 @@ impl Simulator {
             return None;
         };
         let sels = &h.path.last()?.selects;
-        if h.path.len() < 2 || sels.iter().all(|s| Self::try_const_u64(s).is_some()) {
+        if h.path[0].name.name != "$root" || sels.iter().all(|s| Self::try_const_u64(s).is_some()) {
             return None;
         }
         let mut chain = e.clone();

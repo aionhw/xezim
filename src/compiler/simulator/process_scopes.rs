@@ -4187,6 +4187,10 @@ impl Simulator {
     }
 
     pub(super) fn freeze_lvalue_indices(&mut self, e: &Expression) -> Expression {
+        // §23.6, §7.10.1: `$root.top.qq[$-1][k] <= v` (see `name_select_chain`).
+        if let Some(chain) = Self::name_select_chain(e) {
+            return self.freeze_lvalue_indices(&chain);
+        }
         let lit = |v: i64, span| {
             Expression::new(
                 ExprKind::Number(NumberLiteral::Integer {

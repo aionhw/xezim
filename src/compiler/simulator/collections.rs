@@ -3234,6 +3234,9 @@ impl Simulator {
     /// Does an lvalue's index need single evaluation (§11.4.1), including
     /// a function call whose purity is not known?
     pub(super) fn lvalue_has_incdec_index(lhs: &Expression) -> bool {
+        if let Some(chain) = Self::name_select_chain(lhs) {
+            return Self::lvalue_has_incdec_index(&chain);
+        }
         match &lhs.kind {
             ExprKind::Index { expr, index } => {
                 !Self::cond_expr_is_effect_free(index, false) || Self::lvalue_has_incdec_index(expr)
@@ -3251,12 +3254,6 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 parts.iter().any(|p| Self::lvalue_has_incdec_index(p))
             }
-            // A select kept in a name's last segment (`name_select_chain`).
-            ExprKind::Ident(h) if h.path.len() > 1 => h.path.last().is_some_and(|s| {
-                s.selects
-                    .iter()
-                    .any(|e| !Self::cond_expr_is_effect_free(e, false))
-            }),
             _ => false,
         }
     }
