@@ -770,3 +770,6 @@ mod part_select_cast_bounds_lhs;
 
 #[path = "misc/elided_port_task_local_no_warning.rs"]
 mod elided_port_task_local_no_warning;
+
+#[path = "misc/percent_t_default_units.rs"]
+mod percent_t_default_units;

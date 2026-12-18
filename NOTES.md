@@ -30,6 +30,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Print `%t` in the design's smallest time precision when no
+  `$timeformat` call set the units, also when that precision is coarser
+  than 1 ns (§20.4.3, §21.2.1.3).
+
 - Skip the armed-edge shadow check of a flop whose read snapshot is not
   valid (a read wider than 64 bits), so `XEZIM_ARMED_EDGE_SHADOW=1` no
   longer stops a correct run with a false miss (§9.4.2).
