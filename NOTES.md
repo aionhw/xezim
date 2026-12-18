@@ -40,6 +40,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
 - Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
 - Commit a batch of zero-delay inertial VPI puts before invoking its value-change callbacks (§38.34, #2106).
+- Update the continuous assignments and `always_comb` blocks that read a
+  module variable written by a static variable initializer in an instance's
+  `initial` block before time zero, as for the top module (§6.21, §10.3.2).
 
 - Preserve unpacked array types in virtual overrides and identify the first
   static-task ref formal in declaration order (core #455, #449).
