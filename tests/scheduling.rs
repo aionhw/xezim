@@ -745,3 +745,11 @@ mod program_zero_delay_reinactive;
 
 #[path = "scheduling/time0_arm_all_roots_first.rs"]
 mod time0_arm_all_roots_first;
+#[path = "scheduling/comb_whole_struct_read_sensitivity.rs"]
+mod comb_whole_struct_read_sensitivity;
+#[path = "scheduling/function_callee_read_beside_formal.rs"]
+mod function_callee_read_beside_formal;
+#[path = "scheduling/observer_runs_after_settle.rs"]
+mod observer_runs_after_settle;
+#[path = "scheduling/star_suspending_body.rs"]
+mod star_suspending_body;
