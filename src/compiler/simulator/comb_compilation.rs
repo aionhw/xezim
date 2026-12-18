@@ -587,6 +587,22 @@ impl Simulator {
         // Ordinary arrays need their selectors for packed bounds and element
         // types. An indexed scope or an unpacked struct member instead names
         // a separately stored leaf, which a delayed write needs to address.
+        if stored.ends_with(']') {
+            let mut base = stored;
+            while let Some(open) = base.rfind('[') {
+                if !base.ends_with(']') {
+                    break;
+                }
+                base = &base[..open];
+                if (self.module.arrays.contains_key(base)
+                    || self.module.arrays_2d.contains_key(base)
+                    || self.module.arrays_nd.contains_key(base))
+                    && !self.module.struct_members.contains_key(base)
+                {
+                    return None;
+                }
+            }
+        }
         let (owner, _) = stored.rsplit_once('.')?;
         (owner.contains(']') || self.module.struct_members.contains_key(owner))
             .then(|| stored.to_string())
