@@ -35,6 +35,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven by the connection assign instead of substituting the actual
   (§7.4.1, §23.3.3, core #461).
 
+- `$sdf_annotate` honours its `scale_factors`, `scale_type` and `log_file`
+  arguments: the SDF values are scaled (`FROM_MTM`, `FROM_MINIMUM`,
+  `FROM_TYPICAL`, `FROM_MAXIMUM`) before `mtm_spec` picks one, and the log
+  file gets a line for each annotated construct. A malformed scale argument
+  is reported and ignored (§32.9).
+
 - Preserve continuous assignments to array elements of nested unpacked
   structs, including packed selects and module-qualified targets
   (§7.4.2, §10.3.2, §23.8).
