@@ -478,3 +478,7 @@ mod struct_formal_array_member_to_dynamic;
 
 #[path = "collections/function_return_2d_unpacked.rs"]
 mod function_return_2d_unpacked;
+#[path = "collections/bounded_queue_short_return.rs"]
+mod bounded_queue_short_return;
+#[path = "collections/queue_initializer_braces.rs"]
+mod queue_initializer_braces;
