@@ -185,7 +185,9 @@ fn every_labelled_assertion_form_carries_name() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json = std::fs::read_to_string(&db).expect("coverage file");
-    // Clock edges at 5..55 sample s = 0, 1, 2, 3, 0, 1.
+    // Clock edges at 5..55 sample s = 0, 1, 2, 3, 0, 1. The module-scope
+    // deferred forms re-evaluate on every change of s (§16.4.3, #1997
+    // Bug 1): t=0 plus the six posedge updates = 7 attempts, all passing.
     let has = |name: &str, line: u32, kind: &str, pass: u32, fail: u32| {
         let head = format!(
             "{{\"name\": \"{}\", \"file\": \"{}\", \"line\": {}, \"span_start\": ",
@@ -202,8 +204,8 @@ fn every_labelled_assertion_form_carries_name() {
             .any(|l| l.starts_with(&head) && l.ends_with(&tail))
     };
     assert!(has("c_hit", 5, "cover", 1, 0), "{json}");
-    assert!(has("a_def", 6, "assert", 1, 0), "{json}");
-    assert!(has("a_fin", 7, "assert", 1, 0), "{json}");
+    assert!(has("a_def", 6, "assert", 7, 0), "{json}");
+    assert!(has("a_fin", 7, "assert", 7, 0), "{json}");
     assert!(has("a_nck", 8, "assert", 1, 0), "{json}");
     assert!(has("a_imm", 10, "assert", 6, 0), "{json}");
     assert!(has("c_imm", 11, "cover", 2, 4), "{json}");

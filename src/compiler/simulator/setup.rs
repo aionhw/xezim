@@ -300,7 +300,8 @@ impl Simulator {
         // §16.4: reports of the last time slot (or, after $finish, notes),
         // before the clock moves to a `run <time>` stop point.
         if !self.deferred_asserts.is_empty() {
-            self.mature_deferred_asserts();
+            self.mature_deferred_observed();
+            self.mature_deferred_final();
         }
         // `run <time>` advances the current time to the end of the run even
         // when nothing is scheduled there, so `final` blocks and the closing

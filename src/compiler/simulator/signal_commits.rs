@@ -2441,13 +2441,11 @@ impl Simulator {
             return;
         }
         let saved_hint = self.name_resolve_hint.borrow().clone();
-        self.comb_direct_eval = true;
         for eidx in fire {
             let entry = self.comb_entries[eidx].clone();
             *self.name_resolve_hint.borrow_mut() = entry.cold.scope_hint.clone();
             self.eval_comb_entry_full(&entry);
         }
-        self.comb_direct_eval = false;
         *self.name_resolve_hint.borrow_mut() = saved_hint;
         if self.dirty_any {
             self.comb_time0_fired = true;

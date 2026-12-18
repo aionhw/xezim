@@ -46,6 +46,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Keep a bus that is written bit by bit and read whole by many entries on the
   legacy join instead of expanding it into the writer x reader product
   (§10.3, §11.5.1); invalidate prepared ordering caches again.
+- Re-evaluate static deferred assertions when their inputs change, start them
+  at time zero, and preserve report ownership, action scope, and reference
+  arguments through Observed, Reactive, and Postponed (§16.4, #1997).
+- Run an `always_comb` once at time zero also when no other event is
+  scheduled at time zero (§9.2.2.2.2).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
