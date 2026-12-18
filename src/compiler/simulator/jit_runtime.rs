@@ -2057,39 +2057,17 @@ impl Simulator {
     }
 
     /// §11.6.1 Table 11-21: the binary operators whose result is one bit.
+    /// Delegates to the canonical predicate in the shared width oracle so this
+    /// table lives in exactly one place.
     pub(super) fn binary_yields_one_bit(op: BinaryOp) -> bool {
-        matches!(
-            op,
-            BinaryOp::Eq
-                | BinaryOp::Neq
-                | BinaryOp::CaseEq
-                | BinaryOp::CaseNeq
-                | BinaryOp::WildcardEq
-                | BinaryOp::WildcardNeq
-                | BinaryOp::Lt
-                | BinaryOp::Leq
-                | BinaryOp::Gt
-                | BinaryOp::Geq
-                | BinaryOp::LogAnd
-                | BinaryOp::LogOr
-                | BinaryOp::LogImplies
-                | BinaryOp::LogEquiv
-        )
+        super::elaborate::binary_yields_one_bit(op)
     }
 
     /// §11.6.1 Table 11-21: the unary operators whose result is one bit
-    /// (logical negation and the reductions).
+    /// (logical negation and the reductions). Delegates to the canonical
+    /// predicate in the shared width oracle.
     pub(super) fn unary_yields_one_bit(op: UnaryOp) -> bool {
-        matches!(
-            op,
-            UnaryOp::LogNot
-                | UnaryOp::BitAnd
-                | UnaryOp::BitNand
-                | UnaryOp::BitOr
-                | UnaryOp::BitNor
-                | UnaryOp::BitXor
-                | UnaryOp::BitXnor
-        )
+        super::elaborate::unary_yields_one_bit(op)
     }
 
     /// `infer_width` body; the flag says whether every branch taken was
