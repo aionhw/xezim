@@ -1804,6 +1804,32 @@ fn decode_array_elem(src: &[u8], format: c_int, w: u32, is_signed: bool, two_sta
     }
 }
 
+/// Snapshot a TIME_VAL array without reading inactive C fields or padding.
+///
+/// SAFETY: `src` covers `size` bytes of time slots, with the high and low
+/// words initialized in each slot. The caller checks the buffer size.
+unsafe fn snapshot_time_slots(src: *const u8, size: usize) -> Vec<u8> {
+    let mut copy = vec![0; size];
+    let stride = std::mem::size_of::<s_vpi_time>();
+    for (slot, dest) in copy.chunks_exact_mut(stride).enumerate() {
+        for offset in [
+            std::mem::offset_of!(s_vpi_time, high),
+            std::mem::offset_of!(s_vpi_time, low),
+        ] {
+            // The two words are initialized even when the rest of the
+            // caller's s_vpi_time slot is not.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    src.add(slot * stride + offset),
+                    dest.as_mut_ptr().add(offset),
+                    std::mem::size_of::<u32>(),
+                );
+            }
+        }
+    }
+    copy
+}
+
 /// §38.35: write `num` consecutive elements of a static unpacked array.
 #[unsafe(no_mangle)]
 pub extern "C" fn vpi_put_value_array(
@@ -1852,7 +1878,11 @@ pub extern "C" fn vpi_put_value_array(
                 .ok_or_else(|| "value array buffer size overflow".to_string())?;
             // Copy out of `av.value` before `deposit()` can fire synchronous
             // C `cbValueChange` callbacks that may mutate the caller's buffer.
-            let src = unsafe { std::slice::from_raw_parts(av.value as *const u8, total) }.to_vec();
+            let src = if format == vpi::TIME_VAL {
+                unsafe { snapshot_time_slots(av.value.cast(), total) }
+            } else {
+                unsafe { std::slice::from_raw_parts(av.value.cast::<u8>(), total) }.to_vec()
+            };
             let real = matches!(kind, ElemKind::Real | ElemKind::ShortReal);
             for (k, &id) in ids.iter().enumerate() {
                 let slot = if one_value { 0 } else { k };
@@ -2543,7 +2573,9 @@ mod tests {
             std::ptr::addr_of_mut!((*base).high).write_unaligned(0x1234_5678);
             std::ptr::addr_of_mut!((*base).low).write_unaligned(0x9abc_def0);
         }
-        let v = decode_array_elem(&raw, vpi::TIME_VAL, 64, false, true);
+        let snapshot = unsafe { snapshot_time_slots(raw.as_ptr(), raw.len()) };
+        assert_eq!(&snapshot[..std::mem::size_of::<u32>()], &[0; 4]);
+        let v = decode_array_elem(&snapshot, vpi::TIME_VAL, 64, false, true);
         assert_eq!(v.to_u64(), Some(0x1234_5678_9abc_def0));
     }
 }

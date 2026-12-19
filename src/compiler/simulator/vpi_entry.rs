@@ -492,13 +492,13 @@ impl SimLoan {
     pub(super) fn new(simulator: *mut Simulator) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // Publish only after the pointer may be reconstructed by a borrower.
+        let sim = simulator.expose_provenance();
         loans().push(Loan {
             id,
-            sim: simulator.addr(),
+            sim,
             user: None,
         });
-        // Keeps the pointer usable by a thread that only knows its address.
-        simulator.expose_provenance();
         Self(id)
     }
 }
@@ -1245,6 +1245,11 @@ pub unsafe extern "C" fn __xezim_dpi_export_dispatch(
     n: libc::c_longlong,
     a: *const libc::c_longlong,
 ) -> libc::c_longlong {
+    // A worker calling VPI has no DPI execution context. In particular, an
+    // exported task must never operate on a fiber from another OS thread.
+    if ACTIVE_SIMULATOR.with(|cell| cell.get().is_null()) {
+        return 0;
+    }
     try_active_sim("__xezim_dpi_export_dispatch", |sim| {
         if n < 0 {
             // An export C cannot call (`load_dpi_export_trampoline`).
