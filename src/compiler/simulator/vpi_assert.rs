@@ -350,9 +350,10 @@ impl Simulator {
                 attempt_start_time: sim_time(start),
             };
             self.vpi_assert.depth += 1;
+            let systfs = Arc::clone(&self.vpi_systfs);
             {
                 let _sim_guard = ActiveSimGuard::enter(sp);
-                let _loan = SimLoan::new(sp);
+                let _loan = SimLoan::new(sp, systfs);
                 // SAFETY: `rtn` was registered via `unsafe extern "C" fn
                 // vpi_register_assertion_cb` and verified non-null; `self` is
                 // not accessed directly while `_sim_guard` is live.

@@ -164,7 +164,8 @@ pub(super) fn systf_site(sim: &mut Simulator, name: &str, span: crate::ast::Span
         span.end as usize,
         scope,
     );
-    let table = &mut sim.vpi_systfs.sites;
+    let mut state = sim.vpi_systfs.lock().unwrap_or_else(|err| err.into_inner());
+    let table = &mut state.sites;
     let next = table.sites.len();
     let idx = *table.index.entry(key).or_insert(next);
     if idx == next {
@@ -178,8 +179,7 @@ pub(super) fn systf_site(sim: &mut Simulator, name: &str, span: crate::ast::Span
     (idx, first)
 }
 
-pub(super) fn register_systf(sim: &mut Simulator, name: &str, entry: VpiSystf) {
-    let state = &mut sim.vpi_systfs;
+pub(super) fn register_systf(state: &mut VpiSystfState, name: &str, entry: VpiSystf) {
     if state.entries.insert(name.to_owned(), entry).is_none() {
         let c = std::ffi::CString::new(name).unwrap_or_default();
         state.registered.push((name.to_owned(), c));
@@ -194,7 +194,7 @@ fn systf_registrations_and_call_sites_belong_to_one_simulation() {
     let name = "$per_simulation";
     let span = crate::ast::Span::new(0, 1);
     register_systf(
-        &mut first,
+        &mut first.vpi_systfs.lock().unwrap(),
         name,
         VpiSystf {
             calltf: 0,
@@ -231,8 +231,8 @@ pub(super) fn user_systf_of_call(refh: *mut c_void) -> *mut c_void {
     };
     let h = h.as_ref();
     if h.kind != VpiKind::SysTfCall
-        || !try_active_sim("vpi_handle(vpiUserSystf)", |sim| {
-            sim.vpi_systf_registered(&h.name)
+        || !with_vpi_systfs("vpi_handle(vpiUserSystf)", |state| {
+            state.entries.contains_key(&h.name)
         })
         .unwrap_or(false)
     {
@@ -269,8 +269,8 @@ pub extern "C" fn vpi_put_userdata(obj: *mut c_void, userdata: *mut c_void) -> c
     let Some(site) = systf_call_site(obj, "vpi_put_userdata") else {
         return 0;
     };
-    try_active_sim("vpi_put_userdata", |sim| {
-        match sim.vpi_systfs.sites.sites.get_mut(site) {
+    with_vpi_systfs("vpi_put_userdata", |state| {
+        match state.sites.sites.get_mut(site) {
             Some(s) => {
                 s.userdata = userdata as usize;
                 1
@@ -288,9 +288,8 @@ pub extern "C" fn vpi_get_userdata(obj: *mut c_void) -> *mut c_void {
     let Some(site) = systf_call_site(obj, "vpi_get_userdata") else {
         return std::ptr::null_mut();
     };
-    try_active_sim("vpi_get_userdata", |sim| {
-        sim.vpi_systfs
-            .sites
+    with_vpi_systfs("vpi_get_userdata", |state| {
+        state.sites
             .sites
             .get(site)
             .map_or(std::ptr::null_mut(), |s| s.userdata as *mut c_void)
@@ -322,10 +321,9 @@ pub unsafe extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_s
             return;
         }
     };
-    let Some((entry, tfname)) = try_active_sim("vpi_get_systf_info", |sim| {
-        let entry = sim.vpi_systfs.entries.get(&name).copied()?;
-        let tfname = sim
-            .vpi_systfs
+    let Some((entry, tfname)) = with_vpi_systfs("vpi_get_systf_info", |state| {
+        let entry = state.entries.get(&name).copied()?;
+        let tfname = state
             .registered
             .iter()
             .find(|(n, _)| *n == name)
@@ -339,14 +337,17 @@ pub unsafe extern "C" fn vpi_get_systf_info(obj: *mut c_void, data: *mut s_vpi_s
         );
         return;
     };
-    let d = unsafe { &mut *data };
-    d.type_ = entry.tf_type;
-    d.sysfunctype = entry.func_type;
-    d.tfname = tfname;
-    d.calltf = entry.calltf as *mut c_void;
-    d.compiletf = entry.compiletf as *mut c_void;
-    d.sizetf = entry.sizetf as *mut c_void;
-    d.user_data = entry.user_data as *mut libc::c_char;
+    unsafe {
+        data.write(s_vpi_systf_data {
+            type_: entry.tf_type,
+            sysfunctype: entry.func_type,
+            tfname,
+            calltf: entry.calltf as *mut c_void,
+            compiletf: entry.compiletf as *mut c_void,
+            sizetf: entry.sizetf as *mut c_void,
+            user_data: entry.user_data as *mut libc::c_char,
+        });
+    }
 }
 
 /// `vpi_iterate` for the relations this module adds: `vpiUserSystf` (from
@@ -363,9 +364,9 @@ pub(super) fn iterate_extra(type_: c_int, refh: *mut c_void) -> Option<*mut c_vo
                 return Some(std::ptr::null_mut());
             }
             Some(
-                try_active_sim("vpi_iterate(vpiUserSystf)", |sim| {
+                with_vpi_systfs("vpi_iterate(vpiUserSystf)", |state| {
                     vpi_make_iterator(
-                        sim.vpi_systfs
+                        state
                             .registered
                             .iter()
                             .map(|(name, _)| user_systf_handle(name))

@@ -425,19 +425,7 @@ pub unsafe extern "C" fn vpi_put_value(
                 return std::ptr::null_mut();
             }
         };
-        let frame = h.frame;
-        VPI_SYSTF_STACK.with(|st| {
-            if let Some(f) = st.borrow_mut().get_mut(frame) {
-                if f.tf_type == vpi::SYS_FUNC {
-                    f.ret = Some(v);
-                } else {
-                    vpi_error(
-                        vpi::ERROR,
-                        "vpi_put_value: a $systf TASK has no return value".into(),
-                    );
-                }
-            }
-        });
+        vpi_put_systf_return(h.frame, v);
         return std::ptr::null_mut();
     }
     if h.kind == VpiKind::Constant {

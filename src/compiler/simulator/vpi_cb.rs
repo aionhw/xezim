@@ -482,9 +482,10 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     };
     // `$display` output and file writes made so far come first.
     sim.vpi_sync_output();
+    let systfs = Arc::clone(&sim.vpi_systfs);
     {
         let _context = CallbackContext::enter(sp, depth);
-        let _loan = SimLoan::new(sp);
+        let _loan = SimLoan::new(sp, systfs);
         type CbFn = unsafe extern "C" fn(*mut s_cb_data) -> c_int;
         // SAFETY: the VPI client registered this routine with the callback ABI.
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };

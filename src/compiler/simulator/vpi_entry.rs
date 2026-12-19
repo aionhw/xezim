@@ -504,6 +504,8 @@ impl Drop for SimBorrowGuard {
 struct Loan {
     id: u64,
     sim: usize,
+    systf: Option<Arc<VpiSystfFrame>>,
+    systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
     /// The thread that holds a `&mut Simulator` under this loan, if any.
     user: Option<std::thread::ThreadId>,
 }
@@ -528,14 +530,26 @@ fn wait_for_loan(
 pub(super) struct SimLoan(u64);
 
 impl SimLoan {
-    pub(super) fn new(simulator: *mut Simulator) -> Self {
+    pub(super) fn new(
+        simulator: *mut Simulator,
+        systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
+    ) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Publish only after the pointer may be reconstructed by a borrower.
         let sim = simulator.expose_provenance();
-        loans().push(Loan {
+        let systf = ACTIVE_SYSTF.with(|frame| frame.borrow().clone());
+        let mut held = loans();
+        let systf = systf.or_else(|| {
+            held.iter()
+                .rfind(|loan| loan.sim == sim)
+                .and_then(|loan| loan.systf.clone())
+        });
+        held.push(Loan {
             id,
             sim,
+            systf,
+            systfs,
             user: None,
         });
         Self(id)
@@ -707,8 +721,7 @@ pub(super) struct VpiHandle {
     pos: usize,
     /// Constant only: the argument's value, captured at call time.
     pub(super) value: Option<Value>,
-    /// SysTfCall only: depth of the frame in `VPI_SYSTF_STACK`, so a handle
-    /// held across a nested `$systf` call still names its own frame.
+    /// SysTfCall only: identity of the invocation, including across nesting.
     pub(super) frame: usize,
 }
 
@@ -807,7 +820,7 @@ impl VpiHandle {
         }
     }
 
-    /// The `$systf` call at `frame` (an index into `VPI_SYSTF_STACK`).
+    /// The `$systf` call with identity `frame`.
     fn systf_call(frame: usize, name: &str, is_func: bool, ret_width: u32) -> Self {
         VpiHandle {
             kind: VpiKind::SysTfCall,
@@ -841,18 +854,20 @@ pub(super) fn vpi_lookup(handle: *mut libc::c_void) -> Option<Arc<VpiHandle>> {
 /// The `$systf` invocation currently on the stack. `vpi_handle(vpiSysTfCall,
 /// NULL)` names the innermost one; `vpi_iterate(vpiArgument, ..)` walks its
 /// arguments; `vpi_put_value` on it sets a system function's return value.
-pub(super) struct VpiSystfFrame {
+struct VpiSystfFrame {
+    id: usize,
+    parent: Option<Arc<Self>>,
     /// The `$name`, as `vpi_get_str(vpiName, ..)` reports it.
     name: String,
     /// Argument objects, resolved once at call time. A signal-backed argument
     /// is writable (an `output` argument); the rest are `Constant`.
     args: Vec<VpiHandle>,
     /// Return value deposited by `vpi_put_value` on the call handle.
-    pub(super) ret: Option<Value>,
+    ret: Mutex<SystfReturn>,
     /// Width the return value is resized to.
     ret_width: u32,
     /// vpiSysTask or vpiSysFunc.
-    pub(super) tf_type: libc::c_int,
+    tf_type: libc::c_int,
     /// `sysfunctype`, for a function.
     func_type: libc::c_int,
     /// The call site (see `vpi_api::systf_site`): what `vpi_put_userdata`
@@ -860,13 +875,103 @@ pub(super) struct VpiSystfFrame {
     site: usize,
 }
 
-// Innermost frame last: a `$systf` may invoke another.
+enum SystfReturn {
+    Running(Option<Value>),
+    Finished,
+}
+
 thread_local! {
-    pub(super) static VPI_SYSTF_STACK: std::cell::RefCell<Vec<VpiSystfFrame>> =
-        const { std::cell::RefCell::new(Vec::new()) };
+    static ACTIVE_SYSTF: std::cell::RefCell<Option<Arc<VpiSystfFrame>>> =
+        const { std::cell::RefCell::new(None) };
     /// The last diagnostic, for `vpi_chk_error`. Cleared once reported.
     pub(super) static VPI_LAST_ERROR: std::cell::RefCell<Option<(libc::c_int, String)>> =
         const { std::cell::RefCell::new(None) };
+}
+
+fn with_worker_loan<R>(f: impl FnOnce(&Loan) -> R) -> Option<R> {
+    let active = ACTIVE_SIMULATOR.with(|cell| cell.get());
+    if !active.is_null() && !ACTIVE_SIM_FOREIGN.with(|cell| cell.get()) {
+        return None;
+    }
+    let held = loans();
+    let sim = if active.is_null() {
+        single_lent_sim(&held)?
+    } else {
+        active.addr()
+    };
+    held.iter().rfind(|loan| loan.sim == sim).map(f)
+}
+
+fn current_systf() -> Option<Arc<VpiSystfFrame>> {
+    ACTIVE_SYSTF
+        .with(|slot| slot.borrow().clone())
+        .or_else(|| with_worker_loan(|loan| loan.systf.clone()).flatten())
+}
+
+/// The system task and function registry is shared independently of the HDL
+/// runtime. Worker operations hold the loan registry lock through the update
+/// so it completes before the loan retires. The closure must never call out
+/// to C or re-enter VPI.
+pub(super) fn with_vpi_systfs<R>(
+    who: &str,
+    f: impl FnOnce(&mut vpi_api::VpiSystfState) -> R,
+) -> Option<R> {
+    if ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null())
+        && !ACTIVE_SIM_FOREIGN.with(|cell| cell.get())
+    {
+        return try_active_sim(who, |sim| {
+            f(&mut sim.vpi_systfs.lock().unwrap_or_else(|err| err.into_inner()))
+        });
+    }
+    let result = with_worker_loan(|loan| {
+        f(&mut loan.systfs.lock().unwrap_or_else(|err| err.into_inner()))
+    });
+    if result.is_none() {
+        report_inactive_vpi(who);
+    }
+    result
+}
+
+fn systf_frame(id: usize) -> Option<Arc<VpiSystfFrame>> {
+    let mut current = current_systf();
+    while let Some(frame) = current {
+        if frame.id == id {
+            return Some(frame);
+        }
+        current = frame.parent.clone();
+    }
+    None
+}
+
+pub(super) fn vpi_put_systf_return(id: usize, value: Value) {
+    let Some(frame) = systf_frame(id) else {
+        return;
+    };
+    if frame.tf_type != vpi::SYS_FUNC {
+        vpi_error(
+            vpi::ERROR,
+            "vpi_put_value: a $systf TASK has no return value".into(),
+        );
+        return;
+    }
+    let mut ret = frame.ret.lock().unwrap_or_else(|err| err.into_inner());
+    if let SystfReturn::Running(result) = &mut *ret {
+        *result = Some(value);
+    }
+}
+
+struct ActiveSystf(Option<Arc<VpiSystfFrame>>);
+
+impl ActiveSystf {
+    fn enter(frame: Arc<VpiSystfFrame>) -> Self {
+        Self(ACTIVE_SYSTF.with(|slot| slot.replace(Some(frame))))
+    }
+}
+
+impl Drop for ActiveSystf {
+    fn drop(&mut self) {
+        ACTIVE_SYSTF.with(|slot| slot.replace(self.0.take()));
+    }
 }
 
 /// Record a diagnostic so `vpi_chk_error` can report it, and echo it to stderr.
@@ -1019,10 +1124,7 @@ where
             super::vpi_cb::vpi_flush_pli_error();
             return Some(result);
         }
-        eprintln!(
-            "[VPI] {}: no active simulator (call from outside a DPI context)",
-            who
-        );
+        report_inactive_vpi(who);
         return None;
     }
     if ACTIVE_SIM_BORROWED.with(|b| b.get()) {
@@ -1039,6 +1141,13 @@ where
     drop(in_use);
     super::vpi_cb::vpi_flush_pli_error();
     Some(result)
+}
+
+fn report_inactive_vpi(who: &str) {
+    eprintln!(
+        "[VPI] {}: no active simulator (call from outside a DPI context)",
+        who
+    );
 }
 
 /// DPI scopes and imported task fibers belong to the simulator's OS thread.
@@ -1450,28 +1559,21 @@ pub extern "C" fn vpi_handle(type_: libc::c_int, refh: *mut libc::c_void) -> *mu
     // The currently executing $systf. A `NULL` reference is the idiomatic
     // spelling; the standard also allows passing the call handle itself.
     if type_ == vpi::SYS_TF_CALL {
-        return VPI_SYSTF_STACK.with(|st| {
-            let st = st.borrow();
-            match st.last() {
-                Some(f) => {
-                    let mut h = VpiHandle::systf_call(
-                        st.len() - 1,
-                        &f.name,
-                        f.tf_type == vpi::SYS_FUNC,
-                        f.ret_width,
-                    );
-                    h.signal_id = f.site;
-                    h.into_raw()
-                }
-                None => {
-                    vpi_error(
-                        vpi::ERROR,
-                        "vpi_handle(vpiSysTfCall): no $systf is executing".to_string(),
-                    );
-                    std::ptr::null_mut()
-                }
-            }
-        });
+        let Some(frame) = current_systf() else {
+            vpi_error(
+                vpi::ERROR,
+                "vpi_handle(vpiSysTfCall): no $systf is executing".into(),
+            );
+            return std::ptr::null_mut();
+        };
+        let mut h = VpiHandle::systf_call(
+            frame.id,
+            &frame.name,
+            frame.tf_type == vpi::SYS_FUNC,
+            frame.ret_width,
+        );
+        h.signal_id = frame.site;
+        return h.into_raw();
     }
     if type_ == vpi_api::vc::USER_SYSTF {
         return vpi_api::user_systf_of_call(refh);
@@ -1609,12 +1711,9 @@ pub extern "C" fn vpi_iterate(type_: libc::c_int, refh: *mut libc::c_void) -> *m
         if h.kind != VpiKind::SysTfCall {
             return std::ptr::null_mut();
         }
-        let items = VPI_SYSTF_STACK.with(|st| {
-            st.borrow()
-                .get(h.frame)
-                .map(|f| f.args.clone())
-                .unwrap_or_default()
-        });
+        let items = systf_frame(h.frame)
+            .map(|f| f.args.clone())
+            .unwrap_or_default();
         return vpi_make_iterator(items);
     }
     try_active_sim("vpi_iterate", |sim| {
@@ -1821,7 +1920,7 @@ pub extern "C" fn vpi_get_str(
         Some(r) => Some(r),
         None if !matches!(
             h.kind,
-            VpiKind::SysTfCall | VpiKind::Constant | VpiKind::Iterator
+            VpiKind::SysTfCall | VpiKind::UserSystf | VpiKind::Constant | VpiKind::Iterator
         ) =>
         {
             try_active_sim("vpi_get_str", |sim| vpi_model::get_str(sim, property, h)).flatten()
@@ -1915,8 +2014,8 @@ pub(crate) extern "C" fn vpi_register_systf(data: *mut s_vpi_systf_data) -> *mut
         tf_type: d.type_,
         func_type: d.sysfunctype,
     };
-    try_active_sim("vpi_register_systf", |sim| {
-        vpi_api::register_systf(sim, &name, entry);
+    with_vpi_systfs("vpi_register_systf", |state| {
+        vpi_api::register_systf(state, &name, entry);
         vpi_api::user_systf_handle(&name).into_raw()
     })
     .unwrap_or(std::ptr::null_mut())
@@ -1953,7 +2052,7 @@ impl Simulator {
         args: &[Expression],
         span: crate::ast::Span,
     ) -> Option<Value> {
-        let entry = self.vpi_systfs.entries.get(name).copied()?;
+        let entry = self.vpi_systf_entry(name)?;
         // The call instance this invocation belongs to (its user data lives
         // there, and its compiletf runs once).
         let (site, first_call) = vpi_api::systf_site(self, name, span);
@@ -1970,22 +2069,26 @@ impl Simulator {
         // evaluates expressions, which can itself invoke a nested $systf.
         let arg_handles: Vec<VpiHandle> = args.iter().map(|a| self.vpi_arg_handle(a)).collect();
 
-        VPI_SYSTF_STACK.with(|st| {
-            st.borrow_mut().push(VpiSystfFrame {
-                name: name.to_string(),
-                args: arg_handles,
-                ret: None,
-                ret_width,
-                tf_type: entry.tf_type,
-                func_type: entry.func_type,
-                site,
-            })
+        static NEXT_FRAME: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(1);
+        let frame = Arc::new(VpiSystfFrame {
+            id: NEXT_FRAME.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            parent: ACTIVE_SYSTF.with(|slot| slot.borrow().clone()),
+            name: name.to_string(),
+            args: arg_handles,
+            ret: Mutex::new(SystfReturn::Running(None)),
+            ret_width,
+            tf_type: entry.tf_type,
+            func_type: entry.func_type,
+            site,
         });
+        let active_frame = ActiveSystf::enter(Arc::clone(&frame));
 
         // Foreign code may read what the design wrote to a file.
         self.flush_file_writes();
-        let _active = ActiveSimGuard::enter(self);
-        let loan = SimLoan::new(self);
+        let systfs = Arc::clone(&self.vpi_systfs);
+        let sim = std::ptr::from_mut(self);
+        let _active = ActiveSimGuard::enter(sim);
+        let loan = SimLoan::new(sim, systfs);
         type TfFn = extern "C" fn(*mut libc::c_char) -> libc::c_int;
         // compiletf runs once per call instance, just before that instance's
         // first calltf: xezim has no separate compile phase to run it in.
@@ -1996,16 +2099,21 @@ impl Simulator {
         let f: TfFn = unsafe { std::mem::transmute(entry.calltf as *const ()) };
         f(entry.user_data as *mut libc::c_char);
         drop(loan);
+        drop(active_frame);
 
-        let frame = VPI_SYSTF_STACK.with(|st| st.borrow_mut().pop());
+        let result = std::mem::replace(
+            &mut *frame.ret.lock().unwrap_or_else(|err| err.into_inner()),
+            SystfReturn::Finished,
+        );
         if !is_func {
             return None;
         }
         // A function that never deposited a value returns 0, as the LRM's own
         // system functions do.
-        let mut v = frame
-            .and_then(|f| f.ret)
-            .unwrap_or_else(|| Value::zero(ret_width.max(1)));
+        let mut v = match result {
+            SystfReturn::Running(Some(value)) => value,
+            _ => Value::zero(ret_width.max(1)),
+        };
         if entry.func_type == vpi::REAL_FUNC {
             v.is_real = true;
         } else if entry.func_type == vpi::SIZED_SIGNED_FUNC {
@@ -2015,34 +2123,38 @@ impl Simulator {
     }
 
     pub(super) fn vpi_systf_registered(&self, name: &str) -> bool {
-        self.vpi_systfs.entries.contains_key(name)
+        self.vpi_systf_entry(name).is_some()
     }
 
     pub(super) fn vpi_sysfunc_ret_width(&self, name: &str) -> u32 {
-        self.vpi_systfs
-            .entries
-            .get(name)
-            .map(vpi_sysfunc_width)
-            .unwrap_or(32)
+        self.vpi_systf_entry(name)
+            .map_or(32, |entry| vpi_sysfunc_width(&entry))
     }
 
     pub(super) fn vpi_systf_is_func(&self, name: &str) -> bool {
+        self.vpi_systf_entry(name)
+            .is_some_and(|entry| entry.tf_type == vpi::SYS_FUNC)
+    }
+
+    fn vpi_systf_entry(&self, name: &str) -> Option<VpiSystf> {
         self.vpi_systfs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner())
             .entries
             .get(name)
-            .is_some_and(|entry| entry.tf_type == vpi::SYS_FUNC)
+            .copied()
     }
 }
 
 pub fn vpi_systf_registered(name: &str) -> bool {
     ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null())
-        && try_active_sim("vpi_systf_registered", |sim| sim.vpi_systf_registered(name))
+        && with_vpi_systfs("vpi_systf_registered", |state| state.entries.contains_key(name))
             .unwrap_or(false)
 }
 
 pub fn vpi_sysfunc_ret_width(name: &str) -> u32 {
-    let entry = try_active_sim("vpi_sysfunc_ret_width", |sim| {
-        sim.vpi_systfs.entries.get(name).copied()
+    let entry = with_vpi_systfs("vpi_sysfunc_ret_width", |state| {
+        state.entries.get(name).copied()
     })
     .flatten();
     entry.map_or(32, |entry| vpi_sysfunc_width(&entry))
@@ -2050,7 +2162,10 @@ pub fn vpi_sysfunc_ret_width(name: &str) -> u32 {
 
 pub fn vpi_systf_is_func(name: &str) -> bool {
     ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null())
-        && try_active_sim("vpi_systf_is_func", |sim| sim.vpi_systf_is_func(name)).unwrap_or(false)
+        && with_vpi_systfs("vpi_systf_is_func", |state| {
+            state.entries.get(name).is_some_and(|entry| entry.tf_type == vpi::SYS_FUNC)
+        })
+        .unwrap_or(false)
 }
 
 /// Mirror of `s_vpi_error_info` (IEEE 1800-2017 §38.4).
@@ -2220,7 +2335,7 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         Some(v) => Some(v),
         None if !matches!(
             h.kind,
-            VpiKind::SysTfCall | VpiKind::Constant | VpiKind::Iterator
+            VpiKind::SysTfCall | VpiKind::UserSystf | VpiKind::Constant | VpiKind::Iterator
         ) =>
         {
             try_active_sim("vpi_get", |sim| vpi_model::get(sim, property, h)).flatten()
@@ -2245,8 +2360,8 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
     if h.kind == VpiKind::SysTfCall {
         return match property {
             vpi::SIZE => h.width as libc::c_int,
-            vpi::FUNC_TYPE => VPI_SYSTF_STACK
-                .with(|st| st.borrow().get(h.frame).map(|f| f.func_type))
+            vpi::FUNC_TYPE => systf_frame(h.frame)
+                .map(|f| f.func_type)
                 .unwrap_or(vpi::UNDEFINED),
             _ => vpi::UNDEFINED,
         };

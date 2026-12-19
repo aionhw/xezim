@@ -5162,7 +5162,7 @@ pub struct Simulator {
     #[serde(skip)]
     vpi_cb: Box<vpi_cb::VpiCbState>,
     #[serde(skip)]
-    vpi_systfs: vpi_api::VpiSystfState,
+    vpi_systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
     /// Assertion callback registry (IEEE 1800-2017 Clause 39,
     /// `vpi_assert.rs`). Untouched unless a VPI client registers assertion
     /// callbacks.
@@ -5401,7 +5401,7 @@ pub struct Simulator {
 impl Drop for Simulator {
     fn drop(&mut self) {
         // Release registration records before the owning C libraries unload.
-        self.vpi_systfs = vpi_api::VpiSystfState::default();
+        self.vpi_systfs = Default::default();
     }
 }
 
