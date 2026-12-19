@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Wake an edge-triggered block on a VPI deposit that matures in the
+  Active region, such as a zero-delay `vpiInertialDelay` write from
+  `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
+  the block's own write, so `always_ff @(posedge clk or negedge rst_n)`
+  driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

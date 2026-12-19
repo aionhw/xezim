@@ -504,11 +504,16 @@ macro_rules! write_sig_done {
                 if !$self.edge_exec_seen[__ep] {
                     $self.edge_exec_seen[__ep] = true;
                     $self.edge_exec_wrote.push(__ep);
+                    let __pid = if $self.edge_exec_no_writer {
+                        EDGE_EXEC_WRITER_MANY
+                    } else {
+                        $self.current_pid
+                    };
                     if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
-                        *__w = $self.current_pid;
+                        *__w = __pid;
                     }
                 } else if let Some(__w) = $self.edge_exec_writer.get_mut(__ep) {
-                    if *__w != $self.current_pid {
+                    if $self.edge_exec_no_writer || *__w != $self.current_pid {
                         *__w = EDGE_EXEC_WRITER_MANY;
                     }
                 }
@@ -4682,6 +4687,10 @@ pub struct Simulator {
     /// while its process waits, so the rescan must not wake the edge block
     /// that made the write itself (it was running, not waiting).
     edge_exec_writer: Vec<usize>,
+    /// Set while writes that no process makes are applied (matured VPI puts
+    /// and delayed updates, `drain_active_delayed_updates`): `current_pid` is
+    /// then stale, so such a write must not count as any block's own write.
+    edge_exec_no_writer: bool,
     /// Nesting depth of a scheduled PROCESS activation. §4.5: a blocking write
     /// schedules the blocks sensitive to it in the ACTIVE region; the writing
     /// process keeps running until it suspends, and only then do they execute.
