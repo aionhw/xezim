@@ -25,6 +25,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   and clamp the selected output lanes.
 - Restore saved retention values and honor explicit exclusions from
   retention.
+- Prevent the Cranelift JIT from wrapping shift counts modulo 64. (§11.4.10).
 
 **Performance**
 
