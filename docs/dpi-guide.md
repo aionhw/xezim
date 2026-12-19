@@ -365,6 +365,7 @@ xezim --dpi-lib /abs/path/to/libfoo.so [more --dpi-lib paths …] <sv files>
   instance. All instances share the one C symbol, and a call from C runs the
   copy in the current DPI scope: the instance that a `context` import was
   called from or through, or the scope set with `svSetScope`.
+* DPI exports and scope operations run on the simulator's owning thread.
 * The SV file must `import "DPI-C" function …` (or include a `.svh` that does)
   for every symbol you call from SV. Symbols that exist in the `.so` but
   aren't imported are simply ignored — there's no eager validation.

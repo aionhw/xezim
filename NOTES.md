@@ -33,6 +33,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (IEEE 1801 §6.20, #2253).
 - Stop the named task activation when `disable` uses an instance path,
   then resume its caller (§9.6.2, §25.7.4, #2259).
+- Keep forks the caller started before entering a disabled task, including
+  descendants adopted while the task ran (§9.6.2).
+- Read only the selected payload of a C time record and initialize VPI
+  time and delay outputs directly (§38.10, §38.34, §38.36).
 
 **Performance**
 

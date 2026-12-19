@@ -117,3 +117,121 @@ endmodule
     );
     assert_eq!(out, ["R caller t=5", "R end t=30"]);
 }
+
+/// §9.6.2: disabling a task terminates its children; forks from the
+/// caller survive, including a grandchild adopted during the task.
+#[test]
+fn disabling_qualified_task_preserves_callers_forks() {
+    let out = lines(
+        r#"
+module worker;
+  task t;
+    fork
+      #20 $display("R task child");
+      begin
+        #1;
+        fork #22 $display("R adopted task child"); join_none
+      end
+    join_none
+    #25 $display("R task done");
+  endtask
+endmodule
+module top;
+  worker u();
+  initial begin
+    fork
+      #15 $display("R caller child t=%0t", $time);
+      begin
+        #1;
+        fork #15 $display("R adopted caller child t=%0t", $time); join_none
+      end
+    join_none
+    u.t();
+    $display("R caller resumed t=%0t", $time);
+  end
+  initial begin
+    #5 disable u.t;
+    #30 $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R caller resumed t=5", "R caller child t=15", "R adopted caller child t=16"]);
+}
+
+/// §9.6.2: a task disabling itself still owns the forks it started.
+#[test]
+fn disabling_own_task_stops_only_its_forks() {
+    let out = lines(
+        r#"
+task t;
+  fork #10 $display("R task child"); join_none
+  #2 disable t;
+endtask
+module top;
+  initial begin
+    fork #8 $display("R caller child t=%0t", $time); join_none
+    t();
+    $display("R caller resumed t=%0t", $time);
+    #20 $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R caller resumed t=2", "R caller child t=8"]);
+}
+
+/// §9.6.2: returning from an inner activation leaves the outer one active.
+#[test]
+fn disabling_recursive_task_finds_outer_activation() {
+    let out = lines(
+        r#"
+task automatic t(input int depth);
+  if (depth == 0) #1;
+  else begin
+    t(depth - 1);
+    #20 $display("R outer task done");
+  end
+endtask
+module top;
+  initial fork begin
+    t(1);
+    $display("R caller resumed t=%0t", $time);
+  end join_none
+  initial begin
+    #5 disable t;
+    #25 $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R caller resumed t=5"]);
+}
+
+/// §9.6.2: a fork child can disable its ancestor's qualified task.
+#[test]
+fn task_child_can_disable_the_qualified_task_it_came_from() {
+    let out = lines(
+        r#"
+module worker;
+  task t;
+    fork begin
+      #5 disable top.u.t;
+      $display("R disabling child survived");
+    end join
+    $display("R task returned normally");
+  endtask
+endmodule
+module top;
+  worker u();
+  initial begin
+    fork #15 $display("R caller child t=%0t", $time); join_none
+    u.t();
+    $display("R caller resumed t=%0t", $time);
+    #30 $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R caller resumed t=5", "R caller child t=15"]);
+}
