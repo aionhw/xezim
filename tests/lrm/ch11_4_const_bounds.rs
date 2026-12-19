@@ -12,6 +12,10 @@
 //!   static bound).
 //! - `a ** -n` is 1 divided by `a ** n`, truncated toward zero (`1 ** -3` = 1,
 //!   `2 ** -3` = 0).
+//! - `a ** b` is truncated to the BASE operand's self-determined width and takes
+//!   the base's signedness (§11.8.1): `4'sd3 ** 3` is -5 (not 27) and `4'sd2 ** 4`
+//!   wraps to 0, exactly as the runtime does; the packed-dimension size takes the
+//!   bound's magnitude.
 //!
 //! All expected `$bits` values are verified byte-for-byte against the
 //! reference simulator.
@@ -80,6 +84,33 @@ endmodule
         "top",
         Order::Exact,
         &["T|wa=2 wb=9 wc=1 wd=2"],
+        &[],
+    );
+}
+
+#[test]
+fn c11_4_power_signed_width_truncation() {
+    check(
+        "const_bound_power_signed_width",
+        r#"
+module top;
+    // ** is truncated to the BASE self-determined width, with the base's
+    // signedness; the range-bound size uses the bound's magnitude.
+    logic [(4'sd3 ** 3):0] a;   // 27 -> 4-bit signed -5 -> bound 5 -> 6 bits
+    logic [(4'sd2 ** 4):0] b;   // 16 -> 4-bit signed  0 -> bound 0 -> 1 bit
+    logic [(4'sd2 ** 3):0] c;   //  8 -> 4-bit signed -8 -> bound 8 -> 9 bits
+    logic [(2'sd2 ** 3):0] d;   // signed 2-bit 2 (-2); -2**3=-8 -> trunc 2-bit 0 -> 1
+    logic [(8'sd2 ** 3):0] e;   // 8 in an 8-bit base, no wrap -> 9 bits
+    logic [(4'd2 ** 3):0] f;    // unsigned 4-bit 2**3 = 8 -> 9 bits
+    logic [(1 ** -3):0] g;      // 1 ** -3 = 1 -> 2 bits
+    logic [(2 ** -3):0] h;      // 2 ** -3 = 0 -> 1 bit
+    initial $display("T|a=%0d b=%0d c=%0d d=%0d e=%0d f=%0d g=%0d h=%0d",
+        $bits(a), $bits(b), $bits(c), $bits(d), $bits(e), $bits(f), $bits(g), $bits(h));
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|a=6 b=1 c=9 d=1 e=9 f=9 g=2 h=1"],
         &[],
     );
 }
