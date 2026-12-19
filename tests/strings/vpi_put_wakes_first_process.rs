@@ -89,7 +89,11 @@ fn setup() -> (PathBuf, PathBuf) {
     let (c, so) = (dir.join("drv.c"), dir.join("drv.so"));
     std::fs::write(&c, DRIVER_C).unwrap();
     std::fs::write(dir.join("top.sv"), TOP_SV).unwrap();
-    let ok = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()))
+    let mut cc = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()));
+    if cfg!(target_os = "macos") {
+        cc.arg("-Wl,-undefined,dynamic_lookup");
+    }
+    let ok = cc
         .args(["-shared", "-fPIC", "-Wall", "-I"])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("include"))
         .arg(&c)
