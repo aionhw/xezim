@@ -284,7 +284,8 @@ thread_local! {}
 // §8.25, §13.5: honor typedef targets and evaluate arguments once.
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b2;
+// §11.8.1: retain unsigned conversions on signed bitwise results.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b3;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
