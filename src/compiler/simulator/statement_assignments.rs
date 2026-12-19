@@ -4389,25 +4389,18 @@ impl Simulator {
             // Apply inverse stream op on rhs_val: the stream op is its own inverse
             // per slice, so we re-apply it to obtain the "ordered" bits.
             let total_w = rhs_val.width as usize;
-            let ordered = if !*left_to_right {
-                rhs_val
-            } else {
-                if let Some(e) = slice_size.as_ref()
-                    && let Some(sl) = self.eval_expr(e).to_u64()
-                {
-                    // §11.4.14.4: zero or negative slice size is an error.
-                    if sl == 0 {
-                        self.emit_severity_text("Error", "Zero or negative slice size is not allowed.");
-                        self.saw_fatal = true;
-                    }
-                }
-                let slice = slice_size
-                    .as_ref()
-                    .map(|e| self.eval_expr(e).to_u64().unwrap_or(1) as usize)
-                    .unwrap_or(1)
-                    .max(1);
+            let ordered = {
+                // §11.4.14.4: the slice-size legality check applies to BOTH
+                // streaming directions (`{>> 0 {a}} = rhs` errors just like
+                // `{<< 0 {a}} = rhs`), though only `<<` (left-to-right)
+                // reverses the per-slice bits before distribution.
+                let slice = self.stream_slice_size_bits(slice_size.as_deref());
                 let _ = total_w;
-                rhs_val.reverse_slices(slice)
+                if !*left_to_right {
+                    rhs_val
+                } else {
+                    rhs_val.reverse_slices(slice)
+                }
             };
             // Distribute `ordered` MSB-first to each target in source order.
             let total = ordered.width as usize;

@@ -549,6 +549,55 @@ endmodule
         "top",
         "Zero or negative slice size is not allowed.",
     );
+    // Issue #2027 #7: a NEGATIVE slice size (a signed constant or runtime
+    // value) must also be rejected, not silently clamped to 1. The reference
+    // reports the same "Zero or negative slice size" error for
+    // `localparam int NEG = -1; {<< NEG {a}}`.
+    check_error(
+        "stream_negative_slice_size",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  localparam int NEG = -1;
+  initial begin
+    b = {<< NEG {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+    // Issue #2027 #7: the slice-size legality check applies to BOTH
+    // streaming directions — `{>> 0 {a}}` errors just like `{<< 0 {a}}`,
+    // even though `>>` performs no per-slice reversal (the reference
+    // reports the same "Zero or negative slice size" error).
+    check_error(
+        "stream_zero_slice_right_to_left_pack",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  initial begin
+    b = {>> 0 {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+    check_error(
+        "stream_zero_slice_right_to_left_unpack",
+        r#"
+module top;
+  logic [7:0] a;
+  logic [7:0] src = 8'h12;
+  initial begin
+    {>> 0 {a}} = src;
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
 }
 
 // §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*
