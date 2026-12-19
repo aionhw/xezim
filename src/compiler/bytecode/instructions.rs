@@ -1505,17 +1505,18 @@ impl ClassMemberData {
     }
 }
 
-/// Payload of `Insn::Cast`.
+/// Payload of `Insn::Cast`. `src` is the register holding the value being
+/// cast; `dest` is the register the cast result is written to.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct CastData {
     pub insn: Box<CastInsn>,
-    pub dest: RegId,
     pub src: RegId,
+    pub dest: RegId,
 }
 impl CastData {
     #[inline]
-    pub fn boxed(insn: Box<CastInsn>, dest: RegId, src: RegId) -> Box<Self> {
-        Box::new(Self { insn, dest, src })
+    pub fn boxed(insn: Box<CastInsn>, src: RegId, dest: RegId) -> Box<Self> {
+        Box::new(Self { insn, src, dest })
     }
 }
 

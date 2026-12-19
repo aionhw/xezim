@@ -252,7 +252,7 @@ impl<'a> BytecodeCompiler<'a> {
             // `$cast`: reads the source (and, for the register route, the
             // dest slot's current value for the width fit); the Member route
             // also reads the base handle.
-            Insn::Cast(__bx8) => {let (c, s, _) = (&__bx8.insn, &__bx8.dest, &__bx8.src); 
+            Insn::Cast(b_cast) => {let (c, _, s) = (&b_cast.insn, &b_cast.dest, &b_cast.src); 
                 let (dest, s) = (&c.dest, s);
                 f(*s);
                 match dest {
@@ -4134,7 +4134,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // `$cast`: the 1/0 result's width is statically 32, but the
                 // register route also re-defines the dest slot at a runtime
                 // width (the frame arm's fit) — drop both from tracking.
-                Insn::Cast(__bx25) => {let (c, _, d) = (&__bx25.insn, &__bx25.dest, &__bx25.src); 
+                Insn::Cast(b_cast1) => {let (c, d, _) = (&b_cast1.insn, &b_cast1.dest, &b_cast1.src); 
                     store(&mut rw, *d, None);
                     if let CastDest::Reg(r) = &c.dest {
                         store(&mut rw, *r, None);
