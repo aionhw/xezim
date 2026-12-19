@@ -198,6 +198,54 @@ fn memory_trace_summarizes_phases_definitions_binds_and_includes() {
     assert!(!records.iter().any(|r| r["event"] == "heap_profile"));
 }
 
+/// §23.11 and #721. Copies of one local directive should visit each type
+/// target once per pass. A lexical instance still wins in its own scope.
+#[test]
+fn memory_trace_visits_repeated_type_bind_hosts_once() {
+    let (records, _) = redacted_trace(
+        "type_bind",
+        &[(
+            "top.sv",
+            r#"
+module monitor;
+endmodule
+module leaf;
+endmodule
+module local_host;
+endmodule
+module binder;
+    bind leaf monitor attached();
+endmodule
+module lexical_scope;
+    local_host leaf();
+    binder b();
+endmodule
+module top;
+    lexical_scope local_scope();
+    for (genvar i = 0; i < 32; i++) begin : bank
+        leaf u();
+        binder b();
+    end
+endmodule
+"#,
+        )],
+        true,
+    );
+    for recheck in [0, 1] {
+        let max_candidates = records
+            .iter()
+            .filter(|r| r["phase"] == "bind.target_resolution" && count(r, "recheck") == Some(recheck))
+            .filter_map(|r| count(r, "type_candidates"))
+            .max();
+        assert_eq!(max_candidates, Some(32));
+    }
+    let complete = records
+        .iter()
+        .find(|record| record["phase"] == "elaboration complete")
+        .unwrap();
+    assert_eq!(count(complete, "resolved_binds"), Some(33));
+}
+
 #[test]
 fn memory_trace_samples_which_functions_hold_the_heap() {
     let mut leaves = String::new();
@@ -288,6 +336,50 @@ fn memory_trace_records_the_class_of_a_failure_without_names() {
     assert!(records.iter().any(|r| r["event"] == "phase_summary"));
     let at = |event: &str| records.iter().position(|r| r["event"] == event).unwrap();
     assert!(at("error") < at("phase_summary"));
+}
+
+/// §26.2 and #721. A same-named class property elsewhere must not show
+/// up as a package declaration or array in the failing method's owner.
+#[test]
+fn memory_trace_reports_exact_package_declaration_on_failure() {
+    let (records, text) = redacted_trace(
+        "missing_package_mailbox",
+        &[(
+            "top.sv",
+            r#"
+package zq_other;
+    class zq_storage;
+        mailbox #(int) zq_inbox[2][5];
+    endclass
+endpackage
+package zq_owner;
+    class zq_consumer;
+        function void init();
+            zq_inbox[1][0] = new(0);
+        endfunction
+    endclass
+endpackage
+module top;
+    initial begin
+        zq_owner::zq_consumer c = new;
+        c.init();
+    end
+endmodule
+"#,
+        )],
+        false,
+    );
+    let detail = records
+        .iter()
+        .find(|r| r["phase"] == "undeclared identifier detail")
+        .unwrap();
+    assert_eq!(count(detail, "owner_kind"), Some(4));
+    assert_eq!(count(detail, "in_design_names_with_class_members"), Some(1));
+    assert_eq!(count(detail, "package_declarators"), Some(0));
+    assert_eq!(count(detail, "package_array_rank"), Some(0));
+    assert_eq!(count(detail, "package_model_array_rank"), Some(0));
+    assert_eq!(count(detail, "package_model_signal"), Some(0));
+    assert!(!text.contains("zq_"));
 }
 
 /// `XEZIM_OOM_TRACE_REDACT=2` rounds every count to two significant digits

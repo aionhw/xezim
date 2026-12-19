@@ -557,3 +557,35 @@ fn repeated_bind_equal_offsets_across_files() {
         &["T|top.m.a=7", "T|top.m.b=7"],
     );
 }
+
+/// §23.11 and #721. A later round can see both new instances and new
+/// copies of an already visited local directive.
+#[test]
+fn repeated_type_bind_reaches_hosts_added_by_another_bind() {
+    check(
+        r#"
+module leaf #(parameter int VALUE = 7);
+endmodule
+module monitor(input int value);
+    initial #1 $display("T|%m=%0d", value);
+endmodule
+module binder;
+    bind leaf monitor attached(.value(VALUE));
+endmodule
+module spawn;
+    leaf #(11) added();
+    binder another();
+endmodule
+module anchor;
+endmodule
+bind anchor spawn generated();
+module top;
+    leaf original();
+    binder b();
+    anchor a();
+    initial #2 $finish;
+endmodule
+"#,
+        &["T|top.original.attached=7", "T|top.a.generated.added.attached=11"],
+    );
+}
