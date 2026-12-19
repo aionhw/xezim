@@ -143,3 +143,12 @@ fn mixed_inout_port() {
 fn mixed_wide_logic() {
     check("mixed_wide_logic");
 }
+
+/// A static array of records stored as one packed vector (one driving
+/// process, zero-delay field assignments), read from SystemVerilog by a
+/// hierarchical name: the record-array layout of `mixed_record`, not X
+/// (`mixed_packed_record_array.lrm`).
+#[test]
+fn mixed_packed_record_array() {
+    check("mixed_packed_record_array");
+}
