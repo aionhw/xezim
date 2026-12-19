@@ -858,3 +858,103 @@ fn deposit_target(sim: &mut Simulator, target: PutTarget, value: Value, sticky: 
     }
     true
 }
+
+#[cfg(test)]
+mod scheduled_put_tests {
+    use super::*;
+
+    fn put() -> PendingPut {
+        PendingPut {
+            target: PutTarget { id: 0, slice: None },
+            value: Value::from_u64(1, 1),
+            sticky: false,
+            batch_with_zero_delay_puts: false,
+        }
+    }
+
+    #[test]
+    fn cancellation_and_maturity_claim_a_delayed_write_once() {
+        let queue = VpiPutQueue::default();
+        let key = (12, 0);
+        queue.insert(key, put(), None);
+        let start = std::sync::Barrier::new(2);
+        let (canceled, applied) = std::thread::scope(|scope| {
+            let worker = scope.spawn(|| {
+                start.wait();
+                queue.cancel(key)
+            });
+            start.wait();
+            let applied = queue.pop_due(12, None).is_some();
+            (worker.join().unwrap(), applied)
+        });
+        assert_ne!(canceled, applied);
+        assert!(queue.is_empty());
+    }
+
+    #[test]
+    fn restored_delayed_writes_keep_existing_worker_queue() {
+        let queue = VpiPutQueue::default();
+        let worker = queue.clone();
+        queue.insert((18, 1), put(), None);
+        let saved = BTreeMap::from([((12_u64, 0_u64), put())]);
+        let bytes = bincode::serde::encode_to_vec(saved, xezim_core::xez_bincode_config()).unwrap();
+        let (decoded, _): (VpiPutQueue, _) =
+            bincode::serde::decode_from_slice(&bytes, xezim_core::xez_bincode_decode_config())
+                .unwrap();
+        assert_eq!(
+            bincode::serde::encode_to_vec(&decoded, xezim_core::xez_bincode_config()).unwrap(),
+            bytes,
+        );
+        queue.restore_from(&decoded, || {});
+        assert!(worker.contains((12, 0)));
+        assert!(!worker.contains((18, 1)));
+
+        // The decoded target index must participate in inertial replacement.
+        queue.insert((19, 2), put(), Some(0));
+        assert!(!worker.contains((12, 0)));
+        assert_eq!(worker.next_time(), Some(19));
+    }
+
+    #[test]
+    fn scheduled_event_handle_cannot_select_another_simulators_write() {
+        let mut one = crate::simulate("module top; endmodule", 0).unwrap();
+        let mut two = crate::simulate("module top; endmodule", 0).unwrap();
+        let key = (12, 0);
+        one.vpi_puts.insert(key, put(), None);
+        two.vpi_puts.insert(key, put(), None);
+        let mut handle = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
+        handle.kind = VpiKind::SchedEvent(VpiScheduledEvent {
+            owner: one.vpi_model_id,
+            key,
+        });
+        let handle = handle.into_raw();
+        {
+            let _active = ActiveSimGuard::enter(&mut two);
+            assert_eq!(vpi_get(vpi::SCHEDULED, handle), 0);
+            unsafe {
+                vpi_put_value(
+                    handle,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    vpi::CANCEL_EVENT,
+                )
+            };
+            assert!(two.vpi_puts.contains(key));
+        }
+        {
+            let _active = ActiveSimGuard::enter(&mut one);
+            assert_eq!(vpi_get(vpi::SCHEDULED, handle), 1);
+            unsafe {
+                vpi_put_value(
+                    handle,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    vpi::CANCEL_EVENT,
+                )
+            };
+            assert!(one.vpi_puts.is_empty());
+        }
+        assert!(vpi_lookup(handle).is_none());
+        assert!(two.vpi_puts.contains(key));
+    }
+}
