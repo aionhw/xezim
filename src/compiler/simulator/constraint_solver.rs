@@ -3309,6 +3309,45 @@ impl Simulator {
             }
         }
 
+        // §18.4.2, §18.5.10: the trials draw each randc variable from its
+        // cycle on its own and then check the set, which fails a set that
+        // ties randc variables together (`c == b; b < d;`). Such a set, when
+        // it is otherwise one the joint solver models, is solved there with
+        // each randc variable held to its cycle's unused values.
+        if !randc_set.is_empty()
+            && real_rand_props.is_empty()
+            && rand_obj_props.is_empty()
+            && rand_colls.is_empty()
+            && unpacked_agg_props.is_empty()
+            && self.randomize_subset.is_none()
+            && !self.randomize_budget_exhausted
+            && !interrupt_requested()
+        {
+            let randc: Vec<(String, u32, Option<String>)> = rand_props
+                .iter()
+                .filter(|(n, _)| randc_set.contains(n))
+                .map(|(n, w)| (n.clone(), *w, enum_prop_types.get(n).cloned()))
+                .collect();
+            if self.randc_joint_solve(
+                handle,
+                &constraints,
+                &constraint_depth,
+                &csp_rand_props,
+                &randc,
+                &csp_signed,
+                &csp_enums,
+                &array_enums,
+            ) {
+                return self.finish_randomize_success(
+                    handle,
+                    nested_under,
+                    deferred_entry_len,
+                    has_post,
+                    has_rand_children,
+                );
+            }
+        }
+
         for (c, n, elems) in coll_saved {
             if c.kind == CollKind::Dyn {
                 self.resize_coll(&c.scoped, n);
