@@ -2006,6 +2006,31 @@ impl Simulator {
         Some((name.to_string(), ew))
     }
 
+    /// Total streamed width (in bits) of a single stream LHS target.
+    /// A bare FIXED 1-D unpacked array contributes its element count times
+    /// the element width (matching `stream_elem_order` distribution); every
+    /// other target falls back to `infer_lhs_width`. Used by the
+    /// §11.4.14.3 fixed-total width check so a fixed-array target is sized
+    /// exactly, not `infer_lhs_width`'s raw signal-table estimate.
+    fn stream_target_width_bits(&mut self, e: &Expression) -> u32 {
+        if let ExprKind::Ident(h) = &e.kind {
+            let n = self.resolve_hier_name(h);
+            if self.is_fixed_1d_array(&n)
+                && let Some((lo, hi, ew)) = self.array_bounds_opt(&n)
+            {
+                let width = match self.stream_elem_order(&n) {
+                    Some((names, ew)) => names.len() as u64 * ew as u64,
+                    None => {
+                        let span = hi.saturating_sub(lo).saturating_add(1);
+                        span as u64 * ew as u64
+                    }
+                };
+                return width.min(u32::MAX as u64) as u32;
+            }
+        }
+        self.infer_lhs_width(e)
+    }
+
     /// `lhs = T'(operand)` with `T` an unpacked array / queue type: assign
     /// the operand's bit stream (`unpacked_bitstream_cast_rhs`). Returns
     /// false (nothing done) for any other cast.
@@ -4411,30 +4436,47 @@ impl Simulator {
             // longer stream is a fatal error (`{>>{a, b}} = 16'h0` with a
             // 24-bit target). `dyn_last`/`dyn_stream_operand`/queue targets
             // below make the sum moot, so only run the check when none of
-            // those appear.
+            // those appear. A FIXED 1-D unpacked array is NOT a flexible
+            // absorber: its known element count/width counts toward the
+            // fixed total, so it must not satisfy the flexible predicates.
             let has_flexible = exprs.iter().enumerate().any(|(i, e)| {
                 let is_last = i == exprs.len() - 1;
-                self.dyn_stream_operand(e).is_some()
-                    || self.is_plain_stream_queue(e)
-                    || (is_last
-                        && matches!(&e.kind, ExprKind::Ident(h)
-                            if {
-                                let n = self.resolve_hier_name(h);
-                                self.has_dynamic_array(&*n)
-                                    || self.has_array_entry(&*n)
-                                    || self.has_array_2d_or_nd(&*n)
-                            }))
+                // Genuinely resizable / assoc / col-of-col target: absorbs
+                // the stream remainder regardless of position.
+                let r1 = self.dyn_stream_operand(e).is_some();
+                // A bare queue/dynamic-array target is flexible, but a FIXED
+                // 1-D array is not (its width must be matched exactly).
+                let queue_is_fixed = matches!(&e.kind, ExprKind::Ident(h)
+                    if self.is_fixed_1d_array(&self.resolve_hier_name(h)));
+                let r2 = self.is_plain_stream_queue(e) && !queue_is_fixed;
+                let r3 = is_last
+                    && matches!(&e.kind, ExprKind::Ident(h)
+                        if {
+                            let n = self.resolve_hier_name(h);
+                            self.has_dynamic_array(&*n)
+                                || self.has_array_2d_or_nd(&*n)
+                                || (self.has_array_entry(&*n)
+                                    && !self.is_fixed_1d_array(&*n))
+                        });
+                let r = r1 || r2 || r3;
+                r
             });
             if !has_flexible {
                 let fixed: usize = exprs
                     .iter()
-                    .map(|x| self.infer_lhs_width(x) as usize)
+                    .map(|x| self.stream_target_width_bits(x) as usize)
                     .sum();
-                if fixed != total {
+                // §11.4.14.3: a stream WIDER than the sum of fixed targets is
+                // legal — the excess low-order bits are discarded (verified on
+                // the reference simulator: `{>>{sa1,sa2,sa3}} = 32'h11223344`
+                // unpacks `11_22_33` with no warning). Only a source NARROWER
+                // than the fixed targets (not enough bits to fill them) is a
+                // fatal error.
+                if fixed > total {
                     self.emit_severity_text(
                         "Error",
                         &format!(
-                            "Width do not match between LHS and RHS: streaming concat target ({} bits) does not equal the source ({})",
+                            "Width do not match between LHS and RHS: streaming concat target ({} bits) exceeds the source ({})",
                             fixed, total
                         ),
                     );
@@ -4576,7 +4618,22 @@ impl Simulator {
                         .sum();
                     let avail = msb.saturating_sub(after);
                     let ewu = (ew as usize).max(1);
-                    let n_elems = avail / ewu;
+                    let mut n_elems = avail / ewu;
+                    // A FIXED 1-D array cannot be resized: it takes, at most,
+                    // its declared element count. Any source bits beyond that
+                    // remain for the targets after it (`{>>{fa, tail}}` with
+                    // a 2-byte `fa` must leave the third byte to `tail`).
+                    if self.is_fixed_1d_array(&name) {
+                        let cap = self
+                            .stream_elem_order(&name)
+                            .map(|(names, _)| names.len())
+                            .or_else(|| {
+                                self.array_bounds_opt(&name)
+                                    .map(|(lo, hi, _)| hi.saturating_sub(lo) as usize + 1)
+                            })
+                            .unwrap_or(n_elems);
+                        n_elems = n_elems.min(cap);
+                    }
                     self.set_queue_size(&name, n_elems as u64);
                     let mut nb = String::with_capacity(name.len() + 16);
                     let taken = n_elems.saturating_mul(ewu);
