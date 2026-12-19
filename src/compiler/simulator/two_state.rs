@@ -2868,7 +2868,14 @@ impl Simulator {
                     if lo < 0 {
                         lo = 0;
                     }
-                    regs[*d as usize] = (regs[*s as usize] >> lo as u64) & mask;
+                    // OOB indices never reach the two-state arm (the 4-state
+                    // pass owns them), but guard the shift against `lo >= 64`
+                    // so a debug build cannot panic on a hypothetical caller.
+                    regs[*d as usize] = if (lo as u64) < 64 {
+                        (regs[*s as usize] >> lo as u64) & mask
+                    } else {
+                        0
+                    };
                 }
                 TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                 TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
@@ -3963,7 +3970,11 @@ impl Simulator {
                         if lo < 0 {
                             lo = 0;
                         }
-                        r!(*d) = (r!(*s) >> lo as u64) & mask;
+                        r!(*d) = if (lo as u64) < 64 {
+                            (r!(*s) >> lo as u64) & mask
+                        } else {
+                            0
+                        };
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
@@ -5653,7 +5664,11 @@ impl Simulator {
                         if lo < 0 {
                             lo = 0;
                         }
-                        (*rp.add(*d as usize)) = ((*rp.add(*s as usize)) >> lo as u64) & mask;
+                        (*rp.add(*d as usize)) = if (lo as u64) < 64 {
+                            ((*rp.add(*s as usize)) >> lo as u64) & mask
+                        } else {
+                            0
+                        };
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { ix, resume } => {

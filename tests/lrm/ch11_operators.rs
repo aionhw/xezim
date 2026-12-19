@@ -1371,8 +1371,9 @@ fn c11_operators() {
 // §11.4.3 / §11.4.10 / §11.5.1 Fast-Tier two-state lowering: `Div`, `Negate`,
 // `AShr` and the dynamic-indexed part-select (`base[idx +: w]`/`[idx -: w]`)
 // in a clocked body, which the two-state lowered pipeline executes on clean
-// (X-free) operands. The final div-by-zero forces the 4-state all-X path.
-// Verified byte-for-byte against the reference simulator.
+// (X-free) operands. The final div-by-zero forces the 4-state all-X path, as
+// does an out-of-range part-select index. Verified byte-for-byte against the
+// reference simulator.
 #[test]
 fn c11_two_state_div_neg_ashr_range_select_w() {
     check(
@@ -1401,6 +1402,9 @@ module top;
     a = 16'h8000; b = 16'h0004; idx = 5'd4; sa = 16'h0123;
     repeat (3) begin #5 clk = 1; #5 clk = 0; end
     $display("T|%h %h %h %h %h", q_div, q_neg, q_ashr, q_up, q_dn);
+    idx = 5'd31;   // out-of-range index on the 8-bit base: both read x
+    repeat (3) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|%h %h", q_up, q_dn);
     b = 16'h0000;
     repeat (3) begin #5 clk = 1; #5 clk = 0; end
     $display("T|%h", q_div);
@@ -1413,6 +1417,7 @@ endmodule
         &[
             "T|04bd aaab fff3 2 X",
             "T|2000 8000 0024 a 2",
+            "T|x x",
             "T|xxxx",
         ],
         &[],

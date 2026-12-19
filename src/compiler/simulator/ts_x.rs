@@ -692,7 +692,13 @@ impl Simulator {
                             if lo < 0 {
                                 lo = 0;
                             }
-                            set!(*d, ((v!(*s) >> lo as u64) & mask, (x!(*s) >> lo as u64) & mask));
+                            // An index whose low bit is at or beyond the base
+                            // word's 64 bits reads x, matching the reference.
+                            if (lo as u64) < 64 {
+                                set!(*d, ((v!(*s) >> lo as u64) & mask, (x!(*s) >> lo as u64) & mask));
+                            } else {
+                                set!(*d, (0, *mask));
+                            }
                         }
                     }
                     TsInsn::Concat { d, parts } => {
