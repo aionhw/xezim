@@ -597,7 +597,7 @@ module top;
     // -> looser than ?: -> a -> (b ? c : d)
     w = 1'b0 -> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 0->A=1 -> 0001
     // ternary else nests <-> -> a ? b : (c <-> d)
-    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // 1?3:(1)=3 -> 0011
+    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // (1?3:A)<->A = 3<->A=1 -> 0001
     // -> right-assoc -> a -> (b -> c)
     w = 1'b1 -> 1'b0 -> 1'b1; $display("T|%b", w);        // 1->(0->1)=1 -> 0001
     // <-> right-assoc -> a <-> (b <-> c)
@@ -609,7 +609,37 @@ endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|0001", "T|0001", "T|0011", "T|0001", "T|0001", "T|0010"],
+        &["T|0001", "T|0001", "T|0001", "T|0001", "T|0001", "T|0010"],
+        &[],
+    );
+}
+
+// §11.4.7 / Table 11-2: `?:` binds TIGHTER than `->`/`<->`, so their
+// operand grabs the ternary as a whole: `a ? b : c -> d` is
+// `(a ? b : c) -> d` and `a ? b : c <-> d` is `(a ? b : c) <-> d`, not
+// `a ? b : (c -> d)`. The ternary's condition/LHS side nests the reverse
+// way: `a -> b ? c : d` is `a -> (b ? c : d)`. The first two cases are the
+// exact disambiguators that distinguished the correct precedence from the
+// buggy tighter `->` build (issue #2026 #1); all verified byte-for-byte
+// against the reference simulator.
+#[test]
+fn c11_4_8_ternary_implies_precedence() {
+    check(
+        "ternary_implies_precedence",
+        r#"
+module top;
+  logic ra, rb, rc, rd, re;
+  assign ra = (1'b1 ? 1'b0 : 1'b0 -> 1'b0);  // (1?0:0)->0 = 0->0 = 1
+  assign rb = (1'b1 ? 1'b1 : 1'b0 -> 1'b0);  // (1?1:0)->0 = 1->0 = 0
+  assign rc = (1'b1 ? 1'b1 <-> 1'b0 : 1'b0); // 1 ? (1<->0) : 0 = 1 ? 0 : 0 = 0
+  assign rd = (1'b0 -> 1'b1 ? 1'b0 : 1'b1);  // 0 -> (1?0:1=0) = 0->0 = 1
+  assign re = (1'b1 <-> 1'b1 ? 1'b1 : 1'b0); // 1 <-> (1?1:0=1) = 0
+  initial $display("T|ra=%0d rb=%0d rc=%0d rd=%0d re=%0d", ra, rb, rc, rd, re);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|ra=1 rb=0 rc=0 rd=1 re=1"],
         &[],
     );
 }
