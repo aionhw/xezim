@@ -853,6 +853,7 @@ mod ts_x;
 mod typename;
 mod uvm_dpi;
 mod vpi_api;
+mod vpi_put_queue;
 mod vpi_value;
 mod vpi_worker_time;
 use vpi_value::fill_vpi_value;
@@ -5183,9 +5184,7 @@ pub struct Simulator {
     /// Time of the last slot whose start (cbNextSimTime, cbAtStartOfSimTime)
     /// has been processed; u64::MAX before the first.
     vpi_slot_started: u64,
-    vpi_puts: BTreeMap<(u64, u64), vpi_value::PendingPut>,
-    // Indexed by target for delay-policy cancellation. Rebuilt on restore.
-    vpi_put_targets: BTreeSet<(vpi_value::PutTarget, (u64, u64))>,
+    vpi_puts: vpi_put_queue::VpiPutQueue,
     vpi_put_seq: u64,
     vpi_committing_put_batch: bool,
     /// `$display` output written since the stdout sink was last synced, so a

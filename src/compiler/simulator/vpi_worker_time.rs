@@ -1,14 +1,11 @@
-//! Time and delayed-event queries that a VPI worker can answer without
-//! entering the simulator.
+//! Live time and elaborated timescales available to VPI workers.
 use super::*;
-use std::sync::MutexGuard;
 use std::sync::atomic::AtomicU64;
 
 pub(super) struct VpiWorkerTime {
     tick: AtomicU64,
     design_exp: i32,
     module_exp: HashMap<String, (i32, i32)>,
-    pending_puts: Mutex<BTreeSet<(u64, u64)>>,
 }
 
 impl VpiWorkerTime {
@@ -17,7 +14,6 @@ impl VpiWorkerTime {
             tick: AtomicU64::new(sim.time),
             design_exp: secs_to_exp(sim.module.tick_s),
             module_exp: sim.module.module_timescale_exp.clone(),
-            pending_puts: Mutex::new(sim.vpi_puts.keys().copied().collect()),
         }
     }
 
@@ -25,21 +21,7 @@ impl VpiWorkerTime {
         self.tick.store(tick, Ordering::Relaxed);
     }
 
-    pub(super) fn pending_puts(&self) -> MutexGuard<'_, BTreeSet<(u64, u64)>> {
-        self.pending_puts
-            .lock()
-            .unwrap_or_else(|err| err.into_inner())
-    }
-
-    pub(super) fn time(&self, event: Option<(u64, u64)>) -> u64 {
-        if let Some(key) = event {
-            let pending = self.pending_puts();
-            return if pending.contains(&key) {
-                key.0
-            } else {
-                self.tick.load(Ordering::Relaxed)
-            };
-        }
+    pub(super) fn tick(&self) -> u64 {
         self.tick.load(Ordering::Relaxed)
     }
 

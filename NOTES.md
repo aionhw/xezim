@@ -41,6 +41,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   and set the function result while the invoking routine waits (§38.33).
 - Answer worker VPI time, timescale and scheduled-event queries from shared
   timing state, without borrowing the simulator (§38.13, §38.34, §38.35).
+- Let VPI workers cancel delayed writes through the scheduler's shared
+  queue. Scheduled-event handles are scoped to their simulation (§38.34).
 
 **Performance**
 

@@ -1,4 +1,5 @@
 //! VPI value access (IEEE 1800 §38.16 and §38.34).
+use super::vpi_put_queue::{VpiPutQueue, VpiScheduledEvent};
 use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize)]
@@ -25,44 +26,32 @@ impl PutTarget {
 
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PendingPut {
-    target: PutTarget,
+    pub(super) target: PutTarget,
     value: Value,
     /// `XEZIM_DEPOSIT_STICKY`: this put is a deposit onto an `inout`/net, so
     /// the applied value stays as a pull-strength contribution.
     sticky: bool,
-    batch_with_zero_delay_puts: bool,
+    pub(super) batch_with_zero_delay_puts: bool,
 }
 
 impl Simulator {
-    pub(super) fn restore_vpi_puts(&mut self, previous_seq: u64) {
+    pub(super) fn restore_vpi_puts(&mut self, previous_seq: u64, live_queue: VpiPutQueue) {
         // A VPI library can still hold event handles across $restart.
         self.vpi_put_seq = self.vpi_put_seq.max(previous_seq);
-        self.vpi_put_targets = self
-            .vpi_puts
-            .iter()
-            .map(|(&key, put)| (put.target, key))
-            .collect();
-        if let Some(clock) = &self.vpi_worker_time {
-            let mut pending = clock.pending_puts();
-            pending.clear();
-            pending.extend(self.vpi_puts.keys().copied());
-            clock.set_tick(self.time);
-        }
-    }
-
-    fn unlink_vpi_put(&mut self, key: (u64, u64), target: PutTarget) {
-        self.vpi_put_targets.remove(&(target, key));
-        if let Some(clock) = &self.vpi_worker_time {
-            clock.pending_puts().remove(&key);
-        }
+        live_queue.restore_from(&self.vpi_puts, || {
+            if let Some(clock) = &self.vpi_worker_time {
+                clock.set_tick(self.time);
+            }
+        });
+        self.vpi_puts = live_queue;
     }
 
     pub(super) fn next_vpi_put_time(&self) -> Option<u64> {
-        self.vpi_puts.first_key_value().map(|(&(tick, _), _)| tick)
+        self.vpi_puts.next_time()
     }
 
     pub(super) fn vpi_put_due(&self) -> bool {
-        !self.vpi_puts.is_empty() && self.next_vpi_put_time().is_some_and(|tick| tick <= self.time)
+        self.next_vpi_put_time().is_some_and(|tick| tick <= self.time)
     }
 
     pub(super) fn apply_due_vpi_puts(&mut self) -> bool {
@@ -71,9 +60,10 @@ impl Simulator {
         let mut applied = false;
         let first_new = self.vpi_put_seq;
         let mut rearmed = 0;
-        while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
-            let (key, put) = self.vpi_puts.pop_first().unwrap();
-            self.unlink_vpi_put(key, put.target);
+        while !self.finished
+            && !self.zero_delay_defer_pending
+            && let Some((key, put)) = self.vpi_puts.pop_due(self.time, None)
+        {
             // Callbacks may schedule another pass at the same time.
             if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                 break;
@@ -87,13 +77,7 @@ impl Simulator {
             // deposits at once. Commit that group before invoking any watcher.
             self.vpi_committing_put_batch = true;
             applied |= deposit_target(self, put.target, put.value, put.sticky);
-            while self
-                .vpi_puts
-                .first_key_value()
-                .is_some_and(|(next, put)| next.0 == key.0 && put.batch_with_zero_delay_puts)
-            {
-                let (key, put) = self.vpi_puts.pop_first().unwrap();
-                self.unlink_vpi_put(key, put.target);
+            while let Some((key, put)) = self.vpi_puts.pop_due(self.time, Some(key.0)) {
                 if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                     break;
                 }
@@ -383,13 +367,17 @@ pub unsafe extern "C" fn vpi_put_value(
     };
     let h = h.as_ref();
     if flags == vpi::CANCEL_EVENT {
-        if let VpiKind::SchedEvent(key) = h.kind {
-            let _ = try_active_sim("vpi_put_value", |sim| {
-                if let Some(put) = sim.vpi_puts.remove(&key) {
-                    sim.unlink_vpi_put(key, put.target);
+        if let VpiKind::SchedEvent(event) = h.kind {
+            match vpi_cancel_scheduled_event(event) {
+                Some(true) => {
+                    vpi_free_object(handle);
                 }
-            });
-            vpi_free_object(handle);
+                Some(false) => vpi_error(
+                    vpi::ERROR,
+                    "vpi_put_value: scheduled event belongs to another simulation".into(),
+                ),
+                None => {}
+            }
         } else {
             vpi_error(vpi::ERROR, "vpi_put_value: expected a vpiSchedEvent".into());
         }
@@ -717,24 +705,8 @@ pub unsafe extern "C" fn vpi_put_value(
                 vpi::TRANSPORT_DELAY => due.checked_add(1),
                 _ => None,
             };
-            // Publish a delay-policy replacement as one queue change to
-            // readers. Release the view before handing out the C handle.
-            let mut pending = sim
-                .vpi_worker_time
-                .as_ref()
-                .map(|clock| clock.pending_puts());
-            if let Some(tick) = first_tick {
-                let range = (target, (tick, 0))..=(target, (u64::MAX, u64::MAX));
-                for (_, key) in sim.vpi_put_targets.extract_if(range, |_| true) {
-                    sim.vpi_puts.remove(&key);
-                    if let Some(pending) = &mut pending {
-                        pending.remove(&key);
-                    }
-                }
-            }
             let key = (due, sim.vpi_put_seq);
             sim.vpi_put_seq += 1;
-            sim.vpi_put_targets.insert((target, key));
             sim.vpi_puts.insert(
                 key,
                 PendingPut {
@@ -743,14 +715,14 @@ pub unsafe extern "C" fn vpi_put_value(
                     sticky,
                     batch_with_zero_delay_puts: flags == vpi::INERTIAL_DELAY && due == sim.time,
                 },
+                first_tick,
             );
-            if let Some(pending) = &mut pending {
-                pending.insert(key);
-            }
-            drop(pending);
             if return_event {
                 let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
-                event.kind = VpiKind::SchedEvent(key);
+                event.kind = VpiKind::SchedEvent(VpiScheduledEvent {
+                    owner: sim.vpi_model_id,
+                    key,
+                });
                 return event.into_raw();
             }
             return std::ptr::null_mut();

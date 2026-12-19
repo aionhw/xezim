@@ -1164,8 +1164,10 @@ impl Simulator {
             let inline_bits = std::mem::take(&mut self.signal_inline_bits);
             let has_xz = std::mem::take(&mut self.signal_has_xz);
             let vpi_put_seq = self.vpi_put_seq;
-            self.checkpoint_decode_state(&mut fields)?;
-            self.restore_vpi_puts(vpi_put_seq);
+            let vpi_puts = self.vpi_puts.clone();
+            let decoded = self.checkpoint_decode_state(&mut fields);
+            self.restore_vpi_puts(vpi_put_seq, vpi_puts);
+            decoded?;
             self.restore_class_width_ranges();
             // Resolve backend choices against this run's available native slots.
             // Keep two-state islands, which carry their portable instructions.

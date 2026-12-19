@@ -1,6 +1,7 @@
 //! VPI and DPI C entry points: constants, handles, iteration, values, scopes, time and
 //! multichannel descriptors.
 
+use super::vpi_put_queue::{VpiPutQueue, VpiScheduledEvent};
 use super::*;
 
 // ============================================================================
@@ -532,6 +533,8 @@ pub(super) struct SimLoan(u64);
 pub(super) struct VpiWorkerContext {
     systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
     time: Arc<vpi_worker_time::VpiWorkerTime>,
+    owner: u64,
+    puts: VpiPutQueue,
 }
 
 impl Simulator {
@@ -545,6 +548,8 @@ impl Simulator {
         VpiWorkerContext {
             systfs: Arc::clone(&self.vpi_systfs),
             time: Arc::clone(time),
+            owner: self.vpi_model_id,
+            puts: self.vpi_puts.clone(),
         }
     }
 }
@@ -696,7 +701,7 @@ pub(super) enum VpiKind {
     /// `Simulator::vpi_cb` (see `vpi_cb.rs`).
     Callback,
     /// A delayed `vpi_put_value` event's (due tick, sequence ID).
-    SchedEvent((u64, u64)),
+    SchedEvent(VpiScheduledEvent),
     /// A scope of the object model that is not an instance: a package, a
     /// generate scope, a named block, a task or a function. `signal_id` is
     /// its index in the model (see `vpi_model.rs`).
@@ -953,9 +958,9 @@ pub(super) fn with_vpi_systfs<R>(
     result
 }
 
-fn vpi_time_query<R>(
+fn with_vpi_worker_state<R>(
     who: &str,
-    worker: impl FnOnce(&vpi_worker_time::VpiWorkerTime) -> R,
+    worker: impl FnOnce(&VpiWorkerContext) -> R,
     owner: impl FnOnce(&mut Simulator) -> R,
 ) -> Option<R> {
     if ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null())
@@ -963,11 +968,19 @@ fn vpi_time_query<R>(
     {
         return try_active_sim(who, owner);
     }
-    let result = with_worker_loan(|loan| worker(&loan.worker.time));
+    let result = with_worker_loan(|loan| worker(&loan.worker));
     if result.is_none() {
         report_inactive_vpi(who);
     }
     result
+}
+
+pub(super) fn vpi_cancel_scheduled_event(event: VpiScheduledEvent) -> Option<bool> {
+    with_vpi_worker_state(
+        "vpi_put_value",
+        |worker| event.cancel(worker.owner, &worker.puts),
+        |sim| event.cancel(sim.vpi_model_id, &sim.vpi_puts),
+    )
 }
 
 fn systf_frame(id: usize) -> Option<Arc<VpiSystfFrame>> {
@@ -2334,9 +2347,9 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         let module_def = vpi_lookup(handle)
             .filter(|h| h.kind == VpiKind::Module)
             .map(|h| h.def_name.clone());
-        let exponents = vpi_time_query(
+        let exponents = with_vpi_worker_state(
             "vpi_get",
-            |clock| clock.timescale(module_def.as_deref()),
+            |worker| worker.time.timescale(module_def.as_deref()),
             |sim| match &module_def {
                 Some(def) => sim.reported_timescale_exp(def),
                 None => {
@@ -2353,13 +2366,13 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         return vpi::UNDEFINED;
     };
     let h = h.as_ref();
-    if let VpiKind::SchedEvent(key) = h.kind {
+    if let VpiKind::SchedEvent(event) = h.kind {
         return match property {
             vpi::TYPE => vpi::SCHED_EVENT,
-            vpi::SCHEDULED => vpi_time_query(
+            vpi::SCHEDULED => with_vpi_worker_state(
                 "vpi_get",
-                |clock| clock.pending_puts().contains(&key),
-                |sim| sim.vpi_puts.contains_key(&key),
+                |worker| event.is_pending(worker.owner, &worker.puts),
+                |sim| event.is_pending(sim.vpi_model_id, &sim.vpi_puts),
             )
             .unwrap_or(false) as libc::c_int,
             _ => vpi::UNDEFINED,
@@ -2486,17 +2499,23 @@ pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_
         None
     } else {
         vpi_lookup(object).and_then(|h| match h.kind {
-            VpiKind::SchedEvent(key) => Some(key),
+            VpiKind::SchedEvent(event) => Some(event),
             _ => None,
         })
     };
-    let now = vpi_time_query(
+    let now = with_vpi_worker_state(
         "vpi_get_time",
-        |clock| clock.time(event),
+        |worker| {
+            let tick = || worker.time.tick();
+            match event {
+                Some(event) => event.time_or(worker.owner, &worker.puts, tick),
+                None => tick(),
+            }
+        },
         |sim| {
-            event
-                .filter(|key| sim.vpi_puts.contains_key(key))
-                .map_or(sim.time, |key| key.0)
+            event.map_or(sim.time, |event| {
+                event.time_or(sim.vpi_model_id, &sim.vpi_puts, || sim.time)
+            })
         },
     )
     .unwrap_or(0);
