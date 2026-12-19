@@ -19,6 +19,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Restore saved retention values and honor explicit exclusions from
   retention.
 
+**Performance**
+
+- Visit each type-wide bind target once per directive and resolution pass,
+  even when a local bind is declared in many instances (§23.11, #721).
+
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 
 UPF power-down resets unretained collections on every transition. Class
