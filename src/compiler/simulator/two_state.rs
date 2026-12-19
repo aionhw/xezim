@@ -2844,13 +2844,17 @@ impl Simulator {
                     let x = regs[*s as usize];
                     let n = regs[*amt as usize];
                     let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
-                    let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                    let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
                     regs[*d as usize] = if n >= *w as u64 {
                         if sign { m } else { 0 }
                     } else {
                         let sh = x >> n;
                         let vac = (*w as u64) - n;
-                        let fill = if sign {
+                        let fill = if sign && vac < 64 {
+                            // Arithmetic fill: the top `n` bits (positions
+                            // [w-n, w)) shift in the sign. `vac >= 64` can only
+                            // mean `n == 0` on a wide register, whose fill is
+                            // zero (avoiding a `0u64 << 64` debug panic).
                             ((1u64 << n).wrapping_sub(1)) << vac
                         } else {
                             0
@@ -3371,11 +3375,16 @@ impl Simulator {
                     // Sign bit = MSB of an `w`-bit two's-complement value; the
                     // window starting at bit `w-1` carries it in rel bit 0.
                     let sign = (wget64(&x, *w - 1) & 1) != 0;
+                    // Arithmetic shift right by >= width saturates to the sign:
+                    // all-zero for a positive/zero value, all-ones for negative.
                     let mut r = if n >= *w as u64 {
-                        // Shifting >= width: the whole result is the sign.
-                        let mut z = [u64::MAX; N];
-                        wmask_top(&mut z, *w as u16);
-                        z
+                        if sign {
+                            let mut z = [u64::MAX; N];
+                            wmask_top(&mut z, *w as u16);
+                            z
+                        } else {
+                            [0u64; N]
+                        }
                     } else if sign {
                         // Logical right-shift then sign-fill bits [w-n, w).
                         let r = wshr(x, n as u32);
@@ -3934,13 +3943,13 @@ impl Simulator {
                         let x = r!(*s);
                         let n = r!(*amt);
                         let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
-                        let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                        let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
                         r!(*d) = if n >= *w as u64 {
                             if sign { m } else { 0 }
                         } else {
                             let sh = x >> n;
                             let vac = (*w as u64) - n;
-                            let fill = if sign {
+                            let fill = if sign && vac < 64 {
                                 ((1u64 << n).wrapping_sub(1)) << vac
                             } else {
                                 0
@@ -5624,13 +5633,13 @@ impl Simulator {
                         let x = *rp.add(*s as usize);
                         let n = *rp.add(*amt as usize);
                         let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
-                        let sign = (*w > 0) && ((x >> (*w - 1)) & 1) != 0;
+                        let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
                         (*rp.add(*d as usize)) = if n >= *w as u64 {
                             if sign { m } else { 0 }
                         } else {
                             let sh = x >> n;
                             let vac = (*w as u64) - n;
-                            let fill = if sign {
+                            let fill = if sign && vac < 64 {
                                 ((1u64 << n).wrapping_sub(1)) << vac
                             } else {
                                 0

@@ -1,6 +1,7 @@
 //! Peephole passes over compiled instruction streams.
 
 use super::*;
+use std::collections::{HashMap, HashSet};
 
 /// Exactly the width and signedness the register a `dest`-defining `insn`
 /// produces, when both are determinable without evaluating. Returns `None`
@@ -22,8 +23,12 @@ fn measure_ws(
     use Insn::*;
     let w = |r: RegId| ws.get(&r).copied();
     let sgn = |r: RegId| sg.get(&r).copied();
-    // max-width binary int op, signed iff both signed.
-    let max2 = |a: RegId, b: RegId| Some((w(a).max(w(b))?, sgn(a)? && sgn(b)?));
+    // max-width binary int op, signed iff both signed. Both operands' exact
+    // widths must be known to give an exact result width: an unknown operand
+    // (None) propagates, so the reduction stays conservative rather than
+    // silently taking the other operand's width (which could mis-state a
+    // wider/narrower result).
+    let max2 = |a: RegId, b: RegId| Some((w(a)?.max(w(b)?), sgn(a)? && sgn(b)?));
     match insn {
         LoadConst(_, k) => Some((k.width, k.is_signed)),
         LoadSignal(_, sig) => {
@@ -82,6 +87,40 @@ fn measure_ws(
         }
         // Everything else this loop treats as a 1-reg define is opaque.
         _ => None,
+    }
+}
+
+/// Is this definition provably 2-state (x/z-free)? A register is ``2-state''
+/// only when we can prove it never holds an unknown bit: a known-clean
+/// constant, a `DropXz`/`RealToInt` (which discard x/z by construction), an
+/// in-place value-preserving op over an already-proven-2-state dest, or an
+/// operator whose every source is itself proven 2-state. A live signal load,
+/// call, array/process/queue load — or any op over an unknown source — is NOT
+/// provable regardless of the runtime value, so the §11.4.3 algebraic
+/// reductions (`x+0->x`, `x*1->x`, `x*0->0`, unsigned `x/2^k->>>k`, ...) stay
+/// sound. Conservative: under-proving only disables folds, never changes a
+/// result.
+fn define_is_2state(insn: &Insn, known_2state: &HashSet<RegId>) -> bool {
+    use Insn::*;
+    let s = |r: RegId| known_2state.contains(&r);
+    match insn {
+        LoadConst(_, k) => !k.has_xz(),
+        DropXz(_) | RealToInt(_) => true,
+        Move(_, src) => s(*src),
+        MoveResize(_, src, _) => s(*src),
+        // In-place value-preserving ops keep a proven-2-state dest 2-state.
+        Resize(a, _) | SetSigned(a) | ClearSigned(a) => s(*a),
+        Add(_, l, r) | Sub(_, l, r) | Mul(_, l, r) | Div(_, l, r) | Mod(_, l, r)
+        | BitAnd(_, l, r) | BitOr(_, l, r) | BitXor(_, l, r) | BitXnor(_, l, r)
+        | LogAnd(_, l, r) | LogOr(_, l, r) | Eq(_, l, r) | Neq(_, l, r)
+        | CaseEq(_, l, r) | CasezEq(_, l, r) | CasexEq(_, l, r)
+        | Lt(_, l, r) | Leq(_, l, r) | Gt(_, l, r) | Geq(_, l, r)
+        | Pow(_, l, r) | Shl(_, l, r) | Shr(_, l, r) | AShr(_, l, r) => s(*l) && s(*r),
+        BitNot(_, a) | LogNot(_, a) | Negate(_, a) | ReduceAnd(_, a) | ReduceOr(_, a)
+        | ReduceXor(_, a) => s(*a),
+        Insn::Select(b_select2s) => {let (_, c, r#then, r#else) = (&b_select2s.dest, &b_select2s.cond, &b_select2s.r#then, &b_select2s.r#else); s(*c) && s(*r#then) && s(*r#else)},
+        Replicate(_, src, _) => s(*src),
+        _ => false,
     }
 }
 
@@ -1512,12 +1551,20 @@ impl<'a> BytecodeCompiler<'a> {
         // conservative: any width/sign we cannot prove exactly is `None`.
         let mut known_width: HashMap<RegId, u32> = HashMap::default();
         let mut known_signed: HashMap<RegId, bool> = HashMap::default();
+        // Registers provably holding a 2-state (x/z-free) value. The
+        // algebraic reductions below (`x+0->x`, `x*1->x`, `x*0->0`, unsigned
+        // `x/2^k->>>k`, ...) are only sound while the operand carries no x/z
+        // bit; a live signal is not provably 2-state, so a LoadSignal and any
+        // op on an unknown source clears it. Kept conservative: an
+        // under-approximation only disables folds, never changes results.
+        let mut known_2state: HashSet<RegId> = HashSet::default();
         let mut folded = 0usize;
         for i in 0..n {
             if is_target[i] {
                 known.clear();
                 known_width.clear();
                 known_signed.clear();
+                known_2state.clear();
             }
             // Register the instruction defines (None: defines no register).
             // Anything not listed clears all knowledge.
@@ -1585,10 +1632,25 @@ impl<'a> BytecodeCompiler<'a> {
                         let vw = known_width.get(src).copied();
                         let is_mul = matches!(kind, BinOpConstKind::Mul);
                         let addsub = matches!(kind, BinOpConstKind::Add | BinOpConstKind::Sub);
+                        // §11.8.1: `signed_x + unsigned_0` has an UNSIGNED result,
+                        // so folding it to `Move(d, signed_x)` would wrongly retain
+                        // the source's signedness (`(-8'sd5 + 8'd0) < 0` must be 0,
+                        // not 1). Only fold the identity to `Move` when the source
+                        // is provably unsigned. (`x * 0 -> LoadConst(0)` below
+                        // re-derives the result sign independently.)
+                        let src_unsigned = known_signed.get(src) == Some(&false);
+                        // §11.4.3: `x + 0 -> x`, `x * 1 -> x`, `x - 0 -> x`
+                        // are only identity-preserving while `x` is provably
+                        // 2-state; a live x/z bit must produce an all-x result.
+                        let src_2state = known_2state.contains(src);
                         if let Some(vw) = vw {
                             let k_zero = k.is_nonzero() == Some(false);
                             let k_one = k.to_u64() == Some(1);
-                            if k.width <= vw && ((addsub && k_zero) || (is_mul && k_one)) {
+                            if src_2state
+                                && src_unsigned
+                                && k.width <= vw
+                                && ((addsub && k_zero) || (is_mul && k_one))
+                            {
                                 let (d, src) = (*d, *src);
                                 if let Some(v) = known.get(&src) {
                                     let r = v.clone();
@@ -1596,11 +1658,17 @@ impl<'a> BytecodeCompiler<'a> {
                                     known.insert(d, r);
                                 } else {
                                     insns[i] = Insn::Move(d, src);
+                                    // `d` no longer holds a known constant; drop
+                                    // any stale entry so a later instruction
+                                    // cannot fold against it.
+                                    known.remove(&d);
+                                    known_width.remove(&d);
+                                    known_signed.remove(&d);
                                 }
                                 folded += 1;
                                 continue;
                             }
-                            if is_mul && k_zero {
+                            if is_mul && k_zero && src_2state {
                                 let sign = known_signed
                                     .get(&src)
                                     .is_some_and(|&s| s && k.is_signed);
@@ -2696,9 +2764,18 @@ impl<'a> BytecodeCompiler<'a> {
                         let k_int = !k.is_real && !k.is_signed && !k.has_xz();
                         let k_zero = k_int && k.is_nonzero() == Some(false);
                         let k_one = k_int && k.to_u64() == Some(1);
+                        // §11.8.1 sign-preservation: folding `signed_x + 0` to
+                        // `Move` retains the source's signedness, but the result
+                        // of a signed+unsigned op is unsigned, so prove the
+                        // variable operand (not just `k`) is unsigned too.
+                        let src_unsigned = known_signed.get(&vr) == Some(&false);
+                        let src_2state = known_2state.contains(&vr);
                         if let Some(vw) = vw {
                             // Result (width = x.w, value = x, sign = x.s).
-                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                            if src_2state && src_unsigned
+                                && k.width <= vw
+                                && ((addsub && k_zero) || (k_one && !addsub))
+                            {
                                 let (d, vr) = (*d, vr);
                                 if let Some(v) = known.get(&vr) {
                                     let r = v.clone();
@@ -2706,13 +2783,19 @@ impl<'a> BytecodeCompiler<'a> {
                                     known.insert(d, r);
                                 } else {
                                     insns[i] = Insn::Move(d, vr);
+                                    // `d` no longer holds a known constant; drop
+                                    // any stale entry so a later instruction
+                                    // cannot fold against it.
+                                    known.remove(&d);
+                                    known_width.remove(&d);
+                                    known_signed.remove(&d);
                                 }
                                 folded += 1;
                                 continue;
                             }
                             // x * 0 == 0 at width = max(x.w, k.w); sign is the
                             // product of source signs (known when x tracked).
-                            if !addsub && k_zero {
+                            if !addsub && k_zero && src_2state {
                                 let sign = known_signed
                                     .get(&vr)
                                     .is_some_and(|&s| s && k.is_signed);
@@ -2740,9 +2823,21 @@ impl<'a> BytecodeCompiler<'a> {
                         let k_int = !k.is_real && !k.is_signed && !k.has_xz();
                         let k_zero = k_int && k.is_nonzero() == Some(false);
                         let k_one = k_int && k.to_u64() == Some(1);
+                        // §11.8.1 sign-preservation: `signed_x - unsigned_0` has
+                        // an unsigned result, so prove the variable operand (not
+                        // just `k`) is unsigned before folding to `Move`.
+                        let src_unsigned = known_signed.get(&vr) == Some(&false);
+                        let src_2state = known_2state.contains(&vr);
                         if let Some(vw) = vw {
                             // Result (width = x.w, value = x, sign = x.s).
-                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                            // `x - 0 == x` only when the constant zero is the
+                            // RIGHT operand; `Sub(0, x)` is `-x`, not `x`, so
+                            // the zero-identity fold must require `!a_known`.
+                            if src_2state && src_unsigned
+                                && k.width <= vw
+                                && !a_known
+                                && ((addsub && k_zero) || (k_one && !addsub))
+                            {
                                 let (d, vr) = (*d, vr);
                                 if let Some(v) = known.get(&vr) {
                                     let r = v.clone();
@@ -2750,13 +2845,19 @@ impl<'a> BytecodeCompiler<'a> {
                                     known.insert(d, r);
                                 } else {
                                     insns[i] = Insn::Move(d, vr);
+                                    // `d` no longer holds a known constant; drop
+                                    // any stale entry so a later instruction
+                                    // cannot fold against it.
+                                    known.remove(&d);
+                                    known_width.remove(&d);
+                                    known_signed.remove(&d);
                                 }
                                 folded += 1;
                                 continue;
                             }
                             // x * 0 == 0 at width = max(x.w, k.w); sign is the
                             // product of source signs (known when x tracked).
-                            if !addsub && k_zero {
+                            if !addsub && k_zero && src_2state {
                                 let sign = known_signed
                                     .get(&vr)
                                     .is_some_and(|&s| s && k.is_signed);
@@ -2784,9 +2885,17 @@ impl<'a> BytecodeCompiler<'a> {
                         let k_int = !k.is_real && !k.is_signed && !k.has_xz();
                         let k_zero = k_int && k.is_nonzero() == Some(false);
                         let k_one = k_int && k.to_u64() == Some(1);
+                        // §11.8.1 sign-preservation: `signed_x * unsigned_1` has
+                        // an unsigned result, so prove the variable operand is
+                        // unsigned before folding `x * 1` to `Move`.
+                        let src_unsigned = known_signed.get(&vr) == Some(&false);
+                        let src_2state = known_2state.contains(&vr);
                         if let Some(vw) = vw {
                             // Result (width = x.w, value = x, sign = x.s).
-                            if k.width <= vw && ((addsub && k_zero) || (k_one && !addsub)) {
+                            if src_2state && src_unsigned
+                                && k.width <= vw
+                                && ((addsub && k_zero) || (k_one && !addsub))
+                            {
                                 let (d, vr) = (*d, vr);
                                 if let Some(v) = known.get(&vr) {
                                     let r = v.clone();
@@ -2794,13 +2903,19 @@ impl<'a> BytecodeCompiler<'a> {
                                     known.insert(d, r);
                                 } else {
                                     insns[i] = Insn::Move(d, vr);
+                                    // `d` no longer holds a known constant; drop
+                                    // any stale entry so a later instruction
+                                    // cannot fold against it.
+                                    known.remove(&d);
+                                    known_width.remove(&d);
+                                    known_signed.remove(&d);
                                 }
                                 folded += 1;
                                 continue;
                             }
                             // x * 0 == 0 at width = max(x.w, k.w); sign is the
                             // product of source signs (known when x tracked).
-                            if !addsub && k_zero {
+                            if !addsub && k_zero && src_2state {
                                 let sign = known_signed
                                     .get(&vr)
                                     .is_some_and(|&s| s && k.is_signed);
@@ -2898,8 +3013,11 @@ impl<'a> BytecodeCompiler<'a> {
                 // cannot arise on a known constant).
                 Insn::Select(b_select6) => {let (d, c, a, b) = (&b_select6.dest, &b_select6.cond, &b_select6.r#then, &b_select6.r#else); 
                     if let Some(cv) = known.get(c) {
-                        if !cv.has_xz() {
-                            let take_a = cv.to_u64().is_some_and(|u| u != 0);
+                        // §11.4.7 / §5.7.1: a real `-0.0` condition is false and a
+                        // >64-bit zero (e.g. `128'h1_0000_0000_0000_0000_0..._0`)
+                        // is zero; `is_nonzero()` handles both (and x/z — already
+                        // excluded above) without ever truncating through to_u64.
+                        if !cv.has_xz() && let Some(take_a) = cv.is_nonzero() {
                             let src = if take_a { a } else { b };
                             if let Some(sv) = known.get(src) {
                                 let r = sv.clone();
@@ -2912,6 +3030,11 @@ impl<'a> BytecodeCompiler<'a> {
                             // Sel src not known: leave a `Move` from the arm.
                             let rr = *d;
                             insns[i] = Insn::Move(rr, *src);
+                            // `d` no longer holds a known constant; drop any stale
+                            // entry so a later instruction cannot fold against it.
+                            known.remove(&rr);
+                            known_width.remove(&rr);
+                            known_signed.remove(&rr);
                             folded += 1;
                             continue;
                         }
@@ -2966,6 +3089,11 @@ impl<'a> BytecodeCompiler<'a> {
                         known.insert(d, r);
                     } else {
                         insns[i] = Insn::Move(d, a);
+                        // `d` no longer holds a known constant; drop any stale
+                        // entry so a later instruction cannot fold against it.
+                        known.remove(&d);
+                        known_width.remove(&d);
+                        known_signed.remove(&d);
                     }
                     folded += 1;
                     continue;
@@ -2979,6 +3107,11 @@ impl<'a> BytecodeCompiler<'a> {
                         known.insert(d, r);
                     } else {
                         insns[i] = Insn::Move(d, a);
+                        // `d` no longer holds a known constant; drop any stale
+                        // entry so a later instruction cannot fold against it.
+                        known.remove(&d);
+                        known_width.remove(&d);
+                        known_signed.remove(&d);
                     }
                     folded += 1;
                     continue;
@@ -2992,30 +3125,60 @@ impl<'a> BytecodeCompiler<'a> {
                         known.insert(d, r);
                     } else {
                         insns[i] = Insn::Move(d, a);
+                        // `d` no longer holds a known constant; drop any stale
+                        // entry so a later instruction cannot fold against it.
+                        known.remove(&d);
+                        known_width.remove(&d);
+                        known_signed.remove(&d);
                     }
                     folded += 1;
                     continue;
                 }
                 Insn::Pow(d, a, b) => {
                     let (d, a, b) = (*d, *a, *b);
+                    // `x ** e` may only fold to `x` / `x * x` when the exponent is
+                    // exactly 1 / 2 as a signed number: an x/z exponent (e.g.
+                    // `4'b0x01`), a number whose lower 64 bits merely look like
+                    // 1/2 (>64-bit truncation, e.g. `128'h1_0000_0000_0000_0001`),
+                    // or a signed negative (−1 via `1'sb1`, −2 via `2'sb10`) all
+                    // yield an all-`x` result and must NOT be folded.
                     if let Some(bv) = known.get(&b) {
-                        if !bv.is_real && bv.to_u64() == Some(1) {
-                            // x ** 1 == x, width = base width.
-                            if let Some(av) = known.get(&a) {
-                                let r = av.clone();
-                                insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
-                                known.insert(d, r);
-                            } else {
-                                insns[i] = Insn::Move(d, a);
+                        if !bv.is_real && !bv.has_xz() && bv.width <= 64 {
+                            let exp = bv.to_i64();
+                            if exp == Some(1) {
+                                // x ** 1 == x, width = base width. Per §11.4.3,
+                                // power with an x/z base yields an all-x result,
+                                // so the `Move` fold is only sound while the
+                                // base is provably 2-state.
+                                if known_2state.contains(&a) {
+                                    if let Some(av) = known.get(&a) {
+                                        let r = av.clone();
+                                        insns[i] = Insn::LoadConst(d, Box::new(r.clone()));
+                                        known.insert(d, r);
+                                    } else {
+                                        insns[i] = Insn::Move(d, a);
+                                        // `d` no longer holds a known constant; drop
+                                        // any stale entry so a later instruction
+                                        // cannot fold against it.
+                                        known.remove(&d);
+                                        known_width.remove(&d);
+                                        known_signed.remove(&d);
+                                    }
+                                    folded += 1;
+                                }
+                                continue;
                             }
-                            folded += 1;
-                            continue;
-                        }
-                        if !bv.is_real && bv.to_u64() == Some(2) {
-                            // x ** 2 == x * x (base self-multiplied at base width).
-                            insns[i] = Insn::Mul(d, a, a);
-                            folded += 1;
-                            continue;
+                            if exp == Some(2) {
+                                // x ** 2 == x * x (base self-multiplied at base width).
+                                insns[i] = Insn::Mul(d, a, a);
+                                // `d`'s old entry (e.g. a LoadConst) is stale now:
+                                // `a*a` is a runtime multiply, not that constant.
+                                known.remove(&d);
+                                known_width.remove(&d);
+                                known_signed.remove(&d);
+                                folded += 1;
+                                continue;
+                            }
                         }
                     }
                 }
@@ -3324,12 +3487,25 @@ impl<'a> BytecodeCompiler<'a> {
                             known_signed.remove(&d);
                         }
                     }
+                    // Provable 2-state-ness (§11.4.3): a live signal, call,
+                    // array/process load, etc. can hold x/z, so only {
+                    // known-clean constants, DropXz, and pure ops over
+                    // already-proven-2-state sources stay 2-state.
+                    match define_is_2state(&insns[i], &known_2state) {
+                        true => {
+                            known_2state.insert(d);
+                        }
+                        false => {
+                            known_2state.remove(&d);
+                        }
+                    }
                 }
                 Some(None) => {}
                 None => {
                     known.clear();
                     known_width.clear();
                     known_signed.clear();
+                    known_2state.clear();
                 }
             }
             if matches!(
@@ -3442,12 +3618,18 @@ impl<'a> BytecodeCompiler<'a> {
         // narrow) and unsignedness are proven exactly before rewriting.
         let mut ws: HashMap<RegId, u32> = HashMap::default();
         let mut sg: HashMap<RegId, bool> = HashMap::default();
+        // Registers provably 2-state (x/z-free); see `define_is_2state`. The
+        // shift/mask rewrites below (`x << k`, `x >> k`, `x & (2^k-1)`) only
+        // match the IEEE results of the original op while the magnitude holds
+        // no x/z bit, so a variable not proven 2-state cannot be reduced.
+        let mut two_state: HashSet<RegId> = HashSet::default();
         // Constant may be `Mul`/`Div`/`Mod`'s register RHS, sitting directly
         // after its LoadConst (stepping over `Nop`/`ClearSigned` scrubs).
         for i in 0..n {
             if is_target[i] {
                 ws.clear();
                 sg.clear();
+                two_state.clear();
             }
             // Track this definition's width/sign (mirrors `measure_ws`).
             if let Some(d) = BytecodeCompiler::dest_reg(&insns[i]) {
@@ -3472,6 +3654,23 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     ws.remove(&d);
                     sg.remove(&d);
+                }
+            }
+            // Provable 2-state-ness for the magnitude gate below, tracked for
+            // BOTH dest-defined registers and in-place ops (DropXz/Resize/
+            // SetSigned/ClearSigned/RealToInt), which `dest_reg` does not
+            // report (`in_place_reg` does). A copy of a 2-state value stays
+            // 2-state; DropXz/RealToInt discard x/z by construction.
+            if let Some(d) = BytecodeCompiler::dest_reg(&insns[i])
+                .or_else(|| BytecodeCompiler::in_place_reg(&insns[i]))
+            {
+                match define_is_2state(&insns[i], &two_state) {
+                    true => {
+                        two_state.insert(d);
+                    }
+                    false => {
+                        two_state.remove(&d);
+                    }
                 }
             }
             // Only a LoadConst of a clean unsigned power-of-two is eligible.
@@ -3524,9 +3723,16 @@ impl<'a> BytecodeCompiler<'a> {
             if (i + 1..=j).any(|q| is_target[q]) || is_target[j] {
                 continue;
             }
-            // Magnitude must be proven unsigned and wide enough.
+            // Magnitude must be proven unsigned, 2-state and wide enough.
             let Some(xw) = ws.get(&x).copied() else { continue };
             if sg.get(&x) != Some(&false) {
+                continue;
+            }
+            // §11.4.3: an x/z magnitude must yield an all-x result; `x << k` /
+            // `x >> k` / `x & (2^k-1)` only match that while `x` is provably
+            // 2-state, so an unproven (live signal, call, ...) operand cannot
+            // be reduced.
+            if !two_state.contains(&x) {
                 continue;
             }
             let kw = match &insns[i] {
