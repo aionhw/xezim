@@ -22,6 +22,37 @@ impl Simulator {
         value
     }
 
+    /// §11.4.14.4: a streaming concatenation's `slice_size` must be a
+    /// strictly positive bit count. A zero or negative slice size
+    /// (`{<< 0 {a}}`, or `localparam int NEG = -1; {<< NEG {a}}`) is a
+    /// fatal error, reported like the reference ("Zero or negative slice
+    /// size is not allowed."). Returns the effective slice size in bits
+    /// (the caller applies it to `reverse_slices`), clamped to 1 for the
+    /// illegal case — the run is already marked fatal, so the value only
+    /// prevents a pathological huge slice from being applied.
+    pub(in crate::compiler::simulator) fn stream_slice_size_bits(
+        &mut self,
+        e: Option<&Expression>,
+    ) -> usize {
+        let Some(e) = e else { return 1 };
+        let v = self.eval_expr(e);
+        let raw = v.to_u64().unwrap_or(1);
+        // `to_u64` yields the raw low bits; a signed negative slice size has
+        // its sign bit set among them (`-1` is 32'hFFFF_FFFF for an `int`).
+        // Zero and any signed-negative value are equally illegal.
+        let negative = v.is_signed && v.width > 0 && (raw >> (v.width - 1)) & 1 == 1;
+        if raw == 0 || negative {
+            self.emit_severity_text(
+                "Error",
+                "Zero or negative slice size is not allowed.",
+            );
+            self.saw_fatal = true;
+            1
+        } else {
+            raw as usize
+        }
+    }
+
     /// Read `flat`, a chain `spec_static_nd_chain` respelled, with its
     /// specialization (if any) active.
     fn eval_spec_static_chain(
@@ -3077,24 +3108,18 @@ impl Simulator {
                     }
                     Value::concat_refs(pieces.iter().rev())
                 };
-                let streamed = if !*left_to_right {
-                    concat
-                } else {
-                    if let Some(e) = slice_size.as_ref()
-                        && let Some(sl) = self.eval_expr(e).to_u64()
-                    {
-                        // §11.4.14.4: zero or negative slice size is an error.
-                        if sl == 0 {
-                            self.emit_severity_text("Error", "Zero or negative slice size is not allowed.");
-                            self.saw_fatal = true;
-                        }
+                let streamed = {
+                    // §11.4.14.4: the slice-size legality check applies to
+                    // BOTH streaming directions — `{>> 0 {a}}` errors just
+                    // like `{<< 0 {a}}`, though only `<<` (left-to-right)
+                    // performs the per-slice reversal (`>>` streams MSB-first
+                    // and leaves the bits in place).
+                    let slice = self.stream_slice_size_bits(slice_size.as_deref());
+                    if !*left_to_right {
+                        concat
+                    } else {
+                        concat.reverse_slices(slice)
                     }
-                    let slice = slice_size
-                        .as_ref()
-                        .map(|e| self.eval_expr(e).to_u64().unwrap_or(1) as usize)
-                        .unwrap_or(1)
-                        .max(1);
-                    concat.reverse_slices(slice)
                 };
                 // §11.4.14.2: a stream assigned to a WIDER integral target is
                 // LEFT-justified — the LRM's own example is
