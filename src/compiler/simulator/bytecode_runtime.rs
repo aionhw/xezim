@@ -2742,7 +2742,7 @@ impl Simulator {
             // carried AST. The §8.16 task form (stmt_form) prints the
             // same runtime error on failure that the statement
             // interpreter does; the function form is silent.
-            Insn::Cast(b_cast) => {let (ci, src_reg, out) = (&b_cast.insn, &b_cast.dest, &b_cast.src); 
+            Insn::Cast(b_cast) => {let (ci, out, src_reg) = (&b_cast.insn, &b_cast.dest, &b_cast.src); 
                 let (dest, dest_expr, stmt_form) = (&ci.dest, &ci.expr, ci.stmt_form);
                 let src_ref = &self.vm_regs[*src_reg as usize];
                 let h = if !src_ref.is_real {
