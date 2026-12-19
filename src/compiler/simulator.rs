@@ -715,9 +715,15 @@ macro_rules! write_sig {
 // edge-engine skip; §16.3 (#1855): instance assertions report their own file.
 // §6.11.3, §7.2 (#1714): StoreClassMember's ClassMemberRef carries agg_width/agg_signed.
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
+// Static fixed-bit ordering changed; cached executable order must be rebuilt.
+// Combine precise ordering with updated scope reads and startup/observer semantics;
+// reject upstream XZCMB101, pre-port XZCMB102 and pre-fix XZCMB103 prepared
+// artifacts: a dense whole-reader design now keeps the legacy join.
+// Retain ordering above the direct writer limit through a join node (#1837):
+// reject the pre-merge XZCMB104 prepared artifacts as well.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB105";
 // §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB104";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -767,6 +773,7 @@ mod collection_methods;
 mod collections;
 mod conditional_aggregates;
 mod comb_compilation;
+mod comb_dependencies;
 mod compilation;
 mod compiled_methods;
 mod constraint_domains;
