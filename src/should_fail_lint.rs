@@ -20,11 +20,12 @@ use xezim_core::ast::decl::{
 use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind,
-    SystemCallData,
+    SystemCallData, UnaryOp,
 };
 use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
-    DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, UnpackedDimension,
+    DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, SimpleType,
+    UnpackedDimension,
 };
 use xezim_core::elaborate::{ElaboratedModule, ParamEnv, ParamLookup};
 
@@ -124,6 +125,8 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
+                check_illegal_real_ops(&m.items, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, elab, false, &mut errs);
                     check_implicit_ports(
@@ -170,6 +173,8 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
+                check_illegal_real_ops(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
@@ -219,6 +224,8 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
+                check_continuous_assign_ops(&m.items, &mut errs);
+                check_illegal_real_ops(&m.items, &mut errs);
                 check_program_items(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
@@ -2816,34 +2823,164 @@ fn is_builtin_type(n: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 use xezim_core::ast::expr::BinaryOp;
-use xezim_core::ast::types::SimpleType;
 
-/// True if `dt` is a real or string type (non-integral for `==?`/`!=?`).
-fn is_real_or_string(dt: &DataType) -> bool {
-    matches!(
-        dt,
-        DataType::Real { .. }
-            | DataType::Simple {
-                kind: SimpleType::String,
-                ..
-            }
-    )
+/// A conservative, recursive test for whether an expression is REAL-typed.
+/// Returns `true` for a real literal, a declared real variable, a real cast,
+/// and an arithmetic `+`/`-`/`*`/`/` (and `**`) whose result is real (LRM
+/// 1800-2023 §11.3.6: a binary arithmetic op involving a real operand yields
+/// a real). Unary `+`/`-` preserve realness. Everything else is conservatively
+/// treated as NOT real, so this never falsely rejects. Used to reject
+/// operators that require integral operands when a real operand is present.
+fn expr_is_real(e: &Expression, real_names: &std::collections::HashSet<String>) -> bool {
+    match &e.kind {
+        ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_)),
+        ExprKind::Ident(h) => {
+            h.root.is_none()
+                && h.path.len() == 1
+                && h.path[0].selects.is_empty()
+                && real_names.contains(&h.path[0].name.name)
+        }
+        ExprKind::Paren(x) => expr_is_real(x, real_names),
+        ExprKind::Unary { op, operand } => {
+            matches!(op, UnaryOp::Plus | UnaryOp::Minus) && expr_is_real(operand, real_names)
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Power
+            ) && (expr_is_real(left, real_names) || expr_is_real(right, real_names))
+        }
+        _ => false,
+    }
 }
 
-/// One `==?`/`!=?` operand is illegal when it is a real/string literal or a
-/// declared real/string variable.
-fn wildcard_operand_illegal(
+/// §11.3.6 with §11.4.2: an assignment operator (`=`, `+=`, ...) or `++`/`--`
+/// is forbidden in a continuous assignment, a net declaration assignment, an
+/// event expression, and any expression outside a procedural statement. The
+/// reference rejects both `wire w = (a = a + 1);` and `assign w = a++;` with
+/// "Illegal assignment expression in continuous assignment." Covers the
+/// `assign` statement (`ContinuousAssign`) and net-declaration initializers.
+/// Procedural bodies are legal and are NOT scanned here.
+fn check_continuous_assign_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
+    let scan = |e: &Expression, errs: &mut Vec<String>| {
+        for_each_expr(e, &mut |x| match &x.kind {
+            ExprKind::AssignExpr { .. } => errs.push(
+                "assignment expression (=, +=, ...) is illegal in a continuous \
+                 assignment or net declaration assignment (LRM 1800-2023 §11.3.6)"
+                    .to_string(),
+            ),
+            ExprKind::Unary { op, .. }
+                if matches!(
+                    op,
+                    UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr
+                ) =>
+            {
+                errs.push(
+                    "increment/decrement operator (++ / --) is illegal in a continuous \
+                     assignment or net declaration assignment (LRM 1800-2023 §11.4.2)"
+                        .to_string(),
+                )
+            }
+            _ => {}
+        });
+    };
+    for it in items {
+        match it {
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    scan(l, errs);
+                    scan(r, errs);
+                }
+            }
+            ModuleItem::NetDeclaration(d) => {
+                for decl in &d.declarators {
+                    if let Some(init) = &decl.init {
+                        scan(init, errs);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Names of `real` variables declared directly in a module/interface scope.
+/// Real is what the §11.3.1 operator restrictions care about (strings are
+/// separately rejected by `check_wildcard_cmp`).
+fn real_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {
+    let mut real = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            if matches!(d.data_type, DataType::Real { .. }) {
+                for decl in &d.declarators {
+                    real.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    real
+}
+
+/// §11.4.6: the wildcard-equality operators `==?` and `!=?` require INTEGRAL
+/// operands. A real- or string-typed operand is illegal.
+/// Names of `real` or `string` variables declared directly in a
+/// module/interface scope. Both are non-integral for `==?`/`!=?`.
+fn nonintegral_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {
+    let mut names = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            let is = matches!(d.data_type, DataType::Real { .. })
+                || matches!(
+                    d.data_type,
+                    DataType::Simple {
+                        kind: SimpleType::String,
+                        ..
+                    }
+                );
+            if is {
+                for decl in &d.declarators {
+                    names.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    names
+}
+
+/// Like `expr_is_real`, but ALSO true for a string literal or a declared
+/// string variable — the full set of non-integral `==?`/`!=?` operands.
+fn expr_is_real_or_string(
     e: &Expression,
     nonintegral: &std::collections::HashSet<String>,
 ) -> bool {
     match &e.kind {
-        ExprKind::Number(n) if matches!(&**n, NumberLiteral::Real(_)) => true,
+        ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_)),
         ExprKind::StringLiteral(_) => true,
         ExprKind::Ident(h) => {
             h.root.is_none()
                 && h.path.len() == 1
                 && h.path[0].selects.is_empty()
                 && nonintegral.contains(&h.path[0].name.name)
+        }
+        ExprKind::Paren(x) => expr_is_real_or_string(x, nonintegral),
+        ExprKind::Unary { op, operand } => {
+            matches!(op, UnaryOp::Plus | UnaryOp::Minus)
+                && expr_is_real_or_string(operand, nonintegral)
+        }
+        ExprKind::Binary { op, left, right } => {
+            matches!(
+                op,
+                BinaryOp::Add
+                    | BinaryOp::Sub
+                    | BinaryOp::Mul
+                    | BinaryOp::Div
+                    | BinaryOp::Power
+            ) && (expr_is_real_or_string(left, nonintegral)
+                || expr_is_real_or_string(right, nonintegral))
         }
         _ => false,
     }
@@ -2852,33 +2989,118 @@ fn wildcard_operand_illegal(
 /// §11.4.6: the wildcard-equality operators `==?` and `!=?` require INTEGRAL
 /// operands. A real- or string-typed operand is illegal.
 fn check_wildcard_cmp(items: &[ModuleItem], _elab: &ElaboratedModule, errs: &mut Vec<String>) {
-    // Names of real / string variables declared in this scope.
-    let mut nonintegral: std::collections::HashSet<String> = std::collections::HashSet::new();
-    for it in items {
-        match it {
-            ModuleItem::DataDeclaration(d) if is_real_or_string(&d.data_type) => {
-                for decl in &d.declarators {
-                    nonintegral.insert(decl.name.name.clone());
-                }
-            }
-            ModuleItem::NetDeclaration(d) if is_real_or_string(&d.data_type) => {}
-            _ => {}
-        }
-    }
+    let nonintegral = nonintegral_var_names(items);
     let scan = |e: &Expression, errs: &mut Vec<String>| {
         for_each_expr(e, &mut |x| {
             if let ExprKind::Binary { op, left, right } = &x.kind {
                 if matches!(op, BinaryOp::WildcardEq | BinaryOp::WildcardNeq)
-                    && (wildcard_operand_illegal(left, &nonintegral)
-                        || wildcard_operand_illegal(right, &nonintegral))
+                    && (expr_is_real_or_string(left, &nonintegral)
+                        || expr_is_real_or_string(right, &nonintegral))
                 {
                     errs.push(
-                        "wildcard-equality operator (==? / !=?) requires integral operands; \
-                             a real or string operand is illegal (LRM 1800-2017 §11.4.6)"
+                        "wildcard-equality operator (==? / !=?) requires integral \
+                             operands; a real operand is illegal (LRM 1800-2023 §11.4.6)"
                             .to_string(),
                     );
                 }
             }
+        });
+    };
+    for it in items {
+        match it {
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
+                    for a in assignments {
+                        if let Some(init) = &a.init {
+                            scan(init, errs);
+                        }
+                    }
+                }
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    if let Some(init) = &decl.init {
+                        scan(init, errs);
+                    }
+                }
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    scan(l, errs);
+                    scan(r, errs);
+                }
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                for_each_stmt_expr(&a.stmt, &mut |e| scan(e, errs));
+            }
+            ModuleItem::InitialConstruct(i) => {
+                for_each_stmt_expr(&i.stmt, &mut |e| scan(e, errs));
+            }
+            ModuleItem::FinalConstruct(fc) => {
+                for_each_stmt_expr(&fc.stmt, &mut |e| scan(e, errs));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §11.3.1 Table 11-1 / §11.4: the arithmetic/bitwise/reduction/shift operators
+/// are defined only for INTEGRAL operands (plus `+ - * /` and comparisons and
+/// `**` which are legal for real). The reference rejects
+/// "Illegal operator for real values: %." / "...real expression: ~" / "<<".
+/// Empirically the reference ALLOWS `===`/`!==` on real operands (they
+/// compare the bit patterns), so those are not rejected here.
+fn check_illegal_real_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
+    let real = real_var_names(items);
+    let scan = |e: &Expression, errs: &mut Vec<String>| {
+        for_each_expr(e, &mut |x| match &x.kind {
+            // Unary: `~` and the reduction operators require an integral
+            // operand. Unary `+`/`-`/`!` are legal on real.
+            ExprKind::Unary { op, operand } => {
+                if expr_is_real(operand, &real)
+                    && matches!(
+                        op,
+                        UnaryOp::BitNot
+                            | UnaryOp::BitAnd
+                            | UnaryOp::BitNand
+                            | UnaryOp::BitOr
+                            | UnaryOp::BitNor
+                            | UnaryOp::BitXor
+                            | UnaryOp::BitXnor
+                    )
+                {
+                    errs.push(format!(
+                        "operator {op:?} on a real operand is illegal; it requires \
+                         an integral operand (LRM 1800-2023 §11.3.1)"
+                    ));
+                }
+            }
+            // Binary: `%`, bitwise `&|^^~`, and shifts. `%` and bitwise reject
+            // when EITHER operand is real; a shift rejects when its LEFT
+            // (value) operand is real (a real shift-amount is accepted).
+            ExprKind::Binary { op, left, right } => {
+                let l_real = expr_is_real(left, &real);
+                let r_real = expr_is_real(right, &real);
+                let bad = match op {
+                    BinaryOp::Mod
+                    | BinaryOp::BitAnd
+                    | BinaryOp::BitOr
+                    | BinaryOp::BitXor
+                    | BinaryOp::BitXnor => l_real || r_real,
+                    BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+                    | BinaryOp::ArithShiftLeft
+                    | BinaryOp::ArithShiftRight => l_real,
+                    _ => false,
+                };
+                if bad {
+                    errs.push(format!(
+                        "operator {op:?} with a real operand is illegal; it requires \
+                         integral operands (LRM 1800-2023 §11.3.1)"
+                    ));
+                }
+            }
+            _ => {}
         });
     };
     for it in items {
