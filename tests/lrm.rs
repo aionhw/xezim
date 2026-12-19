@@ -33,6 +33,10 @@ mod ch10_assignments;
 mod ch11_operators;
 #[path = "lrm/ch11_8_sign_extension.rs"]
 mod ch11_8_sign_extension;
+#[path = "lrm/ch11_4_const_bounds.rs"]
+mod ch11_4_const_bounds;
+#[path = "lrm/ch11_5_const_oob.rs"]
+mod ch11_5_const_oob;
 #[path = "lrm/ch12_procedural.rs"]
 mod ch12_procedural;
 #[path = "lrm/ch13_subroutines.rs"]
