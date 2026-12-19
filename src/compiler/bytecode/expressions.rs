@@ -3414,9 +3414,20 @@ impl<'a> BytecodeCompiler<'a> {
                         store_reg
                     };
                     if ctx_width > 0 && ctx_width > width && !self.lvalue_is_real(lvalue) {
-                        self.emit(Insn::Resize(out, ctx_width));
+                        // Resize is in-place (`Resize(dst, w)` reads+rewrites
+                        // `dst`); when `out` is the lvalue's own live register
+                        // (the bare-Ident re-read above) it must NOT be widened
+                        // in place, or an enclosing expression still reading
+                        // that local observes the stretched value. Copy to a
+                        // fresh register first (zero-cost when register
+                        // allocation coalesces it away).
+                        let wide = self.alloc_reg();
+                        self.emit(Insn::Move(wide, out));
+                        self.emit(Insn::Resize(wide, ctx_width));
+                        Some(wide)
+                    } else {
+                        Some(out)
                     }
-                    Some(out)
                 })();
                 if let Some(out) = lowered {
                     return Some(out);

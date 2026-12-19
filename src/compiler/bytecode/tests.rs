@@ -1232,104 +1232,164 @@ fn dead_constant_branch_folding() {
 // Phase 4 deferred-item-2: width-gated identity / zero strength reductions in
 // `fold_const_regs_masked`: x+0 -> Move(x), x-0 -> Move(x), x*1 -> Move(x),
 // x*0 -> LoadConst(0). These fire only when the magnitude operand's width is
-// tracked AND the constant is an unsigned non-real x/z-free integer no wider
-// than the operand (so max(x.w, k.w) == x.w and the result is bit-, width- and
-// sign-identical).
+// tracked AND it is PROVABLY 2-STATE (an x/z-capable live signal must not be
+// folded per §11.4.3) AND the constant is an unsigned non-real x/z-free
+// integer no wider than the operand (so max(x.w, k.w) == x.w and the result
+// is bit-, width- and sign-identical).
 #[test]
 fn identity_strength_reductions() {
     let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
     // x = LoadSignal 8-bit unsigned; then x + 0 -> Move(d, x).
     let zero = Value::from_u64(0, 8);
     let one = Value::from_u64(1, 8);
-    // x + 0
-    let mut a = vec![
+    // A live 8-bit signal is NOT provably 2-state, so the identity/zero
+    // folds must NOT fire: `x + 0 -> x` would copy x's raw x/z bits instead
+    // of the all-x result IEEE requires (Add, Sub, Mul each stay in place).
+    let mut a0 = vec![
         Insn::LoadSignal(0, 0),
         Insn::LoadConst(1, Box::new(zero.clone())),
         Insn::Add(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
-    fold(&mut a);
-    assert!(matches!(a[2], Insn::Move(2, 0)), "{:?}", a[2]);
-    // x - 0
-    let mut s = vec![
+    fold(&mut a0);
+    assert!(matches!(a0[2], Insn::Add(2, 0, 1)), "{:?}", a0[2]);
+    let mut s0 = vec![
         Insn::LoadSignal(0, 0),
         Insn::LoadConst(1, Box::new(zero.clone())),
         Insn::Sub(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
-    fold(&mut s);
-    assert!(matches!(s[2], Insn::Move(2, 0)), "{:?}", s[2]);
-    // x * 1
-    let mut m = vec![
+    fold(&mut s0);
+    assert!(matches!(s0[2], Insn::Sub(2, 0, 1)), "{:?}", s0[2]);
+    let mut m0 = vec![
         Insn::LoadSignal(0, 0),
         Insn::LoadConst(1, Box::new(one.clone())),
         Insn::Mul(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
-    fold(&mut m);
-    assert!(matches!(m[2], Insn::Move(2, 0)), "{:?}", m[2]);
-    // x * 0 -> LoadConst(2, 0) at width max(8, 8) = 8.
-    let mut z = vec![
+    fold(&mut m0);
+    assert!(matches!(m0[2], Insn::Mul(2, 0, 1)), "{:?}", m0[2]);
+    let mut z0 = vec![
         Insn::LoadSignal(0, 0),
         Insn::LoadConst(1, Box::new(zero.clone())),
         Insn::Mul(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
+    fold(&mut z0);
+    assert!(matches!(z0[2], Insn::Mul(2, 0, 1)), "{:?}", z0[2]);
+    // The same folds fire once the magnitude is PROVABLY 2-state (DropXz
+    // discards x/z, so reg 0 is known 2-state but not a known constant).
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a);
+    assert!(matches!(a[3], Insn::Move(2, 0)), "{:?}", a[3]);
+    // x - 0
+    let mut s = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s);
+    assert!(matches!(s[3], Insn::Move(2, 0)), "{:?}", s[3]);
+    // x * 1
+    let mut m = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(one.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut m);
+    assert!(matches!(m[3], Insn::Move(2, 0)), "{:?}", m[3]);
+    // x * 0 -> LoadConst(2, 0) at width max(8, 8) = 8.
+    let mut z = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
     fold(&mut z);
-    assert!(matches!(z[2], Insn::LoadConst(2, ref k) if k.width == 8 && k.is_nonzero() == Some(false)),
-        "{:?}", z[2]);
+    assert!(
+        matches!(z[3], Insn::LoadConst(2, ref k) if k.width == 8 && k.is_nonzero() == Some(false)),
+        "{:?}",
+        z[3]
+    );
     // A WIDER constant must NOT fold the Move identity (would narrow the
     // result): x + 16'd0 on an 8-bit x keeps the Add.
     let wide = Value::from_u64(0, 16);
     let mut w = vec![
         Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
         Insn::LoadConst(1, Box::new(wide)),
         Insn::Add(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
     fold(&mut w);
-    assert!(matches!(w[2], Insn::Add(2, 0, 1)), "{:?}", w[2]);
+    assert!(matches!(w[3], Insn::Add(2, 0, 1)), "{:?}", w[3]);
 }
 
 // Strength reduction of a variable against a constant power-of-two, on the
 // two-register Mul/Div/Mod forms BEFORE fuse_binop_const absorbs them
 // (`issue-2025` item-2 register-width work). `x/a/b` are 8-bit unsigned
 // signals (signal 0); signal 1 is signed and must NOT be reduced (its Div
-// rounds toward zero, a `>>` would floor).
+// rounds toward zero, a `>>` would floor). A bare live signal is not provably
+// 2-state, so the magnitude is wrapped in `DropXz` (making it provably 2-state
+// while staying a runtime variable) for the reductions that must fire — an
+// x/z-capable live magnitude must NOT reduce (§11.4.3).
 #[test]
 fn strength_reduce_shift_unsigned() {
     let sw: &[u32] = &[8, 8]; // signals 0,1 both 8-bit
     let red = |insns: &mut Vec<Insn>| BytecodeCompiler::strength_reduce_shift(insns, sw);
-    // x * 8 -> x << 3
-    let mut a = vec![
+    // A live signal magnitude is NOT provably 2-state: no reduction.
+    let mut live = vec![
         Insn::LoadSignal(0, 0),
         Insn::LoadConst(1, Box::new(Value::from_u64(8, 8))),
         Insn::Mul(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
+    red(&mut live);
+    assert!(matches!(live[2], Insn::Mul(2, 0, 1)), "{:?}", live[2]);
+    // x * 8 -> x << 3  (magnitude provably 2-state via DropXz).
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(8, 8))),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
     red(&mut a);
-    assert!(matches!(a[2], Insn::Shl(2, 0, 1)), "{:?}", a[2]);
-    assert!(matches!(&a[1], Insn::LoadConst(_, k) if k.to_u64() == Some(3)), "{:?}", a[1]);
+    assert!(matches!(a[3], Insn::Shl(2, 0, 1)), "{:?}", a[3]);
+    assert!(matches!(&a[2], Insn::LoadConst(_, k) if k.to_u64() == Some(3)), "{:?}", a[2]);
     // unsigned a / 4 -> a >> 2
     let mut d = vec![
         Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
         Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
         Insn::Div(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
     red(&mut d);
-    assert!(matches!(d[2], Insn::Shr(2, 0, 1)), "{:?}", d[2]);
-    assert!(matches!(&d[1], Insn::LoadConst(_, k) if k.to_u64() == Some(2)), "{:?}", d[1]);
+    assert!(matches!(d[3], Insn::Shr(2, 0, 1)), "{:?}", d[3]);
+    assert!(matches!(&d[2], Insn::LoadConst(_, k) if k.to_u64() == Some(2)), "{:?}", d[2]);
     // unsigned y % 16 -> y & 15
     let mut m = vec![
         Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
         Insn::LoadConst(1, Box::new(Value::from_u64(16, 8))),
         Insn::Mod(2, 0, 1),
         Insn::BlockingAssign(0, 2, 8),
     ];
     red(&mut m);
-    assert!(matches!(m[2], Insn::BitAnd(2, 0, 1)), "{:?}", m[2]);
-    assert!(matches!(&m[1], Insn::LoadConst(_, k) if k.to_u64() == Some(15)), "{:?}", m[1]);
+    assert!(matches!(m[3], Insn::BitAnd(2, 0, 1)), "{:?}", m[3]);
+    assert!(matches!(&m[2], Insn::LoadConst(_, k) if k.to_u64() == Some(15)), "{:?}", m[2]);
     // Signed DIV must NOT reduce: x is LoadSignalSigned (signal 1).
     let mut s = vec![
         Insn::LoadSignalSigned(0, 1),
@@ -1724,4 +1784,118 @@ fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
         .count();
     assert_eq!(shallow_ops, 1, "expected one Insn::ShallowCopy");
     assert!(!compiled.0.has_fallback, "expected no AST fallback");
+}
+
+// `0 - x` must NOT fold to `Move(x)` in the peephole: `x - 0 == x` but
+// `0 - x == -x`, and the one-constant-one-variable fold is only valid when the
+// constant zero is the RIGHT operand of `Sub` (`Add`/`Mul` are commutative).
+#[test]
+fn zero_minus_x_is_not_identity() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    let zero = Value::from_u64(0, 8);
+    // 0 - x: register 0 = LoadConst(0) [known], register 1 = LoadSignal x.
+    let mut s = vec![
+        Insn::LoadConst(0, Box::new(zero.clone())),
+        Insn::LoadSignal(1, 0),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s);
+    // Must remain a Sub (or some negation), NOT Move(d, x).
+    assert!(
+        matches!(s[2], Insn::Sub(2, 0, 1)),
+        "0 - x was miscompiled: got {:?}",
+        s[2]
+    );
+}
+
+// §11.8.1 sign-preservation: `signed_x + unsigned_0` has an UNSIGNED result,
+// so the peephole must NOT fold it to `Move(d, signed_x)` (which would retain
+// signedness and make `(-8'sd5 + 8'd0) < 0` evaluate to 1 instead of 0).
+#[test]
+fn signed_plus_unsigned_zero_is_not_identity() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8, 8]);
+    let zero = Value::from_u64(0, 8);
+    // x = LoadSignalSigned (signed), then x + 0 (const unsigned).
+    let mut a = vec![
+        Insn::LoadSignalSigned(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a);
+    // Must stay an Add (unsigned result, not `Move(d, signed_x)`).
+    assert!(
+        matches!(a[2], Insn::Add(2, 0, 1)),
+        "signed_x + unsigned_0 miscompiled: got {:?}",
+        a[2]
+    );
+}
+
+// `x ** e` must only fold to `x`/`x*x` when the exponent is EXACTLY 1/2. An
+// x/z exponent (`4'b0x01`), a signed negative (-1 via `1'sb1`, -2 via `2'sb10`),
+// or a >64-bit value whose low word looks like 1/2 (`128'h...0001`) must NOT
+// fold (each demands an all-`x` result / non-idempotent multiply).
+#[test]
+fn pow_to_u64_rejects_xz_big_and_negative_exponent() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    let x = Insn::LoadSignal(0, 0);
+    // x ** 4'b0x01 (x/z exponent) must not fold to Move / x*x.
+    let xz = Value::from_inline(0b0001, 0b0010, 4); // 4'b0x01
+    let mut a = vec![x.clone(), Insn::LoadConst(1, Box::new(xz)), Insn::Pow(2, 0, 1)];
+    fold(&mut a);
+    assert!(
+        matches!(a[2], Insn::Pow(2, 0, 1)),
+        "x/z exponent folded: {:?}",
+        a[2]
+    );
+    // x ** (128'h1_0000_0000_0000_0001): low word is 1 but the exponent value
+    // is NOT 1 (>64-bit truncation): must not fold.
+    let big = Value::from_u128((1u128 << 64) | 1, 128);
+    let mut b = vec![x.clone(), Insn::LoadConst(1, Box::new(big)), Insn::Pow(2, 0, 1)];
+    fold(&mut b);
+    assert!(
+        matches!(b[2], Insn::Pow(2, 0, 1)),
+        ">64-bit exponent folded: {:?}",
+        b[2]
+    );
+    // x ** 1'sb1 (= -1, signed): must not fold to Move (x ** -1 is all-x).
+    let mut neg1 = Value::from_inline(1, 0, 1);
+    neg1.is_signed = true;
+    let mut c = vec![x.clone(), Insn::LoadConst(1, Box::new(neg1)), Insn::Pow(2, 0, 1)];
+    fold(&mut c);
+    assert!(
+        matches!(c[2], Insn::Pow(2, 0, 1)),
+        "signed-negative exponent folded: {:?}",
+        c[2]
+    );
+}
+
+// §11.4.3: `x + 0 -> x` (and the sibling identity/zero folds) must NOT fire
+// on a live-signal magnitude: `x` may hold x/z at runtime, and a `Move` fold
+// would copy x's raw x-bits instead of the all-x result IEEE requires.
+#[test]
+fn xplus_zero_guarded_on_live_signal() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[4]);
+    let zero = Value::from_u64(0, 4);
+    // A live 4-bit signal (potentially x/z): the Add must survive the fold.
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero)),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 4),
+    ];
+    fold(&mut a);
+    assert!(matches!(a[2], Insn::Add(2, 0, 1)), "{:?}", a[2]);
+    // Once the magnitude is provably 2-state (DropXz discards x/z), the fold
+    // is sound and fires: x + 0 -> Move(d, x).
+    let mut b = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(0, 4))),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 4),
+    ];
+    fold(&mut b);
+    assert!(matches!(b[3], Insn::Move(2, 0)), "{:?}", b[3]);
 }

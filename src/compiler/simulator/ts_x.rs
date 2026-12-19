@@ -659,9 +659,11 @@ impl Simulator {
                         let (sv, sx) = (v!(*s), x!(*s));
                         let n = v!(*amt);
                         // An unknown amount, or an unknown sign bit, poisons the
-                        // sign-fill (4-state yields all-X for either).
+                        // sign-fill (4-state yields all-X for either). An unknown
+                        // sign bit only matters when a sign-fill is actually
+                        // needed (`n > 0`): `x >>> 0` is `x`, never poisoned.
                         let amtx = x!(*amt) != 0;
-                        let signx = (*w > 0) && ((sx >> (*w - 1)) & 1) != 0;
+                        let signx = (n > 0) && (*w > 0) && ((sx >> (*w - 1)) & 1) != 0;
                         if amtx || signx {
                             set!(*d, (0, m));
                         } else {
@@ -670,7 +672,7 @@ impl Simulator {
                                 if sign { (m, 0) } else { (0, 0) }
                             } else {
                                 let vac = (*w as u64) - n;
-                                let fill = if sign {
+                                let fill = if sign && vac < 64 {
                                     ((1u64 << n).wrapping_sub(1)) << vac
                                 } else {
                                     0
