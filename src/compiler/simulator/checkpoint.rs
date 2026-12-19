@@ -74,7 +74,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §15.4: Expanded type records for queued and parked mailbox messages.
 // §38.34: PendingPut retains zero-delay inertial batch membership.
 // §16.4: deferred reports retain their process and action scope.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x39";
+// §9.6.2: task frames and adopted forks retain their fork origins.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3a";
 
 #[derive(Default)]
 struct Session {
@@ -1447,7 +1448,7 @@ checkpoint_state!(
     active_task_pids,
     active_union_tag,
     tagged_union_strings,
-    adopted_pids,
+    adopted_fork_origins,
     always_inactive_any,
     always_pid_bits,
     annex_n_seed,

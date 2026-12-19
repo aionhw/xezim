@@ -1338,6 +1338,10 @@ impl Simulator {
         let tname = td.name.name.name.as_str();
         let tleaf = tname.rsplit('.').next().unwrap_or(tname);
         if matches!(self.disable_target.as_deref(), Some(t) if t == tname || t == tleaf) {
+            let kids = self.fork_children_since(self.current_pid, cleanup.first_fork_pid);
+            for pid in kids {
+                self.proc_kill(pid);
+            }
             self.disable_target = None;
             self.disable_check_pending = false;
             self.break_flag = false;
@@ -1391,7 +1395,9 @@ impl Simulator {
             *self.activation_scope.borrow_mut() = activation;
             self.current_scope = scope;
         }
-        if let Some(tn) = &c.task_name {
+        if let Some(tn) = &c.task_name
+            && !self.task_cleanup.iter().any(|frame| frame.task_name.as_ref() == Some(tn))
+        {
             if let Some(set) = self.active_task_pids.get_mut(tn) {
                 set.remove(&self.current_pid);
             }
@@ -4280,6 +4286,7 @@ impl Simulator {
             caller_body_scope: None,
             saved_m_scope,
             task_name: Some(tname),
+            first_fork_pid: self.next_pid,
             array_writebacks,
             queue_writebacks,
             output_bindings,

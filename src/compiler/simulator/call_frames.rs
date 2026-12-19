@@ -342,6 +342,8 @@ pub(super) struct TaskCleanup {
     /// Name of the inlined task, for §9.6.2 `disable <task>` bookkeeping
     /// (`active_task_pids`). None for frames without a stable name.
     pub(super) task_name: Option<String>,
+    /// First process ID that could have been forked inside this activation.
+    pub(super) first_fork_pid: usize,
     pub(super) output_bindings: Vec<(String, crate::ast::expr::Expression)>,
     /// §13.5.3: omitted outputs copy back in the declaration's scope.
     pub(super) default_output_bindings: Vec<(String, crate::ast::expr::Expression)>,
@@ -380,6 +382,15 @@ pub(super) struct TaskCleanup {
     /// object's instance (see `Simulator::modclass_depth`): the process's
     /// activation scope while this frame is on top.
     pub(super) modclass: Option<String>,
+}
+
+impl TaskCleanup {
+    pub(super) fn matches_disable(&self, target: &str) -> bool {
+        self.task_name.as_deref().is_some_and(|name| {
+            target == name
+                || (!target.contains('.') && name.rsplit('.').next() == Some(target))
+        })
+    }
 }
 
 /// A `fn_ret_frames` entry: the declaration whose return type a pattern in

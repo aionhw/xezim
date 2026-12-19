@@ -1671,25 +1671,26 @@ impl Simulator {
                     // the task (§#19 self-disable): it must unwind its own
                     // call too, not just terminate the other activations.
                     let self_runs_task = pids.contains(&self.current_pid);
-                    // An ANCESTOR executing the task (the disabling process was
-                    // forked inside it) is unwound out of the call instead —
-                    // see `disable_remote_block`.
-                    let mut to_kill: HashSet<usize> = pids
-                        .into_iter()
-                        .filter(|&p| {
-                            p != self.current_pid
-                                && !self.killed_pids.contains(&p)
-                                && !self.is_fork_ancestor(p, self.current_pid)
-                        })
-                        .collect();
+                    // If a child disables its ancestor's task, unwind that
+                    // activation using its resolved name too. The child is
+                    // among the task's descendants and may be killed.
+                    let mut ancestors = Vec::new();
+                    let mut to_kill = HashSet::default();
+                    for pid in pids {
+                        if pid == self.current_pid || self.killed_pids.contains(&pid) {
+                            continue;
+                        }
+                        if self.is_fork_ancestor(pid, self.current_pid) {
+                            ancestors.push(pid);
+                        } else {
+                            to_kill.insert(pid);
+                        }
+                    }
                     // §35.9: an EXPORTED task that is the target returns 0 to
                     // its C caller, and the process carries on in the C code.
                     let handled = !self.dpi_tasks.is_empty()
                         && self.dpi_disable_exported_task(name, &mut to_kill);
-                    if to_kill.is_empty() && handled {
-                        return;
-                    }
-                    if !to_kill.is_empty() || self_runs_task {
+                    if handled || !to_kill.is_empty() || !ancestors.is_empty() || self_runs_task {
                         // §9.6.2: `disable <task>` terminates the task's
                         // activity, but the CALLING process RESUMES at the
                         // statement after the task-enabling statement -- it is
@@ -1701,13 +1702,22 @@ impl Simulator {
                         for &pid in &to_kill {
                             self.disable_remote_unpark(pid, name);
                         }
+                        ancestors.sort_unstable();
+                        for pid in ancestors {
+                            if !self.killed_pids.contains(&pid) {
+                                self.disable_remote_unpark(pid, name);
+                            }
+                        }
                         // Unwind the calling process's OWN activation of the
                         // task so it resumes after the task-enabling statement
                         // (§9.6.2). Unambiguous: the disabler IS that
                         // activation, and the disable originates in its body,
                         // so the top task frame to unwind is its own — even
                         // for a qualified name `disable a.t`.
-                        if self_runs_task {
+                        if self.killed_pids.contains(&self.current_pid) {
+                            self.disable_target = Some(name.to_string());
+                            self.break_flag = true;
+                        } else if self_runs_task {
                             self.disable_target = Some(name.to_string());
                             self.break_flag = true;
                             self.disable_check_pending = true;

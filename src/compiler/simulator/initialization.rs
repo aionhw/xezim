@@ -5648,7 +5648,7 @@ impl Simulator {
             process_parents: HashMap::default(),
             parent_children: HashMap::default(),
             finished_process_children: HashMap::default(),
-            adopted_pids: HashSet::default(),
+            adopted_fork_origins: HashMap::default(),
             process_contexts: HashMap::default(),
             process_scope_hint: HashMap::default(),
             process_m_scope: HashMap::default(),

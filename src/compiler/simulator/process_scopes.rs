@@ -73,6 +73,10 @@ impl Simulator {
                     for k in kids {
                         self.proc_kill(k);
                     }
+                } else if !self.killed_pids.contains(&pid) {
+                    for k in self.task_fork_children(pid, &x) {
+                        self.proc_kill(k);
+                    }
                 }
             } else {
                 self.disable_target = None;
@@ -92,17 +96,12 @@ impl Simulator {
         let Some(c) = self.task_cleanup.pop() else {
             return;
         };
-        let tname = c.task_name.clone();
         let target = self.disable_target.clone();
+        let consumed = target.as_deref().is_some_and(|name| {
+            c.matches_disable(name)
+                && !self.task_cleanup.iter().any(|frame| frame.matches_disable(name))
+        });
         self.unwind_task_frame(c);
-        let consumed = match (tname.as_deref(), target.as_deref()) {
-            (Some(tn), Some(t)) => {
-                t == tn
-                    || (!t.contains('.')
-                        && Self::block_name_matches(t, tn.rsplit('.').next().unwrap_or(tn)))
-            }
-            _ => false,
-        };
         if consumed && !self.killed_pids.contains(&self.current_pid) {
             self.disable_target = None;
             self.break_flag = false;
@@ -160,6 +159,35 @@ impl Simulator {
             .collect();
         kids.sort_unstable();
         kids
+    }
+
+    /// Direct children and adopted descendants whose original fork happened
+    /// after the task was enabled. IDs are handed out in allocation order.
+    pub(super) fn fork_children_since(&self, pid: usize, first: usize) -> Vec<usize> {
+        let mut kids: Vec<_> = self
+            .parent_children
+            .get(&pid)
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|k| self.adopted_fork_origins.get(k).copied().unwrap_or(*k) >= first)
+            .collect();
+        kids.sort_unstable();
+        kids
+    }
+
+    fn task_fork_children(&self, pid: usize, name: &str) -> Vec<usize> {
+        let frames = if pid == self.current_pid {
+            &self.task_cleanup
+        } else if let Some(ctx) = self.process_contexts.get(&pid) {
+            &ctx.task_cleanup
+        } else {
+            return Vec::new();
+        };
+        frames
+            .iter()
+            .find(|frame| frame.matches_disable(name))
+            .map_or_else(Vec::new, |f| self.fork_children_since(pid, f.first_fork_pid))
     }
 
     /// The continuation process `pid` is parked on, if it is parked.
@@ -583,13 +611,7 @@ impl Simulator {
                 continue;
             }
             let kids: Vec<usize> = if task_owner {
-                let mut v: Vec<usize> = self
-                    .parent_children
-                    .get(&a)
-                    .cloned()
-                    .unwrap_or_default();
-                v.sort_unstable();
-                v
+                self.task_fork_children(a, x)
             } else {
                 self.children_forked_in(a, x)
             };
@@ -615,22 +637,20 @@ impl Simulator {
     /// §9.6.2: `disable <task>` on an independent CALLER currently executing
     /// the task must unwind the task invocation and resume the caller after
     /// the task-enabling statement, and terminate the fork children the task
-    /// spawned -- not kill the whole caller process. Kill `pid`'s fork
-    /// descendants, then unpark `pid` and post a block-disable (`name`) so its
+    /// spawned. Unpark `pid`, kill the descendants forked within this task
+    /// and post a block-disable (`name`) so its
     /// task frame unwinds when it next runs and control resumes after the
     /// call.
     pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str) {
-        let mut kids: Vec<usize> = self.collect_fork_descendants(pid).into_iter().collect();
-        kids.sort_unstable();
-        for &k in &kids {
-            self.proc_kill(k);
-        }
         let Some(cont) = self.take_parked_cont(pid) else {
             // Not parkable (already scheduled as the curent runner): fall back
             // to killing it so the disable still takes effect.
             self.proc_kill(pid);
             return;
         };
+        for k in self.task_fork_children(pid, name) {
+            self.proc_kill(k);
+        }
         self.pending_block_disable.insert(pid, name.to_string());
         self.event_queue.schedule(self.time, pid, cont);
     }
