@@ -71,12 +71,49 @@ endmodule
 module top;
   m u();
   initial begin
-    fork u.t(10); join_none
+    fork begin
+      u.t(10);
+      $display("R returned t=%0t", $time);
+    end join_none
     #5 disable u.t;
     #30 $display("R end t=%0t", $time);
   end
 endmodule
 "#,
     );
-    assert_eq!(out, ["R end t=35"]);
+    assert_eq!(out, ["R returned t=5", "R end t=35"]);
+}
+
+/// §9.6.2: a qualified disable must pass through a nested task with
+/// the same leaf name before resuming the caller of the selected task.
+#[test]
+fn disabling_qualified_task_passes_a_same_named_nested_task() {
+    let out = lines(
+        r#"
+module inner_worker;
+  task t;
+    #20 $display("R inner done");
+  endtask
+endmodule
+module worker;
+  inner_worker child();
+  task t;
+    child.t();
+    $display("R outer done");
+  endtask
+endmodule
+module top;
+  worker u();
+  initial begin
+    fork begin
+      u.t();
+      $display("R caller t=%0t", $time);
+    end join_none
+    #5 disable u.t;
+    #25 $display("R end t=%0t", $time);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R caller t=5", "R end t=30"]);
 }

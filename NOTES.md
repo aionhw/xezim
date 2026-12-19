@@ -25,7 +25,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   and clamp the selected output lanes.
 - Restore saved retention values and honor explicit exclusions from
   retention.
-- Prevent the Cranelift JIT from wrapping shift counts modulo 64. (§11.4.10).
+- Use the full shift count and zero-fill unsigned arithmetic right shifts in
+  the Cranelift JIT (§11.4.10, #2258, #2263).
+- Run calls with writable formals once in audited conditions (§12.4, §13.5, #2252).
+- Snapshot only the initialized time words in VPI array writes (§38.35, #2255).
+- Declare supply nets and ports in the scope of their named power domain
+  (IEEE 1801 §6.20, #2253).
+- Stop the named task activation when `disable` uses an instance path,
+  then resume its caller (§9.6.2, §25.7.4, #2259).
 
 **Performance**
 
@@ -77,9 +84,6 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
-- Stop the running call when `disable` names a task by its instance path
-  (`disable u.t`), including an `extern forkjoin` task through the interface or
-  one module instance (§9.6.2, §25.7.4).
 - Use the object's specialized bounds and declared order for fixed unpacked
   class properties, including fixed arrays of queues and array queries
   (§7.4.2, §8.25, §20.7, core #504).

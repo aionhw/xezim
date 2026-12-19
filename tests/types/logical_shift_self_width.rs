@@ -72,20 +72,22 @@ module top;
   logic [36:0] count;
   logic signed [7:0] s = -8'sd8;
   logic [63:0] u = 64'h8000_0000_0000_0001;
-  logic [63:0] left, right;
+  logic [63:0] left, right, unsigned_arith;
   logic [7:0] arith;
   always @(posedge clk) begin
     left <= u << count;
     right <= u >> count;
+    unsigned_arith <= u >>> count;
     arith <= s >>> count;
   end
   initial begin
-    count = 63;
-    repeat (5) begin
+    count = 1;
+    repeat (6) begin
       #1 clk = 1;
       #1 clk = 0;
-      $display("T|%h %h %h", left, right, arith);
+      $display("T|%h %h %h %h", left, right, unsigned_arith, arith);
       case (count)
+        1: count = 63;
         63: count = 64;
         64: count = 65;
         65: count = 37'h1800000000;
@@ -113,11 +115,12 @@ endmodule
     assert_eq!(
         rows,
         [
-            "T|8000000000000000 0000000000000001 ff",
-            "T|0000000000000000 0000000000000000 ff",
-            "T|0000000000000000 0000000000000000 ff",
-            "T|0000000000000000 0000000000000000 ff",
-            "T|xxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xx",
+            "T|0000000000000002 4000000000000000 4000000000000000 fc",
+            "T|8000000000000000 0000000000000001 0000000000000001 ff",
+            "T|0000000000000000 0000000000000000 0000000000000000 ff",
+            "T|0000000000000000 0000000000000000 0000000000000000 ff",
+            "T|0000000000000000 0000000000000000 0000000000000000 ff",
+            "T|xxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xx",
         ]
     );
 }

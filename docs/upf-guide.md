@@ -52,7 +52,7 @@ Simulated:
 
 | Command | Behaviour |
 |---|---|
-| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net carries a supply state and voltage. Supply ports propagate state and voltage between connected nets across instance boundaries. |
+| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net carries a supply state and voltage. Supply ports propagate state and voltage between connected nets across instance boundaries. With `-domain`, the net or port is declared in that domain's definition scope. |
 | `create_power_switch` | The output resolves each enabled input contribution. Explicit error states, conflicting voltages, and unknown referenced controls on powered inputs produce UNDETERMINED. `-on_partial_state` can contribute PARTIAL_ON. |
 | `create_power_domain -elements` | When the primary power or ground leaves FULL_ON, affected four-state variables, nets and outputs become `x`. Queues, dynamic arrays and associative arrays become empty, including collections declared through typedefs. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
 | `set_isolation`, `set_isolation_control` | With the isolation supply on and the control active, the selected inputs and outputs read their `-clamp_value` at the domain boundary. A supply loss corrupts the isolated value. Releasing the control with isolation power on restores the drivers. `-applies_to` selects inputs, outputs or both. `-update` adds elements and merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |

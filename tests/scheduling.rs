@@ -757,3 +757,5 @@ mod star_suspending_body;
 mod lazy_initial_order;
 #[path = "scheduling/lazy_initial_unrolled_1056.rs"]
 mod lazy_initial_unrolled_1056;
+#[path = "scheduling/process_condition_effects.rs"]
+mod process_condition_effects;

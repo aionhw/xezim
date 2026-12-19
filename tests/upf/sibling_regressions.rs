@@ -142,6 +142,48 @@ fn input_supply_port_connections_are_order_independent() {
     ));
 }
 
+/// IEEE 1801 §6.20 and #2253. A root domain may be named from a child
+/// scope, and the named domain controls where the net and port are declared.
+#[test]
+fn supply_declarations_use_the_named_domain_scope() {
+    let text = run(
+        r#"
+module leaf;
+    logic [3:0] q = 4'b1010;
+endmodule
+module tb;
+    import UPF::*;
+    leaf u_b();
+    int status;
+    initial begin
+        status = supply_on("/tb/VSS", 0.0);
+        status = supply_on("/tb/VDD", 1.0);
+        #1 $display("CHECK on=%0d q=%b", status, u_b.q);
+        status = supply_off("/tb/VDD");
+        #1 $display("CHECK off=%0d q=%b", status, u_b.q);
+        $finish;
+    end
+endmodule
+"#,
+        r#"
+set_design_top tb
+create_power_domain PD -elements {u_b}
+set_scope u_b
+create_supply_net VDD -domain /PD
+create_supply_port VDD -domain /PD
+create_supply_net VSS -domain /PD
+create_supply_port VSS -domain /PD
+set_scope /
+connect_supply_net VDD -ports {VDD}
+connect_supply_net VSS -ports {VSS}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+"#,
+        &[],
+    );
+    assert!(text.contains("CHECK on=1 q=1010"), "{text}");
+    assert!(text.contains("CHECK off=1 q=xxxx"), "{text}");
+}
+
 /// IEEE 1801-2018 §6.33.
 #[test]
 fn load_upf_applies_a_file_in_every_named_scope() {
