@@ -167,6 +167,8 @@ mod vpi_package_resolver_deposit;
 mod vpi_put_value_delay;
 #[path = "strings/vpi_put_value_param.rs"]
 mod vpi_put_value_param;
+#[path = "strings/vpi_put_wakes_first_process.rs"]
+mod vpi_put_wakes_first_process;
 #[path = "strings/vpi_routines.rs"]
 mod vpi_routines;
 #[path = "strings/vpi_sva_sampling.rs"]
