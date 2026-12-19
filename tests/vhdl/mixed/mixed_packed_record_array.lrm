@@ -1,0 +1,6 @@
+Questa does not read a VHDL record signal by a SystemVerilog hierarchical
+name. The golden is the layout xezim defines for a VHDL record array at the
+language boundary (see mixed_record.lrm): element 0 and field 0 at the most
+significant bits, one bit per std_logic. a = 0010 gives elements
+(v = 00000000, b = 1), (11111111, 0), (00000000, 1), (00000000, 1); a = 1001
+gives (11111111, 0), (00000000, 1), (00000000, 1), (11111111, 0).
