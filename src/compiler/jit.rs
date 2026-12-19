@@ -2083,12 +2083,28 @@ mod enabled {
                 *r,
                 IntCC::UnsignedGreaterThanOrEqual,
             ),
-            Shl(d, l, r) => emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                b.ins().ishl(x, y)
-            }),
-            Shr(d, l, r) => emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                b.ins().ushr(x, y)
-            }),
+            Shl(d, l, r) => emit_shift(
+                builder,
+                pointer_type,
+                regs,
+                xz,
+                *d,
+                *l,
+                *r,
+                false,
+                |b, x, y| b.ins().ishl(x, y),
+            ),
+            Shr(d, l, r) => emit_shift(
+                builder,
+                pointer_type,
+                regs,
+                xz,
+                *d,
+                *l,
+                *r,
+                false,
+                |b, x, y| b.ins().ushr(x, y),
+            ),
             AShr(d, l, r) => {
                 // §11.4.10.1: `>>>` shifts in copies of the SIGN BIT — which
                 // lives at the operand's declared width, not at bit 63.
@@ -2101,9 +2117,17 @@ mod enabled {
                     let (ve, xe) = sext_planes(builder, lv, lx, lw);
                     st2(builder, pointer_type, regs, xz, *l, ve, xe);
                 }
-                emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                    b.ins().sshr(x, y)
-                })
+                emit_shift(
+                    builder,
+                    pointer_type,
+                    regs,
+                    xz,
+                    *d,
+                    *l,
+                    *r,
+                    signed,
+                    |b, x, y| b.ins().sshr(x, y),
+                )
             }
             BitXnor(d, l, r) => {
                 let (av, ax) = ld2(builder, pointer_type, regs, xz, *l);
@@ -3417,13 +3441,27 @@ mod enabled {
         d: u16,
         l: u16,
         r: u16,
+        sign_fill: bool,
         op: impl Fn(&mut FunctionBuilder, Value, Value) -> Value,
     ) {
         let (lv, lx) = ld2(builder, pointer_type, regs, xz, l);
         let (rv, rx) = ld2(builder, pointer_type, regs, xz, r);
-        let sv = op(builder, lv, rv);
-        let sx = op(builder, lx, rv);
         let zero = builder.ins().iconst(types::I64, 0);
+        // §11.4.10: Cranelift masks i64 counts modulo 64. For larger counts,
+        // replicate the sign bit or clear both planes before applying X/Z.
+        let max = builder.ins().iconst(types::I64, 63);
+        let (sv, sx) = if sign_fill {
+            let amount = builder.ins().umin(rv, max);
+            (op(builder, lv, amount), op(builder, lx, amount))
+        } else {
+            let large = builder.ins().icmp(IntCC::UnsignedGreaterThan, rv, max);
+            let sv = op(builder, lv, rv);
+            let sx = op(builder, lx, rv);
+            (
+                builder.ins().select(large, zero, sv),
+                builder.ins().select(large, zero, sx),
+            )
+        };
         let ones = builder.ins().iconst(types::I64, -1);
         let amt_unknown = builder.ins().icmp(IntCC::NotEqual, rx, zero);
         let out_v = builder.ins().select(amt_unknown, zero, sv);
