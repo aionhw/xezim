@@ -1,7 +1,8 @@
 //! IEEE 1800-2023 §25.7.4: every module connected to an interface may define
 //! a task the interface declares `extern forkjoin`, and a call through the
 //! interface runs all of the definitions concurrently, returning when the
-//! last one does. `extern forkjoin` was a parse error.
+//! last one does. A call to one no connected module defines reports a
+//! run-time error and returns with no effect.
 
 use xezim::simulate;
 
@@ -11,7 +12,7 @@ fn lines(src: &str) -> Vec<String> {
         .output
         .iter()
         .map(|o| o.message.trim().to_string())
-        .filter(|l| l.starts_with("R "))
+        .filter(|l| l.starts_with("R ") || l.contains("forkjoin"))
         .collect()
 }
 
@@ -50,4 +51,34 @@ endmodule
 "#,
     );
     assert_eq!(out, ["R n=3 data=10 t=10"]);
+}
+
+#[test]
+fn a_call_with_no_definition_reports_an_error_and_returns() {
+    let out = lines(
+        r#"
+interface bus;
+  int n;
+  extern forkjoin task ping(input int v);
+  modport tgt(ref n, export ping);
+endinterface
+module quiet(bus.tgt a);
+endmodule
+module top;
+  bus b();
+  quiet q(b);
+  initial begin
+    b.n = 0;
+    #3 b.ping(1);
+    $display("R after n=%0d t=%0t", b.n, $time);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert!(
+        out[0].contains("ping") && out[0].contains("forkjoin"),
+        "{out:?}"
+    );
+    assert_eq!(out[1], "R after n=0 t=3");
 }
