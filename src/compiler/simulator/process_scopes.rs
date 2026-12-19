@@ -268,6 +268,65 @@ impl Simulator {
         }
     }
 
+    /// §9.6.2, §23.6: the elaborated task a hierarchical `disable` target
+    /// names (`disable u.t`, `disable b.t`, `disable u1.port.t`). Tasks are
+    /// keyed by their instance path, so the target's last name alone (`t`)
+    /// does not find the running activation. The path is tried under the
+    /// disabling process's scope, from the innermost outward, then as given
+    /// (without a leading top-module or `$root` name).
+    pub(super) fn disable_task_key(
+        &self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<String> {
+        if target.path.len() < 2 {
+            return None;
+        }
+        let mut path = String::new();
+        for (i, seg) in target.path.iter().enumerate() {
+            if i > 0 {
+                path.push('.');
+            }
+            path.push_str(&seg.name.name);
+            for sel in &seg.selects {
+                use std::fmt::Write as _;
+                let _ = write!(path, "[{}]", Self::try_const_u64(sel)?);
+            }
+        }
+        let top = format!("{}.", self.module.name);
+        let path = path
+            .strip_prefix("$root.")
+            .or_else(|| path.strip_prefix(&top))
+            .unwrap_or(&path)
+            .to_string();
+        let hint = if target.root.is_some() {
+            ""
+        } else {
+            self.process_scope_hint
+                .get(&self.current_pid)
+                .map(String::as_str)
+                .unwrap_or("")
+        };
+        let mut scope = if hint == self.module.name {
+            ""
+        } else {
+            hint.strip_prefix(&top).unwrap_or(hint)
+        };
+        loop {
+            let key = if scope.is_empty() {
+                path.clone()
+            } else {
+                format!("{scope}.{path}")
+            };
+            if self.module.tasks.contains_key(&key) {
+                return Some(key);
+            }
+            if scope.is_empty() {
+                return None;
+            }
+            scope = scope.rfind('.').map_or("", |i| &scope[..i]);
+        }
+    }
+
     /// IEEE 1800-2023 §9.6.2: `disable x` where `x` is a block (or task)
     /// that ANOTHER process is executing — an ancestor the disabling process
     /// was forked inside, or any process parked inside it. That process

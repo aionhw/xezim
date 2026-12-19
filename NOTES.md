@@ -51,6 +51,9 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- Stop the running call when `disable` names a task by its instance path
+  (`disable u.t`), including an `extern forkjoin` task through the interface or
+  one module instance (§9.6.2, §25.7.4).
 - Use the object's specialized bounds and declared order for fixed unpacked
   class properties, including fixed arrays of queues and array queries
   (§7.4.2, §8.25, §20.7, core #504).
