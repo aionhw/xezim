@@ -39,8 +39,8 @@ end
 |---|---|
 | `supply_on(path, volts = 1.0)` | Supply port goes FULL_ON at the given voltage. |
 | `supply_off(path)` | Supply port goes OFF. |
-| `supply_partial_on(path, volts)` | Reported as PARTIAL_ON and applied as FULL_ON at the given voltage. |
-| `get_supply_on_state(path)` | 1 while the net is FULL_ON. |
+| `supply_partial_on(path, volts)` | Supply port goes PARTIAL_ON at the given voltage. |
+| `get_supply_on_state(path)` | 1 while the net is FULL_ON. With `set_partial_on_translation FULL_ON`, PARTIAL_ON also returns 1. |
 | `get_supply_voltage(path)` | The net's voltage as a real. |
 
 Paths are `/top/inst/.../NET`, the dotted form, or a net name relative to the
@@ -52,12 +52,12 @@ Simulated:
 
 | Command | Behaviour |
 |---|---|
-| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net is a state (FULL_ON, OFF, UNDETERMINED) plus a voltage; ports are the nets the testbench drives. |
-| `create_power_switch` | The output supply follows the input while an `-on_state` boolean over the control ports holds; an `x` control yields UNDETERMINED. Multiple `-on_state`/`-off_state` clauses are honoured. |
+| `create_supply_net`, `create_supply_port`, `connect_supply_net`, `set_domain_supply_net` | Each net carries a supply state and voltage. Supply ports propagate state and voltage between connected nets across instance boundaries. |
+| `create_power_switch` | The output resolves each enabled input contribution. Explicit error states, conflicting voltages, and unknown referenced controls on powered inputs produce UNDETERMINED. `-on_partial_state` can contribute PARTIAL_ON. |
 | `create_power_domain -elements` | When the primary power or ground leaves FULL_ON, affected four-state variables, nets and outputs become `x`. Queues, dynamic arrays and associative arrays become empty, including collections declared through typedefs. `-elements {.}` names the scope instance itself. A domain without a primary supply is always on. |
-| `set_isolation`, `set_isolation_control` | While the control is active (`-isolation_sense`), the domain's selected inputs and outputs read their `-clamp_value` at the domain boundary; the drivers resume when the control releases. `-applies_to` selects inputs, outputs or both. `-update` adds elements and merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |
-| `set_retention` (+ `set_retention_control`) | Retained elements keep their values through power-down. `-exclude_elements` removes children or signals from a strategy's retention selection. |
-| `load_upf [-scope inst]` | Nested files load relative to the loading file; with `-scope` their commands apply below that instance, and a `set_design_top` inside them names that instance's module. |
+| `set_isolation`, `set_isolation_control` | With the isolation supply on and the control active, the selected inputs and outputs read their `-clamp_value` at the domain boundary. A supply loss corrupts the isolated value. Releasing the control with isolation power on restores the drivers. `-applies_to` selects inputs, outputs or both. `-update` adds elements and merges options into the named strategy. A domain that powers down with its isolation control inactive is reported. |
+| `set_retention` (+ `set_retention_control`) | Retained elements keep their values through power-down. Explicit save and restore events capture and restore the saved state. `-no_retention` overrides a retention selection and `-exclude_elements` removes children or signals from its strategy. |
+| `load_upf [-scope {inst ...}]` | Nested files load relative to the loading file; with `-scope` their commands run separately in each named instance, and a `set_design_top` inside them names that instance's module. |
 | `set_scope`, `set`, `$var`, `puts` | Tcl subset: braces, quotes, `\` continuation, `#` comments, `;` separators, variable substitution. |
 
 Parsed and reported only (no runtime effect): `set_level_shifter`,
@@ -86,5 +86,5 @@ and isolation-control checks.
 
 PST legality checks at run time, supply-set functions (`PD.primary.power`),
 `add_power_state` evaluation, level shifters (transparent), the `latch` clamp
-value, retention save/restore timing, and elements
+value, retention conditions, and some selections
 inside instance arrays or generate blocks.

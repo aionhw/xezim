@@ -6,6 +6,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 # What's new in 0.11
 
+### Unreleased
+
+**Correctness**
+
+- Apply scoped UPF files independently to every selected instance. Resolve
+  supply connections across instance boundaries and preserve distinct supply
+  names.
+- Resolve power-switch states from their individual inputs and controls,
+  including partial power and error states. Respect the isolation supply
+  and clamp the selected output lanes.
+- Restore saved retention values and honor explicit exclusions from
+  retention.
+
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 
 UPF power-down resets unretained collections on every transition. Class
