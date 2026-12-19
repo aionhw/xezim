@@ -127,6 +127,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
+                check_contextless_tagged(&m.items, &mut errs);
                 if unit.elaborated {
                     check_instantiations(&m.items, &port_map, elab, false, &mut errs);
                     check_implicit_ports(
@@ -175,6 +176,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
+                check_contextless_tagged(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
@@ -226,6 +228,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
+                check_contextless_tagged(&m.items, &mut errs);
                 check_program_items(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
@@ -3136,6 +3139,90 @@ fn check_illegal_real_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
             ModuleItem::FinalConstruct(fc) => {
                 for_each_stmt_expr(&fc.stmt, &mut |e| scan(e, errs));
             }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §11.9 — a `tagged` union expression's type must be determined from context.
+// ---------------------------------------------------------------------------
+
+/// An untagged-context `tagged` union expression (`ExprKind::Tagged`) used as
+/// an operand of a binary or unary operator has no determinable type and is
+/// illegal. The reference rejects, e.g., `A == (tagged Valid 8'hA5)` with
+/// "The type of a tagged union expression must be determined from context",
+/// while still accepting `tagged` as a assignment/declaration initializer
+/// RHS and as the pattern of a cast (`some_t'(tagged ...)`, a `TypedPattern`).
+///
+/// Only DIRECT (paren-peeled) operands of `Binary`/`Unary` are rejected so
+/// the legal conditional-assignment arms
+/// (`x = c ? tagged Valid 1 : tagged Invalid`), assignment RHS and cast
+/// patterns are unaffected. `for_each_expr` does not descend into
+/// `Tagged.inner` (the member value), which is typed by the member and may
+/// itself use arithmetic. This matches the reference's behavior on both the
+/// legal and illegal cases above.
+fn check_contextless_tagged(items: &[ModuleItem], errs: &mut Vec<String>) {
+    fn is_tagged_node(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Paren(inner) => is_tagged_node(inner),
+            ExprKind::Tagged(_) => true,
+            _ => false,
+        }
+    }
+    // Inspect a single already-yielded node: a `tagged` union expression must
+    // not be the direct (paren-peeled) operand of a binary or unary operator.
+    fn check_node(e: &Expression, errs: &mut Vec<String>) {
+        match &e.kind {
+            ExprKind::Binary { left, right, .. } => {
+                if is_tagged_node(left) || is_tagged_node(right) {
+                    errs.push(
+                        "The type of a tagged union expression must be determined from context."
+                            .to_string(),
+                    );
+                }
+            }
+            ExprKind::Unary { operand, .. } => {
+                if is_tagged_node(operand) {
+                    errs.push(
+                        "The type of a tagged union expression must be determined from context."
+                            .to_string(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+    let scan = |e: &Expression, errs: &mut Vec<String>| {
+        for_each_expr(e, &mut |x| check_node(x, errs));
+    };
+    for it in items {
+        match it {
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
+                    for a in assignments {
+                        if let Some(init) = &a.init {
+                            scan(init, errs);
+                        }
+                    }
+                }
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    if let Some(init) = &decl.init {
+                        scan(init, errs);
+                    }
+                }
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    scan(l, errs);
+                    scan(r, errs);
+                }
+            }
+            ModuleItem::AlwaysConstruct(a) => for_each_stmt_expr(&a.stmt, &mut |e| check_node(e, errs)),
+            ModuleItem::InitialConstruct(i) => for_each_stmt_expr(&i.stmt, &mut |e| check_node(e, errs)),
+            ModuleItem::FinalConstruct(fc) => for_each_stmt_expr(&fc.stmt, &mut |e| check_node(e, errs)),
             _ => {}
         }
     }

@@ -1130,6 +1130,86 @@ endmodule
     );
 }
 
+// §11.9 (issue #2029 #1): a `tagged` union expression used where its type
+// cannot be determined from context is rejected. The reference rejects, e.g.,
+// `A == (tagged Valid 8'hA5)` (an untyped `tagged` operand of `==`) with
+// "The type of a tagged union expression must be determined from context.",
+// while still accepting `tagged` as an assignment RHS, a declaration
+// initializer, a conditional-assignment arm, and a cast `maybe_b'(tagged ...)`.
+#[test]
+fn c11_9_tagged_union_needs_context() {
+    // Contextless: `tagged` is the direct RHS operand of `==`.
+    let e1 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b A = tagged Valid 8'hA5;
+  initial $display("T|res=%0d", (A == (tagged Valid 8'hA5)));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless `==` tagged: expected elaboration error"));
+    assert!(
+        e1.contains("The type of a tagged union expression must be determined from context."),
+        "contextless `==` tagged: missing expected message in {e1:?}"
+    );
+
+    // Same for a unary operand.
+    let e2 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  initial $display("T|res=%0d", (!tagged Invalid));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless unary tagged: expected elaboration error"));
+    assert!(
+        e2.contains("The type of a tagged union expression must be determined from context."),
+        "contextless unary tagged: missing expected message in {e2:?}"
+    );
+
+    // Legal contexts: assignment RHS, declaration initializer,
+    // conditional-assignment arm, and cast pattern all stay accepted.
+    check(
+        "11.9_tagged_union_legal_contexts",
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b D = tagged Valid 8'hC3;
+  maybe_b x;
+  maybe_b y;
+  bit c = 1;
+  initial begin
+    x = tagged Valid 8'hA5;
+    y = c ? tagged Valid 8'h11 : tagged Invalid;
+    y = maybe_b'(tagged Valid 8'h22);
+    $display("T|x=%b", x);
+    $display("T|y=%b", y);
+    $display("T|d=%b", D);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|x=110100101", "T|y=100100010", "T|d=111000011"],
+        &[],
+    );
+}
+
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
 #[test]
 fn c11_operators() {
