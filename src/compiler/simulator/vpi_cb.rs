@@ -1616,33 +1616,7 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     if d.cb_rtn.is_null() {
         return fail(format!("reason {}: cb_rtn is NULL", reason));
     }
-    let reg_time = if d.time.is_null() {
-        None
-    } else {
-        // SAFETY: callers may leave `real` (or `high`/`low` for
-        // `vpiSuppressTime`) uninitialized per IEEE 1800 §38.36, so read
-        // `type_` first and only load the active payload fields.
-        unsafe {
-            let type_ = std::ptr::addr_of!((*d.time).type_).read();
-            let mut t = s_vpi_time {
-                type_,
-                high: 0,
-                low: 0,
-                real: 0.0,
-            };
-            match type_ {
-                vpi::SIM_TIME => {
-                    t.high = std::ptr::addr_of!((*d.time).high).read();
-                    t.low = std::ptr::addr_of!((*d.time).low).read();
-                }
-                vpi::SCALED_REAL_TIME => {
-                    t.real = std::ptr::addr_of!((*d.time).real).read();
-                }
-                _ => {}
-            }
-            Some(t)
-        }
-    };
+    let reg_time = unsafe { s_vpi_time::read_request(d.time) };
     let reg_value_format = if d.value.is_null() {
         None
     } else {

@@ -203,6 +203,39 @@ pub struct s_vpi_time {
     pub(super) real: libc::c_double,
 }
 
+impl s_vpi_time {
+    /// Snapshot a C request whose inactive fields need not be initialized.
+    ///
+    /// # Safety
+    /// A non-null pointer must have an initialized type and active payload.
+    pub(super) unsafe fn read_request(ptr: *const Self) -> Option<Self> {
+        if ptr.is_null() {
+            return None;
+        }
+        let type_ = unsafe { std::ptr::addr_of!((*ptr).type_).read_unaligned() };
+        Some(unsafe { Self::read_payload(ptr, type_) })
+    }
+
+    /// Delay arrays supply the type separately from each slot.
+    ///
+    /// # Safety
+    /// The pointer must be readable for the fields selected by `type_`.
+    pub(super) unsafe fn read_payload(ptr: *const Self, type_: libc::c_int) -> Self {
+        let mut time = Self { type_, high: 0, low: 0, real: 0.0 };
+        match type_ {
+            vpi::SIM_TIME => unsafe {
+                time.high = std::ptr::addr_of!((*ptr).high).read_unaligned();
+                time.low = std::ptr::addr_of!((*ptr).low).read_unaligned();
+            },
+            vpi::SCALED_REAL_TIME => unsafe {
+                time.real = std::ptr::addr_of!((*ptr).real).read_unaligned();
+            },
+            _ => {}
+        }
+        time
+    }
+}
+
 // Scratch storage handed back to C by `vpi_get_value` for the formats
 // whose value is a pointer (vectors, strings, time). IEEE 1800-2017
 // §38.16 lets the simulator own this memory and only guarantees it
@@ -386,6 +419,8 @@ thread_local! {
     /// `&mut Simulator` derived from `ACTIVE_SIMULATOR`. Guards against
     /// overlapping sibling `&mut Simulator` borrows.
     pub(super) static ACTIVE_SIM_BORROWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set through nested C callbacks entered by a VPI borrower on a worker.
+    static ACTIVE_SIM_FOREIGN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Current DPI scope set by `svSetScope` and read by `svGetScope`.
     /// An opaque ID in the active simulator, or null if no scope is active.
     pub(super) static ACTIVE_SCOPE: std::cell::Cell<*mut libc::c_void> = const { std::cell::Cell::new(std::ptr::null_mut()) };
@@ -443,18 +478,22 @@ impl Drop for ActiveSimGuard {
 
 /// RAII guard marking `ACTIVE_SIM_BORROWED` while `try_active_sim` holds a
 /// live `&mut Simulator`.
-struct SimBorrowGuard;
+struct SimBorrowGuard {
+    previous_foreign: bool,
+}
 
 impl SimBorrowGuard {
-    fn enter() -> Self {
+    fn enter(foreign: bool) -> Self {
         ACTIVE_SIM_BORROWED.with(|b| b.set(true));
-        Self
+        let previous_foreign = ACTIVE_SIM_FOREIGN.with(|b| b.replace(foreign || b.get()));
+        Self { previous_foreign }
     }
 }
 
 impl Drop for SimBorrowGuard {
     fn drop(&mut self) {
         ACTIVE_SIM_BORROWED.with(|b| b.set(false));
+        ACTIVE_SIM_FOREIGN.with(|b| b.set(self.previous_foreign));
     }
 }
 
@@ -974,7 +1013,7 @@ where
             let result = {
                 let _in_use = in_use;
                 let _active = ActiveSimGuard::enter(sim_ptr);
-                let _borrow = SimBorrowGuard::enter();
+                let _borrow = SimBorrowGuard::enter(true);
                 f(unsafe { &mut *sim_ptr })
             };
             super::vpi_cb::vpi_flush_pli_error();
@@ -994,12 +1033,24 @@ where
         return None;
     }
     let in_use = LoanUse::own(sim_ptr);
-    let borrow = SimBorrowGuard::enter();
+    let borrow = SimBorrowGuard::enter(false);
     let result = f(unsafe { &mut *sim_ptr });
     drop(borrow);
     drop(in_use);
     super::vpi_cb::vpi_flush_pli_error();
     Some(result)
+}
+
+/// DPI scopes and imported task fibers belong to the simulator's OS thread.
+/// A VPI loan can make a worker's active pointer non-null during a callback.
+pub(super) fn try_active_dpi<F, R>(who: &str, f: F) -> Option<R>
+where
+    F: FnOnce(&mut Simulator) -> R,
+{
+    if ACTIVE_SIM_FOREIGN.with(|b| b.get()) || ACTIVE_SIMULATOR.with(|s| s.get().is_null()) {
+        return None;
+    }
+    try_active_sim(who, f)
 }
 
 /// The `vpi_get(vpiType)` code for a signal, from its DECLARED type.
@@ -1245,12 +1296,7 @@ pub unsafe extern "C" fn __xezim_dpi_export_dispatch(
     n: libc::c_longlong,
     a: *const libc::c_longlong,
 ) -> libc::c_longlong {
-    // A worker calling VPI has no DPI execution context. In particular, an
-    // exported task must never operate on a fiber from another OS thread.
-    if ACTIVE_SIMULATOR.with(|cell| cell.get().is_null()) {
-        return 0;
-    }
-    try_active_sim("__xezim_dpi_export_dispatch", |sim| {
+    try_active_dpi("__xezim_dpi_export_dispatch", |sim| {
         if n < 0 {
             // An export C cannot call (`load_dpi_export_trampoline`).
             return sim.run_dpi_export_unmodelled(id as usize) as libc::c_longlong;
@@ -2288,15 +2334,19 @@ pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_
         sim.time
     })
     .unwrap_or(0);
-    let tp = unsafe { &mut *time_p };
-    match tp.type_ {
-        vpi::SCALED_REAL_TIME | vpi::SIM_TIME | vpi::SUPPRESS_TIME => {}
-        _ => tp.type_ = vpi::SIM_TIME,
+    let requested = unsafe { std::ptr::addr_of!((*time_p).type_).read_unaligned() };
+    let type_ = match requested {
+        vpi::SCALED_REAL_TIME | vpi::SIM_TIME | vpi::SUPPRESS_TIME => requested,
+        _ => vpi::SIM_TIME,
+    };
+    unsafe {
+        time_p.write_unaligned(s_vpi_time {
+            type_,
+            high: (now >> 32) as u32,
+            low: now as u32,
+            real: now as f64,
+        });
     }
-
-    tp.high = (now >> 32) as u32;
-    tp.low = (now & 0xFFFF_FFFF) as u32;
-    tp.real = now as f64;
 }
 
 // ============================================================================
@@ -2381,7 +2431,7 @@ pub(crate) extern "C" fn svGetScopeFromName(name: *const libc::c_char) -> *mut l
         .trim()
         .to_string();
 
-    try_active_sim("svGetScopeFromName", |sim| {
+    try_active_dpi("svGetScopeFromName", |sim| {
         sim.dpi_scopes.get_or_insert(&name_str)
     })
     .unwrap_or(std::ptr::null_mut())
@@ -2393,7 +2443,7 @@ pub(crate) extern "C" fn svGetScopeFromName(name: *const libc::c_char) -> *mut l
 // through this when emitting diagnostics.
 #[unsafe(no_mangle)]
 pub extern "C" fn svGetNameFromScope(scope: *mut libc::c_void) -> *const libc::c_char {
-    try_active_sim("svGetNameFromScope", |sim| {
+    try_active_dpi("svGetNameFromScope", |sim| {
         let Some(name) = sim.dpi_scopes.name(scope) else {
             return std::ptr::null();
         };
@@ -2431,7 +2481,7 @@ pub extern "C" fn svGetScope() -> *mut libc::c_void {
 #[unsafe(no_mangle)]
 pub extern "C" fn svSetScope(scope: *mut libc::c_void) -> *mut libc::c_void {
     if !scope.is_null()
-        && try_active_sim("svSetScope", |sim| sim.dpi_scopes.name(scope).is_some()) != Some(true)
+        && try_active_dpi("svSetScope", |sim| sim.dpi_scopes.name(scope).is_some()) != Some(true)
     {
         return std::ptr::null_mut();
     }
@@ -2472,7 +2522,7 @@ pub(crate) extern "C" fn svGetTimeUnit(
     if time_unit.is_null() {
         return -1;
     }
-    match try_active_sim("svGetTimeUnit", |sim| dpi_scope_timescale(sim, scope)).flatten() {
+    match try_active_dpi("svGetTimeUnit", |sim| dpi_scope_timescale(sim, scope)).flatten() {
         Some((u, _)) => {
             unsafe { *time_unit = u };
             0
@@ -2489,7 +2539,7 @@ pub(crate) extern "C" fn svGetTimePrecision(
     if time_precision.is_null() {
         return -1;
     }
-    match try_active_sim("svGetTimePrecision", |sim| dpi_scope_timescale(sim, scope)).flatten() {
+    match try_active_dpi("svGetTimePrecision", |sim| dpi_scope_timescale(sim, scope)).flatten() {
         Some((_, p)) => {
             unsafe { *time_precision = p };
             0
@@ -2506,19 +2556,23 @@ pub(crate) extern "C" fn svGetTime(scope: *mut libc::c_void, time: *mut s_vpi_ti
     if time.is_null() {
         return -1;
     }
-    let Some((ticks, tick_s, unit)) = try_active_sim("svGetTime", |sim| {
+    let Some((ticks, tick_s, unit)) = try_active_dpi("svGetTime", |sim| {
         dpi_scope_timescale(sim, scope).map(|(unit, _)| (sim.time, sim.module.tick_s, unit))
     })
     .flatten() else {
         return -1;
     };
-    let t = unsafe { &mut *time };
-    if t.type_ == vpi::SCALED_REAL_TIME {
-        t.real = ticks as f64 * tick_s / 10f64.powi(unit);
+    let type_ = unsafe { std::ptr::addr_of!((*time).type_).read_unaligned() };
+    if type_ == vpi::SCALED_REAL_TIME {
+        unsafe {
+            std::ptr::addr_of_mut!((*time).real).write_unaligned(ticks as f64 * tick_s / 10f64.powi(unit));
+        }
     } else {
-        t.type_ = vpi::SIM_TIME;
-        t.high = (ticks >> 32) as u32;
-        t.low = (ticks & 0xFFFF_FFFF) as u32;
+        unsafe {
+            std::ptr::addr_of_mut!((*time).type_).write_unaligned(vpi::SIM_TIME);
+            std::ptr::addr_of_mut!((*time).high).write_unaligned((ticks >> 32) as u32);
+            std::ptr::addr_of_mut!((*time).low).write_unaligned(ticks as u32);
+        }
     }
     0
 }
@@ -2691,5 +2745,31 @@ mod vpi_safety_tests {
         assert_eq!(outer, Some(789));
         // After outer finishes, SimBorrowGuard has cleared ACTIVE_SIM_BORROWED.
         assert_eq!(try_active_sim("after", |_| 1), Some(1));
+    }
+
+    #[test]
+    fn vpi_time_request_uses_only_the_selected_payload() {
+        let mut time = s_vpi_time { type_: vpi::SIM_TIME, high: 1, low: 2, real: 3.5 };
+        let ticks = unsafe { s_vpi_time::read_request(&time) }.unwrap();
+        assert_eq!((ticks.type_, ticks.high, ticks.low, ticks.real), (vpi::SIM_TIME, 1, 2, 0.0));
+        time.type_ = vpi::SCALED_REAL_TIME;
+        let scaled = unsafe { s_vpi_time::read_request(&time) }.unwrap();
+        assert_eq!(
+            (scaled.type_, scaled.high, scaled.low, scaled.real),
+            (vpi::SCALED_REAL_TIME, 0, 0, 3.5),
+        );
+    }
+
+    #[test]
+    fn nested_vpi_callback_keeps_worker_out_of_dpi_context() {
+        let mut sim = crate::simulate("module tb; endmodule", 0).expect("elaborate");
+        let ptr = &mut sim as *mut Simulator;
+        let _active = ActiveSimGuard::enter(ptr);
+        {
+            let _worker = SimBorrowGuard::enter(true);
+            let _nested = ActiveSimGuard::enter(ptr);
+            assert_eq!(try_active_dpi("worker", |_| 42), None);
+        }
+        assert_eq!(try_active_dpi("owner", |_| 42), Some(42));
     }
 }

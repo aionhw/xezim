@@ -1668,15 +1668,20 @@ pub extern "C" fn vpi_get_value_array(
         );
         return;
     }
-    let av = unsafe { &mut *arrayvalue_p };
     let result = (|| -> Result<(), String> {
         let h = vpi_lookup(obj).ok_or_else(|| "null handle".to_string())?;
         let h = h.as_ref();
-        let format = av.format as c_int;
-        let user_alloc = av.flags & vc::USER_ALLOC_FLAG != 0;
-        if user_alloc && av.value.is_null() {
-            return Err("vpiUserAllocFlag with a null value buffer".into());
-        }
+        let format = unsafe { std::ptr::addr_of!((*arrayvalue_p).format).read_unaligned() } as c_int;
+        let flags = unsafe { std::ptr::addr_of!((*arrayvalue_p).flags).read_unaligned() };
+        let user_buffer = if flags & vc::USER_ALLOC_FLAG != 0 {
+            let dst = unsafe { std::ptr::addr_of!((*arrayvalue_p).value).read_unaligned() };
+            if dst.is_null() {
+                return Err("vpiUserAllocFlag with a null value buffer".into());
+            }
+            Some(dst.cast::<u8>())
+        } else {
+            None
+        };
         let fill = try_active_sim("vpi_get_value_array", |sim| -> Result<Vec<u8>, String> {
             let (_, ids, kind, w) = array_section(sim, h, index_p, num)?;
             if !array_format_ok(format, kind, false) {
@@ -1699,24 +1704,26 @@ pub extern "C" fn vpi_get_value_array(
             Ok(out)
         })
         .ok_or_else(|| "no active simulator".to_string())??;
-        let dst = if user_alloc {
-            av.value as *mut u8
-        } else {
+        let dst = user_buffer.unwrap_or_else(|| {
             ARRAY_SCRATCH.with(|c| {
                 let mut buf = c.borrow_mut();
                 buf.clear();
                 buf.resize(fill.len().div_ceil(8).max(1), 0);
                 buf.as_mut_ptr() as *mut u8
             })
-        };
+        });
         unsafe { std::ptr::copy_nonoverlapping(fill.as_ptr(), dst, fill.len()) };
-        av.value = dst as *mut c_void;
+        unsafe {
+            std::ptr::addr_of_mut!((*arrayvalue_p).value).write_unaligned(dst.cast::<c_void>());
+        }
         Ok(())
     })();
     if let Err(msg) = result {
         vpi_error(vpi::ERROR, format!("vpi_get_value_array: {}", msg));
         // §38.16: a NULL value pointer is how the caller learns of the error.
-        av.value = std::ptr::null_mut();
+        unsafe {
+            std::ptr::addr_of_mut!((*arrayvalue_p).value).write_unaligned(std::ptr::null_mut());
+        }
     }
 }
 
@@ -1737,13 +1744,16 @@ fn encode_array_elem(v: &Value, format: c_int, dst: &mut [u8]) {
         vc::SHORT_REAL_VAL => dst.copy_from_slice(&(v.to_f64() as f32).to_ne_bytes()),
         vpi::TIME_VAL => {
             let t = v.to_u64().unwrap_or(0);
-            let tv = s_vpi_time {
-                type_: vpi::SIM_TIME,
-                high: (t >> 32) as u32,
-                low: t as u32,
-                real: t as f64,
-            };
-            unsafe { std::ptr::write_unaligned(dst.as_mut_ptr() as *mut s_vpi_time, tv) };
+            // This slot is a byte buffer. Write the C fields without
+            // replacing its initialized padding with struct padding.
+            let type_ = std::mem::offset_of!(s_vpi_time, type_);
+            let high = std::mem::offset_of!(s_vpi_time, high);
+            let low = std::mem::offset_of!(s_vpi_time, low);
+            let real = std::mem::offset_of!(s_vpi_time, real);
+            dst[type_..type_ + 4].copy_from_slice(&vpi::SIM_TIME.to_ne_bytes());
+            dst[high..high + 4].copy_from_slice(&((t >> 32) as u32).to_ne_bytes());
+            dst[low..low + 4].copy_from_slice(&(t as u32).to_ne_bytes());
+            dst[real..real + 8].copy_from_slice(&(t as f64).to_ne_bytes());
         }
         vpi::VECTOR_VAL => {
             let mut words: Vec<s_vpi_vecval> = Vec::new();
@@ -2340,6 +2350,11 @@ fn delay_call(
     if d.no_of_delays <= 0 {
         return Err(format!("no_of_delays {}", d.no_of_delays));
     }
+    if (d.no_of_delays as usize)
+        > isize::MAX as usize / std::mem::size_of::<s_vpi_time>() / slots_per_delay(d)
+    {
+        return Err("delay array size overflow".into());
+    }
     if d.time_type != vpi::SIM_TIME && d.time_type != vpi::SCALED_REAL_TIME {
         return Err("time_type must be vpiSimTime or vpiScaledRealTime".into());
     }
@@ -2374,11 +2389,11 @@ pub extern "C" fn vpi_get_delays(obj: *mut c_void, delay_p: *mut s_vpi_delay) {
         let n = d.no_of_delays as usize;
         let vals = read_delays(sim, &o, n)?;
         let per = slots_per_delay(d);
-        let da = unsafe { std::slice::from_raw_parts_mut(d.da, n * per) };
         for (k, &v) in vals.iter().enumerate() {
             let t = ticks_to_time(v, d.time_type, unit, tick_s);
-            for s in &mut da[k * per..(k + 1) * per] {
-                *s = t;
+            for slot in k * per..(k + 1) * per {
+                // `vpi_get_delays` is allowed to initialize the array.
+                unsafe { d.da.add(slot).write_unaligned(t) };
             }
         }
         Ok(())
@@ -2408,8 +2423,8 @@ pub extern "C" fn vpi_put_delays(obj: *mut c_void, delay_p: *mut s_vpi_delay) {
     let r = try_active_sim("vpi_put_delays", |sim| -> Result<(), String> {
         let (o, unit, tick_s) = delay_call(sim, obj, d)?;
         let n = d.no_of_delays as usize;
+        let current = read_delays(sim, &o, n)?;
         let per = slots_per_delay(d);
-        let da = unsafe { std::slice::from_raw_parts(d.da, n * per) };
         // Which of min/typ/max the simulation runs with.
         let pick = match sim.sdf_select {
             Some(crate::compiler::sdf::DelaySelect::Min) => 0,
@@ -2419,8 +2434,11 @@ pub extern "C" fn vpi_put_delays(obj: *mut c_void, delay_p: *mut s_vpi_delay) {
         let mtm = d.mtm_flag != 0;
         let mut vals = Vec::with_capacity(n);
         for k in 0..n {
-            let slot = &da[k * per..(k + 1) * per];
-            let at = |i: usize| time_to_ticks(&slot[i], d.time_type, unit, tick_s);
+            let at = |i: usize| {
+                let slot = unsafe { d.da.add(k * per + i) };
+                let time = unsafe { s_vpi_time::read_payload(slot, d.time_type) };
+                time_to_ticks(&time, d.time_type, unit, tick_s)
+            };
             let delay = if mtm { at(pick) } else { at(0) };
             if d.pulsere_flag != 0 {
                 let (reject, error) = if mtm {
@@ -2439,13 +2457,9 @@ pub extern "C" fn vpi_put_delays(obj: *mut c_void, delay_p: *mut s_vpi_delay) {
             vals.push(delay);
         }
         if d.append_flag != 0 {
-            let cur = read_delays(sim, &o, n)?;
-            for (v, c) in vals.iter_mut().zip(cur) {
-                *v += c;
+            for (v, c) in vals.iter_mut().zip(current) {
+                *v = v.checked_add(c).ok_or("appended delay is out of range")?;
             }
-        } else {
-            // Validate the count against the object before writing.
-            read_delays(sim, &o, n)?;
         }
         write_delays(sim, &o, &vals)
     });

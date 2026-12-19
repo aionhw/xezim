@@ -765,13 +765,9 @@ pub unsafe extern "C" fn xezim_vpi_control_assertion(
             "step control {step} not supported (only vpiAssertionClockSteps)"
         ));
     }
-    let time = if matches!(op, OP_KILL | OP_ENABLE_STEP | OP_DISABLE_STEP) && !time_p.is_null() {
-        let ty = unsafe { std::ptr::read_unaligned(time_p as *const c_int) };
-        if ty == vpi::SIM_TIME || ty == vpi::SCALED_REAL_TIME {
-            Some(unsafe { std::ptr::read_unaligned(time_p) })
-        } else {
-            None
-        }
+    let time = if matches!(op, OP_KILL | OP_ENABLE_STEP | OP_DISABLE_STEP) {
+        (unsafe { s_vpi_time::read_request(time_p) })
+            .filter(|t| matches!(t.type_, vpi::SIM_TIME | vpi::SCALED_REAL_TIME))
     } else {
         None
     };

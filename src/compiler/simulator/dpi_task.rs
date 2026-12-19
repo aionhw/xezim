@@ -713,7 +713,7 @@ impl Simulator {
 /// disabled state.
 #[unsafe(no_mangle)]
 pub extern "C" fn svIsDisabledState() -> libc::c_int {
-    try_active_sim("svIsDisabledState", |sim| sim.dpi_unwinding as libc::c_int).unwrap_or(0)
+    try_active_dpi("svIsDisabledState", |sim| sim.dpi_unwinding as libc::c_int).unwrap_or(0)
 }
 
 /// §35.9 / H.9.5: the C code acknowledges the disable. The protocol checks

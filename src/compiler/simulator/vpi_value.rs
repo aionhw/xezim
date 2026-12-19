@@ -704,7 +704,9 @@ pub unsafe extern "C" fn vpi_put_value(
                     && vpi_direction_of(sim, &sim.name_for_id(sig_id)) == vpi::INOUT));
         let target = PutTarget::new(h);
         if delayed {
-            let Some(due) = (unsafe { time_p.as_ref() }).and_then(|t| put_due_time(sim, h, t)) else {
+            let Some(due) = (unsafe { s_vpi_time::read_request(time_p) })
+                .and_then(|t| put_due_time(sim, h, &t))
+            else {
                 vpi_error(vpi::ERROR, "vpi_put_value: invalid delay time".into());
                 return std::ptr::null_mut();
             };
