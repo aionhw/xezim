@@ -997,6 +997,7 @@ impl Simulator {
         compiler.set_string_signals(&self.module.string_signals);
         compiler.set_signal_real(&self.signal_real);
         compiler.top_module_name = Some(self.module.name.clone());
+        compiler.require_read_only_calls();
         let Some(reg) = compiler.compile_root_expr(e) else {
             return TcCond::Interp;
         };

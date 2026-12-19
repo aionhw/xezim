@@ -702,6 +702,7 @@ impl Simulator {
             if let Some(frame) = self.local_stack.last() {
                 compiler.set_process_locals(frame);
             }
+            compiler.require_read_only_calls();
             let result = compiler.compile_root_expr(cond);
             if std::env::var_os("XEZIM_PROC_LOOP_STATS").is_some() {
                 eprintln!(

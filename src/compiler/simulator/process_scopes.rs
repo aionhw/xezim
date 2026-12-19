@@ -97,7 +97,9 @@ impl Simulator {
         self.unwind_task_frame(c);
         let consumed = match (tname.as_deref(), target.as_deref()) {
             (Some(tn), Some(t)) => {
-                t == tn || Self::block_name_matches(t, tn.rsplit('.').next().unwrap_or(tn))
+                t == tn
+                    || (!t.contains('.')
+                        && Self::block_name_matches(t, tn.rsplit('.').next().unwrap_or(tn)))
             }
             _ => false,
         };
@@ -289,15 +291,20 @@ impl Simulator {
             path.push_str(&seg.name.name);
             for sel in &seg.selects {
                 use std::fmt::Write as _;
-                let _ = write!(path, "[{}]", Self::try_const_u64(sel)?);
+                let index = crate::elaborate::const_eval_i64_with_params(
+                    sel,
+                    Some(&self.module.parameters),
+                )?;
+                let _ = write!(path, "[{index}]");
             }
         }
         let top = format!("{}.", self.module.name);
-        let path = path
-            .strip_prefix("$root.")
-            .or_else(|| path.strip_prefix(&top))
-            .unwrap_or(&path)
-            .to_string();
+        if let Some(path) = path.strip_prefix("$root.").or_else(|| {
+            matches!(target.root, Some(crate::ast::expr::HierRoot::Root)).then_some(path.as_str())
+        }) {
+            let key = path.strip_prefix(&top).unwrap_or(path);
+            return self.module.tasks.contains_key(key).then(|| key.to_owned());
+        }
         let hint = if target.root.is_some() {
             ""
         } else {
@@ -321,7 +328,8 @@ impl Simulator {
                 return Some(key);
             }
             if scope.is_empty() {
-                return None;
+                let key = path.strip_prefix(&top)?;
+                return self.module.tasks.contains_key(key).then(|| key.to_owned());
             }
             scope = scope.rfind('.').map_or("", |i| &scope[..i]);
         }
@@ -611,17 +619,7 @@ impl Simulator {
     /// descendants, then unpark `pid` and post a block-disable (`name`) so its
     /// task frame unwinds when it next runs and control resumes after the
     /// call.
-    pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str, qualified: bool) {
-        // A path-qualified task target (`disable g_a.t`) cannot be matched to
-        // one specific activation when a same-named task (g_b.t) runs nested
-        // inside it — the frames only record the leaf task name. The precise
-        // caller-resume unwind could pop the WRONG (inner) activation and
-        // leave the outer one running. Fall back to terminating the whole
-        // executing process, which still terminates all activity of the task.
-        if qualified {
-            self.proc_kill(pid);
-            return;
-        }
+    pub(super) fn disable_remote_unpark(&mut self, pid: usize, name: &str) {
         let mut kids: Vec<usize> = self.collect_fork_descendants(pid).into_iter().collect();
         kids.sort_unstable();
         for &k in &kids {
@@ -5691,6 +5689,8 @@ impl Simulator {
         if !self.delayed_updates.may_be_due(self.time) {
             return false;
         }
+        // Matured assignments are scheduler writes (§9.4.2).
+        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         let mut applied = false;
         let mut from = 0;
         while let Some((_, id, mut val, mask)) =
@@ -5719,6 +5719,7 @@ impl Simulator {
         if self.delayed_updates.is_empty() {
             self.delayed_slice_chains = false;
         }
+        self.edge_exec_no_writer = was_no_writer;
         applied
     }
 
@@ -5755,15 +5756,11 @@ impl Simulator {
         }
         let was_in_edge_cont = self.in_edge_cont;
         self.in_edge_cont = true;
-        // §9.4.2 own-write rule: no process makes these writes.
-        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
         if vpi_applied {
             self.settle_combinatorial();
         }
-        let delayed_applied = self.apply_due_delayed_now();
-        self.edge_exec_no_writer = was_no_writer;
-        if delayed_applied || vpi_applied {
+        if self.apply_due_delayed_now() || vpi_applied {
             self.drain_edge_exec_rescan();
         }
         self.in_edge_cont = was_in_edge_cont;

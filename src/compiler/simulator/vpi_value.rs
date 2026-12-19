@@ -53,6 +53,8 @@ impl Simulator {
     }
 
     pub(super) fn apply_due_vpi_puts(&mut self) -> bool {
+        // At maturity these writes have no owning HDL process (§9.4.2).
+        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         let mut applied = false;
         let first_new = self.vpi_put_seq;
         let mut rearmed = 0;
@@ -87,6 +89,7 @@ impl Simulator {
             self.vpi_committing_put_batch = false;
             self.vpi_vc_after_put_batch();
         }
+        self.edge_exec_no_writer = was_no_writer;
         applied
     }
 

@@ -742,6 +742,9 @@ pub struct BytecodeCompiler<'a> {
     /// failing compilation. Safe for edge blocks where the AST interpreter's
     /// statement path is the same one used by the non-compiled fallback.
     pub allow_ast_fallback: bool,
+    /// Expression bytecode that is audited against the AST cannot call
+    /// functions that write back to their actual arguments (§13.5).
+    require_read_only_calls: bool,
     /// Named blocks enclosing the statement being compiled, outermost first.
     /// A fallback that can print its scope runs inside them (`emit_fallback`).
     m_labels: Vec<crate::ast::Identifier>,
@@ -1386,6 +1389,7 @@ impl<'a> BytecodeCompiler<'a> {
             widths,
             bail_reason: None,
             allow_ast_fallback: false,
+            require_read_only_calls: false,
             m_labels: Vec::new(),
             assert_wrap_label: None,
             scope_hint: None,
@@ -1787,6 +1791,10 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_ast_fallback(&mut self, allow: bool) {
         self.allow_ast_fallback = allow;
+    }
+
+    pub fn require_read_only_calls(&mut self) {
+        self.require_read_only_calls = true;
     }
 
     pub fn set_expr_fallback(&mut self, allow: bool) {

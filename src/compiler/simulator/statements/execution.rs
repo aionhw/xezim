@@ -1661,9 +1661,12 @@ impl Simulator {
                 // A hierarchical target (`disable u.t`) names the task by
                 // its instance path, under which its activations register.
                 let task_key = self.disable_task_key(target);
-                let task_name = task_key.as_deref().unwrap_or(name);
-                if let Some(pids) = self.active_task_pids.get(task_name).cloned() {
-                    let name = task_name;
+                let task_name = task_key
+                    .as_deref()
+                    .or_else(|| (target.path.len() == 1).then_some(name));
+                if let Some(name) = task_name
+                    && let Some(pids) = self.active_task_pids.get(name).cloned()
+                {
                     // The disabling process is itself an active activation of
                     // the task (§#19 self-disable): it must unwind its own
                     // call too, not just terminate the other activations.
@@ -1695,17 +1698,8 @@ impl Simulator {
                         // (and their descendants), then unpark it and post a
                         // block-disable so its task frame's ScopePop unwinds
                         // and control resumes after the call.
-                        //
-                        // A HIERARCHICALLY-QUALIFIED task name (`disable
-                        // g_a.t`) cannot be matched to one activation when a
-                        // same-named task (g_b.t) is nested inside — the
-                        // frames only carry a dotted name, and the graceful
-                        // unwind can pop the wrong inner frame. For those we
-                        // fall back to terminating the whole executing
-                        // process, which still stops all activity of the call.
-                        let qualified = name.contains('.');
                         for &pid in &to_kill {
-                            self.disable_remote_unpark(pid, name, qualified);
+                            self.disable_remote_unpark(pid, name);
                         }
                         // Unwind the calling process's OWN activation of the
                         // task so it resumes after the task-enabling statement

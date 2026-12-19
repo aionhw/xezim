@@ -1198,6 +1198,12 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 Some((index, array_output(&fd.ports[index], args.get(index)?)?))
             });
+        if self.require_read_only_calls
+            && fd.ports.iter().any(|p| p.direction != PortDirection::Input)
+        {
+            self.bail("Expr_Call_writeback");
+            return None;
+        }
         if fd.ports.len() != args.len()
             || fd.ports.iter().zip(args).enumerate().any(|(i, (p, a))| {
                 // §13.5.2 output formals ride the existing ref-writeback

@@ -2091,7 +2091,7 @@ mod enabled {
                 *d,
                 *l,
                 *r,
-                false,
+                None,
                 |b, x, y| b.ins().ishl(x, y),
             ),
             Shr(d, l, r) => emit_shift(
@@ -2102,21 +2102,13 @@ mod enabled {
                 *d,
                 *l,
                 *r,
-                false,
+                None,
                 |b, x, y| b.ins().ushr(x, y),
             ),
             AShr(d, l, r) => {
-                // §11.4.10.1: `>>>` shifts in copies of the SIGN BIT — which
-                // lives at the operand's declared width, not at bit 63.
-                // Sign-extend to 64 first so sshr fills correctly; the
-                // post-op width mask trims the result back.
-                let lw = reg_w.get(*l as usize).copied().unwrap_or(0);
+                // §11.4.10: `>>>` zero-fills when the left operand is unsigned.
                 let signed = reg_s.get(*l as usize).copied().unwrap_or(false);
-                if signed && lw > 0 && lw < 64 {
-                    let (lv, lx) = ld2(builder, pointer_type, regs, xz, *l);
-                    let (ve, xe) = sext_planes(builder, lv, lx, lw);
-                    st2(builder, pointer_type, regs, xz, *l, ve, xe);
-                }
+                let sign_width = signed.then(|| reg_w.get(*l as usize).copied().unwrap_or(64));
                 emit_shift(
                     builder,
                     pointer_type,
@@ -2125,8 +2117,14 @@ mod enabled {
                     *d,
                     *l,
                     *r,
-                    signed,
-                    |b, x, y| b.ins().sshr(x, y),
+                    sign_width,
+                    |b, x, y| {
+                        if signed {
+                            b.ins().sshr(x, y)
+                        } else {
+                            b.ins().ushr(x, y)
+                        }
+                    },
                 )
             }
             BitXnor(d, l, r) => {
@@ -3441,7 +3439,7 @@ mod enabled {
         d: u16,
         l: u16,
         r: u16,
-        sign_fill: bool,
+        sign_width: Option<u32>,
         op: impl Fn(&mut FunctionBuilder, Value, Value) -> Value,
     ) {
         let (lv, lx) = ld2(builder, pointer_type, regs, xz, l);
@@ -3450,7 +3448,12 @@ mod enabled {
         // §11.4.10: Cranelift masks i64 counts modulo 64. For larger counts,
         // replicate the sign bit or clear both planes before applying X/Z.
         let max = builder.ins().iconst(types::I64, 63);
-        let (sv, sx) = if sign_fill {
+        let (sv, sx) = if let Some(width) = sign_width {
+            let (lv, lx) = if (1..64).contains(&width) {
+                sext_planes(builder, lv, lx, width)
+            } else {
+                (lv, lx)
+            };
             let amount = builder.ins().umin(rv, max);
             (op(builder, lv, amount), op(builder, lx, amount))
         } else {
