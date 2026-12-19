@@ -243,7 +243,7 @@ fn retirement_sweep_preserves_live_children_and_clears_request() {
     // Exercise an actual native-guard decline; ordinary window deferrals
     // no longer request a sweep. Recreate the child's pre-retirement link.
     sim.dpi_export_depth = 1;
-    sim.set_process_parent(ended, 0);
+    sim.set_process_parent(ended, 1);
     sim.release_killed_process_state(ended);
     sim.remove_process_parent(ended);
     assert!(sim.retired_fork_sweep_needed);
@@ -301,7 +301,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     let mut sim = crate::simulate("module top; initial #1000000; endmodule", 1).unwrap();
     let span = sim.process_origin.values().next().unwrap().0;
     let add_child = |sim: &mut super::Simulator, pid| {
-        sim.set_process_parent(pid, 0);
+        sim.set_process_parent(pid, 1);
         sim.process_origin
             .insert(pid, (span, super::FORK_CHILD_ORIGIN));
         sim.process_scope_hint.insert(pid, "top".into());
@@ -309,7 +309,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
         sim.process_m_label.insert(pid, "child".into());
     };
     sim.dpi_export_depth = 1;
-    for pid in 1..=10000 {
+    for pid in 2..=10001 {
         add_child(&mut sim, pid);
         sim.release_killed_process_state(pid);
         sim.killed_pids.insert(pid);
@@ -346,7 +346,7 @@ fn native_sweep_shrinks_tables_then_ordinary_retirements_visit_only_queued_ids()
     assert!(sim.process_m_label.capacity() < capacities.3);
 
     for i in 0..300 {
-        let pid = 10001 + i;
+        let pid = 10002 + i;
         add_child(&mut sim, pid);
         match i % 3 {
             0 => sim.current_pid = pid,

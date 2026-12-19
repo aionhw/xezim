@@ -60,7 +60,7 @@ fn ended_child_keeps_same_slot_stall_origin() {
     let out = diagnostic_fixture("finished_process_stall", &[]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
-    assert!(err.contains("process 1 — fork child at"), "{err}");
+    assert!(err.contains("process 2 — fork child at"), "{err}");
 }
 
 #[test]
@@ -84,7 +84,7 @@ fn restarted_child_keeps_stall_origin() {
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("restarted from"), "{err}");
-    assert!(err.contains("process 1 — fork child at"), "{err}");
+    assert!(err.contains("process 2 — fork child at"), "{err}");
 }
 
 // Annex D.9: a permanent checkpoint can come from an earlier invocation.
@@ -113,7 +113,7 @@ fn externally_saved_child_keeps_stall_origin() {
         assert!(!out.status.success(), "{err}");
         assert!(dir.join("child.ckpt").exists(), "{err}");
         assert!(err.contains("restarted from"), "{err}");
-        assert!(err.contains("process 1 — fork child at"), "{err}");
+        assert!(err.contains("process 2 — fork child at"), "{err}");
         // Reset only the external marker, retaining the earlier checkpoint.
         std::fs::remove_file(dir.join("child.flag")).unwrap();
     }
