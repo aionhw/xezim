@@ -1658,7 +1658,12 @@ impl Simulator {
                 // those invocations. (Approximation: the whole executing
                 // process is terminated — exact for the common `fork
                 // task_a; task_b; join` + `disable task_b` shape.)
-                if let Some(pids) = self.active_task_pids.get(name).cloned() {
+                // A hierarchical target (`disable u.t`) names the task by
+                // its instance path, under which its activations register.
+                let task_key = self.disable_task_key(target);
+                let task_name = task_key.as_deref().unwrap_or(name);
+                if let Some(pids) = self.active_task_pids.get(task_name).cloned() {
+                    let name = task_name;
                     // The disabling process is itself an active activation of
                     // the task (§#19 self-disable): it must unwind its own
                     // call too, not just terminate the other activations.
