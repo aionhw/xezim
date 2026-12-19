@@ -31,6 +31,8 @@ mod ch09_processes;
 mod ch10_assignments;
 #[path = "lrm/ch11_operators.rs"]
 mod ch11_operators;
+#[path = "lrm/ch11_8_sign_extension.rs"]
+mod ch11_8_sign_extension;
 #[path = "lrm/ch12_procedural.rs"]
 mod ch12_procedural;
 #[path = "lrm/ch13_subroutines.rs"]
