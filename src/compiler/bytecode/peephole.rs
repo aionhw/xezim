@@ -2454,9 +2454,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// `Value` method each executor calls:
     ///
     /// * compares / case-compares / logical ops -> 1-bit unsigned
-    /// * `bitwise_and/or/xor`, `range_select`, `bit_select`, `concat_refs`
-    ///   -> `is_signed: false` unconditionally
-    /// * `add/sub/mul` -> signed only when BOTH operands signed
+    /// * `range_select`, `bit_select`, `concat_refs` -> always unsigned
+    /// * `add/sub/mul` and binary bitwise ops -> signed only when BOTH
+    ///   operands are signed (§11.8.1), including fused constants
     /// * `shift_left/right`, `bitwise_not`, replicate, `Move`/`MoveResize`
     ///   -> preserve/propagate the source flag
     /// * `Resize` extends by the value's own flag and keeps it — no change
@@ -2502,14 +2502,17 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::LogOr(d, _, _)
                 | Insn::LogNot(d, _) => set_to = Some((*d, true)),
                 // -- unconditionally unsigned constructors --
-                Insn::BitAnd(d, _, _)
-                | Insn::BitOr(d, _, _)
-                | Insn::BitXor(d, _, _)
-                | Insn::LoadSignalBit(d, _, _)
+                Insn::LoadSignalBit(d, _, _)
                 | Insn::LoadSignalRange(d, _, _, _)
                 | Insn::Concat(d, _) => set_to = Some((*d, true)),
                 // -- signed only when BOTH operands are --
-                Insn::Add(d, l, r) | Insn::Sub(d, l, r) | Insn::Mul(d, l, r) => {
+                Insn::Add(d, l, r)
+                | Insn::Sub(d, l, r)
+                | Insn::Mul(d, l, r)
+                | Insn::BitAnd(d, l, r)
+                | Insn::BitOr(d, l, r)
+                | Insn::BitXor(d, l, r)
+                | Insn::BitXnor(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
                 }
                 // -- flag preserved / propagated from the source --
@@ -2525,17 +2528,13 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::LoadSignalSigned(d, _) => set_to = Some((*d, false)),
                 Insn::BinOpConst(d, sr, k, kind) => {
                     let c = match kind {
-                        // `bitwise_and/or/xor` clear the flag unconditionally
-                        // (the register-form rule above); losing that for
-                        // the fused forms kept 14k scrubs on a C910 SoC.
-                        BinOpConstKind::Eq
-                        | BinOpConstKind::CaseEq
+                        BinOpConstKind::Eq | BinOpConstKind::CaseEq => true,
+                        BinOpConstKind::Add
+                        | BinOpConstKind::Mul
+                        | BinOpConstKind::Sub
                         | BinOpConstKind::Xor
                         | BinOpConstKind::And
-                        | BinOpConstKind::Or => true,
-                        BinOpConstKind::Add | BinOpConstKind::Mul | BinOpConstKind::Sub => {
-                            clean.contains(sr) || !k.is_signed
-                        }
+                        | BinOpConstKind::Or => clean.contains(sr) || !k.is_signed,
                     };
                     set_to = Some((*d, c));
                 }

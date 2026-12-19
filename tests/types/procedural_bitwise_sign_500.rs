@@ -114,3 +114,64 @@ endmodule"#,
         &["T|context 1"],
     );
 }
+
+/// §11.8.1, §11.8.2: the clocked comparison sees signed -2 from XNOR.
+/// Making just the other operand unsigned changes the comparison.
+#[test]
+fn clocked_xnor_comparison_uses_both_operand_types() {
+    check(
+        r#"
+module top;
+  logic clk = 0;
+  logic signed [8:0] a = 1;
+  logic signed [21:0] b = 0;
+  logic signed [18:0] limit = 0;
+  logic signed_cmp, unsigned_cmp;
+  always @(posedge clk) begin
+    signed_cmp   <= (a ~^ b) <= limit;
+    unsigned_cmp <= (a ~^ b) <= $unsigned(limit);
+  end
+  initial begin
+    #1 clk = 1;
+    #1 $display("T|%b %b", signed_cmp, unsigned_cmp);
+  end
+endmodule
+"#,
+        &["T|1 0"],
+    );
+}
+
+/// §6.24.1, §11.8.1: $unsigned must clear the sign before assignment
+/// widens a signed bitwise result, including an immediate operand.
+#[test]
+fn unsigned_cast_zero_extends_signed_bitwise_results() {
+    check(
+        r#"
+module top;
+  logic signed [6:0] a = -1;
+  logic signed [2:0] b = -1;
+  logic signed [6:0] z = 0;
+
+  wire [11:0] bits_and = $unsigned(a & b);
+  wire [11:0] bits_or  = $unsigned(a | z);
+  wire [11:0] bits_xor = $unsigned(a ^ z);
+  wire [11:0] const_and = $unsigned(a & 7'sh7f);
+  wire [11:0] const_or  = $unsigned(a | 7'sh01);
+  wire [11:0] const_xor = $unsigned(a ^ 7'sh01);
+  wire [11:0] signed_control = a & b;
+
+  initial begin
+    #1;
+    $display("T|signals %h %h %h", bits_and, bits_or, bits_xor);
+    $display("T|constants %h %h %h", const_and, const_or, const_xor);
+    $display("T|signed %h", signed_control);
+  end
+endmodule
+"#,
+        &[
+            "T|signals 07f 07f 07f",
+            "T|constants 07f 07f 07e",
+            "T|signed fff",
+        ],
+    );
+}
