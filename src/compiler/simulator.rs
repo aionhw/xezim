@@ -854,6 +854,7 @@ mod typename;
 mod uvm_dpi;
 mod vpi_api;
 mod vpi_value;
+mod vpi_worker_time;
 use vpi_value::fill_vpi_value;
 pub use vpi_value::{vpi_get_value, vpi_put_value};
 mod vpi_assert;
@@ -5163,6 +5164,9 @@ pub struct Simulator {
     vpi_cb: Box<vpi_cb::VpiCbState>,
     #[serde(skip)]
     vpi_systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
+    /// Published lazily when a foreign VPI routine can accept worker calls.
+    #[serde(skip)]
+    vpi_worker_time: Option<Arc<vpi_worker_time::VpiWorkerTime>>,
     /// Assertion callback registry (IEEE 1800-2017 Clause 39,
     /// `vpi_assert.rs`). Untouched unless a VPI client registers assertion
     /// callbacks.

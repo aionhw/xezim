@@ -310,7 +310,7 @@ impl Simulator {
             && RUN_LENGTH_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
             && self.time < self.max_time
         {
-            self.time = self.max_time;
+            self.set_sim_time(self.max_time);
         }
         // LRM §9.2.3 — `final` procedures run after the event loop terminates
         // but BEFORE any trace flush. May not contain time-consuming

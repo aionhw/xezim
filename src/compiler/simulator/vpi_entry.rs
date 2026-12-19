@@ -505,7 +505,7 @@ struct Loan {
     id: u64,
     sim: usize,
     systf: Option<Arc<VpiSystfFrame>>,
-    systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
+    worker: VpiWorkerContext,
     /// The thread that holds a `&mut Simulator` under this loan, if any.
     user: Option<std::thread::ThreadId>,
 }
@@ -529,11 +529,28 @@ fn wait_for_loan(
 /// never runs while one is in progress.
 pub(super) struct SimLoan(u64);
 
+pub(super) struct VpiWorkerContext {
+    systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
+    time: Arc<vpi_worker_time::VpiWorkerTime>,
+}
+
+impl Simulator {
+    pub(super) fn vpi_worker_context(&mut self) -> VpiWorkerContext {
+        if self.vpi_worker_time.is_none() {
+            self.vpi_worker_time = Some(Arc::new(vpi_worker_time::VpiWorkerTime::new(self)));
+        }
+        let time = self.vpi_worker_time.as_ref().unwrap();
+        // An embedding may set the public time field between runs.
+        time.set_tick(self.time);
+        VpiWorkerContext {
+            systfs: Arc::clone(&self.vpi_systfs),
+            time: Arc::clone(time),
+        }
+    }
+}
+
 impl SimLoan {
-    pub(super) fn new(
-        simulator: *mut Simulator,
-        systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
-    ) -> Self {
+    pub(super) fn new(simulator: *mut Simulator, worker: VpiWorkerContext) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Publish only after the pointer may be reconstructed by a borrower.
@@ -549,7 +566,7 @@ impl SimLoan {
             id,
             sim,
             systf,
-            systfs,
+            worker,
             user: None,
         });
         Self(id)
@@ -924,8 +941,29 @@ pub(super) fn with_vpi_systfs<R>(
         });
     }
     let result = with_worker_loan(|loan| {
-        f(&mut loan.systfs.lock().unwrap_or_else(|err| err.into_inner()))
+        f(&mut loan
+            .worker
+            .systfs
+            .lock()
+            .unwrap_or_else(|err| err.into_inner()))
     });
+    if result.is_none() {
+        report_inactive_vpi(who);
+    }
+    result
+}
+
+fn vpi_time_query<R>(
+    who: &str,
+    worker: impl FnOnce(&vpi_worker_time::VpiWorkerTime) -> R,
+    owner: impl FnOnce(&mut Simulator) -> R,
+) -> Option<R> {
+    if ACTIVE_SIMULATOR.with(|cell| !cell.get().is_null())
+        && !ACTIVE_SIM_FOREIGN.with(|cell| cell.get())
+    {
+        return try_active_sim(who, owner);
+    }
+    let result = with_worker_loan(|loan| worker(&loan.worker.time));
     if result.is_none() {
         report_inactive_vpi(who);
     }
@@ -2085,10 +2123,10 @@ impl Simulator {
 
         // Foreign code may read what the design wrote to a file.
         self.flush_file_writes();
-        let systfs = Arc::clone(&self.vpi_systfs);
+        let worker = self.vpi_worker_context();
         let sim = std::ptr::from_mut(self);
         let _active = ActiveSimGuard::enter(sim);
-        let loan = SimLoan::new(sim, systfs);
+        let loan = SimLoan::new(sim, worker);
         type TfFn = extern "C" fn(*mut libc::c_char) -> libc::c_int;
         // compiletf runs once per call instance, just before that instance's
         // first calltf: xezim has no separate compile phase to run it in.
@@ -2296,18 +2334,20 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         let module_def = vpi_lookup(handle)
             .filter(|h| h.kind == VpiKind::Module)
             .map(|h| h.def_name.clone());
-        let exp = try_active_sim("vpi_get", |sim| match &module_def {
-            Some(def) => {
-                let (unit, prec) = sim.reported_timescale_exp(def);
-                if property == vpi::TIME_UNIT {
-                    unit
-                } else {
-                    prec
+        let exponents = vpi_time_query(
+            "vpi_get",
+            |clock| clock.timescale(module_def.as_deref()),
+            |sim| match &module_def {
+                Some(def) => sim.reported_timescale_exp(def),
+                None => {
+                    let exp = secs_to_exp(sim.module.tick_s);
+                    (exp, exp)
                 }
-            }
-            None => secs_to_exp(sim.module.tick_s),
-        });
-        return exp.unwrap_or(vpi::UNDEFINED);
+            },
+        );
+        return exponents
+            .map(|(unit, prec)| if property == vpi::TIME_UNIT { unit } else { prec })
+            .unwrap_or(vpi::UNDEFINED);
     }
     let Some(h) = vpi_lookup(handle) else {
         return vpi::UNDEFINED;
@@ -2316,8 +2356,12 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
     if let VpiKind::SchedEvent(key) = h.kind {
         return match property {
             vpi::TYPE => vpi::SCHED_EVENT,
-            vpi::SCHEDULED => try_active_sim("vpi_get", |sim| sim.vpi_puts.contains_key(&key))
-                .unwrap_or(false) as libc::c_int,
+            vpi::SCHEDULED => vpi_time_query(
+                "vpi_get",
+                |clock| clock.pending_puts().contains(&key),
+                |sim| sim.vpi_puts.contains_key(&key),
+            )
+            .unwrap_or(false) as libc::c_int,
             _ => vpi::UNDEFINED,
         };
     }
@@ -2438,16 +2482,23 @@ pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_
         return;
     }
 
-    let now = try_active_sim("vpi_get_time", |sim| {
-        if !sim.vpi_puts.is_empty()
-            && let Some(h) = vpi_lookup(object)
-            && let VpiKind::SchedEvent(key) = h.kind
-            && sim.vpi_puts.contains_key(&key)
-        {
-            return key.0;
-        }
-        sim.time
-    })
+    let event = if object.is_null() {
+        None
+    } else {
+        vpi_lookup(object).and_then(|h| match h.kind {
+            VpiKind::SchedEvent(key) => Some(key),
+            _ => None,
+        })
+    };
+    let now = vpi_time_query(
+        "vpi_get_time",
+        |clock| clock.time(event),
+        |sim| {
+            event
+                .filter(|key| sim.vpi_puts.contains_key(key))
+                .map_or(sim.time, |key| key.0)
+        },
+    )
     .unwrap_or(0);
     let requested = unsafe { std::ptr::addr_of!((*time_p).type_).read_unaligned() };
     let type_ = match requested {

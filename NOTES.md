@@ -39,6 +39,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   time and delay outputs directly (§38.10, §38.34, §38.36).
 - Let a VPI worker inspect the active system task or function's arguments
   and set the function result while the invoking routine waits (§38.33).
+- Answer worker VPI time, timescale and scheduled-event queries from shared
+  timing state, without borrowing the simulator (§38.13, §38.34, §38.35).
 
 **Performance**
 

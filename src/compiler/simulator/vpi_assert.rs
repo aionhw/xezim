@@ -333,7 +333,6 @@ impl Simulator {
         // `$display` output made so far comes first.
         self.vpi_sync_output();
         let now = self.time;
-        let sp = self as *mut Simulator;
         for (id, rtn, user_data) in calls {
             // Removed by an earlier routine of this report.
             let live = self
@@ -350,10 +349,11 @@ impl Simulator {
                 attempt_start_time: sim_time(start),
             };
             self.vpi_assert.depth += 1;
-            let systfs = Arc::clone(&self.vpi_systfs);
+            let worker = self.vpi_worker_context();
+            let sp = self as *mut Simulator;
             {
                 let _sim_guard = ActiveSimGuard::enter(sp);
-                let _loan = SimLoan::new(sp, systfs);
+                let _loan = SimLoan::new(sp, worker);
                 // SAFETY: `rtn` was registered via `unsafe extern "C" fn
                 // vpi_register_assertion_cb` and verified non-null; `self` is
                 // not accessed directly while `_sim_guard` is live.

@@ -296,7 +296,7 @@ impl Simulator {
                     self.dump_slot_end();
                 }
                 put_passes = 0;
-                self.time = nt;
+                self.set_sim_time(nt);
                 publish_sim_time(nt);
                 if let Some(sink) = self.stdout_sink.as_mut() {
                     sink.flush_if_stale();

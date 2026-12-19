@@ -42,6 +42,19 @@ impl Simulator {
             .iter()
             .map(|(&key, put)| (put.target, key))
             .collect();
+        if let Some(clock) = &self.vpi_worker_time {
+            let mut pending = clock.pending_puts();
+            pending.clear();
+            pending.extend(self.vpi_puts.keys().copied());
+            clock.set_tick(self.time);
+        }
+    }
+
+    fn unlink_vpi_put(&mut self, key: (u64, u64), target: PutTarget) {
+        self.vpi_put_targets.remove(&(target, key));
+        if let Some(clock) = &self.vpi_worker_time {
+            clock.pending_puts().remove(&key);
+        }
     }
 
     pub(super) fn next_vpi_put_time(&self) -> Option<u64> {
@@ -60,7 +73,7 @@ impl Simulator {
         let mut rearmed = 0;
         while !self.finished && !self.zero_delay_defer_pending && self.vpi_put_due() {
             let (key, put) = self.vpi_puts.pop_first().unwrap();
-            self.vpi_put_targets.remove(&(put.target, key));
+            self.unlink_vpi_put(key, put.target);
             // Callbacks may schedule another pass at the same time.
             if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                 break;
@@ -80,7 +93,7 @@ impl Simulator {
                 .is_some_and(|(next, put)| next.0 == key.0 && put.batch_with_zero_delay_puts)
             {
                 let (key, put) = self.vpi_puts.pop_first().unwrap();
-                self.vpi_put_targets.remove(&(put.target, key));
+                self.unlink_vpi_put(key, put.target);
                 if key.1 >= first_new && !self.continue_vpi_put_pass(&mut rearmed) {
                     break;
                 }
@@ -373,7 +386,7 @@ pub unsafe extern "C" fn vpi_put_value(
         if let VpiKind::SchedEvent(key) = h.kind {
             let _ = try_active_sim("vpi_put_value", |sim| {
                 if let Some(put) = sim.vpi_puts.remove(&key) {
-                    sim.vpi_put_targets.remove(&(put.target, key));
+                    sim.unlink_vpi_put(key, put.target);
                 }
             });
             vpi_free_object(handle);
@@ -704,10 +717,19 @@ pub unsafe extern "C" fn vpi_put_value(
                 vpi::TRANSPORT_DELAY => due.checked_add(1),
                 _ => None,
             };
+            // Publish a delay-policy replacement as one queue change to
+            // readers. Release the view before handing out the C handle.
+            let mut pending = sim
+                .vpi_worker_time
+                .as_ref()
+                .map(|clock| clock.pending_puts());
             if let Some(tick) = first_tick {
                 let range = (target, (tick, 0))..=(target, (u64::MAX, u64::MAX));
                 for (_, key) in sim.vpi_put_targets.extract_if(range, |_| true) {
                     sim.vpi_puts.remove(&key);
+                    if let Some(pending) = &mut pending {
+                        pending.remove(&key);
+                    }
                 }
             }
             let key = (due, sim.vpi_put_seq);
@@ -722,6 +744,10 @@ pub unsafe extern "C" fn vpi_put_value(
                     batch_with_zero_delay_puts: flags == vpi::INERTIAL_DELAY && due == sim.time,
                 },
             );
+            if let Some(pending) = &mut pending {
+                pending.insert(key);
+            }
+            drop(pending);
             if return_event {
                 let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
                 event.kind = VpiKind::SchedEvent(key);

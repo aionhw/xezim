@@ -893,7 +893,7 @@ impl Simulator {
         // recovery path is the last one that did not, and skipping it would
         // re-date the livelocked slot's changes onto `ft` in both `$monitor`
         // and the dump.
-        self.time = ft;
+        self.set_sim_time(ft);
         publish_sim_time(ft);
         self.stall_iters = 0;
         self.stall_time = ft;
@@ -3031,7 +3031,7 @@ impl Simulator {
                 // has reached the cap, whatever time its last event ran at,
                 // as `run <t>` does. A run with nothing left keeps its time.
                 if !self.finished && scheduled_time.is_some() && self.time < self.max_time {
-                    self.time = self.max_time;
+                    self.set_sim_time(self.max_time);
                 }
                 break;
             }
@@ -3055,7 +3055,7 @@ impl Simulator {
                     continue;
                 }
                 self.growth_trace();
-                self.time = next_time;
+                self.set_sim_time(next_time);
                 publish_sim_time(next_time);
                 // Lines printed near the end of a burst stay buffered until the
                 // next line; release them once they are stale (core #49).

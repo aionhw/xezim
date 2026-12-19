@@ -1067,7 +1067,7 @@ impl Simulator {
                         // blocks advance while we're sleeping in a task.
                         self.run_events_until(target);
                         if self.time < target {
-                            self.time = target;
+                            self.set_sim_time(target);
                             publish_sim_time(target);
                         }
                         // Full active→inactive→NBA traversal at the new
