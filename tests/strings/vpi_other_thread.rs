@@ -11,7 +11,7 @@ const C: &str = r#"
 #include "vpi_user.h"
 
 enum { THREADS = 4, ROUNDS = 5000 };
-static vpiHandle a, b, removed;
+static vpiHandle a, b, removed, maturing;
 static int changes, removed_ran, bad;
 
 static int get(vpiHandle h) {
@@ -50,8 +50,20 @@ static PLI_INT32 on_removed(p_cb_data cb) {
     return 0;
 }
 
+static void *inspect_matured(void *p) {
+    (void)p;
+    s_vpi_time t = {vpiSimTime, 0, 0, 0.0};
+    vpi_get_time(maturing, &t);
+    vpi_printf("T|other matured pending=%d time=%u\n", vpi_get(vpiScheduled, maturing), t.low);
+    vpi_free_object(maturing);
+    return NULL;
+}
+
 static PLI_INT32 on_late(p_cb_data cb) {
+    pthread_t worker;
     (void)cb;
+    if (pthread_create(&worker, NULL, inspect_matured, NULL) == 0)
+        pthread_join(worker, NULL);
     vpi_printf("T|late t=%u b=%d changed=%d removed_ran=%d\n", now(), get(b), changes > 0, removed_ran);
     return 0;
 }
@@ -74,6 +86,14 @@ static void *other(void *p) {
     v.value.integer = 33;
     vpi_put_value(word, &v, NULL, vpiNoDelay);
     vpi_printf("T|other array %d -> %d\n", before, get(word));
+    vpi_printf("T|other scale module=%d/%d design=%d/%d\n",
+               vpi_get(vpiTimeUnit, top), vpi_get(vpiTimePrecision, top),
+               vpi_get(vpiTimeUnit, NULL), vpi_get(vpiTimePrecision, NULL));
+    vpiHandle replaced = vpi_put_value(word, &v, &delay, vpiPureTransportDelay | vpiReturnEvent);
+    maturing = vpi_put_value(word, &v, &delay, vpiInertialDelay | vpiReturnEvent);
+    vpi_get_time(replaced, &due);
+    vpi_printf("T|other replaced pending=%d time=%u\n", vpi_get(vpiScheduled, replaced), due.low);
+    vpi_free_object(replaced);
     vpi_free_object(word);
     vpi_free_object(words);
     vpi_free_object(top);
@@ -132,6 +152,8 @@ void (*vlog_startup_routines[])(void) = {boot, 0};
 
 const SV: &str = r#"
 module top;
+  timeunit 1ns;
+  timeprecision 1ps;
   logic [7:0] a = 8'h5a;
   logic [7:0] b = 8'h00;
   logic [7:0] words [0:1];
@@ -185,11 +207,14 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|other t=25 a=90",
         "T|other b=7",
         "T|other array 11 -> 33",
+        "T|other scale module=-9/-12 design=-12/-12",
+        "T|other replaced pending=0 time=25",
         "T|other pending=1 due=27",
         "T|other callback=1",
         "T|other remove=1",
         "T|simulator b=7 changed=0",
         "T|together bad=0",
+        "T|other matured pending=0 time=30",
         "T|late t=30 b=7 changed=1 removed_ran=0",
         "T|design b=7 word=33",
     ];
