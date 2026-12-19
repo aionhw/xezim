@@ -1554,6 +1554,16 @@ impl Simulator {
             || self.extra_array_bounds(name).is_some()
     }
 
+    /// Whether `name` is a FIXED-size 1-D unpacked array (compile-time known
+    /// bounds), as opposed to a resizable queue / dynamic array (separately
+    /// `has_dynamic_array`) or a 2-D/ND collection. A fixed array cannot grow
+    /// or absorb a streaming remainder, so it is never a "flexible" stream
+    /// target — its width must count toward the fixed-target total.
+    #[inline]
+    pub(super) fn is_fixed_1d_array(&self, name: &str) -> bool {
+        self.module.arrays.contains_key(name) && !self.has_dynamic_array(name)
+    }
+
     /// Drop-in replacement for `self.module.arrays.get(name).copied()`.
     #[inline]
     pub(super) fn array_bounds_opt(&self, name: &str) -> Option<(i64, i64, u32)> {

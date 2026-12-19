@@ -535,7 +535,7 @@ module top;
 endmodule
 "#,
         "top",
-        "does not equal the source",
+        "exceeds the source",
     );
     check_error(
         "stream_zero_slice_size",
