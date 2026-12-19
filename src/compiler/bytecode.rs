@@ -2150,10 +2150,10 @@ fn real_math_function(name: &str) -> bool {
 fn chain_has_call_base(e: &Expression) -> bool {
     match &e.kind {
         ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr; 
-            matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
          },
             ExprKind::Index { expr, .. } => {
-            matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
          }
         _ => false,
     }

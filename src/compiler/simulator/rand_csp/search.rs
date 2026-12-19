@@ -597,8 +597,8 @@ impl Simulator {
             Self::walk_operands(e, &mut |e| {
                 calls |= matches!(
                     e.kind,
-                    ExprKind::Call { .. }
-                        | ExprKind::SystemCall { .. }
+                    ExprKind::Call(_)
+                        | ExprKind::SystemCall(_)
                         | ExprKind::WithClause { .. }
                         | ExprKind::Unary {
                             op: UnaryOp::PreIncr

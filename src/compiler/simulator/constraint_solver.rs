@@ -4129,13 +4129,13 @@ impl Simulator {
     /// Re-register the per-instance storage of collection members whose
     /// element width depends on the object's parameters — see the call in
     /// `instantiate_class_with_type_args`.
-    /// §8.25: the shape of the param-sized fixed-array member `dims` for an
+    /// §7.4.2, §8.25: the declared bounds of a param-sized fixed-array member for an
     /// object under construction, from the parameter values it binds (leaf
     /// first, so a derived class's parameter shadows an ancestor's), falling
     /// back to the design's parameters for any other name. `None` when a bound
     /// does not fold.
     #[inline(never)]
-    pub(super) fn param_sized_shape(
+    pub(super) fn param_sized_decl_dims(
         &self,
         dims: &[crate::ast::types::UnpackedDimension],
         instance: &ClassInstance,
@@ -4164,7 +4164,7 @@ impl Simulator {
             .map(|d| match d {
                 UD::Range { left, right, .. } => {
                     let (l, r) = (ev(left)?, ev(right)?);
-                    Some((l.min(r), l.max(r)))
+                    Some((l, r))
                 }
                 UD::Expression { expr, .. } => {
                     let n = ev(expr)?;

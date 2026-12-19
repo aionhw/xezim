@@ -250,7 +250,7 @@ impl BytecodeCompiler<'_> {
                         let owned;
                         let args = if args
                             .iter()
-                            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. } | ExprKind::Empty))
+                            .any(|a| matches!(a.kind, ExprKind::NamedArg(_) | ExprKind::Empty))
                         {
                             let Some(v) =
                                 crate::compiler::simulator::Simulator::normalize_call_args(

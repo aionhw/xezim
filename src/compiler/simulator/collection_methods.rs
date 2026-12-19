@@ -4909,7 +4909,7 @@ impl Simulator {
         alloc_row: bool,
     ) -> Option<String> {
         let arg = Self::unparen(arg);
-        if matches!(arg.kind, ExprKind::Call { .. }) {
+        if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg).filter(|name| {
                 self.has_array_entry(name) || self.has_dynamic_array(name)
             });
@@ -4956,7 +4956,7 @@ impl Simulator {
         }
         // §7.8, §13.5.2: a queue or dynamic-array member of an unpacked
         // struct (`s.q`, `this.s.q`), stored under its flattened name.
-        if matches!(&arg.kind, ExprKind::MemberAccess { .. })
+        if matches!(&arg.kind, ExprKind::MemberAccess(_))
             || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() >= 2)
         {
             if let Some(n) = self.class_struct_coll_name(arg)

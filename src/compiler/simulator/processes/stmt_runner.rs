@@ -706,7 +706,7 @@ impl Simulator {
                         }
                         ExprKind::MemberAccess(bx_member_access1) => {let (recv, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                             match self.eval_handle_expr(recv) {
-                                None if !matches!(&recv.kind, ExprKind::Call { .. })
+                                None if !matches!(&recv.kind, ExprKind::Call(_))
                                     && self
                                         .class_member_names()
                                         .tasks
@@ -1231,7 +1231,7 @@ impl Simulator {
             // `EventWaiter::remaining_events` (or `rearm_event` for non-signal
             // waiters) with zero AST synthesis.
             if let StatementKind::BlockingAssign { lvalue, rvalue } = &stmt.kind
-                && matches!(&rvalue.kind, ExprKind::SystemCall { .. })
+                && matches!(&rvalue.kind, ExprKind::SystemCall(_))
                 && let Some((n, event, rhs)) = self.intra_event_parts(rvalue, stmt.span)
             {
                 let rhs_is_string = self.operand_has_string_type(rhs);

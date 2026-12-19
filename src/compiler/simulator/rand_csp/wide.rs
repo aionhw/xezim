@@ -856,9 +856,9 @@ impl Simulator {
     ) -> bool {
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. }
+            ExprKind::RangeSelect(_)
                 | ExprKind::Index { .. }
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Ident(_)
         ) && let Some((v, lo, w, whole)) = self.csp_wide_bits(csp, e, env)
         {
@@ -1890,9 +1890,9 @@ impl Simulator {
     ) -> bool {
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. }
+            ExprKind::RangeSelect(_)
                 | ExprKind::Index { .. }
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Ident(_)
         ) && let Some((v, lo, w, _)) = self.csp_wide_bits(csp, e, env)
         {

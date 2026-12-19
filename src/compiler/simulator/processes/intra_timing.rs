@@ -266,7 +266,7 @@ impl Simulator {
             rhs = inner;
         }
         // Existing slice capture retains indexed direction and declared bounds.
-        if matches!(rhs.kind, ExprKind::RangeSelect { .. }) {
+        if matches!(rhs.kind, ExprKind::RangeSelect(_)) {
             return None;
         }
         let mut items = Vec::new();
@@ -319,7 +319,7 @@ impl Simulator {
         }
         if !matches!(
             rhs.kind,
-            ExprKind::Concatenation(_) | ExprKind::Call { .. }
+            ExprKind::Concatenation(_) | ExprKind::Call(_)
         ) && self.array_operand_name(rhs).is_none()
         {
             return None;
@@ -621,7 +621,7 @@ impl Simulator {
             self.exec_pending_intra_blocking_value(&new_lhs, val, rhs_is_string);
             return;
         }
-        let whole = matches!(lvalue.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_));
+        let whole = matches!(lvalue.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_));
         if self.has_indexed_scopes()
             && whole
             && let Some(l) = self.inst_array_member_canon(lvalue)
@@ -757,9 +757,9 @@ impl Simulator {
         if !matches!(
             expr.kind,
             ExprKind::Ident(_)
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Index { .. }
-                | ExprKind::RangeSelect { .. }
+                | ExprKind::RangeSelect(_)
         ) || !Self::operand_chain_effect_free(expr)
         {
             return None;
@@ -953,7 +953,7 @@ impl Simulator {
         e: &Expression,
         span: crate::ast::Span,
     ) -> Option<(Expression, Option<Statement>)> {
-        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             || !Self::operand_chain_effect_free(e)
         {
             return None;
@@ -1017,8 +1017,8 @@ impl Simulator {
             e.kind,
             ExprKind::Ident(_)
                 | ExprKind::Index { .. }
-                | ExprKind::RangeSelect { .. }
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::RangeSelect(_)
+                | ExprKind::MemberAccess(_)
         ) {
             return None;
         }
@@ -1143,7 +1143,7 @@ impl Simulator {
                 if let Some(su) = elem_su
                     && matches!(
                         e.kind,
-                        ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                        ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess(_)
                     )
                     && Self::cond_expr_is_effect_free(e, false)
                     && !su.members.iter().any(|m| {

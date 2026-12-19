@@ -1212,7 +1212,7 @@ impl Simulator {
                 // from its declared return type below.
                 if !matches!(
                     &recv.kind,
-                    ExprKind::Ident(_) | ExprKind::This | ExprKind::Call { .. }
+                    ExprKind::Ident(_) | ExprKind::This | ExprKind::Call(_)
                 ) {
                     return None;
                 }
@@ -1388,10 +1388,10 @@ impl Simulator {
     pub(super) fn chain_has_call_base(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::MemberAccess(bx_member_access5) => {let expr = &bx_member_access5.expr; 
-                matches!(expr.kind, ExprKind::Call { .. }) || Self::chain_has_call_base(expr)
+                matches!(expr.kind, ExprKind::Call(_)) || Self::chain_has_call_base(expr)
              },
             ExprKind::Index { expr, .. } => {
-                matches!(expr.kind, ExprKind::Call { .. }) || Self::chain_has_call_base(expr)
+                matches!(expr.kind, ExprKind::Call(_)) || Self::chain_has_call_base(expr)
              }
             _ => false,
         }
@@ -2177,7 +2177,7 @@ impl Simulator {
                             return Some(v);
                         }
                     }
-                    ExprKind::MemberAccess(bx_member_access12) if matches!(bx_member_access12.expr.kind, ExprKind::Specialization { .. }) => {let (spec_expr, fname) = (&bx_member_access12.expr, &bx_member_access12.member); 
+                    ExprKind::MemberAccess(bx_member_access12) if matches!(bx_member_access12.expr.kind, ExprKind::Specialization(_)) => {let (spec_expr, fname) = (&bx_member_access12.expr, &bx_member_access12.member); 
                         if let Some((base_cls, sig)) = self.resolve_call_spec_params(
                             Self::extract_call_spec(spec_expr),
                             &self.current_spec,
@@ -2670,7 +2670,7 @@ impl Simulator {
         while let ExprKind::Paren(i) = &src.kind {
             src = i;
         }
-        if matches!(src.kind, ExprKind::Call { .. }) {
+        if matches!(src.kind, ExprKind::Call(_)) {
             let v = self.eval_expr(src);
             for (key, mv) in self.split_packed_struct("X", &su, &v) {
                 if let Some(lv) = Self::leaf_lvalue_of(lvalue, &key[1..]) {
@@ -2948,7 +2948,7 @@ impl Simulator {
         }
         if !matches!(
             e.kind,
-            ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+            ExprKind::MemberAccess(_) | ExprKind::Index { .. }
         ) {
             return None;
         }
@@ -5063,6 +5063,57 @@ impl Simulator {
         e
     }
 
+    pub(super) fn is_design_qualified_name(
+        &self,
+        h: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        let Some(first) = h.path.first() else {
+            return false;
+        };
+        let first_name = first.name.name.as_str();
+        crate::sv_parser::strip_unit_scope_name(first_name).is_some()
+            || (h.path.len() > 1
+                && first.selects.is_empty()
+                && (first_name == "$root" || first_name == self.module.name))
+    }
+
+    /// §3.12.1, §23.6: keep the qualifier on the storage name and turn only
+    /// the last segment's selects into value operations. Scope indices on
+    /// earlier segments still name instances and generate scopes.
+    pub(super) fn qualified_ident_selects(&self, e: &Expression) -> Option<Expression> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.path.last()?.selects.is_empty() || !self.is_design_qualified_name(h) {
+            return None;
+        }
+        Some(Self::hier_select_chain_from(h, e.span, h.path.len() - 1))
+    }
+
+    /// §7.10.1: each `$` belongs to its own selected queue, including when
+    /// the parser stores one of the selections inside a qualified name.
+    pub(super) fn name_select_chain(&self, e: &Expression) -> Option<Expression> {
+        match &e.kind {
+            ExprKind::Index { expr, .. } => {
+                let base = self.qualified_ident_selects(expr)?;
+                let mut chain = e.clone();
+                if let ExprKind::Index { expr, .. } = &mut chain.kind {
+                    **expr = base;
+                }
+                Some(chain)
+            }
+            ExprKind::RangeSelect(bx) => {
+                let base = self.qualified_ident_selects(&bx.expr)?;
+                let mut chain = e.clone();
+                if let ExprKind::RangeSelect(bx) = &mut chain.kind {
+                    *bx.expr = base;
+                }
+                Some(chain)
+            }
+            _ => self.qualified_ident_selects(e),
+        }
+    }
+
     /// §7.8.6: a write through a dynamic member of an associative-array
     /// ELEMENT (`aa[k].q.push_back(v)`, `aa[k].q = {...}`) creates that
     /// element. Record the presence marker `aa[k]` (the cell `exists`,
@@ -6527,7 +6578,7 @@ impl Simulator {
         while let ExprKind::Paren(inner) = &call.kind {
             call = inner;
         }
-        let pattern = !matches!(call.kind, ExprKind::Call { .. });
+        let pattern = !matches!(call.kind, ExprKind::Call(_));
         if pattern
             && !matches!(
                 self.unpacked_pattern(rvalue).kind,
@@ -6728,7 +6779,7 @@ impl Simulator {
         let e = Self::peel_parens(e);
         if !matches!(
             e.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) {
             return None;
         }

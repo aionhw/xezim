@@ -757,7 +757,7 @@ impl Simulator {
         };
         matches!(
             expr.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. } | ExprKind::Paren(_)
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_) | ExprKind::Paren(_)
         ) || matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() > 1)
     }
 
@@ -3234,7 +3234,7 @@ impl Simulator {
         };let (base, left, right, kind) = (&bx_range_select6.expr, &bx_range_select6.left, &bx_range_select6.right, &bx_range_select6.kind); 
         if !matches!(
             base.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) || !Self::cond_expr_is_effect_free(left, false)
             || !Self::cond_expr_is_effect_free(right, false)
         {
@@ -4322,7 +4322,7 @@ impl Simulator {
             // counts the elements it returns, the call running once.
             if name == "$size"
                 && args.len() == 1
-                && matches!(operand.kind, ExprKind::Call { .. })
+                && matches!(operand.kind, ExprKind::Call(_))
                 && let Some(src) = self.ret_collection_operand(operand)
             {
                 let n = match src {
@@ -4745,12 +4745,12 @@ impl Simulator {
                     // member paths below).
                     if matches!(
                         &arg.kind,
-                        ExprKind::MemberAccess { .. } | ExprKind::Ident(_)
+                        ExprKind::MemberAccess(_) | ExprKind::Ident(_)
                     ) && let Some(w) = self.spec_scoped_type_width(arg)
                     {
                         return Value::from_u64(w as u64, 32);
                     }
-                    if matches!(&arg.kind, ExprKind::MemberAccess { .. }) {
+                    if matches!(&arg.kind, ExprKind::MemberAccess(_)) {
                         if let Some(key) = Self::expr_scoped_chain_key(arg) {
                             if let Some(&w) = self.module.typedefs.get(&key) {
                                 return Value::from_u64(w as u64, 32);
@@ -5099,7 +5099,7 @@ impl Simulator {
                     }
                     // §20.6.2: `$bits(o.md)` / `$bits(this.md)` on a fixed
                     // multi-dimensional array member counts every element.
-                    if matches!(arg.kind, ExprKind::MemberAccess { .. })
+                    if matches!(arg.kind, ExprKind::MemberAccess(_))
                         || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() == 2)
                     {
                         if let Some((h, prop)) = self.class_prop_receiver(arg)
@@ -5900,7 +5900,7 @@ impl Simulator {
                 };
                 let dt = dt.clone();
                 let inner_is_call =
-                    matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call { .. }));
+                    matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call(_)));
                 // §6.24.1: the result is what a variable of the cast type
                 // holds after being ASSIGNED the operand, so an integral
                 // target is the operand's context width — `int'(a + b)` over
@@ -5998,7 +5998,7 @@ impl Simulator {
                     return v;
                 }
                 let inner_is_call =
-                    matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call { .. }));
+                    matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call(_)));
                 // §6.24.1: a field of a struct parameter (`pt.DEPTH'(x)`) is
                 // a SIZE cast, its value the operand's context width. Looked
                 // up by its leaf (`DEPTH`) below it named nothing, and the
@@ -6286,7 +6286,7 @@ impl Simulator {
                         if matches!(
                             &arg.kind,
                             ExprKind::Ident(_)
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                         ) && let Some(t) = self.typename_operand_text(arg)
                         {
@@ -6880,11 +6880,40 @@ impl Simulator {
         if unpacked_only {
             return 0;
         }
-        if self.expr_is_string_valued(arg) || matches!(arg.kind, ExprKind::RangeSelect { .. }) {
+        if self.expr_is_string_valued(arg) || matches!(arg.kind, ExprKind::RangeSelect(_)) {
             return 1;
         }
         let w = self.eval_expr(arg).width;
         i64::from(w > 1)
+    }
+
+    fn fixed_collection_bound_query(
+        &self,
+        sn: &str,
+        name: &str,
+        index: usize,
+        (lo, hi): (i64, i64),
+    ) -> Value {
+        // §20.7: collection shapes normalize bounds for index checks.
+        // The declared range supplies the direction for the query.
+        let (left, right) = self
+            .unpacked_decl_dims_opt(name)
+            .and_then(|bounds| bounds.get(index))
+            .copied()
+            .filter(|&(left, right)| (left.min(right), left.max(right)) == (lo, hi))
+            .unwrap_or((lo, hi));
+        let result = match sn {
+            "$left" => left,
+            "$right" => right,
+            "$low" => lo,
+            "$high" => hi,
+            "$size" => hi - lo + 1,
+            "$increment" => {
+                if left >= right { 1 } else { -1 }
+            }
+            _ => 0,
+        };
+        Self::signed_int32(result)
     }
 
     fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
@@ -6927,22 +6956,14 @@ impl Simulator {
             } else {
                 None
             };
-            if let Some((_bname, shape)) = base_coll_dim {
+            if let Some((bname, shape)) = base_coll_dim {
                 let target_idx = k + dim - 1;
                 if target_idx < shape.dims.len() {
                     match &shape.dims[target_idx] {
-                        Dim::Fixed(Some((l, r))) => {
-                            let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                            let result = match sn {
-                                "$left" => *l,
-                                "$right" => *r,
-                                "$low" => lo,
-                                "$high" => hi,
-                                "$size" => hi - lo + 1,
-                                "$increment" => if *l >= *r { 1 } else { -1 },
-                                _ => 0,
-                            };
-                            return Self::signed_int32(result);
+                        Dim::Fixed(Some(bounds)) => {
+                            return self.fixed_collection_bound_query(
+                                sn, &bname, target_idx, *bounds,
+                            );
                         }
                         Dim::Dyn | Dim::Queue => {
                             if dim == 1 {
@@ -7032,7 +7053,7 @@ impl Simulator {
         }
         if dim == 1
             && matches!(&arg.kind, ExprKind::MemberAccess(__z)
-                if matches!(&__z.expr.kind, ExprKind::Specialization { .. }))
+                if matches!(&__z.expr.kind, ExprKind::Specialization(_)))
             && let Some(store) = self.array_operand_name(arg)
             && let Some(bounds) = self.unpacked_decl_dims_opt(&store)
             && let Some(&(left, right)) = bounds.first()
@@ -7071,18 +7092,8 @@ impl Simulator {
                         && self.extra_fixed_dims_for(aname).is_some();
                     if !unresolved_fixed {
                         return match &shape.dims[dim - 1] {
-                            Dim::Fixed(Some((l, r))) => {
-                                let (lo, hi) = ((*l).min(*r), (*l).max(*r));
-                                let result = match sn {
-                                    "$left" => *l,
-                                    "$right" => *r,
-                                    "$low" => lo,
-                                    "$high" => hi,
-                                    "$size" => hi - lo + 1,
-                                    "$increment" => if *l >= *r { 1 } else { -1 },
-                                    _ => 0,
-                                };
-                                Self::signed_int32(result)
+                            Dim::Fixed(Some(bounds)) => {
+                                self.fixed_collection_bound_query(sn, aname, dim - 1, *bounds)
                             }
                             Dim::Dyn | Dim::Queue => {
                                 if dim == 1 {
@@ -7260,7 +7271,7 @@ impl Simulator {
             return Self::signed_x32();
         }
         let v = self.eval_expr(arg);
-        if v.width == 0 || (v.width == 1 && !matches!(arg.kind, ExprKind::RangeSelect { .. })) {
+        if v.width == 0 || (v.width == 1 && !matches!(arg.kind, ExprKind::RangeSelect(_))) {
             return Self::signed_x32();
         }
         let result = match sn {

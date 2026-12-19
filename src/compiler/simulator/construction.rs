@@ -583,7 +583,7 @@ impl Simulator {
             // scoped type (`box#(PX)::item_t`, #1771) must retain its canonical
             // specialization prefix rather than collapsing to `item_t`.
             ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); 
-                if matches!(&expr.kind, ExprKind::Specialization { .. })
+                if matches!(&expr.kind, ExprKind::Specialization(_))
                     && let Some(scope_frag) = Self::leaf_ident_name(expr)
                 {
                     Some(format!("{}::{}", scope_frag, member.name))
@@ -734,7 +734,7 @@ impl Simulator {
         // bind each by that name, whatever its position.
         if ta
             .iter()
-            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }))
+            .any(|a| matches!(a.kind, ExprKind::NamedArg(_)))
         {
             let mut map: HashMap<String, Expression> = HashMap::default();
             for (i, arg) in ta.iter().enumerate() {
@@ -4486,7 +4486,7 @@ impl Simulator {
                 if hidden_collections.contains(prop.as_str()) {
                     continue;
                 }
-                let Some((fixed_dims, tail_levels)) = self.class_prop_fixed_of_coll_parent(
+                let Some((mut fixed_dims, tail_levels)) = self.class_prop_fixed_of_coll_parent(
                     cdef,
                     prop,
                     &instance,
@@ -4509,6 +4509,18 @@ impl Simulator {
                             | DataType::Enum(_)
                     ) && super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                 });
+                if let Some(bounds) = cdef
+                    .param_sized_props
+                    .get(prop)
+                    .and_then(|dims| self.param_sized_decl_dims(dims, &instance, &classes_to_init))
+                    .filter(|bounds| bounds.len() == fixed_dims.len())
+                {
+                    for (dim, &(l, r)) in fixed_dims.iter_mut().zip(&bounds) {
+                        *dim = (l.min(r), l.max(r));
+                    }
+                    let scoped = format!("{handle}#{prop}");
+                    self.note_member_decl_dims(cdef, prop, &scoped, Some(&bounds));
+                }
                 let ec = instance.extra_collection_mut_or_insert(prop);
                 ec.kind = Some(super::class_state::StructCollKind::Fixed);
                 ec.fixed_dims = fixed_dims;
@@ -4834,16 +4846,20 @@ impl Simulator {
                 };
                 let scoped = format!("{}#{}", handle, prop);
                 // §8.25: sized by a value parameter — this object's size.
-                let (lo, hi) = match cdef
+                let bounds = cdef
                     .param_sized_props
                     .get(prop)
-                    .and_then(|d| self.param_sized_shape(d, &instance, &classes_to_init))
-                {
-                    Some(sh) if sh.len() == 1 => sh[0],
-                    _ => (lo, hi),
-                };
+                    .and_then(|dims| self.param_sized_decl_dims(dims, &instance, &classes_to_init))
+                    .filter(|bounds| bounds.len() == 1);
+                let (lo, hi) = bounds
+                    .as_ref()
+                    .map(|bounds| {
+                        let (l, r) = bounds[0];
+                        (l.min(r), l.max(r))
+                    })
+                    .unwrap_or((lo, hi));
                 class_metadata!(self.module.arrays, insert(scoped.clone(), (lo, hi, width)));
-                self.note_member_decl_dims(cdef, prop, &scoped);
+                self.note_member_decl_dims(cdef, prop, &scoped, bounds.as_deref());
                 // §6.8, §7.4: each element starts at its type's default — x
                 // for a 4-state element; an unpacked-struct element as its
                 // member leaves.
@@ -4908,11 +4924,14 @@ impl Simulator {
                 };
                 let scoped = format!("{}#{}", handle, prop);
                 // §8.25: sized by a value parameter — this object's shape.
-                let own_shape = cdef
+                let own_bounds = cdef
                     .param_sized_props
                     .get(prop)
-                    .and_then(|d| self.param_sized_shape(d, &instance, &classes_to_init))
-                    .filter(|sh| sh.len() == shape.len());
+                    .and_then(|dims| self.param_sized_decl_dims(dims, &instance, &classes_to_init))
+                    .filter(|bounds| bounds.len() == shape.len());
+                let own_shape = own_bounds.as_ref().map(|bounds| {
+                    bounds.iter().map(|&(l, r)| (l.min(r), l.max(r))).collect()
+                });
                 let shape = own_shape.as_ref().unwrap_or(shape);
                 let (mut fill, elem_su) = self.class_array_elem_fill(cdef, prop, width);
                 if elem_su.is_none()
@@ -4946,11 +4965,10 @@ impl Simulator {
                             &self.module.typedef_types,
                         )
                     });
-                    let decl_dims = cdef
-                        .array_prop_decl_dims
-                        .get(prop)
+                    self.note_member_decl_dims(cdef, prop, &scoped, own_bounds.as_deref());
+                    let decl_dims = own_bounds
+                        .or_else(|| cdef.array_prop_decl_dims.get(prop).cloned())
                         .filter(|dd| dd.len() == shape.len())
-                        .cloned()
                         .unwrap_or_default();
                     let ec = instance.extra_collection_mut_or_insert(prop);
                     ec.kind = Some(super::class_state::StructCollKind::FixedScalar);
@@ -4963,7 +4981,7 @@ impl Simulator {
                     self.has_extra_class_colls = true;
                     continue;
                 }
-                self.note_member_decl_dims(cdef, prop, &scoped);
+                self.note_member_decl_dims(cdef, prop, &scoped, own_bounds.as_deref());
                 if shape.len() == 2 {
                     class_metadata!(
                         self.module.arrays_2d,
@@ -5045,7 +5063,7 @@ impl Simulator {
                     // `#(N)` args through the ACTIVE specialization here, so the
                     // binding is the concrete `special_comp#(1)`.
                     let concrete = if concrete.contains('(')
-                        && matches!(ta.kind, ExprKind::Specialization { .. })
+                        && matches!(ta.kind, ExprKind::Specialization(_))
                     {
                         self.expr_to_spec_fragment(ta).unwrap_or(concrete)
                     } else {

@@ -393,7 +393,7 @@ impl Simulator {
             let named = scope
                 .type_args
                 .iter()
-                .all(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+                .all(|a| matches!(a.kind, ExprKind::NamedArg(_)));
             scope
                 .type_args
                 .iter()
@@ -2300,7 +2300,7 @@ impl Simulator {
                 )
             };
             let lhs = p.materialize_lhs();
-            let rhs = matches!(p.rhs_source.kind, ExprKind::Replication { .. })
+            let rhs = matches!(p.rhs_source.kind, ExprKind::Replication(_))
                 .then(|| rw(&p.rhs_source));
             classify(&lhs, rhs.as_ref());
         }

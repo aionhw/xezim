@@ -410,7 +410,7 @@ impl Simulator {
         while let ExprKind::Index { expr, .. } = &field.kind {
             field = expr;
         }
-        if !matches!(field.kind, ExprKind::MemberAccess { .. }) {
+        if !matches!(field.kind, ExprKind::MemberAccess(_)) {
             return None;
         }
         let (root, mut steps) = self.packed_path_steps(base)?;

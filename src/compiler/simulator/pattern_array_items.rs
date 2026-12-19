@@ -18,9 +18,9 @@ impl Simulator {
             e.kind,
             ExprKind::Ident(_)
                 | ExprKind::Index { .. }
-                | ExprKind::RangeSelect { .. }
-                | ExprKind::MemberAccess { .. }
-                | ExprKind::Call { .. }
+                | ExprKind::RangeSelect(_)
+                | ExprKind::MemberAccess(_)
+                | ExprKind::Call(_)
                 | ExprKind::Concatenation(_)
         )
     }
@@ -49,7 +49,7 @@ impl Simulator {
         // are unpacked structs (`'{sa, sa}`), supplies its elements too,
         // each struct member by member. A slice repeated its first element
         // and a struct array stored zeros.
-        if !matches!(e.kind, ExprKind::Call { .. }) {
+        if !matches!(e.kind, ExprKind::Call(_)) {
             let capture = self.pattern_nba_leaves.take();
             let leaves = self.unpacked_array_leaves(e);
             self.pattern_nba_leaves = capture;
@@ -92,7 +92,7 @@ impl Simulator {
         };
         if vals.len() != cells {
             // A call has already run; filling with it would run it again.
-            return matches!(e.kind, ExprKind::Call { .. });
+            return matches!(e.kind, ExprKind::Call(_));
         }
         for (name, v) in Self::cell_names(target, lists).iter().zip(vals) {
             self.write_pattern_leaf(name, v);
@@ -119,7 +119,7 @@ impl Simulator {
     /// struct), in declared order. None when `e` names no unpacked array.
     pub(super) fn array_item_elements(&mut self, e: &Expression) -> Option<Vec<(String, Value)>> {
         let e = Self::unparen(e);
-        if !Self::may_be_array_item(e) || matches!(e.kind, ExprKind::Call { .. }) {
+        if !Self::may_be_array_item(e) || matches!(e.kind, ExprKind::Call(_)) {
             return None;
         }
         let capture = self.pattern_nba_leaves.take();
@@ -240,7 +240,7 @@ impl Simulator {
             fixed += 1;
             cur = expr;
         }
-        if !matches!(cur.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+        if !matches!(cur.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
             return None;
         }
         // A plain design name, with no class object or subroutine local to
@@ -324,7 +324,7 @@ impl Simulator {
     /// or dynamic array, or a call returning an unpacked array (which runs
     /// once). None for anything else.
     pub(super) fn unpacked_item_values(&mut self, e: &Expression) -> Option<Vec<Value>> {
-        if matches!(e.kind, ExprKind::Call { .. }) {
+        if matches!(e.kind, ExprKind::Call(_)) {
             // `Some(None)`: the call ran and returned no collection.
             let Some(src) = self.ret_collection_operand(e)? else {
                 return Some(Vec::new());

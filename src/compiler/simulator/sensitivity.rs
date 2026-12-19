@@ -564,7 +564,7 @@ impl Simulator {
                 ExprKind::MemberAccess(bx_member_access1) => {let e = &bx_member_access1.expr; 
                     if matches!(
                         e.kind,
-                        ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                        ExprKind::Index { .. } | ExprKind::RangeSelect(_)
                     ) {
                         return true;
                     }
@@ -598,7 +598,7 @@ impl Simulator {
         } else {
             matches!(
                 expr.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             )
         }
     }
@@ -4660,8 +4660,8 @@ impl Simulator {
                     if selects
                         || matches!(
                             &value_expr.kind,
-                            ExprKind::Call { .. }
-                                | ExprKind::SystemCall { .. }
+                            ExprKind::Call(_)
+                                | ExprKind::SystemCall(_)
                                 | ExprKind::Binary { .. }
                                 | ExprKind::Unary { .. }
                                 | ExprKind::Conditional { .. }
@@ -6381,9 +6381,9 @@ impl Simulator {
             && matches!(
                 e.kind,
                 ExprKind::Ident(_)
-                    | ExprKind::MemberAccess { .. }
+                    | ExprKind::MemberAccess(_)
                     | ExprKind::Index { .. }
-                    | ExprKind::RangeSelect { .. }
+                    | ExprKind::RangeSelect(_)
             )
             && !Self::cond_expr_has_call(e)
             && let Some(rebased) = self.vif_rebase_expr(e)

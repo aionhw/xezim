@@ -91,7 +91,7 @@ impl Simulator {
                 ExprKind::MemberAccess(bx_member_access)
                     if matches!(
                         bx_member_access.expr.kind,
-                        ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                        ExprKind::Index { .. } | ExprKind::RangeSelect(_)
                     ) =>
                 {let expr = &bx_member_access.expr; 
                     root = expr
@@ -100,7 +100,7 @@ impl Simulator {
             }
         }
         let (spec, member, via_typedef) = match &root.kind {
-            ExprKind::MemberAccess(bx_member_access1) if matches!(bx_member_access1.expr.kind, ExprKind::Specialization { .. }) => {let (scope, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
+            ExprKind::MemberAccess(bx_member_access1) if matches!(bx_member_access1.expr.kind, ExprKind::Specialization(_)) => {let (scope, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 let lexical = self.lexical_spec();
                 let spec =
                     self.resolve_call_spec_params(Self::extract_call_spec(scope), &lexical)?;

@@ -52,6 +52,65 @@ endmodule
     assert!(text.contains("TEST PASS"), "{text}");
 }
 
+/// IEEE 1801 §4.4: collections corrupt to their empty initial value on each
+/// power-down, including typedef'd queues and queues in fixed arrays (#2234).
+#[test]
+fn collection_corruption_empties_storage_on_each_power_down() {
+    let src = r#"
+package types_pkg;
+  typedef int queue_t[$];
+endpackage
+module dut #(parameter int HI = 2);
+  types_pkg::queue_t q;
+  types_pkg::queue_t rows[HI:1];
+  types_pkg::queue_t kept_q;
+  int kept_da[];
+  logic [3:0] da[];
+  int aa[int];
+endmodule
+module tb;
+  import UPF::*;
+  dut #(.HI(3)) u_dut();
+  initial begin
+    supply_on("/tb/VDD", 1.0);
+    supply_on("/tb/VSS", 0.0);
+    #1;
+    u_dut.kept_q = '{40};
+    u_dut.kept_da = '{50};
+    repeat (2) begin
+      #1;
+      u_dut.q = '{1, 2, 3};
+      u_dut.rows[3].push_back(4);
+      u_dut.rows[1].push_back(5);
+      u_dut.da = '{4'h6, 4'h7};
+      u_dut.aa[1] = 11;
+      u_dut.aa[2] = 22;
+      #1;
+      if (u_dut.q.size() != 3 || u_dut.rows[3].size() != 1 ||
+          u_dut.rows[1].size() != 1 || u_dut.da.size() != 2 || u_dut.aa.num() != 2)
+        $fatal(1, "collections did not accept writes while powered");
+      supply_off("/tb/VDD");
+      #1;
+      if (u_dut.q.size() != 0 || u_dut.rows[3].size() != 0 ||
+          u_dut.rows[1].size() != 0 || u_dut.da.size() != 0 || u_dut.aa.num() != 0)
+        $fatal(1, "collections did not corrupt to empty");
+      if (u_dut.kept_q.size() != 1 || u_dut.kept_q[0] != 40 ||
+          u_dut.kept_da.size() != 1 || u_dut.kept_da[0] != 50)
+        $fatal(1, "retained collections were corrupted");
+      supply_on("/tb/VDD", 1.0);
+    end
+    $display("TEST PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let intent = format!(
+        "{SUPPLIES}set_retention keep -domain PD -elements {{u_dut/kept_q u_dut/kept_da}}\n"
+    );
+    let text = run("collection_corruption", src, &intent, None);
+    assert!(text.contains("TEST PASS"), "{text}");
+}
+
 /// IEEE 1801 §4.4 and §6.49: use the elaborated bounds, including an
 /// overridden parameter, and preserve an individual retained element.
 #[test]

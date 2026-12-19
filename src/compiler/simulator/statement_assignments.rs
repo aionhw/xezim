@@ -998,7 +998,7 @@ impl Simulator {
             return Some(Some(src));
         }
         let data_type = if matches!(&func.kind, ExprKind::MemberAccess(bx_member_access)
-            if matches!(bx_member_access.expr.kind, ExprKind::Call { .. }))
+            if matches!(bx_member_access.expr.kind, ExprKind::Call(_)))
         {
             // §13.4.1: resolve a call receiver from its declared return
             // type without executing it during the collection probe.
@@ -2034,7 +2034,7 @@ impl Simulator {
     /// collection-return path of the cast itself.
     pub(super) fn unpacked_bitstream_cast_rhs(&self, args: &[Expression]) -> Option<Expression> {
         let inner = args.get(1)?;
-        if matches!(inner.kind, ExprKind::Call { .. }) {
+        if matches!(inner.kind, ExprKind::Call(_)) {
             return None;
         }
         let nm = self.named_cast_key(args.first()?)?;
@@ -2060,7 +2060,7 @@ impl Simulator {
             return false;
         };
         if !self.class_member_names().constant_arrays.contains(leaf)
-            && !matches!(rhs.kind, ExprKind::MemberAccess { .. })
+            && !matches!(rhs.kind, ExprKind::MemberAccess(_))
         {
             return false;
         }
@@ -2261,14 +2261,14 @@ impl Simulator {
             }
         }
         // §7.6, §11.3.2: parentheses preserve an unpacked row operand.
-        // Resolve the copy before scalar probes can consume its selector.
+        // Capture side-effecting selects before the copy and scalar probes.
         let rvalue = Self::unparen(rvalue);
         let row_source = self.has_any_arrays_2d_or_nd()
             && self.is_fixed_row_select(rvalue);
         let frozen_rhs = if row_source && Self::is_effect_select_read(rvalue) {
             self.rewrite_lvalue_index_side_effects(rvalue)
         } else {
-            None
+            self.freeze_member_read_selects(rvalue)
         };
         let rvalue = frozen_rhs.as_ref().unwrap_or(rvalue);
         if row_source && self.copy_multi_dim_array(lvalue, rvalue) {
@@ -2280,7 +2280,7 @@ impl Simulator {
         if !self.no_class_objects()
             && matches!(
                 rvalue.kind,
-                ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
             )
             && (self.lvalue_root_is_unpacked_struct_prop(lvalue, true)
                 || self.lvalue_root_is_unpacked_struct_prop(rvalue, true))
@@ -2299,7 +2299,7 @@ impl Simulator {
         // side (`w = lane[0].payload`, `lane[1].payload = '{...}`).
         // An element select is folded where it is read or written.
         let whole =
-            |e: &Expression| matches!(e.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_));
+            |e: &Expression| matches!(e.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_));
         if self.has_indexed_scopes() && (whole(lvalue) || whole(rvalue)) {
             let l = whole(lvalue)
                 .then(|| self.inst_array_member_canon(lvalue))
@@ -2378,7 +2378,7 @@ impl Simulator {
         }
         // §7.4.6, §7.6: a slice of an unpacked array on either side pairs
         // its elements left to right with the other side's (#867).
-        if matches!(rvalue.kind, ExprKind::RangeSelect { .. })
+        if matches!(rvalue.kind, ExprKind::RangeSelect(_))
             && let Some(dst) = self.expr_assoc_name(lvalue).or_else(|| self.pending_coll_dst(lvalue))
         {
             let dst_is_dyn =
@@ -2466,7 +2466,7 @@ impl Simulator {
         // simple-assign fast path, which is where `b = a` stores and returns;
         // a design without tagged unions pays the one `is_empty` test.
         if (!self.active_union_tag.is_empty() || !self.tagged_union_strings.is_empty())
-            && !matches!(rvalue.kind, ExprKind::Tagged { .. })
+            && !matches!(rvalue.kind, ExprKind::Tagged(_))
         {
             if let Some((Some(lname), _, _)) = self.tagged_union_dt_of_expr(lvalue) {
                 let rname = self
@@ -2651,9 +2651,10 @@ impl Simulator {
                         let dt = cdef.property_types.get(&prop)?.clone();
                         let &(lo, hi, _) = cdef.array_properties.get(&prop)?;
                         let (lo, hi) = self.inst_fixed_bounds(cdef, handle, &prop, (lo, hi));
-                        let desc = cdef
-                            .array_prop_decl_dims
-                            .get(&prop)
+                        let scoped = format!("{handle}#{prop}");
+                        let desc = self
+                            .unpacked_decl_dims_opt(&scoped)
+                            .or_else(|| cdef.array_prop_decl_dims.get(&prop).map(Vec::as_slice))
                             .and_then(|d| d.first())
                             .is_some_and(|&(l, r)| l > r);
                         let indices: Vec<i64> = if desc {
@@ -2897,7 +2898,7 @@ impl Simulator {
         if let ExprKind::Ident(h) = &lvalue.kind
             && matches!(
                 rvalue.kind,
-                ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Index { .. } | ExprKind::MemberAccess(_)
             )
             && h.path.len() == 1
             && h.path[0].selects.is_empty()
@@ -3060,7 +3061,7 @@ impl Simulator {
         if !self.no_class_objects()
             && matches!(
                 rvalue.kind,
-                ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
             )
             && Self::cond_expr_is_effect_free(rvalue, false)
             && let Some(su) = [lvalue, rvalue].into_iter().find_map(|e| {
@@ -3235,9 +3236,9 @@ impl Simulator {
                 if !dst_is_collection
                     && matches!(
                         &rvalue.kind,
-                        ExprKind::Call { .. }
+                        ExprKind::Call(_)
                             | ExprKind::Ident(_)
-                            | ExprKind::MemberAccess { .. }
+                            | ExprKind::MemberAccess(_)
                             | ExprKind::Index { .. }
                     )
                 {
@@ -3731,7 +3732,7 @@ impl Simulator {
                                 matches!(
                                     &a.kind,
                                     ExprKind::Ident(_)
-                                        | ExprKind::MemberAccess { .. }
+                                        | ExprKind::MemberAccess(_)
                                         | ExprKind::Index { .. }
                                 ) && self.expr_is_class_handle(a)
                             })
@@ -5003,7 +5004,7 @@ impl Simulator {
         }
         // §10.10: `cfg.r = {…}` writes a queue member before the right side runs as a value.
         // §8.9: so does a static queue reached through the object.
-        if (matches!(&lvalue.kind, ExprKind::MemberAccess { .. })
+        if (matches!(&lvalue.kind, ExprKind::MemberAccess(_))
             || matches!(
                 &lvalue.kind,
                 ExprKind::Ident(hi)
@@ -5039,7 +5040,7 @@ impl Simulator {
                     // A conditional or cast item can stand for a row too.
                     nested |= matches!(
                         Self::unparen(part).kind,
-                        ExprKind::Conditional { .. } | ExprKind::SystemCall { .. }
+                        ExprKind::Conditional { .. } | ExprKind::SystemCall(_)
                     );
                     self.fixed_row_concat_shape(part).map(|row| (part, row))
                 });
@@ -5127,7 +5128,7 @@ impl Simulator {
                             matches!(
                                 &a.kind,
                                 ExprKind::Ident(_)
-                                    | ExprKind::MemberAccess { .. }
+                                    | ExprKind::MemberAccess(_)
                                     | ExprKind::Index { .. }
                             ) && self.expr_is_class_handle(a)
                         })
@@ -5267,7 +5268,7 @@ impl Simulator {
         let val = self.fit_rhs_for_string_target(lvalue, rvalue, val);
         // A collection RETURNED by the call in `rvalue` (recorded at
         // its `return` statement): copy it into a collection lvalue.
-        if matches!(&rvalue.kind, ExprKind::Call { .. }) {
+        if matches!(&rvalue.kind, ExprKind::Call(_)) {
             if let Some(src) = self.take_pending_ret_collection() {
                 let dst: Option<std::borrow::Cow<str>> = {
                     let byname = if let ExprKind::Ident(h) = &lvalue.kind {
@@ -5455,7 +5456,7 @@ impl Simulator {
             && self.has_any_arrays_2d_or_nd()
             && matches!(
                 rvalue.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             )
             && let Some((pattern, release)) = self.unpacked_array_snapshot(rvalue, rvalue.span)
         {

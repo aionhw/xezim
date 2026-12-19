@@ -823,7 +823,7 @@ impl<'a> BytecodeCompiler<'a> {
                         };
                         if matches!(
                             item.kind,
-                            ExprKind::Replication { .. } | ExprKind::AssignmentPattern(_)
+                            ExprKind::Replication(_) | ExprKind::AssignmentPattern(_)
                         ) {
                             self.bail("Return_collection_nested_pattern");
                             return false;
@@ -1114,7 +1114,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // result of the LAST call instruction emitted for the
                     // RHS, so the recorded collection is this call's.
                     if self.method_mode
-                        && matches!(rvalue.kind, ExprKind::Call { .. })
+                        && matches!(rvalue.kind, ExprKind::Call(_))
                         && let Some(key) = self.local_coll_lhs_key(lvalue)
                         && self.insns[start..]
                             .iter()

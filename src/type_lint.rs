@@ -2920,7 +2920,7 @@ impl<'a> Ck<'a> {
             // whose outermost dimension is dynamic `[]`.
             let is_sized_new_with_src = matches!(
                 &rhs.kind,
-                ExprKind::Call(__c) if matches!(&__c.func.kind, ExprKind::Call { .. })
+                ExprKind::Call(__c) if matches!(&__c.func.kind, ExprKind::Call(_))
             );
             let is_bare_new = matches!(rhs.kind, ExprKind::Ident(_));
             if let Ty::Unpacked { dims, .. } = lt {
@@ -2959,7 +2959,7 @@ impl<'a> Ck<'a> {
                     | Ty::Chandle
                     | Ty::Void
                     | Ty::Struct(_)
-            ) && (is_bare_new || matches!(rhs.kind, ExprKind::Call { .. }))
+            ) && (is_bare_new || matches!(rhs.kind, ExprKind::Call(_)))
             {
                 let what = what();
                 self.report(
@@ -2983,7 +2983,7 @@ impl<'a> Ck<'a> {
             None if matches!(lt, Ty::Enum { .. })
                 && matches!(
                     peel_parens(rhs).kind,
-                    ExprKind::Concatenation(_) | ExprKind::Replication { .. }
+                    ExprKind::Concatenation(_) | ExprKind::Replication(_)
                 ) =>
             {
                 Ty::int(None, false, true)
@@ -5247,7 +5247,7 @@ impl<'a> Ck<'a> {
                     while let ExprKind::Paren(inner) = &cur.kind {
                         cur = inner;
                     }
-                    if matches!(cur.kind, ExprKind::RangeSelect { .. }) {
+                    if matches!(cur.kind, ExprKind::RangeSelect(_)) {
                         stream_ranges.insert(std::ptr::from_ref(cur) as usize);
                     }
                 }

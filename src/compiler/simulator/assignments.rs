@@ -40,7 +40,7 @@ impl Simulator {
         // §8.14: the same for a select of a shadowed member (`this.v[3:0]`).
         if matches!(
             lhs.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         ) && !self.shadowed_prop_names.is_empty()
             && let Some(rewritten) = self.shadowed_select_rewrite(lhs)
         {
@@ -55,7 +55,7 @@ impl Simulator {
         if let Some(b) = base
             && matches!(
                 b.kind,
-                ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Call(_) | ExprKind::MemberAccess(_)
             )
             && let Some(changed) = self.recv_call_once_assign(lhs, val)
         {

@@ -2600,6 +2600,16 @@ impl Simulator {
                     }
                 }
             }
+            // §6.21, §10.3.2: these initializers run after the time-0 settle,
+            // so carry their writes into continuous assignments and
+            // `always_comb` here. As in that settle, a plain `always` is not
+            // waiting on its event control yet (§9.2.2.1) and the time-0
+            // entries, which already ran, are not seeded again.
+            let fired = std::mem::replace(&mut self.comb_time0_fired, false);
+            let time0 = std::mem::take(&mut self.comb_time0_idx);
+            self.settle_combinatorial();
+            self.comb_time0_idx = time0;
+            self.comb_time0_fired = fired;
         }
         for id in self.dirty_list.drain(..) {
             if id < self.dirty_signals.len() {

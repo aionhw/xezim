@@ -1469,7 +1469,7 @@ impl Simulator {
                             .last()
                             .copied()
                             .unwrap_or(false)
-                        && matches!(Self::unparen(e).kind, ExprKind::RangeSelect { .. })
+                        && matches!(Self::unparen(e).kind, ExprKind::RangeSelect(_))
                     {
                         if let Some((src, idx, width)) =
                             self.collection_slice_indices(Self::unparen(e))
@@ -1550,7 +1550,7 @@ impl Simulator {
                         && matches!(
                             e.kind,
                             ExprKind::Ident(_)
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                         )
                         && self.root_may_hold_struct(e)
@@ -1907,7 +1907,7 @@ impl Simulator {
                     // (common `@(clk) <expr>` shape) and stored in
                     // `module.property_decls`.
                     let resolved_expr: Expression = match &a.expr.kind {
-                        ExprKind::Ident(_) | ExprKind::MemberAccess { .. }
+                        ExprKind::Ident(_) | ExprKind::MemberAccess(_)
                             if let Some(name) = self.sva_named_key(&a.expr) =>
                         {
                             if let Some(body) = self.sva_body_with_defaults(&name) {
@@ -1970,7 +1970,7 @@ impl Simulator {
                     // into the unclocked (boolean observed-probe) path, which
                     // silently drops a temporal property.
                     let mut clocked: Option<(Vec<EventExpr>, Expression)> = None;
-                    if !matches!(resolved_expr.kind, ExprKind::SvaClocked { .. }) {
+                    if !matches!(resolved_expr.kind, ExprKind::SvaClocked(_)) {
                         clocked = self.sva_lift_embedded_clock(&resolved_expr);
                     }
                     if clocked.is_none() {
@@ -2140,8 +2140,8 @@ impl Simulator {
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. }
-                                | ExprKind::RangeSelect { .. }
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::RangeSelect(_)
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Ident(_)
                         ) {
                         self.force_select_range(lvalue)
@@ -2276,8 +2276,8 @@ impl Simulator {
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. }
-                                | ExprKind::RangeSelect { .. }
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::RangeSelect(_)
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Ident(_)
                         )
                     {
@@ -2615,11 +2615,13 @@ impl Simulator {
         // interface (`cfg.vif.data`, `d.a.cfg.vif.cb.data`) targets
         // the bound instance. Resolved NOW, while the owner handles
         // and `this` are live: the commit runs later in a context
-        // where neither is.
+        // where neither is. §23.6, §7.10.1: `$root.top.a[i][k]`
+        // takes its select chain (`name_select_chain`).
         let lvalue_vif;
         let lvalue: &Expression = match self
             .vif_rebase_expr(lvalue)
             .or_else(|| self.inst_array_member_canon(lvalue))
+            .or_else(|| self.name_select_chain(lvalue))
         {
             Some(r) => {
                 lvalue_vif = r;
@@ -2689,7 +2691,7 @@ impl Simulator {
         // (`lhs <= [repeat(n)] @(edge sig) rhs`): capture RHS now into
         // `PendingIntraWrite` and park directly without virtual PIDs or AST
         // synthesis.
-        if matches!(&rvalue.kind, ExprKind::SystemCall { .. })
+        if matches!(&rvalue.kind, ExprKind::SystemCall(_))
             && let Some((n, event, rhs)) = self.intra_event_parts(rvalue, stmt.span)
         {
             let frozen_lvalue = self.freeze_lvalue_indices(lvalue);

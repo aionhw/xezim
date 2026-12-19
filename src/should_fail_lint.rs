@@ -604,7 +604,7 @@ fn check_array_flat_init(d: &VarDeclarator, scope: ConstScope, errs: &mut Vec<St
                     e.kind,
                     ExprKind::AssignmentPattern(_)
                         | ExprKind::TypedPattern { .. }
-                        | ExprKind::Replication { .. }
+                        | ExprKind::Replication(_)
                 ) {
                     return;
                 }
@@ -1855,7 +1855,7 @@ fn expr_is_xz_number(e: &Expression) -> bool {
 fn expr_contains_syscall(e: &Expression) -> bool {
     let mut found = false;
     for_each_expr(e, &mut |x| {
-        if matches!(&x.kind, ExprKind::SystemCall { .. }) {
+        if matches!(&x.kind, ExprKind::SystemCall(_)) {
             found = true;
         }
     });
@@ -3425,7 +3425,7 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
         }
     }
     let check = |e: &Expression, errs: &mut Vec<String>| {
-        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
             return;
         }
         let mut segs = Vec::new();
@@ -4232,7 +4232,7 @@ fn check_always_has_timing_control(
             // A user task may contain the timing control — cannot prove
             // otherwise here, so treat the block as legal. A task enable
             // without parentheses (`always my_task;`) is a bare name.
-            SK::Expr(e) => matches!(&e.kind, ExprKind::Call { .. } | ExprKind::Ident(_)),
+            SK::Expr(e) => matches!(&e.kind, ExprKind::Call(_) | ExprKind::Ident(_)),
             SK::SeqBlock { stmts, .. } | SK::ParBlock { stmts, .. } => {
                 stmts.iter().any(stmt_may_yield)
             }
@@ -4604,7 +4604,7 @@ fn check_pattern_counts(
             };
             let ordered = pat.iter().all(|p| {
                 matches!(p, AssignmentPatternItem::Ordered(e)
-                    if !matches!(e.kind, ExprKind::Replication { .. }))
+                    if !matches!(e.kind, ExprKind::Replication(_)))
             });
             if ordered && pat.len() as i64 != want {
                 errs.push(format!(
@@ -5122,7 +5122,7 @@ fn check_struct_pattern_coverage(
         let all_ordered = pat.iter().all(|p| {
             matches!(
                 p,
-                AssignmentPatternItem::Ordered(e) if !matches!(e.kind, ExprKind::Replication { .. })
+                AssignmentPatternItem::Ordered(e) if !matches!(e.kind, ExprKind::Replication(_))
             )
         });
         if all_ordered {
@@ -5249,7 +5249,7 @@ fn check_struct_pattern_coverage(
                                 matches!(
                                     item,
                                     AssignmentPatternItem::Ordered(e)
-                                        if !matches!(e.kind, ExprKind::Replication { .. })
+                                        if !matches!(e.kind, ExprKind::Replication(_))
                                 )
                             })
                 )
@@ -5271,7 +5271,7 @@ fn check_struct_pattern_coverage(
         let mut base = lhs;
         let mut k = 0usize;
         while let ExprKind::Index { expr, index } = &base.kind {
-            if matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeSelect { .. }) {
+            if matches!(index.kind, ExprKind::Range(..) | ExprKind::RangeSelect(_)) {
                 return;
             }
             k += 1;
@@ -6941,7 +6941,7 @@ fn check_nettype_partial_drivers(
                     || root
                         .selects
                         .iter()
-                        .any(|s| matches!(s.kind, ExprKind::RangeSelect { .. }));
+                        .any(|s| matches!(s.kind, ExprKind::RangeSelect(_)));
                 partial.then(|| root.name.name.clone())
             }
             ExprKind::Index { expr, .. } => {
@@ -10129,7 +10129,7 @@ fn check_unpacked_pattern_counts(items: &[ModuleItem], errs: &mut Vec<String>) {
             while let ExprKind::Index { expr, index } = &base.kind {
                 if matches!(
                     index.kind,
-                    ExprKind::Range(..) | ExprKind::RangeSelect { .. }
+                    ExprKind::Range(..) | ExprKind::RangeSelect(_)
                 ) {
                     return;
                 }
@@ -10194,7 +10194,7 @@ fn pattern_count(
     for it in items {
         match it {
             AssignmentPatternItem::Ordered(e)
-                if !matches!(e.kind, ExprKind::Replication { .. }) =>
+                if !matches!(e.kind, ExprKind::Replication(_)) =>
             {
                 ordered.push(e)
             }

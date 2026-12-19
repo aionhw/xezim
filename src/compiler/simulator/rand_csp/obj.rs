@@ -904,7 +904,7 @@ impl Simulator {
         Self::walk_operands(e, &mut |x| {
             if matches!(
                 x.kind,
-                ExprKind::Ident(_) | ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Ident(_) | ExprKind::Call(_) | ExprKind::MemberAccess(_)
             ) {
                 names = true;
             }

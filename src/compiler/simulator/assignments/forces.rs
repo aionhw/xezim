@@ -786,7 +786,7 @@ impl Simulator {
         &mut self,
         lv: &Expression,
     ) -> Option<(usize, Expression, u32, u32)> {
-        if matches!(lv.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_)) {
+        if matches!(lv.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_)) {
             return self.force_member_range(lv);
         }
         let (base, a, b) = match &lv.kind {

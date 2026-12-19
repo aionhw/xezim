@@ -2252,8 +2252,8 @@ impl Simulator {
             // that runs none (`member_read_width_probe`): sized by evaluating
             // it, `-a[k++] + a[1]` and `(a[k++] + 1) * a[1]` ran `k++` twice.
             ExprKind::Index { .. }
-            | ExprKind::RangeSelect { .. }
-            | ExprKind::MemberAccess { .. }
+            | ExprKind::RangeSelect(_)
+            | ExprKind::MemberAccess(_)
                 if Self::is_effect_select_read(expr) =>
             {
                 let probe = self.member_read_width_probe(expr);

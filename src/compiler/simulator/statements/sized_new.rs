@@ -28,7 +28,7 @@ impl Simulator {
             self.pin_stmt_recv_calls(&[expr]);
             // §10.10, §13.4.1: a call returning an unpacked array contributes
             // the elements it returns, in order (the call runs once).
-            if matches!(expr.kind, ExprKind::Call { .. })
+            if matches!(expr.kind, ExprKind::Call(_))
                 && let Some(src) = self.ret_collection_operand(expr)
             {
                 if let Some(src) = src.filter(|s| !self.is_associative_array(s)) {
@@ -147,7 +147,7 @@ impl Simulator {
     fn nested_concat_reads_unpacked(&mut self, parts: &[Expression]) -> bool {
         parts.iter().any(|part| match &Self::unparen(part).kind {
             ExprKind::Concatenation(items) => self.nested_concat_reads_unpacked(items),
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => self
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. } => self
                 .receiver_decl_type(part, 0)
                 .is_some_and(|(_, rank)| !rank.is_element()),
             _ => false,

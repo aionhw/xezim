@@ -1104,7 +1104,7 @@ impl Simulator {
         // (`ra[1].mem`), arrives as a MemberAccess chain rather than a flat
         // Ident. Resolve it as the hierarchical name it spells; without this
         // `$readmemh("f", r.mem)` in a task loaded nothing.
-        if matches!(expr.kind, ExprKind::MemberAccess { .. }) {
+        if matches!(expr.kind, ExprKind::MemberAccess(_)) {
             if let Some(flat) = self.member_chain_ident(expr) {
                 return self.resolve_memory_name(&flat, kind);
             }
@@ -1238,7 +1238,7 @@ impl Simulator {
         // memory.
         let name = match self.assoc_operand_name(arg) {
             Some(n) => n,
-            None if matches!(arg.kind, ExprKind::MemberAccess { .. }) => {
+            None if matches!(arg.kind, ExprKind::MemberAccess(_)) => {
                 let flat = self.member_chain_ident(arg)?;
                 self.assoc_operand_name(&flat)?
             }

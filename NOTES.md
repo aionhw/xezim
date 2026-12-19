@@ -8,6 +8,30 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+**Correctness**
+
+- Apply scoped UPF files independently to every selected instance. Resolve
+  supply connections across instance boundaries and preserve distinct supply
+  names.
+- Resolve power-switch states from their individual inputs and controls,
+  including partial power and error states. Respect the isolation supply
+  and clamp the selected output lanes.
+- Restore saved retention values and honor explicit exclusions from
+  retention.
+
+### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
+
+UPF power-down resets unretained collections on every transition. Class
+array bounds follow each specialization, and interface task exports support
+`extern forkjoin`. SDF annotation handles more delay constructs and applies
+runtime scale and log arguments. The simulator also reduces delayed-update
+work and supports VPI calls from a worker thread during a callback.
+
+Recompile `.xez` and `.xzc` designs saved with earlier releases. A
+`-v` or `-y` library file starts with command-line defines. Use
+`--carry-src-macros` if it needs macros from source files, and
+`--carry-lib-macros` if it needs macros from earlier library files.
+
 **Command line**
 
 - Accept version aliases, uncapped runs, compatibility defaults, and additional coverage and preprocessor options (#2055, #2056, #2058).
@@ -16,6 +40,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a value a VPI routine writes from `cbStartOfSimulation`, such as cocotb's
   `Immediate` write, the default sampled value of the bits it wrote, so an
   assertion attempt at a time-0 clock edge reads it (§16.5.1, #2109). Off by default.
+- `--sva-or-settle-early` (`XEZIM_SVA_OR_SETTLE_EARLY=1`) settles a property
+  `or` as soon as one operand holds vacuously while the other is pending: a
+  nonvacuous success if the pending operand is already known to be
+  nonvacuous, else a vacuous one. By default the attempt waits for the
+  pending operand, whose result decides the vacuity (§16.12.4, §16.14.8, #2232).
+- `--time0-arm-all-roots-first` (`XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1`) arms
+  the event-headed `always` blocks of every top-level module before the other
+  time-0 processes of any top, so an `always @(e)` in one top sees an
+  `initial` block in another top write `e` at time 0 (§4.7, §9.2, #2235). Off by
+  default: each top still starts as one block.
 
 **Performance**
 
@@ -29,6 +63,26 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   1,024 writers without adding an edge for every writer-reader pair (#1837).
 
 **Correctness**
+
+- Use the object's specialized bounds and declared order for fixed unpacked
+  class properties, including fixed arrays of queues and array queries
+  (§7.4.2, §8.25, §20.7, core #504).
+- Empty unretained queues, dynamic arrays and associative arrays on each UPF
+  power-down, including rows in fixed arrays (IEEE 1801 §4.4, #2234).
+- Run every exported definition of an `extern forkjoin` interface task
+  (§25.7.4, core #518).
+- Settle writes from an instance's static initializers before time zero
+  (§6.21, §10.3.2, #2218).
+- Fold constant reductions to their single-bit result in compiled selects
+  and replication counts (§11.4.9, #2220).
+- Preserve dynamic and queue-end indices in root-qualified array reads and
+  writes (§23.6, §7.10.1, #2223).
+- Resolve top- and unit-qualified collection selects in reads, nonblocking
+  writes, and queue methods (§3.12.1, §7.10, §10.4.2, §23.6, #2225–#2228).
+- Let library callers set a fresh coverage output path before each
+  simulation (#2222).
+- Resolve ordinary interface tasks defined by a connected module and
+  diagnose multiple exports (§25.7, #514 in core).
 
 - Preserve single evaluation of calls and side-effect selects in unpacked
   concatenation operands, and include every element returned by a method
@@ -49,6 +103,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   multi-dimensional packed element select; the formal keeps its own net
   driven by the connection assign instead of substituting the actual
   (§7.4.1, §23.3.3, core #461).
+
+- `$sdf_annotate` honours its `scale_factors`, `scale_type` and `log_file`
+  arguments: the SDF values are scaled (`FROM_MTM`, `FROM_MINIMUM`,
+  `FROM_TYPICAL`, `FROM_MAXIMUM`) before `mtm_spec` picks one, and the log
+  file gets a line for each annotated construct. A malformed scale argument
+  is reported and ignored. Scaling and log generation avoid extra copies of
+  the SDF and its annotation log (§32.9, #2241).
 
 - Preserve continuous assignments to array elements of nested unpacked
   structs, including packed selects and module-qualified targets
@@ -209,11 +270,25 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   arguments through Observed, Reactive, and Postponed (§16.4, #1997).
 - Run an `always_comb` once at time zero also when no other event is
   scheduled at time zero (§9.2.2.2.2).
+- Select row `a[i]` in `$root.top.a[i][k]` when `i` is `$`, a variable or a
+  call (made once), in reads and in blocking and nonblocking writes; the row
+  select was dropped, so `a[k]` was read or written (§23.6, §7.10.1).
 - Retain mailbox message types through `try_get` and `try_peek` and preserve the pending message on a mismatch (§15.4, #2092).
+- Deliver a parameterized mailbox's message to `try_get` and `try_peek`
+  whatever the type of the `put` argument it was converted from. An integer
+  put to `mailbox #(real)`, a real or enum put to `mailbox #(int)` and a
+  string literal put to a packed mailbox stayed in the box, and the call
+  returned -1 (§15.4.9).
 - Preserve full rows through unpacked array concatenation, evaluate selectors and receivers once, and diagnose unpacked operands nested in packed braces (§10.10, #2098, #2107).
 - Keep DPI buffers live through native calls and run the library simulator on its calling thread. Pass VPI write notification through the live simulator borrow (#2099, #2101, #2102).
 - Limit artifact and checkpoint decoding, contain restored output paths, and stage checkpoint, cache, DPI and waveform files in exclusive directories (#2103).
 - Commit a batch of zero-delay inertial VPI puts before invoking its value-change callbacks (§38.34, #2106).
+- Update the continuous assignments and `always_comb` blocks that read a
+  module variable written by a static variable initializer in an instance's
+  `initial` block before time zero, as for the top module (§6.21, §10.3.2).
+- Fold a constant reduction used as a select index, part-select width or
+  replication count in a continuous assignment or `always_comb` to its
+  one-bit result, not to its operand (§11.4.9).
 
 - Preserve unpacked array types in virtual overrides and identify the first
   static-task ref formal in declaration order (core #455, #449).
@@ -229,6 +304,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Set the coverage work-area path without changing the process environment (#2100).
 - Keep read-only level-sensitive blocks in the observer pass when the
   levelized settle is requested (#2108).
+- Accept VPI calls from another thread while the simulator waits in a VPI
+  routine, as cocotb's `bridge` makes them. Since 68b74813 they failed: the
+  time read as 0, and reading a signal crashed cocotb (§38, #2096).
 
 - Apply default distribution weights to values outside the listed ranges,
   including unsigned 64-bit properties (core #457, #2088).

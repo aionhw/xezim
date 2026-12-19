@@ -1303,16 +1303,16 @@ impl Simulator {
             e.kind,
             ExprKind::Ident(_)
                 | ExprKind::Index { .. }
-                | ExprKind::RangeSelect { .. }
-                | ExprKind::MemberAccess { .. }
-                | ExprKind::Call { .. }
-                | ExprKind::SystemCall { .. }
+                | ExprKind::RangeSelect(_)
+                | ExprKind::MemberAccess(_)
+                | ExprKind::Call(_)
+                | ExprKind::SystemCall(_)
         );
         if operand && self.operand_bind(e, cx, bound) == Some(true) {
             // A collection stays live while its foreach index changes. Bind
             // its storage in caller scope rather than leaving a caller handle
             // to be looked up after the solver switches to object scope.
-            if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+            if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
                 if let Some(name) = self.array_operand_name(e) {
                     *e = Self::chain_expr(&[name], e.span);
                     return;
@@ -1418,7 +1418,7 @@ impl Simulator {
         cx: &CallerScope,
         bound: &[String],
     ) -> Option<Vec<Expression>> {
-        if !matches!(r.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+        if !matches!(r.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             || self.operand_bind(r, cx, bound) != Some(true)
         {
             return None;
@@ -1643,7 +1643,7 @@ impl Simulator {
                 };
             }
         }
-        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
             // A plain `prop.x` path names no single element of a collection.
             if t.elem.is_some() {
                 return false;

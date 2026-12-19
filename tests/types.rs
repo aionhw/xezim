@@ -1049,3 +1049,5 @@ mod packed_struct_local_member_store;
 
 #[path = "types/nested_string_concat_param.rs"]
 mod nested_string_concat_param;
+#[path = "types/submodule_struct_array_member_writes.rs"]
+mod submodule_struct_array_member_writes;

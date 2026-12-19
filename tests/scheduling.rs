@@ -472,6 +472,8 @@ mod or_vacuity_508;
 
 #[path = "scheduling/or_settles_early_533.rs"]
 mod or_settles_early_533;
+#[path = "scheduling/sva_or_settle_early.rs"]
+mod sva_or_settle_early;
 
 #[path = "scheduling/until_folding_510.rs"]
 mod until_folding_510;
@@ -740,3 +742,18 @@ mod always_own_write_no_retrigger;
 
 #[path = "scheduling/program_zero_delay_reinactive.rs"]
 mod program_zero_delay_reinactive;
+
+#[path = "scheduling/time0_arm_all_roots_first.rs"]
+mod time0_arm_all_roots_first;
+#[path = "scheduling/comb_whole_struct_read_sensitivity.rs"]
+mod comb_whole_struct_read_sensitivity;
+#[path = "scheduling/function_callee_read_beside_formal.rs"]
+mod function_callee_read_beside_formal;
+#[path = "scheduling/observer_runs_after_settle.rs"]
+mod observer_runs_after_settle;
+#[path = "scheduling/star_suspending_body.rs"]
+mod star_suspending_body;
+#[path = "scheduling/lazy_initial_order.rs"]
+mod lazy_initial_order;
+#[path = "scheduling/lazy_initial_unrolled_1056.rs"]
+mod lazy_initial_unrolled_1056;

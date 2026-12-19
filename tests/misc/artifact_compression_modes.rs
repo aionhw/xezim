@@ -5,6 +5,17 @@
 
 use std::process::Command;
 
+/// Core #505: the reported 14 GiB SoC artifact fits the 64-bit limit
+/// without having to allocate such an artifact in this test.
+#[test]
+fn decoder_limit_allows_large_artifacts_on_64_bit_targets() {
+    use bincode::config::Config;
+
+    let expected = if usize::BITS >= 64 { 64_u64 << 30 } else { 1_u64 << 30 };
+    let config = xezim_core::xez_bincode_decode_config();
+    assert_eq!(config.limit().map(|limit| limit as u64), Some(expected));
+}
+
 fn xezim_bin() -> std::path::PathBuf {
     // Cargo names the binary it built for the integration tests.
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_xezim"))

@@ -157,7 +157,7 @@ impl Simulator {
         }
         matches!(
             cur.kind,
-            ExprKind::Null | ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+            ExprKind::Null | ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
         )
     }
 

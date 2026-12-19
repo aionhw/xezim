@@ -99,28 +99,6 @@ fn c14_5_clockvar_expression_unary_root() {
     );
 }
 
-// §14.4: Output skew (default output #2)
-#[test]
-fn c14_16_clocking_output_skew() {
-    check(
-        "14.16_clocking_output_skew",
-        include_str!("sv/14.16_clocking_output_skew.sv"),
-        "rcb",
-        Order::Exact,
-        &[
-            "T|r1|t=5000 cb.d=0 cb.dl=0 d=1",
-            "T|r1|t=15000 cb.d=1 cb.dl=1 d=2",
-            "T|r1|t=25000 cb.d=2 cb.dl=2 d=3",
-            "T|r1|t=35000 cb.d=3 cb.dl=3 d=4",
-            "T|r2|t=45000 cb.d=3 d=4",
-            "T|r2|t=55000 cb.d=4 d=5",
-            "T|r3|t=56000 dout=xx",
-            "T|r4|t=58000 dout=ab",
-        ],
-        &[],
-    );
-}
-
 // §14.5: a clockvar bound to a part-select samples and drives that slice
 #[test]
 fn c14_5_clockvar_slice_binding() {
@@ -171,19 +149,19 @@ fn c14_3_clocking_inout_signals() {
     );
 }
 
-// §14.4, §14.13: Input and output skews: input sampling (#1step, #N)
+// §14.4, §14.13, §14.16: sampled inputs and synchronous output skew.
 #[test]
-fn c14_4_clocking_input_sampling() {
+fn c14_4_clocking_input_and_output_skews() {
     check(
         "14.4_clocking_input_sampling",
         include_str!("sv/14.4_clocking_input_sampling.sv"),
         "rcb",
         Order::Exact,
         &[
-            "T|r1|t=5000 cb.d=0 cb.dl=0 d=1",
-            "T|r1|t=15000 cb.d=1 cb.dl=1 d=2",
-            "T|r1|t=25000 cb.d=2 cb.dl=2 d=3",
-            "T|r1|t=35000 cb.d=3 cb.dl=3 d=4",
+            "T|r1|t=5000 cb.d=0 cb.dl=0 observed=1 d=1",
+            "T|r1|t=15000 cb.d=1 cb.dl=1 observed=2 d=2",
+            "T|r1|t=25000 cb.d=2 cb.dl=2 observed=3 d=3",
+            "T|r1|t=35000 cb.d=3 cb.dl=3 observed=4 d=4",
             "T|r2|t=45000 cb.d=3 d=4",
             "T|r2|t=55000 cb.d=4 d=5",
             "T|r3|t=56000 dout=xx",

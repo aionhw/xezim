@@ -236,7 +236,7 @@ impl Simulator {
         // `first`, `last` and `num` do not read the receiver, but a call in
         // it still runs.
         if matches!(m, "first" | "last" | "num")
-            && (matches!(recv.kind, ExprKind::Call { .. }) || Self::chain_has_call_base(recv))
+            && (matches!(recv.kind, ExprKind::Call(_)) || Self::chain_has_call_base(recv))
         {
             let _ = self.eval_expr(recv);
         }

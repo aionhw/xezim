@@ -448,7 +448,7 @@ impl Simulator {
                         && matches!(
                             &call_args[0].kind,
                             ExprKind::Ident(_)
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                                 // `new this` in a clone
                                 // method copies the

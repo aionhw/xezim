@@ -844,6 +844,46 @@ impl Simulator {
                     })
                     .or(self.sdf_select)
                     .unwrap_or(super::sdf::DelaySelect::Typ);
+                // §32.9: arg 2 (config_file) has an implementation-defined
+                // format and is not read; args 3, 5 and 6 are log_file,
+                // scale_factors and scale_type.
+                let text_arg = |s: &mut Self, i: usize| {
+                    args.get(i).map(|a| s.system_string_arg(a)).unwrap_or_default()
+                };
+                let log_file = text_arg(self, 3);
+                let factors_text = text_arg(self, 5);
+                let type_text = text_arg(self, 6);
+                let factors = if factors_text.trim().is_empty() {
+                    None
+                } else {
+                    let f = super::sdf_args::parse_scale_factors(&factors_text);
+                    if f.is_none() {
+                        self.warn_system_task_once(
+                            "$sdf_annotate:scale_factors",
+                            &format!(
+                                "Warning: $sdf_annotate scale_factors \"{factors_text}\" is not \
+                                 \"min:typ:max\" (three non-negative reals); it is ignored \
+                                 (IEEE 1800-2023 §32.9)"
+                            ),
+                        );
+                    }
+                    f
+                };
+                let scale_type = if type_text.trim().is_empty() {
+                    super::sdf_args::ScaleType::Mtm
+                } else {
+                    super::sdf_args::parse_scale_type(&type_text).unwrap_or_else(|| {
+                        self.warn_system_task_once(
+                            "$sdf_annotate:scale_type",
+                            &format!(
+                                "Warning: $sdf_annotate scale_type \"{type_text}\" is not \
+                                 FROM_MTM, FROM_MINIMUM, FROM_TYPICAL or FROM_MAXIMUM; \
+                                 FROM_MTM is used (IEEE 1800-2023 §32.9)"
+                            ),
+                        );
+                        super::sdf_args::ScaleType::Mtm
+                    })
+                };
                 match std::fs::read_to_string(&path) {
                     Err(e) => {
                         eprintln!(
@@ -860,8 +900,35 @@ impl Simulator {
                             );
                             self.abort_run();
                         }
-                        Ok(sdf) => {
+                        Ok(mut sdf) => {
                             if delay_mode() != 1 {
+                                // §32.9: the selected source value still
+                                // applies when the three factors default to 1.
+                                if factors.is_some()
+                                    || scale_type != super::sdf_args::ScaleType::Mtm
+                                {
+                                    super::sdf_args::scale_sdf(
+                                        &mut sdf,
+                                        factors.unwrap_or([1.0; 3]),
+                                        scale_type,
+                                    );
+                                }
+                                if !log_file.trim().is_empty() {
+                                    let result = std::fs::File::create(log_file.trim()).and_then(|file| {
+                                        let mut out = std::io::BufWriter::new(file);
+                                        super::sdf_args::write_annotation_log(
+                                            &mut out, &sdf, &scope, select,
+                                        )?;
+                                        std::io::Write::flush(&mut out)
+                                    });
+                                    if let Err(e) = result {
+                                        eprintln!(
+                                            "Warning: $sdf_annotate cannot write log file '{}': {}",
+                                            log_file.trim(),
+                                            e
+                                        );
+                                    }
+                                }
                                 self.sdf_annotation =
                                     Some(self.resolve_sdf(sdf, select, Some(&scope)));
                                 self.apply_sdf_annotation_late();
@@ -2315,7 +2382,7 @@ impl Simulator {
     /// `string_props` hash probe so ordinary dotted array reads pay O(1).
     pub(super) fn string_prop_char_receiver(&mut self, expr: &Expression) -> bool {
         let base = Self::unparen(expr);
-        if matches!(base.kind, ExprKind::Call { .. }) {
+        if matches!(base.kind, ExprKind::Call(_)) {
             return self.string_chain_scalar(base);
         }
         let mut root = expr;
@@ -3381,7 +3448,7 @@ impl Simulator {
                                 // `Cls::S[i]`.
                                 if matches!(
                                     arg.kind,
-                                    ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                                    ExprKind::MemberAccess(_) | ExprKind::Index { .. }
                                 ) && let Some(s) = self.render_p_static_fixed_operand(arg)
                                 {
                                     result.push_str(&s);
@@ -3453,7 +3520,7 @@ impl Simulator {
                                 // scope, at the owning object's widths.
                                 if matches!(
                                     arg.kind,
-                                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                                    ExprKind::Index { .. } | ExprKind::MemberAccess(_)
                                 ) || matches!(&arg.kind, ExprKind::Ident(h) if h.path.len() > 1)
                                 {
                                     if let Some(core) = self.render_p_class_prop_path(arg) {
@@ -3483,7 +3550,7 @@ impl Simulator {
                                 // `$sformatf("%0p", cfg.sprint())`.
                                 if matches!(
                                     arg.kind,
-                                    ExprKind::Call { .. } | ExprKind::Concatenation(_)
+                                    ExprKind::Call(_) | ExprKind::Concatenation(_)
                                 ) && self.expr_is_string_valued(arg)
                                 {
                                     let v = self.eval_expr(arg);

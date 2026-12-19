@@ -1,6 +1,6 @@
 [package]
 name = "xezim"
-version = "0.11.7"
+version = "0.11.8"
 build = "src/build.rs"
 edition = "2024"
 rust-version = "1.100"
@@ -20,8 +20,8 @@ rand = "0.8"
 # `./scripts/use-local-core.sh` once (or use scripts/cargo-local.sh per
 # invocation) and plain `cargo build` uses it — no network, no git dep.
 # See "Working on xezim-core" in docs/building.md and AGENTS.md.
-xezim-core = { git = "https://github.com/aionhw/xezim-core.git", rev = "cb980263d0c8c309db04a90daf39fd03832a249d" }
-sv-parser = { git = "https://github.com/aionhw/xezim-core.git", rev = "cb980263d0c8c309db04a90daf39fd03832a249d" }
+xezim-core = { git = "https://github.com/aionhw/xezim-core.git", rev = "6e6dbb1928fb5a4e793ca207f8b146fc795e218b" }
+sv-parser = { git = "https://github.com/aionhw/xezim-core.git", rev = "6e6dbb1928fb5a4e793ca207f8b146fc795e218b" }
 libloading = "0.8"
 libffi = "3"
 libc = "0.2"

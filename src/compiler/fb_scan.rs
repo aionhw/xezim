@@ -367,7 +367,7 @@ impl FbScan<'_> {
                 }
                 // An argument may bind to an `output`/`ref` formal.
                 for (i, a) in args.iter().enumerate() {
-                    let input = matches!(&a.kind, ExprKind::NamedArg { .. })
+                    let input = matches!(&a.kind, ExprKind::NamedArg(_))
                         .then_some(false)
                         .or_else(|| inputs.as_ref().and_then(|v| v.get(i).copied()))
                         .unwrap_or(false);

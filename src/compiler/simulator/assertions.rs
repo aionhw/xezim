@@ -336,7 +336,7 @@ impl Simulator {
     /// unpacked array into the flat name the scope's own code uses
     /// (`blk[1].sig`).
     pub(super) fn sva_fold_scopes(&self, e: &mut Expression) {
-        if matches!(e.kind, ExprKind::MemberAccess { .. }) {
+        if matches!(e.kind, ExprKind::MemberAccess(_)) {
             if let Some(name) = self.sva_scope_name(e) {
                 let span = e.span;
                 let seg = crate::ast::expr::HierPathSegment {
@@ -506,7 +506,7 @@ impl Simulator {
             return None;
         }
         let body = decls.get(key.as_str())?;
-        matches!(body.kind, ExprKind::SvaClocked { .. }).then_some(key)
+        matches!(body.kind, ExprKind::SvaClocked(_)).then_some(key)
     }
 
     /// §16.13.6: the tracked sequences whose `triggered` or `matched` method
@@ -739,7 +739,7 @@ impl Simulator {
     pub(super) fn register_seq_endpoints(&mut self) {
         let mut leaves: HashSet<String> = HashSet::default();
         for (key, body) in &self.module.property_decls {
-            if matches!(body.kind, ExprKind::SvaClocked { .. })
+            if matches!(body.kind, ExprKind::SvaClocked(_))
                 && !self
                     .module
                     .property_params
@@ -907,7 +907,7 @@ impl Simulator {
             return e.clone();
         }
         match &e.kind {
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. }
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_)
                 if let Some(key) = self.sva_named_key(e) =>
             {
                 let name = key.as_str();
@@ -1562,6 +1562,35 @@ impl Simulator {
                 Self::sva_fails_at_end(body, bst)
             }
             _ => false,
+        }
+    }
+
+    /// `--sva-or-settle-early`: is the evaluation `st` of `node`, still
+    /// running, already known to be nonvacuous (§16.14.8)? A sequence's
+    /// always is; an implication's once an antecedent match has queued a
+    /// consequent whose evaluation is. Unlike `sva_attempt_nonvacuous`, a
+    /// consequent still waiting for its first tick counts, and so does any
+    /// other operator.
+    fn sva_known_nonvacuous(node: &SvaNode, st: &SvaState) -> bool {
+        match (node, st) {
+            (SvaNode::Not(n), SvaState::Not(s)) => Self::sva_known_nonvacuous(n, s),
+            (
+                SvaNode::Impl { cons: cn, .. },
+                SvaState::Impl {
+                    nonvacuous, cons, ..
+                },
+            ) => {
+                *nonvacuous
+                    || cons
+                        .iter()
+                        .any(|(_, cs)| Self::sva_known_nonvacuous(cn, cs))
+            }
+            (SvaNode::And(na, nb), SvaState::And { a, b, ra, rb })
+            | (SvaNode::Or(na, nb), SvaState::Or { a, b, ra, rb }) => {
+                ra.map_or_else(|| Self::sva_known_nonvacuous(na, a), |r| r.nonvacuous())
+                    || rb.map_or_else(|| Self::sva_known_nonvacuous(nb, b), |r| r.nonvacuous())
+            }
+            _ => true,
         }
     }
 
@@ -2476,6 +2505,16 @@ impl Simulator {
                             SvaOutcome::Vacuous
                         })
                     }
+                    // `--sva-or-settle-early`: an operand that held vacuously
+                    // settles the `or` at once beside one still pending,
+                    // nonvacuous only if the pending operand's evaluation is
+                    // already known to be.
+                    (Some(SvaOutcome::Vacuous), None) if sva_or_settle_early() => {
+                        Some(SvaOutcome::held(Self::sva_known_nonvacuous(nb, b)))
+                    }
+                    (None, Some(SvaOutcome::Vacuous)) if sva_or_settle_early() => {
+                        Some(SvaOutcome::held(Self::sva_known_nonvacuous(na, a)))
+                    }
                     _ => None,
                 }
             }
@@ -2746,7 +2785,7 @@ impl Simulator {
     pub(super) fn sva_has_inner_clock(e: &Expression) -> bool {
         let mut hit = false;
         Self::walk_operands(e, &mut |x| {
-            if matches!(x.kind, ExprKind::SvaClocked { .. }) {
+            if matches!(x.kind, ExprKind::SvaClocked(_)) {
                 hit = true;
             }
         });
@@ -3246,7 +3285,7 @@ impl Simulator {
             };
             // A later subroutine can read the endpoint after start-up.
             // Record it on this monitor so that read does not start another.
-            let seq_endpoint = matches!(body.kind, ExprKind::SvaClocked { .. }).then(|| {
+            let seq_endpoint = matches!(body.kind, ExprKind::SvaClocked(_)).then(|| {
                 Box::new(SeqEndpoint {
                     key: name.clone(),
                     last_end: None,
@@ -3529,7 +3568,7 @@ impl Simulator {
     pub(super) fn collect_sva_sels(&self, e: &Expression, out: &mut Vec<Expression>) {
         let chain = matches!(
             e.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_)
         );
         let array = Self::sva_sel_root(e).is_some_and(|h| {
             let n = self.resolve_hier_name(h);

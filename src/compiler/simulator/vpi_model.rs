@@ -5587,7 +5587,7 @@ fn obj_rel(
             v.to_i64().map(int_const)
         };
         match (rel, &e.kind) {
-            (c::PARENT, e2) if matches!(e2, ExprKind::Index { .. } | ExprKind::RangeSelect { .. }) => {
+            (c::PARENT, e2) if matches!(e2, ExprKind::Index { .. } | ExprKind::RangeSelect(_)) => {
                 let expr = match e2 {
                     ExprKind::Index { expr, .. } => expr,
                     ExprKind::RangeSelect(__z) => &__z.expr,

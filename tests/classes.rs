@@ -312,8 +312,6 @@ mod class_scoped_enum;
 mod class_type_param_properties;
 #[path = "classes/class_unpacked_struct_properties.rs"]
 mod class_unpacked_struct_properties;
-#[path = "classes/class_unpacked_struct_property.rs"]
-mod class_unpacked_struct_property;
 #[path = "classes/class_value_params.rs"]
 mod class_value_params;
 #[path = "classes/class_width_copy_fork.rs"]
@@ -584,8 +582,6 @@ mod std_randomize_struct;
 mod string_method_shadows_class_method;
 #[path = "classes/struct_formal_and_config_foreach.rs"]
 mod struct_formal_and_config_foreach;
-#[path = "classes/struct_output_formal.rs"]
-mod struct_output_formal;
 #[path = "classes/struct_output_inout_ref_formal.rs"]
 mod struct_output_inout_ref_formal;
 #[path = "classes/struct_with_class_handle.rs"]
@@ -1715,3 +1711,9 @@ mod typedef_spec_design_param_arg;
 mod typedef_spec_bits_arg;
 #[path = "classes/typedef_spec_time_arg.rs"]
 mod typedef_spec_time_arg;
+#[path = "classes/compiled_method_local_coll_compare.rs"]
+mod compiled_method_local_coll_compare;
+#[path = "classes/compiled_super_hidden_method_width.rs"]
+mod compiled_super_hidden_method_width;
+#[path = "classes/randomize_empty_dyn_foreach.rs"]
+mod randomize_empty_dyn_foreach;

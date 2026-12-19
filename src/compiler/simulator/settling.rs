@@ -948,7 +948,7 @@ impl Simulator {
                 // rather than re-running `f` N times inside per-member drivers.
                 if *explicit_delay == 0
                     && delay_exprs.is_none()
-                    && matches!(rhs.kind, ExprKind::Call { .. })
+                    && matches!(rhs.kind, ExprKind::Call(_))
                     && entry.cold.write_signal_ids.len() >= 2
                     && let Some(flat) = self.flat_member_name(lhs)
                 {
@@ -973,7 +973,7 @@ impl Simulator {
                         }
                     }
                 }
-                let rhs_is_call = matches!(rhs.kind, ExprKind::Call { .. });
+                let rhs_is_call = matches!(rhs.kind, ExprKind::Call(_));
                 if rhs_is_call {
                     self.pending_ret_collection = None;
                 }

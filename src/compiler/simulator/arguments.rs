@@ -1696,7 +1696,7 @@ impl Simulator {
         while let ExprKind::Paren(i) = &e.kind {
             e = i;
         }
-        if !matches!(e.kind, ExprKind::Call { .. }) {
+        if !matches!(e.kind, ExprKind::Call(_)) {
             return None;
         }
         let v = self.eval_expr(e);
@@ -1794,7 +1794,7 @@ impl Simulator {
             .filter(|(_, ce, _, _)| {
                 matches!(
                     ce.kind,
-                    ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                    ExprKind::MemberAccess(_) | ExprKind::Index { .. }
                 )
             })
             .count();
@@ -1903,7 +1903,7 @@ impl Simulator {
         }
         if !matches!(
             e.kind,
-            ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+            ExprKind::MemberAccess(_) | ExprKind::Index { .. }
         ) {
             return None;
         }
@@ -1941,7 +1941,7 @@ impl Simulator {
         }
         let root = match &e.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => h.path[0].name.name.as_str(),
-            ExprKind::MemberAccess { .. } => Self::expr_root_ident(e)?,
+            ExprKind::MemberAccess(_) => Self::expr_root_ident(e)?,
             _ => return None,
         };
         let marker = format!("{root}.");
@@ -2427,7 +2427,7 @@ impl Simulator {
     pub(super) fn array_actual_storage(&mut self, arg: &Expression) -> Option<String> {
         use crate::ast::expr::ExprKind;
         let arg = Self::unparen(arg);
-        if matches!(arg.kind, ExprKind::Call { .. }) {
+        if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg);
         }
         let ExprKind::Ident(h) = &arg.kind else {
@@ -3710,7 +3710,7 @@ impl Simulator {
         // must be filled from the formal's default, not evaluated as 0.
         if !args
             .iter()
-            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. } | ExprKind::Empty))
+            .any(|a| matches!(a.kind, ExprKind::NamedArg(_) | ExprKind::Empty))
         {
             return None;
         }

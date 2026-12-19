@@ -111,7 +111,10 @@ impl Simulator {
                     None
                 };
                 if let Some((mut dims, ew)) = layout {
-                    if let Some(declared) = cd.array_prop_decl_dims.get(member) {
+                    if let Some(declared) = self
+                        .unpacked_decl_dims_opt(name)
+                        .or_else(|| cd.array_prop_decl_dims.get(member).map(Vec::as_slice))
+                    {
                         for (dim, &(l, r)) in dims.iter_mut().zip(declared) {
                             if l > r {
                                 *dim = (dim.1, dim.0);
@@ -215,7 +218,7 @@ impl Simulator {
         e: &Expression,
     ) -> Option<(Vec<Value>, Vec<(i64, i64)>, Vec<Option<String>>, u32)> {
         let e = Self::unparen(e);
-        if !matches!(e.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. }) {
+        if !matches!(e.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_)) {
             return None;
         }
         let UnpackedLayout {
@@ -355,7 +358,7 @@ impl Simulator {
             // A hierarchical aggregate has element storage but no scalar
             // signal of its own. Preserve its registered full path before
             // resolving a same-named local in the active subroutine.
-            if (matches!(cur.kind, ExprKind::MemberAccess { .. })
+            if (matches!(cur.kind, ExprKind::MemberAccess(_))
                 || matches!(&cur.kind, ExprKind::Ident(h) if h.path.len() > 1))
                 && let Some(name) = self
                     .flat_member_name(cur)
@@ -606,7 +609,7 @@ impl Simulator {
         e: &Expression,
         values: &mut Vec<Value>,
     ) -> bool {
-        if !matches!(e.kind, ExprKind::MemberAccess { .. }) {
+        if !matches!(e.kind, ExprKind::MemberAccess(_)) {
             return false;
         }
         let Some(layout) = self
@@ -683,7 +686,7 @@ impl Simulator {
     pub(super) fn unpacked_selected_operand(&mut self, e: &Expression) -> Option<UnpackedElems> {
         if !matches!(
             e.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         ) {
             return None;
         }
@@ -723,7 +726,7 @@ impl Simulator {
     /// A fixed-array function result can target a selected row even when
     /// neither side has an explicit range select (§7.6, §13.4).
     fn selected_array_call(&self, lhs: &Expression, rhs: &Expression) -> bool {
-        matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })
+        matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_))
             && matches!(&Self::unparen(rhs).kind, ExprKind::Call(__c)
                 if self.call_returns_collection(&__c.func))
     }
@@ -880,7 +883,7 @@ impl Simulator {
         // Once the call has run, a missing or differently sized result
         // consumes the assignment without evaluating the call again.
         let rhs = Self::unparen(rvalue);
-        if dst.selected && matches!(rhs.kind, ExprKind::Call { .. }) {
+        if dst.selected && matches!(rhs.kind, ExprKind::Call(_)) {
             let values = self.unpacked_item_values(rhs)?;
             return Some(if values.len() == dst.names.len() { values } else { Vec::new() });
         }

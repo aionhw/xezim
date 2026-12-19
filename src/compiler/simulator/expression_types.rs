@@ -609,7 +609,7 @@ impl Simulator {
     pub(super) fn format_class_typename(&mut self, base: &str, type_args: &[Expression]) -> String {
         if !type_args
             .iter()
-            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }))
+            .any(|a| matches!(a.kind, ExprKind::NamedArg(_)))
         {
             let parts: Vec<String> = type_args
                 .iter()
@@ -813,7 +813,7 @@ impl Simulator {
     /// holder read in the holder object's own specialization. `None` for any
     /// other operand.
     pub(super) fn prop_decl_class_typename(&mut self, arg: &Expression) -> Option<String> {
-        if !matches!(arg.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+        if !matches!(arg.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
             return None;
         }
         let (handle, prop) = self.class_prop_receiver(arg)?;
@@ -1186,7 +1186,7 @@ impl Simulator {
                     // declared class sees, as the read of `this.f` does.
                     if !matches!(
                         base.kind,
-                        ExprKind::MemberAccess { .. } | ExprKind::Ident(_)
+                        ExprKind::MemberAccess(_) | ExprKind::Ident(_)
                     ) {
                         return None;
                     }

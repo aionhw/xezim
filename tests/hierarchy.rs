@@ -129,6 +129,10 @@ mod interface_array_element_ports;
 mod interface_array_whole_ports;
 #[path = "hierarchy/interface_default_clocking.rs"]
 mod interface_default_clocking;
+#[path = "hierarchy/interface_exported_tasks.rs"]
+mod interface_exported_tasks;
+#[path = "hierarchy/interface_forkjoin_tasks.rs"]
+mod interface_forkjoin_tasks;
 #[path = "hierarchy/ivtest_port_cluster.rs"]
 mod ivtest_port_cluster;
 #[path = "hierarchy/local_method_static_binding.rs"]
@@ -550,6 +554,8 @@ mod bind_instance_names_core_201;
 mod instance_struct_members_root_1046;
 #[path = "hierarchy/root_member_after_element_select.rs"]
 mod root_member_after_element_select;
+#[path = "hierarchy/root_select_before_last_select.rs"]
+mod root_select_before_last_select;
 #[path = "hierarchy/shared_net_initializer_targets.rs"]
 mod shared_net_initializer_targets;
 #[path = "hierarchy/negative_genvar_cached.rs"]
@@ -637,3 +643,6 @@ mod module_class_upward_task_call;
 
 #[path = "hierarchy/generate_instance_bad_named_port.rs"]
 mod generate_instance_bad_named_port;
+
+#[path = "hierarchy/qualified_collection_selects.rs"]
+mod qualified_collection_selects;

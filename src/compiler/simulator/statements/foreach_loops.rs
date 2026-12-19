@@ -128,7 +128,7 @@ impl Simulator {
         nvars: usize,
     ) -> Option<(Vec<(i64, i64)>, Vec<bool>)> {
         let is_range =
-            |e: &Expression| matches!(e.kind, ExprKind::Range(..) | ExprKind::RangeSelect { .. });
+            |e: &Expression| matches!(e.kind, ExprKind::Range(..) | ExprKind::RangeSelect(_));
         let mut base = array;
         let mut k = 0usize;
         while let ExprKind::Index { expr, index } = &base.kind {

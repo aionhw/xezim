@@ -49,9 +49,9 @@ impl Simulator {
         // a multi-dimensional static array.
         if (matches!(
             lhs.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         ) || matches!(&lhs.kind, ExprKind::MemberAccess(__z)
-            if matches!(&__z.expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })))
+            if matches!(&__z.expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_))))
             && let Some((spec, flat)) = self.spec_static_nd_chain(lhs)
         {
             let saved = match spec {
@@ -66,7 +66,7 @@ impl Simulator {
         // of it (`lane[0].nest[1][j] = v`).
         if matches!(
             lhs.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_)
         ) && let Some(folded) = self.inst_array_member_canon(lhs)
         {
             return self.assign_value_inner(&folded, val);
@@ -75,7 +75,7 @@ impl Simulator {
         // write the current object's declaration that `storage` sees.
         if matches!(
             lhs.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) && let Some(this_rel) = self.class_qualified_canon(lhs)
         {
             return self.assign_value_inner(&this_rel, val);
@@ -139,7 +139,7 @@ impl Simulator {
         // caller's actual; an aliased formal's local copy is refreshed so
         // any unredirected read path stays coherent.
         if self.ref_redirect_possible()
-            && matches!(lhs.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_))
+            && matches!(lhs.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
             && let Some(root) = Self::expr_root_first_seg(lhs)
             && self.ref_elem_handle_formal(root)
         {
@@ -198,6 +198,10 @@ impl Simulator {
         // bound instance, whatever the chain shape.
         if let Some(rewritten) = self.vif_rebase_expr(lhs) {
             return self.assign_value(&rewritten, val);
+        }
+        // §23.6, §7.10.1: `$root.top.qq[$][k] = v` (see `name_select_chain`).
+        if let Some(chain) = self.name_select_chain(lhs) {
+            return self.assign_value(&chain, val);
         }
         // §11.4.12: `$` in an index is the last valid index of the collection
         // being indexed. The READ paths install `dollar_bound` before
@@ -260,10 +264,10 @@ impl Simulator {
         // select-aware walk in `class_agg_member` splices the element's bits.
         if matches!(
             lhs.kind,
-            ExprKind::MemberAccess { .. }
+            ExprKind::MemberAccess(_)
                 | ExprKind::Ident(_)
                 | ExprKind::Index { .. }
-                | ExprKind::RangeSelect { .. }
+                | ExprKind::RangeSelect(_)
         ) {
             if let Some(r) = self.class_agg_member(lhs) {
                 return self.write_class_agg(&r, val);
@@ -273,7 +277,7 @@ impl Simulator {
         // unpacked-struct class property refers to (`r.h.k = v`, `o.r.h.k =
         // v`). The receiver is a struct leaf, not a handle variable, so no
         // arm below resolved it and the write was dropped.
-        if matches!(lhs.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_))
+        if matches!(lhs.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
             && !self.no_class_objects()
             && self.chain_may_name_struct_prop(lhs)
             && let Some((recv, member)) = Self::split_trailing_member(lhs)
@@ -528,7 +532,7 @@ impl Simulator {
             if !self.no_class_objects()
                 && matches!(
                     &expr.kind,
-                    ExprKind::MemberAccess { .. } | ExprKind::Ident(_) | ExprKind::This
+                    ExprKind::MemberAccess(_) | ExprKind::Ident(_) | ExprKind::This
                 )
             {
                 if let Some(r) = self.class_packed_elem_ref(expr, index) {
@@ -551,11 +555,11 @@ impl Simulator {
             && match &lhs.kind {
                 ExprKind::Index { expr, .. } => { matches!(
                     &expr.kind,
-                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. } | ExprKind::Ident(_)
+                    ExprKind::Index { .. } | ExprKind::MemberAccess(_) | ExprKind::Ident(_)
                 ) },
             ExprKind::RangeSelect(bx_range_select1) => { let expr = &bx_range_select1.expr; matches!(
                     &expr.kind,
-                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. } | ExprKind::Ident(_)
+                    ExprKind::Index { .. } | ExprKind::MemberAccess(_) | ExprKind::Ident(_)
                 ) },
                 _ => false,
             }
@@ -662,7 +666,7 @@ impl Simulator {
         if !self.no_class_objects()
             && matches!(
                 lhs.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             )
             && let Some(changed) = self.class_collection_member_select_write(lhs, val)
         {

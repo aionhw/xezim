@@ -15,7 +15,7 @@ impl Simulator {
         // A field of a variable split into segments reads the segments it
         // spans, so a relation on `cmd.base` and `cmd.sz` is judged once
         // those are fixed rather than once all of `cmd` is.
-        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             && let Some(segs) = self.csp_field_segs(csp, e)
         {
             out.extend(segs);
@@ -517,7 +517,7 @@ impl Simulator {
         }
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. } | ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::RangeSelect(_) | ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) || (!csp.segs.is_empty() && matches!(e.kind, ExprKind::Ident(_)))
         {
             if let Some(a) = self.csp_slice_ae(csp, e, env) {

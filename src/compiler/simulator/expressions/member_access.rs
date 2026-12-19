@@ -151,7 +151,7 @@ impl Simulator {
         // (`storage::s.f`) reads it through the current object.
         if matches!(
             expr.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) && let Some(this_rel) = self.class_qualified_canon(expr)
         {
             let folded = Expression::new(
@@ -308,7 +308,7 @@ impl Simulator {
         }
         // §27.6: through an indexed scope, `gen[1].cb.a` reads the block of
         // copy 1 (`u[0].cb.a`, of an instance-array element).
-        if matches!(expr.kind, ExprKind::MemberAccess { .. })
+        if matches!(expr.kind, ExprKind::MemberAccess(_))
             && let Some(flat) = self.clocking_indexed_term_as_ident(expr)
             && let ExprKind::Ident(h) = &flat.kind
         {
@@ -841,7 +841,7 @@ impl Simulator {
             // produce it), so only the base's TYPE is resolved here.
             if matches!(
                 &expr.kind,
-                ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Call(_) | ExprKind::MemberAccess(_)
             ) {
                 if let Some(su) = self.chain_base_packed_struct(expr) {
                     let (fields, total) = self.packed_agg_layout(&su);
@@ -1580,7 +1580,7 @@ impl Simulator {
                     Some(self.resolve_hier_name(h).into_owned()),
                 ),
                 ExprKind::This => (Some("this".to_string()), None),
-                ExprKind::MemberAccess { .. } | ExprKind::Ident(_) if handle == 0 => {
+                ExprKind::MemberAccess(_) | ExprKind::Ident(_) if handle == 0 => {
                     // §8.9: a static through a null property.
                     if let Some((o, p)) = self.handle_chain_owner(expr) {
                         if let Some((cn, spec)) =

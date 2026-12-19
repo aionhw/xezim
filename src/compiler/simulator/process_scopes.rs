@@ -3104,7 +3104,7 @@ impl Simulator {
         // (`obj.method;`). Extract the leaf callee name from any of these.
         let callee = match &expr.kind {
             ExprKind::Call(bx_call4) => { let func = &bx_call4.func; &**func },
-            other_kind @ (ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) => {
+            other_kind @ (ExprKind::Ident(_) | ExprKind::MemberAccess(_)) => {
                 let _ = other_kind;
                 expr
             }
@@ -4106,7 +4106,7 @@ impl Simulator {
     ) -> Option<(String, Value, Option<String>)> {
         if !matches!(
             lvalue.kind,
-            ExprKind::MemberAccess { .. } | ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::MemberAccess(_) | ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         ) && !matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.len() > 1)
         {
             return None;

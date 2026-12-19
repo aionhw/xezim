@@ -204,6 +204,12 @@ pub(super) struct VpiCbState {
     /// The statement the process loop just reported to cbStmt, so the
     /// `exec_statement` it falls through to does not report it again.
     stmt_reported: usize,
+    /// Nesting depth of active VPI callbacks on this simulator. Stored on
+    /// `Simulator` (not in thread-local storage) so a worker thread calling
+    /// `vpi_put_value` while the simulator waits in a callback still sees
+    /// `depth > 0` and defers `cbValueChange` instead of re-entering a
+    /// routine on the worker thread.
+    depth: u32,
 }
 
 impl Drop for VpiCbState {
@@ -303,7 +309,6 @@ impl Fire<'_> {
 }
 
 thread_local! {
-    static CB_DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
     /// Inside a cbPLIError routine: its own VPI errors do not re-enter it.
     static IN_PLI_ERROR_CB: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static PENDING_PLI_ERROR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -315,6 +320,7 @@ thread_local! {
 }
 
 struct CallbackContext {
+    simulator: *mut Simulator,
     previous_simulator: *mut Simulator,
     previous_borrowed: bool,
     previous_depth: u32,
@@ -324,8 +330,9 @@ impl CallbackContext {
     fn enter(simulator: *mut Simulator, depth: u32) -> Self {
         let previous_simulator = ACTIVE_SIMULATOR.with(|cell| cell.replace(simulator));
         let previous_borrowed = ACTIVE_SIM_BORROWED.with(|cell| cell.replace(false));
-        CB_DEPTH.with(|cell| cell.set(depth + 1));
+        unsafe { (*simulator).vpi_cb.depth = depth + 1 };
         Self {
+            simulator,
             previous_simulator,
             previous_borrowed,
             previous_depth: depth,
@@ -335,7 +342,10 @@ impl CallbackContext {
 
 impl Drop for CallbackContext {
     fn drop(&mut self) {
-        CB_DEPTH.with(|cell| cell.set(self.previous_depth));
+        // SAFETY: `SimLoan` is declared after `CallbackContext` and therefore
+        // drops first, waiting until no other thread holds a borrow of
+        // `self.simulator`.
+        unsafe { (*self.simulator).vpi_cb.depth = self.previous_depth };
         ACTIVE_SIMULATOR.with(|cell| cell.set(self.previous_simulator));
         ACTIVE_SIM_BORROWED.with(|cell| cell.set(self.previous_borrowed));
     }
@@ -348,7 +358,8 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     if sp.is_null() {
         return false;
     }
-    let depth = CB_DEPTH.with(|d| d.get());
+    let sim = unsafe { &mut *sp };
+    let depth = sim.vpi_cb.depth;
     if depth >= MAX_CB_DEPTH {
         static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
         if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
@@ -359,7 +370,6 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
         }
         return false;
     }
-    let sim = unsafe { &mut *sp };
     let (reason, rtn, user_data, reg_obj, time_type, value_format, tpu, one_shot) =
         match sim.vpi_cb.entries.get_mut(&id) {
             Some(e) if e.live => {
@@ -474,6 +484,7 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     sim.vpi_sync_output();
     {
         let _context = CallbackContext::enter(sp, depth);
+        let _loan = SimLoan::new(sp);
         type CbFn = unsafe extern "C" fn(*mut s_cb_data) -> c_int;
         // SAFETY: the VPI client registered this routine with the callback ABI.
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
@@ -1100,7 +1111,7 @@ impl Simulator {
 
     pub(super) fn vpi_vc_after_put_batch(&mut self) {
         if !self.dpi_value_change_cbs.is_empty()
-            && CB_DEPTH.with(|depth| depth.get()) == 0
+            && self.vpi_cb.depth == 0
             && vpi_is_active(self)
         {
             self.vpi_vc_poll();
@@ -1473,7 +1484,7 @@ impl Simulator {
 /// cbPLIError: a VPI routine reported an error (which `vpi_chk_error` returns
 /// inside the routine, and still returns to the caller afterwards).
 pub(super) fn vpi_notify_pli_error() {
-    if ACTIVE_SIMULATOR.with(|c| c.get().is_null()) || IN_PLI_ERROR_CB.with(|c| c.get()) {
+    if !has_active_sim() || IN_PLI_ERROR_CB.with(|c| c.get()) {
         return;
     }
     if ACTIVE_SIM_BORROWED.with(|c| c.get()) {
@@ -1507,7 +1518,7 @@ pub(super) fn vpi_flush_pli_error() {
 #[cold]
 #[inline(never)]
 pub(super) fn vpi_vc_written(sim: &mut Simulator, sig: usize) {
-    if sim.vpi_committing_put_batch || CB_DEPTH.with(|d| d.get()) > 0 || !vpi_is_active(sim) {
+    if sim.vpi_committing_put_batch || sim.vpi_cb.depth > 0 || !vpi_is_active(sim) {
         return;
     }
     let ids = sim
@@ -1608,7 +1619,29 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     let reg_time = if d.time.is_null() {
         None
     } else {
-        Some(unsafe { *d.time })
+        // SAFETY: callers may leave `real` (or `high`/`low` for
+        // `vpiSuppressTime`) uninitialized per IEEE 1800 §38.36, so read
+        // `type_` first and only load the active payload fields.
+        unsafe {
+            let type_ = std::ptr::addr_of!((*d.time).type_).read();
+            let mut t = s_vpi_time {
+                type_,
+                high: 0,
+                low: 0,
+                real: 0.0,
+            };
+            match type_ {
+                vpi::SIM_TIME => {
+                    t.high = std::ptr::addr_of!((*d.time).high).read();
+                    t.low = std::ptr::addr_of!((*d.time).low).read();
+                }
+                vpi::SCALED_REAL_TIME => {
+                    t.real = std::ptr::addr_of!((*d.time).real).read();
+                }
+                _ => {}
+            }
+            Some(t)
+        }
     };
     let reg_value_format = if d.value.is_null() {
         None
@@ -1896,7 +1929,7 @@ pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
         vpi_error(vpi::ERROR, "vpi_remove_cb: not a callback handle".into());
         return 0;
     };
-    if !ACTIVE_SIMULATOR.with(|c| c.get().is_null()) && try_active_sim("vpi_remove_cb", |sim| {
+    if has_active_sim() && try_active_sim("vpi_remove_cb", |sim| {
         // An assertion callback (Clause 39.4.2, `vpi_assert.rs`).
         if id & vpi_assert::CB_ID_BASE != 0 {
             sim.vpi_assert_remove_cb(id);

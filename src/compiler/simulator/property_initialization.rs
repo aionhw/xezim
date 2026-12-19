@@ -553,7 +553,7 @@ impl Simulator {
                     }
                 } else if matches!(
                     init.kind,
-                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                    ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
                 ) && self.is_associative_array(&scoped)
                     && self.assign_whole_coll(&scoped, None, init)
                 {

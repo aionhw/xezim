@@ -222,7 +222,7 @@ impl Simulator {
                 ));
             }
         } else {
-            if matches!(frozen.kind, ExprKind::Call { .. })
+            if matches!(frozen.kind, ExprKind::Call(_))
                 && let Some(value) = self.snapshot_aggregate_operand(&frozen, None)
             {
                 values.push(value);
@@ -393,7 +393,7 @@ impl Simulator {
             e
         });
         if let Some(selected) = selected
-            && !matches!(selected.kind, ExprKind::Call { .. })
+            && !matches!(selected.kind, ExprKind::Call(_))
         {
             return Some(self.freeze_conditional_path(selected, true));
         }
@@ -517,7 +517,7 @@ impl Simulator {
                         .and_then(|dt| self.unpacked_struct_of(&dt).map(|su| (dt, su))) },
                     _ => None,
                 };
-                let memo = (struct_call.is_none() && matches!(expr.kind, ExprKind::Call { .. }))
+                let memo = (struct_call.is_none() && matches!(expr.kind, ExprKind::Call(_)))
                     .then(|| self.recv_call_memo_hit(expr))
                     .flatten();
                 let base = if let Some((dt, su)) = struct_call {
@@ -543,7 +543,7 @@ impl Simulator {
                     )
                 } else if let Some(value) = memo {
                     self.conditional_receiver_expr(value, expr.span)
-                } else if matches!(expr.kind, ExprKind::Call { .. }) && evaluate {
+                } else if matches!(expr.kind, ExprKind::Call(_)) && evaluate {
                     let value = self.eval_expr(expr);
                     self.conditional_receiver_expr(value, expr.span)
                 } else {

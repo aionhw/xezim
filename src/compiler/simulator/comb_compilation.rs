@@ -229,7 +229,7 @@ impl Simulator {
             chain.push(member.name.as_str());
             cur = expr;
         }
-        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call { .. }) {
+        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call(_)) {
             return None;
         }
         let leaf_name = Self::resolve_hier_name_static(lhs_hier, &self.module);
@@ -2400,7 +2400,7 @@ impl Simulator {
             // it follows the structural delay mode.
             let select_target = matches!(
                 ca.lhs.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             );
             let select_fall = ca.delay_fall().or_else(|| {
                 ca.gate_delay_fall()
@@ -2448,7 +2448,7 @@ impl Simulator {
                     lo: 0,
                     width: 0,
                     vector: ca.origin().is_some()
-                        && matches!(ca.lhs.kind, ExprKind::RangeSelect { .. }),
+                        && matches!(ca.lhs.kind, ExprKind::RangeSelect(_)),
                     select_delays: Some((select_fall, ca.delay_off())),
                 })
             } else {
@@ -7238,8 +7238,8 @@ impl Simulator {
             (&lhs.kind, &rhs.kind),
             (ExprKind::Ident(_), ExprKind::Ident(_))
                 | (ExprKind::Ident(_), ExprKind::Index { .. })
-                | (ExprKind::RangeSelect { .. }, _)
-                | (_, ExprKind::RangeSelect { .. })
+                | (ExprKind::RangeSelect(_), _)
+                | (_, ExprKind::RangeSelect(_))
         )
     }
 
@@ -7514,8 +7514,8 @@ impl Simulator {
                 }
             }
             // Case 2: constant 1-D slice `assign dst[a:b] = src[c:d];` (or whole 1-D side).
-            _ if matches!(lhs.kind, ExprKind::RangeSelect { .. })
-                || matches!(rhs.kind, ExprKind::RangeSelect { .. }) =>
+            _ if matches!(lhs.kind, ExprKind::RangeSelect(_))
+                || matches!(rhs.kind, ExprKind::RangeSelect(_)) =>
             {
                 let resolve_1d_slice = |e: &Expression| -> Option<(usize, usize, isize)> {
                     match &e.kind {

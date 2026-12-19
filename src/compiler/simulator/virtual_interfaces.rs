@@ -981,7 +981,7 @@ impl Simulator {
             &rvalue.kind,
             ExprKind::Null
                 | ExprKind::Ident(_)
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Index { .. }
         ) || !self.static_vif_target_possible(lvalue)
         {
@@ -1580,7 +1580,7 @@ impl Simulator {
                         } else {
                             self.viface_var_aliases.remove(name);
                         }
-                    } else if matches!(&rvalue.kind, ExprKind::Call { .. }) {
+                    } else if matches!(&rvalue.kind, ExprKind::Call(_)) {
                         // `vd = mgr.get_vif();` — run the call; the callee's
                         // return recorded the bound instance (see the Return
                         // arm). Without this, accessor-style getters returned
@@ -2753,7 +2753,7 @@ impl Simulator {
                 _ => false,
             }
         }
-        if !matches!(e.kind, ExprKind::MemberAccess { .. }) {
+        if !matches!(e.kind, ExprKind::MemberAccess(_)) {
             return None;
         }
         let mut names = Vec::new();
@@ -2826,7 +2826,7 @@ impl Simulator {
                 _ => false,
             }
         }
-        if !matches!(e.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_))
+        if !matches!(e.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_))
             || !selects_a_scope(e)
         {
             return None;

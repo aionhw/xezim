@@ -733,7 +733,7 @@ impl Simulator {
                 if h.path.len() == 1 && h.path[0].selects.is_empty() && consts(&h.path[0].name.name));
             if set
                 && !constant
-                && matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+                && matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             {
                 return false;
             }

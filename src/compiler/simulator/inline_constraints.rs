@@ -171,7 +171,7 @@ impl Simulator {
         };
         matches!(
             inner.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         )
     }
 
@@ -758,7 +758,7 @@ impl Simulator {
         // resolves (whole arrays and queue/dynamic-collection members such as
         // `miq[1]` on `int miq[3][$]`): unpacked would flatten those to the
         // wrong leaves (issue #2027 #3).
-        if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. })
+        if matches!(expr.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_))
             && self.array_operand_name(expr).is_none()
             && let Some(el) = self.unpacked_operand_elems(expr)
         {
@@ -1387,7 +1387,7 @@ impl Simulator {
         // A bare name, or a class member reached through a handle (`h.m`).
         let base_name = match self.assoc_array_storage_name(cur) {
             Some(n) => n,
-            None if matches!(&cur.kind, ExprKind::MemberAccess { .. })
+            None if matches!(&cur.kind, ExprKind::MemberAccess(_))
                 || matches!(&cur.kind, ExprKind::Ident(h) if h.path.len() >= 2) =>
             {
                 match self.handle_assoc_storage_name(cur) {
@@ -1911,7 +1911,7 @@ impl Simulator {
         for it in flat {
             match it {
                 // §11.4.13: `size() inside {…}` written as an expression.
-                CI::Expr(e) if matches!(e.kind, ExprKind::Inside { .. }) => {
+                CI::Expr(e) if matches!(e.kind, ExprKind::Inside(_)) => {
                     let ExprKind::Inside(bx_inside1) = &e.kind else {
                         continue;
                     };let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges); 
@@ -3517,7 +3517,7 @@ impl Simulator {
         }
         // A scope target named through a handle (`std::randomize(obj.m)`,
         // `members`), keyed by `constraint_operand_name` like the targets.
-        if members && matches!(e.kind, ExprKind::MemberAccess { .. }) {
+        if members && matches!(e.kind, ExprKind::MemberAccess(_)) {
             if let Some(&idx) = self.constraint_operand_name(e).and_then(|n| names.get(&n)) {
                 let mut c = vec![0i128; ncols];
                 c[idx] = 1;
@@ -3985,7 +3985,7 @@ impl Simulator {
                 }
                 // A deeper select chain (`o.f.value`): the name of the same
                 // path written as one dotted identifier.
-                if matches!(expr.kind, ExprKind::MemberAccess { .. }) {
+                if matches!(expr.kind, ExprKind::MemberAccess(_)) {
                     let segs = Self::flatten_member_path(e)?;
                     let fh = crate::ast::expr::HierarchicalIdentifier {
                         root: None,

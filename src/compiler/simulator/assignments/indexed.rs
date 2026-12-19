@@ -763,7 +763,7 @@ impl Simulator {
         // write fell through and vanished (the RANGE form worked,
         // which is how it hid). Read the member slice, set the bit,
         // splice back through the central by-name setter.
-        if matches!(&expr.kind, ExprKind::MemberAccess { .. })
+        if matches!(&expr.kind, ExprKind::MemberAccess(_))
             || matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() > 1)
         {
             if let Some(base) = self.flat_member_name(expr) {

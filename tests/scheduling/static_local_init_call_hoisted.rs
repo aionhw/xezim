@@ -67,3 +67,40 @@ endmodule
         .collect();
     assert_eq!(lines, ["T|nonnull=1"]);
 }
+
+/// §6.21, §10.3.2: the same initializer in a module instance's `initial`
+/// block. Its write to a module variable reaches the continuous assignment
+/// and the `always_comb` that read the variable, as in the top module.
+/// Expected values match Verilator 5.046.
+#[test]
+fn procedural_static_call_in_instance_updates_continuous_assign() {
+    let src = r#"module child(output logic [7:0] o);
+  int v;
+  logic [7:0] c;
+  assign o = v[7:0];
+  always_comb c = v[7:0] + 8'd1;
+  function automatic int init();
+    v = 42;
+    return 7;
+  endfunction
+  initial begin
+    static int s = init();
+    #1 $display("T|s=%0d v=%0d o=%0d c=%0d", s, v, o, c);
+  end
+endmodule
+
+module top;
+  wire [7:0] o;
+  child u(.o(o));
+  initial #2 $display("T|top o=%0d", o);
+endmodule
+"#;
+    let sim = xezim::simulate(src, 1000).expect("simulate");
+    let lines: Vec<&str> = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .filter(|l| l.starts_with("T|"))
+        .collect();
+    assert_eq!(lines, ["T|s=7 v=42 o=42 c=43", "T|top o=42"]);
+}

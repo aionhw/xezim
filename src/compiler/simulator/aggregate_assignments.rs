@@ -58,7 +58,10 @@ impl Simulator {
             let Some(class_def) = self.module.classes.get(&name) else {
                 break;
             };
-            if let Some(dd) = class_def.array_prop_decl_dims.get(member) {
+            if let Some(dd) = self
+                .unpacked_decl_dims_opt(&scoped)
+                .or_else(|| class_def.array_prop_decl_dims.get(member).map(Vec::as_slice))
+            {
                 descending = dd.iter().map(|&(l, r)| l > r).collect();
             }
             if let Some((shape, _)) = class_def.array_nd_properties.get(member) {
@@ -249,7 +252,7 @@ impl Simulator {
     /// anything else come back whole, with no selects.
     pub(super) fn split_row_selects(e: &Expression) -> (Expression, Vec<Expression>) {
         let is_range =
-            |x: &Expression| matches!(x.kind, ExprKind::Range(..) | ExprKind::RangeSelect { .. });
+            |x: &Expression| matches!(x.kind, ExprKind::Range(..) | ExprKind::RangeSelect(_));
         let mut sels: Vec<Expression> = Vec::new();
         let mut cur = e;
         while let ExprKind::Index { expr, index } = &cur.kind {
@@ -964,7 +967,7 @@ impl Simulator {
         let e = Self::unparen(e);
         if !matches!(
             e.kind,
-            ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) || !Self::cond_expr_is_effect_free(e, false)
         {
             return false;
@@ -2111,7 +2114,7 @@ impl Simulator {
         let [AssignmentPatternItem::Ordered(e)] = items else {
             return None;
         };
-        if !matches!(e.kind, ExprKind::Replication { .. }) {
+        if !matches!(e.kind, ExprKind::Replication(_)) {
             return None;
         }
         let expanded =
@@ -2557,7 +2560,7 @@ impl Simulator {
                     local_types.push((key_dt.clone(), v));
                 }
                 AssignmentPatternItem::Keyed(k, v) => {
-                    if matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+                    if matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
                         && let Some((key_dt, _)) = self.array_pattern_type_key(item)
                     {
                         local_types.push((key_dt, v));
@@ -4191,7 +4194,7 @@ impl Simulator {
             let name = self.selected_ident_coll_name(e)?;
             return self.is_associative_array(&name).then_some(name);
         }
-        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
             return None;
         }
         self.plain_assoc_operand(e)
@@ -6155,7 +6158,7 @@ impl Simulator {
         // (`qq.push_back(mk(3))`): it is evaluated once and its returned
         // elements become the new row. Evaluated as one scalar it pushed an
         // empty row.
-        if matches!(Self::unparen(arg).kind, ExprKind::Call { .. })
+        if matches!(Self::unparen(arg).kind, ExprKind::Call(_))
             && let Some(ret) = self.ret_collection_operand(arg)
         {
             let n = ret.as_deref().map_or(0, |src| self.get_queue_size(src));
@@ -6305,7 +6308,7 @@ impl Simulator {
                 // collection of structs (`arr[k]`, `this.q[2]`, `h.aa["k"]`, a
                 // nested struct member of one) keeps its members in the object
                 // under `<handle>#arr[k].<m>`.
-                if matches!(arg.kind, ExprKind::Index { .. } | ExprKind::MemberAccess { .. })
+                if matches!(arg.kind, ExprKind::Index { .. } | ExprKind::MemberAccess(_))
                     && !self.no_class_objects()
                     && self.chain_may_name_struct_prop(arg)
                     && let Some(src) = self.class_struct_element_path(arg)
@@ -7350,7 +7353,7 @@ impl Simulator {
                 self.resolve_type_key_name(&id.name).map(|dt| (dt, e))
             }
             AssignmentPatternItem::Keyed(k, e) => {
-                if !matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+                if !matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_)) {
                     return None;
                 }
                 if let ExprKind::Ident(h) = &k.kind
@@ -7452,7 +7455,7 @@ impl Simulator {
                     }
                 }
                 AssignmentPatternItem::Keyed(k, e) => {
-                    if matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+                    if matches!(k.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
                         && let Some((key_dt, _)) = self.array_pattern_type_key(item)
                     {
                         if let Some(edt) = elem_dt
@@ -7924,7 +7927,7 @@ impl Simulator {
             || parts.iter().any(|p| {
                 !matches!(
                     Self::unparen(p).kind,
-                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                    ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
                 )
             })
         {

@@ -11,6 +11,7 @@ of options and environment variables is in the
 * [Cocotb Python testbenches](#cocotb-python-testbenches)
 * [VPI assertion integration](#vpi-assertion-integration)
 * [Random seeds and weighted distributions](#random-seeds-and-weighted-distributions)
+* [Parameterized class collections](#parameterized-class-collections)
 * [Memory files](#memory-files)
 * [Waveforms](#waveforms)
 * [Checkpoints](#checkpoints)
@@ -167,6 +168,29 @@ constraint can therefore change both the sequence and its histogram.
 Values within a range item are sampled, so balanced item counts do not imply
 exact counts for each value inside the range. Do not rely on a particular
 sequence or solver strategy remaining unchanged across releases.
+
+## Parameterized class collections
+
+Fixed unpacked bounds on a class property use that object's specialization
+(IEEE 1800-2023 §7.4.2, §8.25). This also applies when each element of a
+fixed outer array is a queue. The array query functions and `foreach` use
+the specialized bounds and their declared order.
+
+```systemverilog
+class bank #(int N = 2);
+  int values[N-1:0];
+  int pending[N-1:0][$];
+endclass
+
+module top;
+  bank #(4) b = new;
+  initial begin
+    b.pending[3].push_back(7);
+    $display("%0d %0d %0d", $left(b.values), $size(b.pending),
+             b.pending[3].size()); // 3 4 1
+  end
+endmodule
+```
 
 ## Memory files
 

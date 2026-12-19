@@ -205,7 +205,7 @@ impl Simulator {
                 // specialization's multi-dimensional static array.
                 if matches!(
                     base.kind,
-                    ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                    ExprKind::Index { .. } | ExprKind::RangeSelect(_)
                 ) && let Some((spec, flat)) = self.spec_static_nd_chain(expr)
                 {
                     return self.eval_spec_static_chain(spec, &flat, ctx_width, unsigned_context);
@@ -241,7 +241,7 @@ impl Simulator {
                 }
                 if matches!(
                     base.kind,
-                    ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                    ExprKind::Call(_) | ExprKind::MemberAccess(_)
                 ) && let Some(v) = self.recv_call_once_eval(expr, ctx_width)
                 {
                     return v;
@@ -257,7 +257,7 @@ impl Simulator {
                     return v;
                 }
                 if matches!(&func.kind, ExprKind::MemberAccess(__z)
-                    if matches!(&__z.expr.kind, ExprKind::Call { .. } | ExprKind::MemberAccess { .. }))
+                    if matches!(&__z.expr.kind, ExprKind::Call(_) | ExprKind::MemberAccess(_)))
                     && let Some(v) = self.recv_call_once_eval(expr, ctx_width)
                 {
                     return v;
@@ -269,6 +269,14 @@ impl Simulator {
                 }
             }
             ExprKind::Index { expr: base, .. } => {
+                // §7.10.1, §11.4.2: preserve each qualified queue index and
+                // capture side effects before the collection probes inspect it.
+                if let Some(chain) = self.name_select_chain(expr) {
+                    let chain = self
+                        .rewrite_lvalue_index_side_effects(&chain)
+                        .unwrap_or(chain);
+                    return self.eval_expr_ctx_inner(&chain, ctx_width, unsigned_context);
+                }
                 // §8.25: `p#(3)::SQ[2][1]` selects from that specialization's
                 // store of a multi-dimensional static array.
                 if let Some((spec, flat)) = self.spec_static_nd_chain(expr) {
@@ -276,7 +284,7 @@ impl Simulator {
                 }
                 if matches!(
                     base.kind,
-                    ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                    ExprKind::Call(_) | ExprKind::MemberAccess(_)
                 ) && let Some(v) = self.recv_call_once_eval(expr, ctx_width)
                 {
                     return v;
@@ -296,7 +304,14 @@ impl Simulator {
                     return v;
                 }
              },
-            ExprKind::RangeSelect(bx_range_select1) => {let base = &bx_range_select1.expr; 
+            ExprKind::RangeSelect(bx_range_select1) => {let base = &bx_range_select1.expr;
+                // §7.10.1, §11.4.2: preserve qualified range/index selects.
+                if let Some(chain) = self.name_select_chain(expr) {
+                    let chain = self
+                        .rewrite_lvalue_index_side_effects(&chain)
+                        .unwrap_or(chain);
+                    return self.eval_expr_ctx_inner(&chain, ctx_width, unsigned_context);
+                }
                 // §8.25: `p#(3)::SQ[2][1]` selects from that specialization's
                 // store of a multi-dimensional static array.
                 if let Some((spec, flat)) = self.spec_static_nd_chain(expr) {
@@ -304,7 +319,7 @@ impl Simulator {
                 }
                 if matches!(
                     base.kind,
-                    ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                    ExprKind::Call(_) | ExprKind::MemberAccess(_)
                 ) && let Some(v) = self.recv_call_once_eval(expr, ctx_width)
                 {
                     return v;
@@ -404,7 +419,7 @@ impl Simulator {
             if !self.module.packages.is_empty()
                 && matches!(
                     expr.kind,
-                    ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                    ExprKind::Index { .. } | ExprKind::RangeSelect(_)
                 )
                 && !pkg_qual_collection
             {
@@ -477,7 +492,7 @@ impl Simulator {
             // reads the caller's actual (see `ref_formal_redirect_hier`).
             if matches!(
                 expr.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             ) && self.ref_redirect_possible()
             {
                 if let Some(rewritten) = self.ref_formal_redirect_inner(expr, false) {
@@ -561,7 +576,7 @@ impl Simulator {
             // resolves the element first.
             if matches!(
                 expr.kind,
-                ExprKind::Index { .. } | ExprKind::MemberAccess { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::MemberAccess(_) | ExprKind::RangeSelect(_)
             ) && !self.no_class_objects()
                 && Self::chain_maybe_class_agg(
                     expr,
@@ -601,7 +616,7 @@ impl Simulator {
             // pays for the walk.
             if matches!(
                 expr.kind,
-                ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                ExprKind::MemberAccess(_) | ExprKind::Index { .. }
             ) && Self::chain_has_call_base(expr)
             {
                 if let Some(v) = self.eval_unpacked_call_member(expr) {
@@ -3335,7 +3350,7 @@ impl Simulator {
                 // `this.s[i]`, `C::st[i]`, `h.q[k][i]`, `h.parr[1].name[0]`,
                 // `get().n.t[1]`, `mkst().name[1]` returns signed `byte` (0 out
                 // of range), not bit `i` of the 1024-bit container.
-                let string_call = matches!(&Self::unparen(expr).kind, ExprKind::Call { .. });
+                let string_call = matches!(&Self::unparen(expr).kind, ExprKind::Call(_));
                 if (string_call || !self.module.classes.is_empty() || !self.string_member_names.is_empty())
                     && self.string_prop_char_receiver(expr)
                 {
@@ -3355,7 +3370,7 @@ impl Simulator {
                 // (`storage::arr[1]`) reads it through the current object.
                 if matches!(
                     expr.kind,
-                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                    ExprKind::Index { .. } | ExprKind::MemberAccess(_)
                 ) && let Some(this_rel) = self.class_qualified_canon(expr)
                 {
                     let folded = Expression::new(
@@ -3397,7 +3412,7 @@ impl Simulator {
                     return Self::sv_byte(text.get(i).copied().unwrap_or(0));
                 }
 
-                if self.any_events_possible() && !matches!(&expr.kind, ExprKind::Call { .. }) {
+                if self.any_events_possible() && !matches!(&expr.kind, ExprKind::Call(_)) {
                     let leaf = match &expr.kind {
                         ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
                         ExprKind::MemberAccess(bx_member_access4) => { let member = &bx_member_access4.member; Some(member.name.as_str()) },
@@ -3425,7 +3440,7 @@ impl Simulator {
                 {
                     return v;
                 }
-                if matches!(expr.kind, ExprKind::MemberAccess { .. })
+                if matches!(expr.kind, ExprKind::MemberAccess(_))
                     && let Some(value) = self.declared_module_memory_read(expr, index)
                 {
                     return value;
@@ -3544,7 +3559,7 @@ impl Simulator {
                     }
                 }
                 if let ExprKind::MemberAccess(bx_member_access5) = &expr.kind
-                    && (matches!(bx_member_access5.expr.kind, ExprKind::MemberAccess { .. })
+                    && (matches!(bx_member_access5.expr.kind, ExprKind::MemberAccess(_))
                         // Â§7.4.5 implicit-`this` receiver: `frame.lanes[0]`
                         // inside a method flattens to
                         // `MemberAccess{ Ident[frame], lanes }`.
@@ -3752,7 +3767,7 @@ impl Simulator {
                 if !self.no_class_objects()
                     && matches!(
                         &expr.kind,
-                        ExprKind::MemberAccess { .. } | ExprKind::Ident(_) | ExprKind::This
+                        ExprKind::MemberAccess(_) | ExprKind::Ident(_) | ExprKind::This
                     )
                 {
                     if let Some(r) = self.class_packed_elem_ref(expr, index) {
@@ -4715,7 +4730,7 @@ impl Simulator {
                 // empty even though `len()` reported the right length.
                 if matches!(
                     expr.kind,
-                    ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+                    ExprKind::Index { .. } | ExprKind::MemberAccess(_)
                 ) {
                     if let Some(fname) = self.flat_member_name(expr) {
                         if self.is_string_collection(&fname) {

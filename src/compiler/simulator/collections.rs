@@ -2147,7 +2147,7 @@ impl Simulator {
             // (`box#(PX)::item_t`) folds its specialization arguments so
             // `box#(PX)::item_t` and `box#(5)::item_t` key one specialization.
             ExprKind::MemberAccess(bx_member_access2)
-                if matches!(&bx_member_access2.expr.kind, ExprKind::Specialization { .. }) =>
+                if matches!(&bx_member_access2.expr.kind, ExprKind::Specialization(_)) =>
             {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                 let scope = self.expr_to_spec_fragment(expr)?;
                 Some(format!("{}::{}", scope, member.name))
@@ -2159,8 +2159,8 @@ impl Simulator {
             | ExprKind::Unary { .. }
             | ExprKind::Paren(_)
             | ExprKind::Conditional { .. }
-            | ExprKind::SystemCall { .. }
-            | ExprKind::MemberAccess { .. } => self
+            | ExprKind::SystemCall(_)
+            | ExprKind::MemberAccess(_) => self
                 .fold_package_const_expr(e)
                 .or_else(|| self.fold_design_param_expr(e))
                 .or_else(|| self.fold_design_time_expr(e)),
@@ -3228,6 +3228,11 @@ impl Simulator {
     /// a function call whose purity is not known?
     pub(super) fn lvalue_has_incdec_index(lhs: &Expression) -> bool {
         match &lhs.kind {
+            ExprKind::Ident(name) => name
+                .path
+                .iter()
+                .flat_map(|segment| &segment.selects)
+                .any(|select| !Self::cond_expr_is_effect_free(select, false)),
             ExprKind::Index { expr, index } => {
                 !Self::cond_expr_is_effect_free(index, false) || Self::lvalue_has_incdec_index(expr)
             }
@@ -3257,6 +3262,9 @@ impl Simulator {
         &mut self,
         lhs: &Expression,
     ) -> Option<Expression> {
+        if let Some(chain) = self.name_select_chain(lhs) {
+            return self.rewrite_lvalue_index_side_effects(&chain);
+        }
         match &lhs.kind {
             ExprKind::Index { expr, index } => {
                 let inner = self.rewrite_lvalue_index_side_effects(expr);
@@ -6311,7 +6319,7 @@ impl Simulator {
         // §18.7: the empty argument parentheses may be omitted. The parser
         // then retains the method reference rather than a Call node; falling
         // through to eval_expr executes randomize but discards its with block.
-        if !matches!(call.kind, ExprKind::Call { .. }) {
+        if !matches!(call.kind, ExprKind::Call(_)) {
             let call = Expression::new(
                 ExprKind::Call(Box::new(CallData {
                     func: Box::new(call.clone()),

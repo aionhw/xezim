@@ -182,7 +182,7 @@ impl Simulator {
         // An EXPRESSION operand: a class-typed variable, property or `this`.
         if !matches!(
             arg.kind,
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::This
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::This
         ) {
             return None;
         }

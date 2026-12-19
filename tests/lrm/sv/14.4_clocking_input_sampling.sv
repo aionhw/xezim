@@ -9,12 +9,13 @@ module rcb;
     default input #1step output #2;
     input d;
     input #3 dl = d;
+    input #0 observed = d;
     output dout;
   endclocking
   initial begin
     repeat (4) begin
       @(cb);
-      $display("T|r1|t=%0t cb.d=%0d cb.dl=%0d d=%0d", $time, cb.d, cb.dl, d);
+      $display("T|r1|t=%0t cb.d=%0d cb.dl=%0d observed=%0d d=%0d", $time, cb.d, cb.dl, cb.observed, d);
     end
     repeat (2) begin
       @(posedge clk);

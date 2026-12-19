@@ -140,7 +140,7 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn compile_expr(&mut self, expr: &Expression, ctx_width: u32) -> Option<RegId> {
         // §8.8: a bare typed constructor `C::new` constructs, as `C::new()`
         // does, rather than reading a class-scope name.
-        if !matches!(expr.kind, ExprKind::Call { .. })
+        if !matches!(expr.kind, ExprKind::Call(_))
             && let Some((prefix, _)) = crate::compiler::simulator::Simulator::typed_ctor_call(expr)
             && self.scope_static_receivers.contains(prefix)
         {
@@ -181,7 +181,7 @@ impl<'a> BytecodeCompiler<'a> {
         // expression in the interpreter (a statement fallback, `void'(...)`)
         // makes the call itself, so the compiled one must not stay.
         let call_start =
-            matches!(expr.kind, ExprKind::Call { .. }).then(|| (self.insns.len(), self.next_reg));
+            matches!(expr.kind, ExprKind::Call(_)).then(|| (self.insns.len(), self.next_reg));
         let Some(result) = self.compile_expr_inner(expr, ctx_width, unsigned_context) else {
             if let Some((start, first_reg)) = call_start {
                 self.truncate_insns(start);
@@ -221,7 +221,7 @@ impl<'a> BytecodeCompiler<'a> {
         // `$` to its own base.
         if matches!(
             expr.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_)
         ) && self.inst_array_multidim_elem(expr)
         {
             // #1108: an element of a multidimensional array member of an
@@ -231,7 +231,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         if matches!(
             expr.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_)
         ) && crate::compiler::simulator::Simulator::select_mentions_dollar(expr)
         {
             let dest = self.emit_expr_fallback(expr, ctx_width, "dollar_select");
@@ -1374,7 +1374,7 @@ impl<'a> BytecodeCompiler<'a> {
                 while let ExprKind::Paren(inner) = &select_base.kind {
                     select_base = inner;
                 }
-                if matches!(select_base.kind, ExprKind::Call { .. }) {
+                if matches!(select_base.kind, ExprKind::Call(_)) {
                     if let Some(dest) = self.emit_expr_fallback(whole, ctx_width, "call_result_index") {
                         return Some(dest);
                     }
@@ -2880,7 +2880,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     });
                     let inner_is_call =
-                        matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call { .. }));
+                        matches!(args.get(1).map(|a| &a.kind), Some(ExprKind::Call(_)));
                     // §6.24.1: a cast whose operand is a STREAMING concat yields its
                     // elements — route the natural-width (no element-collapse)
                     // interpretation to the AST, which knows the target's packed
@@ -3371,7 +3371,7 @@ impl<'a> BytecodeCompiler<'a> {
                     || Self::is_new_shape(rvalue)
                     || matches!(rvalue.kind, ExprKind::ShallowCopy { .. })
                     || (self.method_mode
-                        && matches!(rvalue.kind, ExprKind::Call { .. })
+                        && matches!(rvalue.kind, ExprKind::Call(_))
                         && self.local_coll_lhs_key(lvalue).is_some())
                 {
                     if let Some(r) = self.emit_expr_fallback(expr, ctx_width, "Expr_AssignExpr") {
@@ -3939,7 +3939,7 @@ impl<'a> BytecodeCompiler<'a> {
                         .all(|p| matches!(p.direction, crate::ast::types::PortDirection::Input))
                     && !args
                         .iter()
-                        .any(|a| matches!(a.kind, ExprKind::NamedArg { .. }))
+                        .any(|a| matches!(a.kind, ExprKind::NamedArg(_)))
                 {
                     let call_start = self.insns.len();
                     let call_next = self.next_reg;
@@ -4186,7 +4186,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // semantics on unpacked structs. Let the statement bail.
                 let pattern_like = matches!(
                     other,
-                    ExprKind::AssignmentPattern(_) | ExprKind::NamedArg { .. }
+                    ExprKind::AssignmentPattern(_) | ExprKind::NamedArg(_)
                 );
                 if !pattern_like {
                     if let Some(r) = self.emit_expr_fallback(expr, ctx_width, n) {

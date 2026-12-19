@@ -479,7 +479,7 @@ impl<'a> BytecodeCompiler<'a> {
         let owned_args;
         let norm_args: &[Expression] = if args
             .iter()
-            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. } | ExprKind::Empty))
+            .any(|a| matches!(a.kind, ExprKind::NamedArg(_) | ExprKind::Empty))
         {
             owned_args = crate::compiler::simulator::Simulator::normalize_call_args(&fd.ports, args)?;
             &owned_args
@@ -991,7 +991,7 @@ impl<'a> BytecodeCompiler<'a> {
         let owned_args;
         let args: &[Expression] = if args
             .iter()
-            .any(|a| matches!(a.kind, ExprKind::NamedArg { .. } | ExprKind::Empty))
+            .any(|a| matches!(a.kind, ExprKind::NamedArg(_) | ExprKind::Empty))
         {
             // A failed normalization (nothing bindable) keeps the call on
             // the interpreter instead of compiling a zero-argument call.
@@ -1048,7 +1048,7 @@ impl<'a> BytecodeCompiler<'a> {
             let arity_le = args.len() <= fd.ports.len()
                 && !args
                     .iter()
-                    .any(|a| matches!(a.kind, ExprKind::NamedArg { .. } | ExprKind::Empty));
+                    .any(|a| matches!(a.kind, ExprKind::NamedArg(_) | ExprKind::Empty));
             let has_string_port = fd.ports.iter().any(|p| {
                 matches!(
                     &p.data_type,

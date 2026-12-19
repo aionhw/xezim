@@ -3461,7 +3461,7 @@ impl Simulator {
                 | ExprKind::Unary { .. }
                 | ExprKind::Paren(_)
                 | ExprKind::Conditional { .. }
-                | ExprKind::SystemCall { .. }
+                | ExprKind::SystemCall(_)
         ) {
             return None;
         }
@@ -5176,7 +5176,7 @@ impl Simulator {
                     &rvalue.kind,
                     ExprKind::Null
                         | ExprKind::Ident(_)
-                        | ExprKind::MemberAccess { .. }
+                        | ExprKind::MemberAccess(_)
                         | ExprKind::Index { .. }
                 ) {
                     return false;
