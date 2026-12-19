@@ -1972,12 +1972,29 @@ impl Simulator {
         run: &mut SvaRun,
         first_match: bool,
     ) -> (Vec<SvaEnv>, bool) {
-        let mut work: Vec<(usize, SvaEnv)> = Vec::new();
+        self.sva_run_advance_ex(nfa, run, first_match, false)
+    }
+
+    /// `sva_run_advance` for an implication or followed-by antecedent:
+    /// with `nonempty` an empty match (one reached at the start tick
+    /// without checking a boolean) is not reported. Annex F (§F.5.3, the
+    /// `|->` and `#-#` clauses range over nonempty prefixes) and §16.12.7:
+    /// an empty match of the antecedent starts no consequent.
+    pub(super) fn sva_run_advance_ex(
+        &mut self,
+        nfa: &SvaNfa,
+        run: &mut SvaRun,
+        first_match: bool,
+        nonempty: bool,
+    ) -> (Vec<SvaEnv>, bool) {
+        // Each work item carries whether its path is still empty: only
+        // tracked for a `nonempty` run at its start tick.
+        let mut work: Vec<(usize, SvaEnv, bool)> = Vec::new();
         let mut subs: Vec<SvaSubRun> = Vec::new();
         let mut carried: Vec<(usize, SvaEnv)> = Vec::new();
         if !run.started {
             run.started = true;
-            work.push((nfa.start, std::mem::take(&mut run.init_env)));
+            work.push((nfa.start, std::mem::take(&mut run.init_env), nonempty));
         } else {
             // §16.13: a thread waiting for a clock that did not tick goes on
             // waiting.
@@ -1989,7 +2006,7 @@ impl Simulator {
                 }
                 for e in &nfa.states[pc] {
                     if let SvaEdge::Tick(t) | SvaEdge::Sync(t) = e {
-                        work.push((*t, env.clone()));
+                        work.push((*t, env.clone(), false));
                     }
                 }
             }
@@ -2000,7 +2017,7 @@ impl Simulator {
                 }
                 let (m, alive) = self.sva_sub_advance(nfa, &mut sub);
                 for env in m {
-                    work.push((sub.target, env));
+                    work.push((sub.target, env, false));
                 }
                 if alive {
                     subs.push(sub);
@@ -2009,23 +2026,25 @@ impl Simulator {
         }
         // A state is visited once per distinct set of local values; a run
         // with no locals (every env empty) needs only the state.
-        let mut visited = vec![false; nfa.states.len()];
-        let mut seen: Vec<(usize, SvaEnv)> = Vec::new();
+        // An empty path and a nonempty one through the same state are
+        // visited separately.
+        let mut visited = vec![[false; 2]; nfa.states.len()];
+        let mut seen: Vec<(usize, SvaEnv, bool)> = Vec::new();
         let mut tick_pcs: Vec<(usize, SvaEnv)> = Vec::new();
         let mut matched: Vec<SvaEnv> = Vec::new();
-        while let Some((pc, mut env)) = work.pop() {
+        while let Some((pc, mut env, empty)) = work.pop() {
             if env.is_empty() {
-                if visited[pc] {
+                if visited[pc][empty as usize] {
                     continue;
                 }
-                visited[pc] = true;
+                visited[pc][empty as usize] = true;
             } else {
-                if seen.iter().any(|(p, e)| *p == pc && *e == env) {
+                if seen.iter().any(|(p, e, m)| *p == pc && *e == env && *m == empty) {
                     continue;
                 }
-                seen.push((pc, env.clone()));
+                seen.push((pc, env.clone(), empty));
             }
-            if pc == nfa.accept {
+            if pc == nfa.accept && !empty {
                 if !matched.contains(&env) {
                     matched.push(env.clone());
                 }
@@ -2035,10 +2054,10 @@ impl Simulator {
             }
             for ei in 0..nfa.states[pc].len() {
                 match &nfa.states[pc][ei] {
-                    SvaEdge::Eps(t) => work.push((*t, env.clone())),
+                    SvaEdge::Eps(t) => work.push((*t, env.clone(), empty)),
                     SvaEdge::Check(c, t) => {
                         if self.sva_eval_env(c, &mut env).is_true() {
-                            work.push((*t, env.clone()));
+                            work.push((*t, env.clone(), false));
                         }
                     }
                     SvaEdge::Tick(_) => {
@@ -2050,7 +2069,7 @@ impl Simulator {
                     // time step, else at its next tick.
                     SvaEdge::Sync(t) => {
                         if self.sva_clk_mask & (1u64 << nfa.clock_of(pc)) != 0 {
-                            work.push((*t, env.clone()));
+                            work.push((*t, env.clone(), empty));
                         } else if !tick_pcs.iter().any(|(p, e)| *p == pc && *e == env) {
                             tick_pcs.push((pc, env.clone()));
                         }
@@ -2058,7 +2077,7 @@ impl Simulator {
                     SvaEdge::Assign(items, t) => {
                         let items = items.clone();
                         let next = self.sva_run_match_items(&items, &env);
-                        work.push((*t, next));
+                        work.push((*t, next, empty));
                     }
                     SvaEdge::Sub(comp, t) => {
                         let n = match &**comp {
@@ -2078,7 +2097,7 @@ impl Simulator {
                         };
                         let (m, alive) = self.sva_sub_advance(nfa, &mut sub);
                         for menv in m {
-                            work.push((*t, menv));
+                            work.push((*t, menv, false));
                         }
                         if alive {
                             subs.push(sub);
@@ -2309,7 +2328,7 @@ impl Simulator {
                 // consequent, with the local variables of that match.
                 let mut fresh: Vec<SvaState> = Vec::new();
                 if *ante_alive && !abort_step {
-                    let (m, alive) = self.sva_run_advance(ante, arun, false);
+                    let (m, alive) = self.sva_run_advance_ex(ante, arun, false, true);
                     *ante_alive = alive;
                     if !m.is_empty() {
                         for env in &m {
@@ -2398,7 +2417,7 @@ impl Simulator {
                 // one consequent must not discard other possible match points.
                 let mut fresh = Vec::new();
                 if *ante_alive && !abort_step {
-                    let (matches, alive) = self.sva_run_advance(ante, arun, false);
+                    let (matches, alive) = self.sva_run_advance_ex(ante, arun, false, true);
                     *ante_alive = alive;
                     for env in matches {
                         fresh.push(Self::sva_new_state(cons_node, &env));
