@@ -5696,11 +5696,15 @@ impl Simulator {
         }
         let was_in_edge_cont = self.in_edge_cont;
         self.in_edge_cont = true;
+        // §9.4.2 own-write rule: no process makes these writes.
+        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
         if vpi_applied {
             self.settle_combinatorial();
         }
-        if self.apply_due_delayed_now() || vpi_applied {
+        let delayed_applied = self.apply_due_delayed_now();
+        self.edge_exec_no_writer = was_no_writer;
+        if delayed_applied || vpi_applied {
             self.drain_edge_exec_rescan();
         }
         self.in_edge_cont = was_in_edge_cont;

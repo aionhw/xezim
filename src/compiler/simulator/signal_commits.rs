@@ -611,11 +611,16 @@ impl Simulator {
         if !self.edge_exec_seen[p] {
             self.edge_exec_seen[p] = true;
             self.edge_exec_wrote.push(p);
+            let pid = if self.edge_exec_no_writer {
+                EDGE_EXEC_WRITER_MANY
+            } else {
+                self.current_pid
+            };
             if let Some(w) = self.edge_exec_writer.get_mut(p) {
-                *w = self.current_pid;
+                *w = pid;
             }
         } else if let Some(w) = self.edge_exec_writer.get_mut(p) {
-            if *w != self.current_pid {
+            if self.edge_exec_no_writer || *w != self.current_pid {
                 *w = EDGE_EXEC_WRITER_MANY;
             }
         }
