@@ -4715,9 +4715,14 @@ pub fn lower_two_state(
                 base.is_signed = sg[*a as usize];
                 let mut expo = Value::from_u64(kb, wb);
                 expo.is_signed = sg[*b as usize];
-                // Both operands are x/z-free, so the power is a clean 2-state
-                // result at the base width - evaluate exactly as the VM does.
                 let r = base.power(&expo);
+                // §11.4.3 Table 11-4: `0 ** negative` has an all-x IEEE result
+                // (e.g. `0 ** -1`). A 2-state Const cannot represent it;
+                // to_u64() would x/z-mask it to `v: 0`. Keep the block on the
+                // 4-state Pow path so the case stays correct.
+                if r.has_xz() {
+                    gate!("power x/z result");
+                }
                 def!(rw, *d, wa);
                 sg[*d as usize] = sg[*a as usize];
                 let v = r.to_u64().unwrap_or(0) & ts_mask(wa);
