@@ -58,12 +58,33 @@ static PLI_INT32 on_late(p_cb_data cb) {
 
 static void *other(void *p) {
     s_vpi_value v;
+    s_vpi_time delay = {vpiSimTime, 0, 2, 0.0};
+    s_vpi_time due = {vpiSimTime, 0, 0, 0.0};
+    s_cb_data info;
     (void)p;
     vpi_printf("T|other t=%u a=%d\n", now(), get(a));
     v.format = vpiIntVal;
     v.value.integer = 7;
     vpi_put_value(b, &v, NULL, vpiNoDelay);
     vpi_printf("T|other b=%d\n", get(b));
+    vpiHandle top = vpi_handle_by_name("top", NULL);
+    vpiHandle words = vpi_handle_by_name("words", top);
+    vpiHandle word = vpi_handle_by_index(words, 1);
+    int before = get(word);
+    v.value.integer = 33;
+    vpi_put_value(word, &v, NULL, vpiNoDelay);
+    vpi_printf("T|other array %d -> %d\n", before, get(word));
+    vpi_free_object(word);
+    vpi_free_object(words);
+    vpi_free_object(top);
+    vpiHandle pending = vpi_put_value(b, &v, &delay, vpiTransportDelay | vpiReturnEvent);
+    vpi_get_time(pending, &due);
+    vpi_printf("T|other pending=%d due=%u\n", vpi_get(vpiScheduled, pending), due.low);
+    vpi_put_value(pending, NULL, NULL, vpiCancelEvent);
+    memset(&info, 0, sizeof info);
+    int has_info = vpi_get_cb_info(removed, &info);
+    vpi_printf("T|other callback=%d\n",
+               has_info && info.reason == cbAfterDelay && info.time && info.time->low == 1);
     vpi_printf("T|other remove=%d\n", (int)vpi_remove_cb(removed));
     after(5, on_late);
     return NULL;
@@ -113,19 +134,18 @@ const SV: &str = r#"
 module top;
   logic [7:0] a = 8'h5a;
   logic [7:0] b = 8'h00;
-  initial #40 $display("T|design b=%0d", b);
+  logic [7:0] words [0:1];
+  initial words[1] = 8'd11;
+  initial #40 $display("T|design b=%0d word=%0d", b, words[1]);
 endmodule
 "#;
 
-/// Time, reads, writes, callback registration and removal work from another
-/// thread, and calls from several threads at once do not disturb each other.
-#[test]
-fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
-    let dir = std::env::temp_dir().join(format!("xezim_vpithr_{}", std::process::id()));
+fn run(tag: &str, c: &str, sv: &str) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("xezim_vpithr_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("t.c"), C).unwrap();
-    std::fs::write(dir.join("top.sv"), SV).unwrap();
+    std::fs::write(dir.join("t.c"), c).unwrap();
+    std::fs::write(dir.join("top.sv"), sv).unwrap();
     let include = Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
     let built = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()))
         .args(["-shared", "-fPIC", "-Wall", "-pthread", "-I"])
@@ -150,15 +170,135 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
     );
     assert!(out.status.success(), "{text}");
     assert!(!text.contains("no active simulator"), "{text}");
-    let got: Vec<&str> = text.lines().filter(|l| l.starts_with("T|")).collect();
+    text.lines()
+        .filter(|l| l.starts_with("T|"))
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Time, reads, writes, callback registration and removal work from another
+/// thread, and calls from several threads at once do not disturb each other.
+#[test]
+fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
+    let got = run("callback", C, SV);
     let want = vec![
         "T|other t=25 a=90",
         "T|other b=7",
+        "T|other array 11 -> 33",
+        "T|other pending=1 due=27",
+        "T|other callback=1",
         "T|other remove=1",
         "T|simulator b=7 changed=0",
         "T|together bad=0",
         "T|late t=30 b=7 changed=1 removed_ran=0",
-        "T|design b=7",
+        "T|design b=7 word=33",
     ];
-    assert_eq!(got, want, "{text}");
+    assert_eq!(got, want);
+}
+
+/// A worker can inspect a system call's argument frame during compiletf and
+/// calltf, and can supply the system function's return value (§38.33).
+#[test]
+fn vpi_system_function_frame_is_available_to_worker() {
+    let c = r#"
+#include <pthread.h>
+#include <string.h>
+#include "vpi_user.h"
+
+static void *inspect(void *put_result) {
+    vpiHandle call = vpi_handle(vpiSysTfCall, NULL);
+    if (!call) {
+        vpi_printf("T|missing frame\n");
+        return NULL;
+    }
+    vpiHandle iter = vpi_iterate(vpiArgument, call);
+    vpiHandle first = vpi_scan(iter);
+    vpiHandle second = vpi_scan(iter);
+    s_vpi_value val = {.format = vpiIntVal};
+    vpi_get_value(first, &val);
+    int a = val.value.integer;
+    val.format = vpiIntVal;
+    vpi_get_value(second, &val);
+    int b = val.value.integer;
+    vpi_printf("T|%s name=%s size=%d type=%d args=%d,%d\n",
+               put_result ? "call" : "compile", vpi_get_str(vpiName, call),
+               vpi_get(vpiSize, call), vpi_get(vpiFuncType, call), a, b);
+    vpiHandle registration = vpi_handle(vpiUserSystf, call);
+    vpiHandle registrations = vpi_iterate(vpiUserSystf, NULL);
+    vpiHandle first_registration = vpi_scan(registrations);
+    s_vpi_systf_data info = {0};
+    vpi_get_systf_info(registration, &info);
+    int registered = info.tfname && strcmp(info.tfname, "$worker_sum") == 0
+        && info.type == vpiSysFunc && info.sysfunctype == vpiIntFunc
+        && vpi_compare_objects(registration, first_registration);
+    static int marker;
+    int userdata = put_result ? vpi_get_userdata(call) == &marker
+                              : vpi_put_userdata(call, &marker);
+    vpi_printf("T|registration=%d userdata=%d\n", registered, userdata);
+    if (put_result) {
+        val.format = vpiIntVal;
+        val.value.integer = a + b;
+        vpi_put_value(call, &val, NULL, vpiNoDelay);
+    }
+    vpi_free_object(first);
+    vpi_free_object(second);
+    vpi_free_object(iter);
+    vpi_free_object(first_registration);
+    vpi_free_object(registrations);
+    vpi_free_object(registration);
+    vpi_free_object(call);
+    return NULL;
+}
+
+static PLI_INT32 compile(PLI_BYTE8 *unused) {
+    pthread_t worker;
+    (void)unused;
+    if (pthread_create(&worker, NULL, inspect, NULL) == 0)
+        pthread_join(worker, NULL);
+    return 0;
+}
+
+static PLI_INT32 invoke(PLI_BYTE8 *user) {
+    pthread_t worker;
+    if (pthread_create(&worker, NULL, inspect, user) == 0)
+        pthread_join(worker, NULL);
+    return 0;
+}
+
+static void boot(void) {
+    static PLI_BYTE8 return_result;
+    s_vpi_systf_data data;
+    memset(&data, 0, sizeof data);
+    data.type = vpiSysFunc;
+    data.sysfunctype = vpiIntFunc;
+    data.tfname = "$worker_sum";
+    data.compiletf = compile;
+    data.calltf = invoke;
+    data.user_data = &return_result;
+    vpi_register_systf(&data);
+}
+void (*vlog_startup_routines[])(void) = {boot, 0};
+"#;
+    let sv = r#"
+module top;
+  initial begin
+    for (int i = 0; i < 2; i++)
+      $display("T|result=%0d", $worker_sum(30 + i, 12));
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        run("systf", c, sv),
+        [
+            "T|compile name=$worker_sum size=32 type=1 args=30,12",
+            "T|registration=1 userdata=1",
+            "T|call name=$worker_sum size=32 type=1 args=30,12",
+            "T|registration=1 userdata=1",
+            "T|call name=$worker_sum size=32 type=1 args=31,12",
+            "T|registration=1 userdata=1",
+            "T|result=42",
+            "T|result=43",
+        ],
+    );
 }
