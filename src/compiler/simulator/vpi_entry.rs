@@ -534,7 +534,11 @@ pub(super) struct SimLoan(u64);
 
 pub(super) struct VpiWorkerContext {
     systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
-    pub(super) time: Arc<vpi_worker_time::VpiWorkerTime>,
+    pub(super) metadata: Arc<vpi_worker_metadata::VpiWorkerMetadata>,
+    argc: libc::c_int,
+    // This is the C argv table, which stays valid until set_args replaces it.
+    // Workers only return its address to C. They never dereference it in Rust.
+    argv: std::sync::atomic::AtomicPtr<*mut libc::c_char>,
     pub(super) owner: u64,
     puts: VpiPutQueue,
     pub(super) cb_requests: Arc<vpi_cb::VpiCbRequests>,
@@ -542,21 +546,34 @@ pub(super) struct VpiWorkerContext {
 
 impl Simulator {
     pub(super) fn vpi_worker_context(&mut self) -> VpiWorkerContext {
-        if self.vpi_worker_time.is_none() {
-            self.vpi_worker_time = Some(Arc::new(vpi_worker_time::VpiWorkerTime::new(self)));
+        if self.vpi_worker_metadata.is_none() {
+            self.vpi_worker_metadata =
+                Some(Arc::new(vpi_worker_metadata::VpiWorkerMetadata::new(self)));
         }
-        let time = self.vpi_worker_time.as_ref().unwrap();
+        let (argc, argv) = self.vpi_arg_table();
+        let metadata = self.vpi_worker_metadata.as_ref().unwrap();
         // An embedding may set the public time field between runs.
-        time.set_tick(self.time);
-        time.set_started_slot(self.vpi_slot_started);
-        time.set_read_only(self.vpi_in_read_only());
+        metadata.set_tick(self.time);
+        metadata.set_started_slot(self.vpi_slot_started);
+        metadata.set_read_only(self.vpi_in_read_only());
         VpiWorkerContext {
             systfs: Arc::clone(&self.vpi_systfs),
-            time: Arc::clone(time),
+            metadata: Arc::clone(metadata),
+            argc,
+            argv: std::sync::atomic::AtomicPtr::new(argv),
             owner: self.vpi_model_id,
             puts: self.vpi_puts.clone(),
             cb_requests: Arc::clone(&self.vpi_cb.worker_requests),
         }
+    }
+
+    fn vpi_arg_table(&mut self) -> (libc::c_int, *mut *mut libc::c_char) {
+        let argv = if self.vpi_argv.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            self.vpi_argv.as_mut_ptr()
+        };
+        (self.vpi_argv.len() as libc::c_int, argv)
     }
 }
 
@@ -2408,7 +2425,7 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
             .map(|h| h.def_name.clone());
         let exponents = with_vpi_worker_state(
             "vpi_get",
-            |worker| worker.time.timescale(module_def.as_deref()),
+            |worker| worker.metadata.timescale(module_def.as_deref()),
             |sim| match &module_def {
                 Some(def) => sim.reported_timescale_exp(def),
                 None => {
@@ -2439,9 +2456,11 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
     }
     // §37.3: this property is available for source and compiled designs.
     if property == vpi::DEF_NET_TYPE && h.kind == VpiKind::Module {
-        return try_active_sim("vpi_get", |sim| {
-            vpi_model::default_net_type(sim, h.inst_idx)
-        })
+        return with_vpi_worker_state(
+            "vpi_get",
+            |worker| worker.metadata.default_net_type(h.inst_idx),
+            |sim| vpi_model::default_net_type(&sim.module, h.inst_idx),
+        )
         .flatten()
         .unwrap_or(vpi::UNDEFINED);
     }
@@ -2565,7 +2584,7 @@ pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_
     let now = with_vpi_worker_state(
         "vpi_get_time",
         |worker| {
-            let tick = || worker.time.tick();
+            let tick = || worker.metadata.tick();
             match event {
                 Some(event) => event.time_or(worker.owner, &worker.puts, tick),
                 None => tick(),
@@ -2608,8 +2627,8 @@ pub(crate) extern "C" fn vpi_get_time(object: *mut libc::c_void, time_p: *mut s_
 // --- vpi_get_vlog_info ------------------------------------------------------
 //
 // VPI callers call this once at startup to discover the tool name + version.
-// We hand back the argv passed via Simulator::set_args (the CString pointers
-// stay valid for the simulator lifetime) and a static product/version string.
+// We hand back the argv stored by Simulator::set_args and static product and
+// version strings. The argv table stays valid until set_args replaces it.
 //
 // `info_p` must be allocated by the caller; we fill it in place.
 #[unsafe(no_mangle)]
@@ -2617,22 +2636,22 @@ pub(crate) extern "C" fn vpi_get_vlog_info(info_p: *mut s_vpi_vlog_info) -> libc
     if info_p.is_null() {
         return 0;
     }
-    let info = unsafe { &mut *info_p };
-    info.argc = 0;
-    info.argv = std::ptr::null_mut();
-    info.product = b"xezim\0".as_ptr() as *mut libc::c_char;
-    // The crate version, so this never drifts from the binary again. The
-    // NUL is appended by concat! since env! is a &'static str.
-    info.version = concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *mut libc::c_char;
-
-    try_active_sim("vpi_get_vlog_info", |sim| {
-        info.argc = sim.vpi_argv.len() as libc::c_int;
-        if !sim.vpi_argv.is_empty() {
-            info.argv = sim.vpi_argv.as_mut_ptr();
-        }
-        1
-    })
-    .unwrap_or(0)
+    let args = with_vpi_worker_state(
+        "vpi_get_vlog_info",
+        |worker| (worker.argc, worker.argv.load(Ordering::Relaxed)),
+        Simulator::vpi_arg_table,
+    );
+    let (argc, argv) = args.unwrap_or((0, std::ptr::null_mut()));
+    // The caller may pass an uninitialized C output record.
+    unsafe {
+        info_p.write(s_vpi_vlog_info {
+            argc,
+            argv,
+            product: c"xezim".as_ptr().cast_mut(),
+            version: concat!(env!("CARGO_PKG_VERSION"), "\0").as_ptr() as *mut libc::c_char,
+        });
+    }
+    i32::from(args.is_some())
 }
 
 // --- vpi_release_handle -----------------------------------------------------
@@ -2972,8 +2991,8 @@ mod vpi_safety_tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let phase = try_vpi_worker_phase(|worker| {
-                let tick = worker.time.tick();
-                (tick, worker.time.slot_started(tick))
+                let tick = worker.metadata.tick();
+                (tick, worker.metadata.slot_started(tick))
             });
             sender.send(phase).unwrap();
         });

@@ -6286,22 +6286,26 @@ fn op_type(e: &Expression) -> c_int {
     }
 }
 
-/// Integer properties. For a model scope or object every property is
-/// answered here (`vpiUndefined` when it does not apply); for other handles
-/// `None` leaves the call to the flat-table code.
 /// §37.3: definition metadata remains available in a compiled design.
-pub(super) fn default_net_type(sim: &Simulator, instance: isize) -> Option<c_int> {
-    let kind = if instance < 0 {
-        sim.module.default_net_type
-    } else {
-        let def = &sim.module.instances.get(instance as usize)?.def_name;
-        sim.module
+pub(super) fn definition_net_type(module: &ElaboratedModule, def: Option<&str>) -> c_int {
+    let kind = match def {
+        None => module.default_net_type,
+        Some(def) => module
             .default_net_types
-            .get(def.as_str())
+            .get(def)
             .copied()
-            .unwrap_or(Some(NetType::Wire))
+            .unwrap_or(Some(NetType::Wire)),
     };
-    Some(kind.map_or(c::NONE_NET, Builder::net_type_code))
+    kind.map_or(c::NONE_NET, Builder::net_type_code)
+}
+
+pub(super) fn default_net_type(module: &ElaboratedModule, instance: isize) -> Option<c_int> {
+    let def = if instance < 0 {
+        None
+    } else {
+        Some(module.instances.get(instance as usize)?.def_name.as_str())
+    };
+    Some(definition_net_type(module, def))
 }
 
 /// The properties answered without the simulator: the location of a

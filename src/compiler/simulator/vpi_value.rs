@@ -39,7 +39,7 @@ impl Simulator {
         // A VPI library can still hold event handles across $restart.
         self.vpi_put_seq = self.vpi_put_seq.max(previous_seq);
         live_queue.restore_from(&self.vpi_puts, || {
-            if let Some(clock) = &self.vpi_worker_time {
+            if let Some(clock) = &self.vpi_worker_metadata {
                 clock.set_tick(self.time);
                 clock.set_started_slot(self.vpi_slot_started);
                 clock.set_read_only(self.vpi_in_read_only());

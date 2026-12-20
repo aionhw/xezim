@@ -610,7 +610,7 @@ pub(super) fn ticks_per_unit_of(sim: &Simulator, obj: *mut c_void) -> f64 {
     let unit = vpi_lookup(obj)
         .filter(|h| h.kind == VpiKind::Module)
         .map(|h| sim.reported_timescale_exp(&h.def_name).0);
-    vpi_worker_time::ticks_per_vpi_unit(sim.module.tick_s, unit)
+    vpi_worker_metadata::ticks_per_vpi_unit(sim.module.tick_s, unit)
 }
 
 /// Leaf of a `m_scope_stack` entry or a hierarchical name.
@@ -1602,7 +1602,7 @@ impl Simulator {
 
     fn vpi_set_read_only(&mut self, active: bool) {
         self.vpi_cb.in_ro = active;
-        if let Some(clock) = &self.vpi_worker_time {
+        if let Some(clock) = &self.vpi_worker_metadata {
             clock.set_read_only(active);
         }
     }
@@ -1900,7 +1900,7 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
             .as_deref()
             .filter(|h| h.kind == VpiKind::Module)
             .map(|h| h.def_name.as_str());
-        entry.ticks_per_unit = worker.time.ticks_per_unit(module);
+        entry.ticks_per_unit = worker.metadata.ticks_per_unit(module);
         let prepared = prepare_callback(&mut entry, obj_h.as_deref(), now, phase);
         if matches!(prepared, Ok(false)) {
             return None;
@@ -1914,20 +1914,21 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
             Ok(raw)
         }))
     };
-    let result = try_vpi_worker_state(|worker| queue_registration(worker, worker.time.tick(), None))
-        .flatten()
-        .or_else(|| {
-            timed_set_of(reason)?;
-            try_vpi_worker_phase(|worker| {
-                let now = worker.time.tick();
-                let phase = CallbackSlotPhase {
-                    started: worker.time.slot_started(now),
-                    read_only: worker.time.read_only(),
-                };
-                queue_registration(worker, now, Some(phase))
-            })
+    let result =
+        try_vpi_worker_state(|worker| queue_registration(worker, worker.metadata.tick(), None))
             .flatten()
-        });
+            .or_else(|| {
+                timed_set_of(reason)?;
+                try_vpi_worker_phase(|worker| {
+                    let now = worker.metadata.tick();
+                    let phase = CallbackSlotPhase {
+                        started: worker.metadata.slot_started(now),
+                        read_only: worker.metadata.read_only(),
+                    };
+                    queue_registration(worker, now, Some(phase))
+                })
+                .flatten()
+            });
     if let Some(result) = result {
         return result.unwrap_or_else(|msg| fail(format!("reason {}: {}", reason, msg)));
     }

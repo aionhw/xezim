@@ -51,6 +51,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   callbacks and registrations that only need handle metadata (§38.36).
 - Validate same-slot timer registrations from workers against the published
   slot-start and read-only phase (§38.36.2).
+- Answer VPI worker queries for the simulator arguments and module default
+  net types from the callback context (§37.3, Clause 38).
 
 **Performance**
 
