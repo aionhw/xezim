@@ -731,6 +731,8 @@ mod semaphore_put_after_wait_wakeup;
 #[path = "scheduling/armed_shadow_wide_read.rs"]
 mod armed_shadow_wide_read;
 
+#[path = "scheduling/property_local_variables.rs"]
+mod property_local_variables;
 #[path = "scheduling/sva_local_var_sampled_rhs.rs"]
 mod sva_local_var_sampled_rhs;
 
