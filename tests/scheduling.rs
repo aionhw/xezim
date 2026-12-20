@@ -387,6 +387,8 @@ mod release_redrive_writers_each_clock;
 mod partial_force_redrive_each_clock;
 #[path = "scheduling/release_from_level_sensitive_block.rs"]
 mod release_from_level_sensitive_block;
+#[path = "scheduling/release_keeps_copy_edges.rs"]
+mod release_keeps_copy_edges;
 #[path = "scheduling/static_recursion_shared_cell.rs"]
 mod static_recursion_shared_cell;
 #[path = "scheduling/sva_context_width.rs"]

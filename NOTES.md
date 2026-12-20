@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep every edge on the other continuous copies of a signal after one copy
+  is released (`assign a = clk; assign b = clk;`, then `force a` and
+  `release a`). `b` missed the next one or two changes of `clk` (§10.6.2,
+  §9.4.2).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for

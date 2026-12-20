@@ -4656,6 +4656,10 @@ pub struct Simulator {
     edge_group_memo: Vec<EdgeGroupMemo>,
     edge_group_generation: u64,
     edge_group_count: usize,
+    /// Set by a detect pass made while a signal is forced: a member of a group
+    /// may then hold another previous value than the rest, so after the
+    /// release the memo waits until they agree (`edge_group_dedup_allowed`).
+    edge_group_resync: bool,
     /// `XEZIM_CLKTREE_PROBE=1`: instead of trusting the memo, recompute every
     /// member and count how often the leader's answer disagreed. The dedup is
     /// only sound if this is zero, and it is cheaper to measure than to argue.

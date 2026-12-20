@@ -277,6 +277,57 @@ impl Simulator {
         }
     }
 
+    /// Whether this detect pass may read a clock-tree group's edge from its
+    /// first member. A `force` holds one member away from the driver the
+    /// group copies (§10.6.2), so the memo is off while anything is forced.
+    /// A pass made then records the forced value as that member's previous
+    /// value, and after the `release` it still differs from the other
+    /// members'. The leader's answer would then give them its edge or hide
+    /// theirs, so the memo stays off until every member of each group holds
+    /// the same value and previous value again (§9.4.2).
+    #[inline]
+    fn edge_group_dedup_allowed(&mut self) -> bool {
+        if self.edge_group_of.is_empty() {
+            return false;
+        }
+        if !self.forced_signals.is_empty() {
+            self.edge_group_resync = true;
+            return false;
+        }
+        if self.edge_group_resync {
+            if !self.edge_group_members_agree() {
+                return false;
+            }
+            self.edge_group_resync = false;
+        }
+        true
+    }
+
+    /// Whether every member of each clock-tree group holds its group's first
+    /// member's value and previous value.
+    fn edge_group_members_agree(&self) -> bool {
+        let mut first = vec![usize::MAX; self.edge_group_count];
+        for (pos, &group) in self.edge_group_of.iter().enumerate() {
+            let (Some(slot), Some(&sid)) =
+                (first.get_mut(group as usize), self.edge_signal_ids.get(pos))
+            else {
+                continue;
+            };
+            if *slot == usize::MAX {
+                *slot = sid;
+                continue;
+            }
+            let lead = *slot;
+            if self.signal_table[sid].raw_bits() != self.signal_table[lead].raw_bits()
+                || self.prev_val[sid] != self.prev_val[lead]
+                || self.prev_xz[sid] != self.prev_xz[lead]
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// Fast-path edge-detect when the only signals that could have an edge
     /// this iter are the clocks that just toggled in `fire_clock_generators`.
     /// The caller (event_loop) is responsible for proving this — i.e. that
@@ -2379,6 +2430,8 @@ impl Simulator {
         // calls per tick (10k blocks × 2 sensitivities) into ~200
         // (one per unique clk/rst/enable signal).
         let t0 = self.profile_timing.then(std::time::Instant::now);
+        // Decided before the scan borrows the trigger bitmap out of `self`.
+        let group_dedup_active = self.edge_group_dedup_allowed();
         // Reuse hoisted bitmap/list. Bits are cleared selectively at the end
         // from edge_triggered_list, avoiding an O(edge_blocks) bitmap fill and
         // a second bitmap scan on every check.
@@ -2436,7 +2489,6 @@ impl Simulator {
         // generation is stale, so the table never has to be cleared.
         self.edge_group_generation = self.edge_group_generation.wrapping_add(1);
         let group_generation = self.edge_group_generation;
-        let group_dedup_active = !self.edge_group_of.is_empty() && self.forced_signals.is_empty();
         // Hoisted views of every table the scan touches per position.
         //
         // The loop stores through `self` (memo slots, the trigger bitmap, the
@@ -2509,7 +2561,9 @@ impl Simulator {
             // back — trading three scattered loads for one memo slot. Disabled
             // while anything is FORCED: §9.3.1 lets a force hold a copy away
             // from its driver, which is exactly the case the grouping assumes
-            // cannot happen. `forced_signals` is empty in the common case.
+            // cannot happen, and after a release until the copies agree
+            // again (`edge_group_dedup_allowed`). `forced_signals` is empty in
+            // the common case.
             let group = if group_dedup_active {
                 group_of.get(pos).copied().unwrap_or(u32::MAX)
             } else {

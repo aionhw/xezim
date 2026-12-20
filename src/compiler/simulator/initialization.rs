@@ -6248,6 +6248,7 @@ impl Simulator {
             edge_group_memo: Vec::new(),
             edge_group_generation: 0,
             edge_group_count: 0,
+            edge_group_resync: false,
             clktree_probe: std::env::var_os("XEZIM_CLKTREE_PROBE").is_some(),
             clktree_probe_hits: 0,
             clktree_probe_mismatch: 0,

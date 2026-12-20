@@ -1243,6 +1243,8 @@ impl Simulator {
         }
         // Rebuild the derived edge routes and gate queues together after restore.
         self.gate_lane_valid = false;
+        // §9.4.2: the clock-tree memo waits until the restored copies agree.
+        self.edge_group_resync = true;
         self.rehook_cond_waiter_signals();
         self.build_mux_guards();
         self.method_plans.borrow_mut().clear();
