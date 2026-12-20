@@ -1345,6 +1345,10 @@ impl Simulator {
         if !self.dist_picked_once.is_empty() {
             self.dist_picked_once.retain(|&(h, _)| !dead_handle(h));
         }
+        // §8.4: the property-shape memos hold a handle's class too. They refill
+        // on the next read, so dropping them whole is cheaper than a filter.
+        self.class_prop_dims_memo.get_mut().clear();
+        self.class_prop_signed_memo.get_mut().clear();
         let mut affected_event_ids = HashSet::default();
         let mut cleared_weak_refs = false;
         for &owner in dead_list {

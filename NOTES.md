@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Forget a collected object's packed property shapes when a sweep frees its
+  handle. An object that took the handle could read its packed properties
+  with the old object's dimensions or signedness (§7.4.1, §8.4).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for

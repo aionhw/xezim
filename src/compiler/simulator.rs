@@ -3695,7 +3695,8 @@ pub struct Simulator {
     /// hierarchy per call (per foreach element) with identical arguments.
     /// The key carries the minimum-dimension count the caller asked for
     /// (`class_prop_packed_dims` vs `class_prop_packed_dims_min1`): a walk
-    /// that finds nothing at two dimensions may still find one.
+    /// that finds nothing at two dimensions may still find one. Emptied when a
+    /// sweep releases objects, as the next object may take a freed handle.
     #[serde(skip)]
     class_prop_dims_memo:
         std::cell::RefCell<HashMap<(usize, String, usize), Option<Vec<(i64, i64)>>>>,
