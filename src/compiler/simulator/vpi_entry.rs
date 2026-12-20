@@ -3139,6 +3139,36 @@ mod vpi_safety_tests {
             };
             vpi_error(vpi::ERROR, "parked worker diagnostic".into());
             let error = vpi_chk_error(std::ptr::null_mut());
+            let (mut value, mut delay) = (
+                s_vpi_value {
+                    format: vpi::INT_VAL,
+                    value: s_vpi_value_union { integer: 6 },
+                },
+                s_vpi_time {
+                    type_: vpi::SIM_TIME,
+                    high: 0,
+                    low: 4,
+                    real: 0.0,
+                },
+            );
+            let event = unsafe {
+                vpi_put_value(
+                    std::ptr::without_provenance_mut(packed),
+                    &mut value,
+                    &mut delay,
+                    vpi::INERTIAL_DELAY | vpi::RETURN_EVENT,
+                )
+            };
+            let pending = vpi_get(vpi::SCHEDULED, event);
+            vpi_get_time(event, &mut delay);
+            unsafe {
+                vpi_put_value(
+                    event,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    vpi::CANCEL_EVENT,
+                );
+            }
             sender
                 .send((
                     phase,
@@ -3148,6 +3178,7 @@ mod vpi_safety_tests {
                     error,
                     read_int(slice),
                     read_int(packed),
+                    (pending, delay.low),
                 ))
                 .unwrap();
         });
@@ -3191,6 +3222,7 @@ mod vpi_safety_tests {
                 vpi::ERROR,
                 Some(10),
                 Some(31),
+                (1, 15),
             )
         );
     }

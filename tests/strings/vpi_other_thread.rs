@@ -71,6 +71,12 @@ static void *register_in_read_only(void *p) {
         vpi_remove_cb(refused);
     if (error)
         vpi_remove_cb(error);
+    s_vpi_time delay = {vpiSimTime, 0, 1, 0.0};
+    s_vpi_value value = {.format = vpiIntVal, .value.integer = 19};
+    vpiHandle put = vpi_put_value(b, &value, &delay, vpiTransportDelay | vpiReturnEvent);
+    vpi_printf("T|read-only delayed put refused=%d\n", put == NULL && vpi_chk_error(NULL) == vpiError);
+    if (put)
+        vpi_put_value(put, NULL, NULL, vpiCancelEvent);
     register_timer(cbReadOnlySynch, NULL, NULL, "read-only-same-slot");
     return NULL;
 }
@@ -311,6 +317,7 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|timer read-only t=28 scaled=0.028",
         "T|read-only worker error callback=1",
         "T|read-only zero delay refused=1",
+        "T|read-only delayed put refused=1",
         "T|timer read-only-same-slot t=28",
         "T|timer start t=29 scaled=0.029",
         "T|timer start-same-slot t=29",
