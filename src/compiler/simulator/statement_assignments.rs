@@ -3679,39 +3679,9 @@ impl Simulator {
                             ExprKind::Call { args, .. } => args,
                             _ => &[],
                         };
-                        // `arr[i] = new src` is the §8.12 SHALLOW COPY
-                        // constructor, not construction. This block used
-                        // to match any `new` and hand the source to
-                        // `instantiate_class` as a constructor argument,
-                        // where it was ignored: the element became a
-                        // freshly default-constructed object, with newly
-                        // allocated nested handles instead of the
-                        // source's. The same guards as the plain-handle
-                        // path (`h = new src`): exactly one argument,
-                        // and it must be a STATICALLY class-typed
-                        // handle expression naming a live object —
-                        // never `new(size)` / `new(int_var)` (an int
-                        // whose value collides with a live heap index
-                        // is construction, not a copy).
-                        let arg_could_be_handle = ctor_args
-                            .first()
-                            .map(|a| {
-                                matches!(
-                                    &a.kind,
-                                    ExprKind::Ident(_)
-                                        | ExprKind::MemberAccess { .. }
-                                        | ExprKind::Index { .. }
-                                ) && self.expr_is_class_handle(a)
-                            })
-                            .unwrap_or(false);
-                        if ctor_args.len() == 1 && arg_could_be_handle {
-                            let src_h =
-                                self.eval_expr(&ctor_args[0]).to_u64().unwrap_or(0) as usize;
-                            if src_h != 0 && matches!(self.heap.get(src_h), Some(Some(_))) {
-                                let h = self.copy_construct(src_h);
-                                self.assign_value(lvalue, &h);
-                                return;
-                            }
+                        if let Some(h) = self.copy_for_handle_new(&cn, ctor_args) {
+                            self.assign_value(lvalue, &h);
+                            return;
                         }
                         if let Some(cd) = self.module.classes.get(&cn).cloned() {
                             // The collection's element may be a
@@ -4993,12 +4963,7 @@ impl Simulator {
                 let method_name = hier.path.last().unwrap().name.name.as_str();
                 if method_name == "new" {
                     // `mailbox`/`semaphore` allocation (§15.3/§15.4):
-                    // `m = new(bound)`. This must be detected BEFORE the
-                    // copy-constructor heuristic below — `new(size)` with
-                    // an int variable `size` would otherwise be mistaken
-                    // for `new <handle>` (its value collides with a live
-                    // heap index) and shallow-copy the wrong object. The
-                    // declared container type is found via the class
+                    // `m = new(bound)`. The declared container type is found via the class
                     // property / local-decl maps, which get_expr_type_name
                     // misreports (it returns the enclosing class name for
                     // a property, or None for an untracked local).
@@ -5008,39 +4973,6 @@ impl Simulator {
                         self.settle_after_proc_write();
                         return;
                     }
-                    // Copy constructor `new <obj>` (SV 8.13): a single
-                    // argument that resolves to a live object handle is
-                    // shallow-copied into a fresh instance. riscv-dv's
-                    // get_rand_instr does `new instr_template[name]`.
-                    // Guard against confusing an integer with a
-                    // handle: only treat the arg as a copy source
-                    // when it's a STATICALLY class-typed handle
-                    // expression (Ident/MemberAccess/Index path) —
-                    // never a Number, Binary, SystemCall, or an
-                    // int var whose value collides with a live
-                    // heap index (`new(i)` in a loop).
-                    let arg_could_be_handle = args
-                        .first()
-                        .map(|a| {
-                            matches!(
-                                &a.kind,
-                                ExprKind::Ident(_)
-                                    | ExprKind::MemberAccess { .. }
-                                    | ExprKind::Index { .. }
-                            ) && self.expr_is_class_handle(a)
-                        })
-                        .unwrap_or(false);
-                    if args.len() == 1 && arg_could_be_handle {
-                        let src_h = self.eval_expr(&args[0]).to_u64().unwrap_or(0) as usize;
-                        if src_h != 0 {
-                            if let Some(Some(_)) = self.heap.get(src_h) {
-                                let h = self.copy_construct(src_h);
-                                self.assign_value(lvalue, &h.resize(w));
-                                self.settle_after_proc_write();
-                                return;
-                            }
-                        }
-                    }
                     let type_name = self.get_expr_type_name(lvalue);
                     // §6.20.3 type-parameter construction: resolve a
                     // declared type that is a class type parameter (e.g.
@@ -5049,6 +4981,14 @@ impl Simulator {
                     // real `new` runs. Plain class names are unchanged.
                     let type_name =
                         type_name.map(|tn| self.resolve_type_param_binding(&tn).unwrap_or(tn));
+                    if let Some(h) = type_name
+                        .as_deref()
+                        .and_then(|cn| self.copy_for_handle_new(cn, args))
+                    {
+                        self.assign_value(lvalue, &h.resize(w));
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     // §8.25: `o.h = new()`, `h` declared by a type parameter:
                     // the active specialization is not `o`'s (outside the
                     // class, or inside another specialization), so the name
