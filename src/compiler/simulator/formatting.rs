@@ -463,9 +463,24 @@ impl Simulator {
                 );
                 self.strength_resolve_scratch = scratch;
                 let wired_and = self.strength_resolution_mode(&canon);
-                let (lo, hi) =
-                    Self::resolve_strength_bit(&self.strength_resolve_scratch, 0, wired_and)
-                        .unwrap_or((0, 0));
+                // §6.6.4: a trireg shows its drivers' strength while one
+                // drives it. Its charge, the last entry, counts only where
+                // they leave the bit at z or may do so (`L`, `H`).
+                let drivers = match self.module.resolved_net_kinds.get(&canon) {
+                    Some(super::elaborate::ResolvedNetKind::ChargeStorage(_)) => {
+                        self.strength_resolve_scratch.len().saturating_sub(1)
+                    }
+                    _ => self.strength_resolve_scratch.len(),
+                };
+                let (lo, hi) = match Self::resolve_strength_bit(
+                    &self.strength_resolve_scratch[..drivers],
+                    0,
+                    wired_and,
+                ) {
+                    Some((lo, hi)) if lo != 0 && hi != 0 => (lo, hi),
+                    _ => Self::resolve_strength_bit(&self.strength_resolve_scratch, 0, wired_and)
+                        .unwrap_or((0, 0)),
+                };
                 return Self::strength_text(lo, hi);
             }
             // §6.6.6: a supply net drives at supply strength.

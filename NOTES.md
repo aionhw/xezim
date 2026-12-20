@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Hold a trireg's charge at its declared size (`small`, `medium`, `large`)
+  for `%v`; every charge showed as `Me`. A trireg with a driver of pull
+  strength keeps its value when the driver turns off; it went to z
+  (§6.3.2.1, §6.6.4).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
