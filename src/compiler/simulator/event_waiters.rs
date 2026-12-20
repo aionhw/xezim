@@ -440,6 +440,14 @@ impl EventWaiters {
         }
     }
 
+    /// Set the value expression term `k` had when the waiter armed.
+    pub(super) fn set_guard_prev(&mut self, seq: u64, k: usize, prev: Value) {
+        if let Some(p) = self.entries.get_mut(&seq) {
+            p.w.guard_prev[k] = Some(prev);
+            self.scan_all = true;
+        }
+    }
+
     /// Start a drain: re-arm the signals written since the last one and
     /// push their waiters onto `cand`.
     fn take_dirty(&mut self, cand: &mut Vec<u64>) {

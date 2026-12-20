@@ -3832,6 +3832,12 @@ impl Simulator {
                     Self::collect_select_operands(p, out);
                 }
             }
+            ExprKind::Replication { count, exprs } => {
+                Self::collect_select_operands(count, out);
+                for p in exprs {
+                    Self::collect_select_operands(p, out);
+                }
+            }
             _ => {}
         }
     }
