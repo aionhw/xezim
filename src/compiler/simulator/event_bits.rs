@@ -348,20 +348,37 @@ fn bit_at(
                 bit_at(module, base, lsb + pos, scope)
             }
         }
-        ExprKind::Concatenation(parts) => {
-            // §11.4.12: the LAST operand holds the LSBs.
-            let mut rem = pos;
-            for p in parts.iter().rev() {
-                let w = value_width(module, p, scope)?;
-                if rem < w {
-                    return bit_at(module, p, rem, scope);
-                }
-                rem -= w;
+        ExprKind::Concatenation(parts) => bit_of_parts(module, parts, pos, scope),
+        ExprKind::Replication { count, exprs } => {
+            // §11.4.12.1: copies of the concatenated operands.
+            let w = parts_width(module, exprs, scope)?;
+            let n = const_index(count, params, scope)?;
+            if w < 1 || pos / w >= n {
+                return None;
             }
-            None
+            bit_of_parts(module, exprs, pos % w, scope)
         }
         _ => None,
     }
+}
+
+/// `bit_at` of the concatenation `{parts}`.
+fn bit_of_parts(
+    module: &ElaboratedModule,
+    parts: &[Expression],
+    pos: i64,
+    scope: &str,
+) -> Option<(String, (i64, i64), i64)> {
+    // §11.4.12: the LAST operand holds the LSBs.
+    let mut rem = pos;
+    for p in parts.iter().rev() {
+        let w = value_width(module, p, scope)?;
+        if rem < w {
+            return bit_at(module, p, rem, scope);
+        }
+        rem -= w;
+    }
+    None
 }
 
 /// Width of a value `bit_at` can address.
@@ -381,12 +398,16 @@ fn value_width(module: &ElaboratedModule, e: &Expression, scope: &str) -> Option
             let r = const_index(right, params, scope)?;
             Some(part_select_labels((i64::MAX, 0), *kind, l, r)?.1)
         }
-        ExprKind::Concatenation(parts) => parts
-            .iter()
-            .map(|p| value_width(module, p, scope))
-            .sum::<Option<i64>>(),
+        ExprKind::Concatenation(parts) => parts_width(module, parts, scope),
+        ExprKind::Replication { count, exprs } => {
+            parts_width(module, exprs, scope)?.checked_mul(const_index(count, params, scope)?)
+        }
         _ => None,
     }
+}
+
+fn parts_width(module: &ElaboratedModule, parts: &[Expression], scope: &str) -> Option<i64> {
+    parts.iter().map(|p| value_width(module, p, scope)).sum()
 }
 
 fn int_literal(v: i64, span: crate::ast::Span) -> Expression {
@@ -437,8 +458,8 @@ fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
 
 /// The `net[label]` / `net[l:r]` spelling of event term `e` when it is a
 /// select whose base is NOT itself a plain vector (the shapes port
-/// substitution produces), or a concatenation, and its value is one bit or
-/// a contiguous run of one net's bits. For an edge (`posedge`/`negedge`/
+/// substitution produces), a concatenation or a replication, and its value is
+/// one bit or a contiguous run of one net's bits. For an edge (`posedge`/`negedge`/
 /// `edge`) only the LSB matters (§9.4.2), so any such value — a part-select
 /// of a named vector included — folds to its LSB bit.
 fn fold_event_expr(
@@ -456,7 +477,7 @@ fn fold_event_expr(
     let handled = match &e.kind {
         ExprKind::Index { expr, .. } => matches!(expr.kind, ExprKind::Ident(_)),
         ExprKind::RangeSelect { expr, .. } => !edge && matches!(expr.kind, ExprKind::Ident(_)),
-        ExprKind::Concatenation(_) => false,
+        ExprKind::Concatenation(_) | ExprKind::Replication { .. } => false,
         _ => return None,
     };
     if handled {
