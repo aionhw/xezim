@@ -2074,8 +2074,7 @@ impl Simulator {
                 // ones x. Nested members (`inner.b`, `inner.b[0]`) still carry
                 // a `.` and stay excluded; they are not direct children.
                 let mut fs: Vec<String> = self
-                    .signal_name_to_id
-                    .names_with_prefix(&prefix)
+                    .assoc_static_keys(&prefix)
                     .iter()
                     .filter_map(|k| k.strip_prefix(prefix.as_str()))
                     .filter(|rest| !rest.contains('.'))

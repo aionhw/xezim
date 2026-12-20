@@ -62,6 +62,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Look up the member names `std::randomize(v)` checks for once per run,
+  not by scanning every signal name of the design on each call (§18.12).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

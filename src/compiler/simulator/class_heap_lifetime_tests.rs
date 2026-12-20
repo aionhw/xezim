@@ -891,6 +891,36 @@ endmodule
     assert!(cache.len() < 8, "{} memoized prefixes", cache.len());
 }
 
+/// §18.12: `std::randomize(v)` looks for members named `v.<member>` to tell a
+/// struct from a scalar. The signal names are fixed for the run, so each
+/// prefix is looked up once instead of on every call.
+#[test]
+fn std_randomize_looks_up_member_names_once() {
+    let source = r#"
+module top;
+  struct { int lo; int hi; } pair;
+  int drawn = 0;
+  initial begin
+    for (int k = 0; k < 50; k++) begin
+      automatic bit [31:0] v;
+      if (!std::randomize(v)) $fatal(1, "scalar");
+      if (!std::randomize(pair)) $fatal(1, "struct");
+      if (v != 0 && pair.lo != 0 && pair.hi != 0 && pair.lo != pair.hi) drawn++;
+    end
+    if (drawn < 45) $fatal(1, "drawn %0d", drawn);
+    $display("DRAW_PASS");
+    $finish;
+  end
+endmodule
+"#;
+    let sim = crate::simulate(source, 100).expect("randomize fixture");
+    assert_eq!(sim.error_count, 0);
+    assert!(sim.output.iter().any(|o| o.message.contains("DRAW_PASS")));
+    let cache = sim.assoc_static_keys_cache.borrow();
+    assert!(cache.get("v.").is_some_and(|keys| keys.is_empty()));
+    assert_eq!(cache.get("pair.").map(|keys| keys.len()), Some(2));
+}
+
 /// §8.7 (#1667): the object table drops the pages whose objects were all
 /// reclaimed instead of growing without bound. With the swept-handle
 /// free-list (E.6-2) the table also bounds the high-water mark by recycling
