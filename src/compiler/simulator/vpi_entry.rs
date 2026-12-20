@@ -3,6 +3,7 @@
 
 use super::vpi_put_queue::{VpiPutQueue, VpiScheduledEvent};
 use super::*;
+use std::sync::atomic::AtomicPtr;
 
 // ============================================================================
 // VPI (Verification Procedural Interface) Support
@@ -505,12 +506,17 @@ impl Drop for SimBorrowGuard {
 struct Loan {
     id: u64,
     sim: usize,
+    pointer: AtomicPtr<Simulator>,
     systf: Option<Arc<VpiSystfFrame>>,
     worker: VpiWorkerContext,
-    signals: std::sync::atomic::AtomicPtr<Vec<Value>>,
-    packed: std::sync::atomic::AtomicPtr<PackedMem>,
     /// The thread that holds a `&mut Simulator` under this loan, if any.
     user: Option<std::thread::ThreadId>,
+}
+
+impl Loan {
+    fn simulator(&self) -> *mut Simulator {
+        self.pointer.load(Ordering::Relaxed)
+    }
 }
 
 /// The loans of every simulator in the process, innermost last.
@@ -587,31 +593,19 @@ impl SimLoan {
     pub(super) unsafe fn new(simulator: *mut Simulator, worker: VpiWorkerContext) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        // Publish only after the pointer may be reconstructed by a borrower.
-        let sim = simulator.expose_provenance();
-        // SAFETY: the caller guarantees a live simulator for this scope.
-        // Project directly from the same raw pointer used for owner borrows.
-        // Forming the field pointers does not create a Rust reference.
-        let signals = std::sync::atomic::AtomicPtr::new(unsafe {
-            std::ptr::addr_of_mut!((*simulator).signal_table)
-        });
-        let packed = std::sync::atomic::AtomicPtr::new(unsafe {
-            std::ptr::addr_of_mut!((*simulator).packed)
-        });
         let systf = ACTIVE_SYSTF.with(|frame| frame.borrow().clone());
         let mut held = loans();
         let systf = systf.or_else(|| {
             held.iter()
-                .rfind(|loan| loan.sim == sim)
+                .rfind(|loan| loan.sim == simulator.addr())
                 .and_then(|loan| loan.systf.clone())
         });
         held.push(Loan {
             id,
-            sim,
+            sim: simulator.addr(),
+            pointer: AtomicPtr::new(simulator),
             systf,
             worker,
-            signals,
-            packed,
             user: None,
         });
         // A nested C callback can park a simulator whose outer invocation
@@ -682,7 +676,7 @@ impl LoanUse {
             if !held.iter().any(|l| l.sim == sim && l.user.is_some()) {
                 let loan = held.last_mut()?;
                 loan.user = Some(me);
-                return Some((Self(loan.id), std::ptr::with_exposed_provenance_mut(sim)));
+                return Some((Self(loan.id), loan.simulator()));
             }
             held = wait_for_loan(held);
         }
@@ -1065,22 +1059,75 @@ fn with_parked_worker_loan<R>(f: impl FnOnce(&Loan) -> R) -> Option<R> {
     }
 }
 
+/// Borrow one Sync field while the native callback is parked. The caller
+/// must hold the loan registry lock and project from the loan's simulator.
+unsafe fn parked_field<T: Sync>(_loan: &Loan, field: *const T) -> &T {
+    unsafe { &*field }
+}
+
 /// Read a stable signal while a native callback is parked. Return owned
 /// data before releasing the registry lock so no HDL reference can escape.
 pub(super) fn try_vpi_worker_cell(id: usize) -> Option<(Option<Value>, u64)> {
-    // SAFETY: the registry must keep the relevant loan parked during access.
-    // The Sync bound statically excludes thread-affine field types.
-    unsafe fn parked_field<T: Sync>(field: &std::sync::atomic::AtomicPtr<T>) -> &T {
-        unsafe { &*field.load(Ordering::Relaxed) }
-    }
     with_parked_worker_loan(|loan| {
+        let sim = loan.simulator();
         // SAFETY: loan retirement and mutable reentry both require the
         // registry lock, which remains held for this entire closure.
         let value = unsafe {
-            vpi_api::stored_cell_value(parked_field(&loan.signals), parked_field(&loan.packed), id)
+            let signals = parked_field(loan, std::ptr::addr_of!((*sim).signal_table));
+            let packed = parked_field(loan, std::ptr::addr_of!((*sim).packed));
+            vpi_api::stored_cell_value(signals, packed, id)
         };
         (value, loan.worker.metadata.tick())
     })
+}
+
+/// Lend only the queue's sequence counter and the target's declared shape
+/// during a tick-based delayed write. The scheduler applies the write.
+pub(super) fn try_vpi_worker_delay<R>(
+    h: &VpiHandle,
+    f: impl FnOnce(vpi_value::VpiDelayedPut<'_>, (u32, bool, bool), bool) -> R,
+) -> Option<R> {
+    with_parked_worker_loan(|loan| {
+        let sim = loan.simulator();
+        // SAFETY: the registry lock excludes all other access to these
+        // fields while the callback is parked. Only the sequence is mutated.
+        let (width, signed, real, sequence) = unsafe {
+            let parameters = parked_field(loan, std::ptr::addr_of!((*sim).module.parameters));
+            let top = parked_field(loan, std::ptr::addr_of!((*sim).module.name));
+            let name = vpi_strip_top_name(top, &h.full_name);
+            if vpi_model::handle_names_param(h, name, parameters) {
+                return None;
+            }
+            let id = h.signal_id;
+            let (width, signed, real) = if is_packed_id(id) {
+                let packed = parked_field(loan, std::ptr::addr_of!((*sim).packed));
+                packed.locate(id)?;
+                (packed.width(id), packed.is_signed(id), false)
+            } else {
+                let widths = parked_field(loan, std::ptr::addr_of!((*sim).signal_widths));
+                let signed = parked_field(loan, std::ptr::addr_of!((*sim).signal_signed));
+                let real = parked_field(loan, std::ptr::addr_of!((*sim).signal_real));
+                (
+                    *widths.get(id)?,
+                    signed.get(id) == Some(&true),
+                    real.get(id) == Some(&true),
+                )
+            };
+            let sequence = &mut *std::ptr::addr_of_mut!((*sim).vpi_put_seq);
+            (width, signed, real, sequence)
+        };
+        Some(f(
+            vpi_value::VpiDelayedPut {
+                queue: &loan.worker.puts,
+                sequence,
+                owner: loan.worker.owner,
+                now: loan.worker.metadata.tick(),
+            },
+            (width, signed, real),
+            loan.worker.metadata.read_only(),
+        ))
+    })
+    .flatten()
 }
 
 pub(super) fn vpi_cancel_scheduled_event(event: VpiScheduledEvent) -> Option<bool> {
@@ -1419,7 +1466,10 @@ pub(super) fn vpi_full_name(sim: &Simulator, name: &str) -> String {
 /// are stored relative to the top module, but VPI callers write the full
 /// path.
 pub(super) fn vpi_strip_top<'a>(sim: &Simulator, name: &'a str) -> &'a str {
-    let top = sim.module.name.as_str();
+    vpi_strip_top_name(&sim.module.name, name)
+}
+
+fn vpi_strip_top_name<'a>(top: &str, name: &'a str) -> &'a str {
     if let Some(rest) = name.strip_prefix(top) {
         if let Some(rest) = rest.strip_prefix('.') {
             return rest;

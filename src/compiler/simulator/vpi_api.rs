@@ -1111,14 +1111,7 @@ pub(super) fn decode_extra_put(
 /// §6.12.2 for `vpi_put_value`: an integral value put to a real object
 /// converts to real; a real put to an integral object rounds to an integer
 /// (without this the real's IEEE bits landed in the integral signal).
-pub(super) fn fit_put_value(
-    sim: &Simulator,
-    h: &VpiHandle,
-    value: Value,
-    w: u32,
-    is_signed: bool,
-) -> Value {
-    let dest_real = h.kind != VpiKind::Slice && cell_real(sim, h.signal_id);
+pub(super) fn fit_put_value(value: Value, w: u32, is_signed: bool, dest_real: bool) -> Value {
     if dest_real && !value.is_real {
         return Value::from_f64(if value.is_signed {
             value.to_i64().unwrap_or(0) as f64

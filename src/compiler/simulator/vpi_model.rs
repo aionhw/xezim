@@ -6959,12 +6959,19 @@ pub(super) fn get_value(sim: &mut Simulator, h: &VpiHandle, vp: &mut s_vpi_value
 /// signal table is one when its name, or a name it selects from, is a
 /// parameter's.
 pub(super) fn handle_is_param(sim: &Simulator, h: &VpiHandle) -> bool {
+    handle_names_param(h, vpi_strip_top(sim, &h.full_name), &sim.module.parameters)
+}
+
+pub(super) fn handle_names_param(
+    h: &VpiHandle,
+    mut name: &str,
+    parameters: &HashMap<String, Value>,
+) -> bool {
     if h.is_param || h.type_code == c::PARAMETER {
         return true;
     }
-    let mut name = vpi_strip_top(sim, &h.full_name);
     while !name.is_empty() {
-        if sim.module.parameters.contains_key(name) {
+        if parameters.contains_key(name) {
             return true;
         }
         // Names in one scope are unique, so a parameter that prefixes the

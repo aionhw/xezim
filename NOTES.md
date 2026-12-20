@@ -57,6 +57,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§38.36.3).
 - Read signal slots, slices and packed memory words from parked callbacks
   through shared signal storage (§38.16).
+- Queue worker VPI deposits specified in simulation ticks directly through
+  the delayed-write scheduler (§38.34).
 
 **Performance**
 

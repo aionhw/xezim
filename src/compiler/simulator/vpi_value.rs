@@ -34,6 +34,53 @@ pub(super) struct PendingPut {
     pub(super) batch_with_zero_delay_puts: bool,
 }
 
+pub(super) struct VpiDelayedPut<'a> {
+    pub(super) queue: &'a VpiPutQueue,
+    pub(super) sequence: &'a mut u64,
+    pub(super) owner: u64,
+    pub(super) now: u64,
+}
+
+impl VpiDelayedPut<'_> {
+    fn enqueue(
+        self,
+        target: PutTarget,
+        value: Value,
+        sticky: bool,
+        due: u64,
+        flags: libc::c_int,
+        return_event: bool,
+    ) -> *mut libc::c_void {
+        // §38.34: limit cancellation to this target and the affected ticks.
+        let first_tick = match flags {
+            vpi::INERTIAL_DELAY => Some(0),
+            vpi::TRANSPORT_DELAY => due.checked_add(1),
+            _ => None,
+        };
+        let key = (due, *self.sequence);
+        *self.sequence += 1;
+        self.queue.insert(
+            key,
+            PendingPut {
+                target,
+                value,
+                sticky,
+                batch_with_zero_delay_puts: flags == vpi::INERTIAL_DELAY && due == self.now,
+            },
+            first_tick,
+        );
+        if !return_event {
+            return std::ptr::null_mut();
+        }
+        let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
+        event.kind = VpiKind::SchedEvent(VpiScheduledEvent {
+            owner: self.owner,
+            key,
+        });
+        event.into_raw()
+    }
+}
+
 impl Simulator {
     pub(super) fn restore_vpi_puts(&mut self, previous_seq: u64, live_queue: VpiPutQueue) {
         // A VPI library can still hold event handles across $restart.
@@ -355,6 +402,189 @@ pub(super) fn fill_vpi_value(
     }
 }
 
+/// Decode a C value for a signal of the specified width and signedness.
+/// The caller ensures the selected payload is available for the format.
+unsafe fn decode_put_value(
+    vp: &s_vpi_value,
+    w: u32,
+    is_signed: bool,
+    dest_real: bool,
+) -> Result<Value, String> {
+    // §38.34 disallows vpiStringVal on real variables and real nets.
+    if vp.format == vpi::STRING_VAL && dest_real {
+        return Err("vpi_put_value: vpiStringVal is illegal on a real target".into());
+    }
+    // A format we cannot decode writes NOTHING. The old code fell
+    // through to "read the current value and write it back", which
+    // looks like a successful no-op and hides the unsupported format.
+    let value = match vp.format {
+        vpi::INT_VAL => {
+            // PLI_INT32 is signed; widen through i64 so a negative
+            // integer sign-extends into a wider signal.
+            let ival = unsafe { vp.value.integer } as i64;
+            let mut v = Value::from_u64(ival as u64, w);
+            v.is_signed = is_signed;
+            v
+        }
+        vpi::REAL_VAL => Value::from_f64(unsafe { vp.value.real }),
+        vpi::SCALAR_VAL => {
+            let mut v = Value::zero(w);
+            let code = match unsafe { vp.value.scalar } {
+                // vpiL / vpiH are the weak 0 / 1 levels.
+                vpi::SCALAR_0 | vpi_api::vc::SCALAR_L => 0,
+                vpi::SCALAR_1 | vpi_api::vc::SCALAR_H => 1,
+                vpi::SCALAR_X => 2,
+                vpi::SCALAR_Z => 3,
+                other => {
+                    return Err(format!(
+                        "vpi_put_value: unsupported vpiScalarVal code {}",
+                        other
+                    ));
+                }
+            };
+            v.set_bit_code(0, code);
+            v.is_signed = is_signed;
+            v
+        }
+        vpi::VECTOR_VAL => {
+            // Every word of the signal's width, and both aval and
+            // bval, so X and Z survive a deposit. The old code read
+            // only `vec[0].aval` for a signal of 64 bits or fewer —
+            // dropping the upper word of anything wider than 32 —
+            // masked X/Z away as `aval & !bval`, and capped the wide
+            // path at four words (128 bits).
+            let vec_ptr = unsafe { vp.value.vector };
+            if vec_ptr.is_null() {
+                return Err("vpi_put_value: vpiVectorVal with a null vector; ignored".into());
+            }
+            let num_words = (w as usize).div_ceil(32);
+            let vec = unsafe { std::slice::from_raw_parts(vec_ptr, num_words) };
+            vecval_to_value(vec, w, is_signed)
+        }
+        // §38.16 string payloads. cocotb writes 4-state values this way
+        // (a `LogicArray` carrying x/z has no lossless integer form), so
+        // without these every cocotb drive of a clock or reset was
+        // rejected here and silently never reached the signal.
+        vpi::BIN_STR_VAL
+        | vpi::OCT_STR_VAL
+        | vpi::HEX_STR_VAL
+        | vpi::DEC_STR_VAL
+        | vpi::STRING_VAL => {
+            let sp = unsafe { vp.value.str };
+            if sp.is_null() {
+                return Err(format!(
+                    "vpi_put_value: null string for format {}; ignored",
+                    vp.format
+                ));
+            }
+            let text = match unsafe { std::ffi::CStr::from_ptr(sp) }.to_str() {
+                Ok(t) => t.trim(),
+                Err(_) => {
+                    return Err("vpi_put_value: string payload is not valid UTF-8; ignored".into());
+                }
+            };
+            let mut v = match vp.format {
+                vpi::BIN_STR_VAL => vpi_value_from_radix_str(text, 1, w),
+                vpi::OCT_STR_VAL => vpi_value_from_radix_str(text, 3, w),
+                vpi::HEX_STR_VAL => vpi_value_from_radix_str(text, 4, w),
+                vpi::DEC_STR_VAL => match text.parse::<i64>() {
+                    Ok(n) => Value::from_u64(n as u64, w),
+                    Err(_) => {
+                        return Err(format!(
+                            "vpi_put_value: '{}' is not a decimal; ignored",
+                            text
+                        ));
+                    }
+                },
+                // vpiStringVal: the payload is CHARACTERS, packed
+                // right-aligned one byte per 8 bits.
+                _ => {
+                    let mut sv = Value::zero(w);
+                    for (i, byte) in text.as_bytes().iter().rev().enumerate() {
+                        for k in 0..8u32 {
+                            let bit = i as u32 * 8 + k;
+                            if bit >= w {
+                                break;
+                            }
+                            sv.set_bit_code(bit as usize, ((byte >> k) & 1) as u8);
+                        }
+                    }
+                    sv
+                }
+            };
+            v.is_signed = is_signed;
+            v
+        }
+        // vpiTimeVal, vpiStrengthVal, the short/long/shortreal formats and
+        // the raw formats.
+        other => match vpi_api::decode_extra_put(vp, other, w, is_signed) {
+            Ok(v) => v,
+            Err(msg) => {
+                return Err(format!("vpi_put_value: {} (nothing written)", msg));
+            }
+        },
+    };
+    // §6.12.2 converts the value to the destination's real or integral type.
+    Ok(vpi_api::fit_put_value(value, w, is_signed, dest_real))
+}
+
+const READ_ONLY_WRITE: &str =
+    "vpi_put_value: writes are not allowed in the read-only synch region; ignored";
+
+unsafe fn schedule_worker_put(
+    h: &VpiHandle,
+    value_p: *const s_vpi_value,
+    time_p: *const s_vpi_time,
+    flags: libc::c_int,
+    return_event: bool,
+) -> Option<Result<*mut libc::c_void, String>> {
+    if !matches!(h.kind, VpiKind::Signal | VpiKind::Port | VpiKind::Slice)
+        || h.type_code == vpi_model::c::NAMED_EVENT
+        || h.signal_id == usize::MAX
+    {
+        return None;
+    }
+    try_vpi_worker_delay(h, |site, (width, signed, real), read_only| {
+        let time = unsafe { s_vpi_time::read_request(time_p) }?;
+        // Scaled times need the declaration's enclosing scope.
+        if time.type_ != vpi::SIM_TIME {
+            return None;
+        }
+        let sticky = vpi_api::sticky_net_deposits();
+        // A sticky slice needs the parent port direction.
+        if sticky && h.kind == VpiKind::Slice {
+            return None;
+        }
+        Some((|| {
+            if read_only {
+                return Err(READ_ONLY_WRITE.into());
+            }
+            let vp = unsafe { value_p.as_ref() }
+                .ok_or("vpi_put_value: null value_p with a write flag; ignored")?;
+            let width = if h.kind == VpiKind::Slice {
+                h.width
+            } else {
+                width
+            };
+            let value =
+                unsafe { decode_put_value(vp, width, signed, real && h.kind != VpiKind::Slice) }?;
+            let due = site
+                .now
+                .checked_add(vpi_cb::time_to_ticks(&time, 1.0))
+                .ok_or("vpi_put_value: invalid delay time")?;
+            Ok(site.enqueue(
+                PutTarget::new(h),
+                value,
+                sticky && h.direction == vpi::INOUT,
+                due,
+                flags,
+                return_event,
+            ))
+        })())
+    })
+    .flatten()
+}
+
 /// Write, force, release or schedule a deposit via VPI (§38.34).
 ///
 /// # Safety
@@ -458,6 +688,15 @@ pub unsafe extern "C" fn vpi_put_value(
         return std::ptr::null_mut();
     }
 
+    if delayed
+        && let Some(result) = unsafe { schedule_worker_put(h, value_p, time_p, flags, return_event) }
+    {
+        return result.unwrap_or_else(|error| {
+            vpi_error(vpi::ERROR, error);
+            std::ptr::null_mut()
+        });
+    }
+
     try_active_sim("vpi_put_value", |sim| {
         sim.vpi_drain_worker_cb_requests();
         // VPI object model (vpi_model.rs): objects with no writable value.
@@ -480,11 +719,7 @@ pub unsafe extern "C" fn vpi_put_value(
         }
         // §38.36.2: nothing may be written from a cbReadOnlySynch routine.
         if sim.vpi_in_read_only() {
-            vpi_error(
-                vpi::ERROR,
-                "vpi_put_value: writes are not allowed in the read-only synch region; ignored"
-                    .into(),
-            );
+            vpi_error(vpi::ERROR, READ_ONLY_WRITE.into());
             return std::ptr::null_mut();
         }
         let sig_id = h.signal_id;
@@ -549,19 +784,6 @@ pub unsafe extern "C" fn vpi_put_value(
             vpi_error(vpi::ERROR, "vpi_put_value: invalid delayed target".into());
             return std::ptr::null_mut();
         }
-        // §38.34 disallows vpiStringVal on real variables. Use the same
-        // storage check as fit_put_value, including for real-typed nets.
-        if vp.format == vpi::STRING_VAL
-            && h.kind != VpiKind::Slice
-            && vpi_api::cell_real(sim, sig_id)
-        {
-            vpi_error(
-                vpi::ERROR,
-                "vpi_put_value: vpiStringVal is illegal on a real target".into(),
-            );
-            return std::ptr::null_mut();
-        }
-
         // A slice decodes at its own width, then splices back into its parent.
         let w = if h.kind == VpiKind::Slice {
             h.width
@@ -570,138 +792,14 @@ pub unsafe extern "C" fn vpi_put_value(
         };
         let is_signed = vpi_api::cell_signed(sim, sig_id);
 
-        // A format we cannot decode writes NOTHING. The old code fell
-        // through to "read the current value and write it back", which
-        // looks like a successful no-op and hides the unsupported format.
-        let value = match vp.format {
-            vpi::INT_VAL => {
-                // PLI_INT32 is signed; widen through i64 so a negative
-                // integer sign-extends into a wider signal.
-                let ival = unsafe { vp.value.integer } as i64;
-                let mut v = Value::from_u64(ival as u64, w);
-                v.is_signed = is_signed;
-                v
+        let dest_real = h.kind != VpiKind::Slice && vpi_api::cell_real(sim, sig_id);
+        let value = match unsafe { decode_put_value(vp, w, is_signed, dest_real) } {
+            Ok(value) => value,
+            Err(error) => {
+                vpi_error(vpi::ERROR, error);
+                return std::ptr::null_mut();
             }
-            vpi::REAL_VAL => Value::from_f64(unsafe { vp.value.real }),
-            vpi::SCALAR_VAL => {
-                let mut v = Value::zero(w);
-                let code = match unsafe { vp.value.scalar } {
-                    // vpiL / vpiH are the weak 0 / 1 levels.
-                    vpi::SCALAR_0 | vpi_api::vc::SCALAR_L => 0,
-                    vpi::SCALAR_1 | vpi_api::vc::SCALAR_H => 1,
-                    vpi::SCALAR_X => 2,
-                    vpi::SCALAR_Z => 3,
-                    other => {
-                        vpi_error(
-                            vpi::ERROR,
-                            format!("vpi_put_value: unsupported vpiScalarVal code {}", other),
-                        );
-                        return std::ptr::null_mut();
-                    }
-                };
-                v.set_bit_code(0, code);
-                v.is_signed = is_signed;
-                v
-            }
-            vpi::VECTOR_VAL => {
-                // Every word of the signal's width, and both aval and
-                // bval, so X and Z survive a deposit. The old code read
-                // only `vec[0].aval` for a signal of 64 bits or fewer —
-                // dropping the upper word of anything wider than 32 —
-                // masked X/Z away as `aval & !bval`, and capped the wide
-                // path at four words (128 bits).
-                let vec_ptr = unsafe { vp.value.vector };
-                if vec_ptr.is_null() {
-                    vpi_error(
-                        vpi::ERROR,
-                        "vpi_put_value: vpiVectorVal with a null vector; ignored".into(),
-                    );
-                    return std::ptr::null_mut();
-                }
-                let num_words = (w as usize).div_ceil(32);
-                let vec = unsafe { std::slice::from_raw_parts(vec_ptr, num_words) };
-                vecval_to_value(vec, w, is_signed)
-            }
-            // §38.16 string payloads. cocotb writes 4-state values this way
-            // (a `LogicArray` carrying x/z has no lossless integer form), so
-            // without these every cocotb drive of a clock or reset was
-            // rejected here and silently never reached the signal.
-            vpi::BIN_STR_VAL
-            | vpi::OCT_STR_VAL
-            | vpi::HEX_STR_VAL
-            | vpi::DEC_STR_VAL
-            | vpi::STRING_VAL => {
-                let sp = unsafe { vp.value.str };
-                if sp.is_null() {
-                    vpi_error(
-                        vpi::ERROR,
-                        format!(
-                            "vpi_put_value: null string for format {}; ignored",
-                            vp.format
-                        ),
-                    );
-                    return std::ptr::null_mut();
-                }
-                let text = match unsafe { std::ffi::CStr::from_ptr(sp) }.to_str() {
-                    Ok(t) => t.trim(),
-                    Err(_) => {
-                        vpi_error(
-                            vpi::ERROR,
-                            "vpi_put_value: string payload is not valid UTF-8; ignored".into(),
-                        );
-                        return std::ptr::null_mut();
-                    }
-                };
-                let mut v = match vp.format {
-                    vpi::BIN_STR_VAL => vpi_value_from_radix_str(text, 1, w),
-                    vpi::OCT_STR_VAL => vpi_value_from_radix_str(text, 3, w),
-                    vpi::HEX_STR_VAL => vpi_value_from_radix_str(text, 4, w),
-                    vpi::DEC_STR_VAL => match text.parse::<i64>() {
-                        Ok(n) => Value::from_u64(n as u64, w),
-                        Err(_) => {
-                            vpi_error(
-                                vpi::ERROR,
-                                format!("vpi_put_value: '{}' is not a decimal; ignored", text),
-                            );
-                            return std::ptr::null_mut();
-                        }
-                    },
-                    // vpiStringVal: the payload is CHARACTERS, packed
-                    // right-aligned one byte per 8 bits.
-                    _ => {
-                        let mut sv = Value::zero(w);
-                        for (i, byte) in text.as_bytes().iter().rev().enumerate() {
-                            for k in 0..8u32 {
-                                let bit = i as u32 * 8 + k;
-                                if bit >= w {
-                                    break;
-                                }
-                                sv.set_bit_code(bit as usize, ((byte >> k) & 1) as u8);
-                            }
-                        }
-                        sv
-                    }
-                };
-                v.is_signed = is_signed;
-                v
-            }
-            // vpiTimeVal, vpiStrengthVal, the short/long/shortreal formats and
-            // the raw formats.
-            other => match vpi_api::decode_extra_put(vp, other, w, is_signed) {
-                Ok(v) => v,
-                Err(msg) => {
-                    vpi_error(
-                        vpi::ERROR,
-                        format!("vpi_put_value: {} (nothing written)", msg),
-                    );
-                    return std::ptr::null_mut();
-                }
-            },
         };
-        // §6.12.2: an integral value put to a real object converts to real, a
-        // real one put to an integral object rounds to an integer.
-        let value = vpi_api::fit_put_value(sim, h, value, w, is_signed);
-
         // §38.34 lets a net's drivers take a deposit back. A testbench
         // modelling a board pin deposits onto an `inout` pad and expects the
         // level to survive while the design drives the other bits of the same
@@ -721,33 +819,13 @@ pub unsafe extern "C" fn vpi_put_value(
                 vpi_error(vpi::ERROR, "vpi_put_value: invalid delay time".into());
                 return std::ptr::null_mut();
             };
-            // §38.34: limit cancellation to this target and the affected ticks.
-            let first_tick = match flags {
-                vpi::INERTIAL_DELAY => Some(0),
-                vpi::TRANSPORT_DELAY => due.checked_add(1),
-                _ => None,
-            };
-            let key = (due, sim.vpi_put_seq);
-            sim.vpi_put_seq += 1;
-            sim.vpi_puts.insert(
-                key,
-                PendingPut {
-                    target,
-                    value,
-                    sticky,
-                    batch_with_zero_delay_puts: flags == vpi::INERTIAL_DELAY && due == sim.time,
-                },
-                first_tick,
-            );
-            if return_event {
-                let mut event = VpiHandle::signal(0, vpi::SCHED_EVENT, "", "");
-                event.kind = VpiKind::SchedEvent(VpiScheduledEvent {
-                    owner: sim.vpi_model_id,
-                    key,
-                });
-                return event.into_raw();
+            return VpiDelayedPut {
+                queue: &sim.vpi_puts,
+                sequence: &mut sim.vpi_put_seq,
+                owner: sim.vpi_model_id,
+                now: sim.time,
             }
-            return std::ptr::null_mut();
+            .enqueue(target, value, sticky, due, flags, return_event);
         }
 
         if flags != vpi::FORCE_FLAG {
