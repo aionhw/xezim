@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Give each attempt of a sequence used as an event control (`@(seq)`) its
+  own local variables. All attempts, of every sequence with a variable of
+  that name, shared one, and initialisers did not run, so events were
+  missed or happened without a match; a warning named `$sva_local`
+  (§9.4.2.4, §16.10).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for

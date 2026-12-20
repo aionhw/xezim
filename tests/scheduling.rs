@@ -683,6 +683,8 @@ mod scope_time_positions;
 #[path = "scheduling/sva_idle_guard_exactness.rs"]
 mod sva_idle_guard_exactness;
 
+#[path = "scheduling/sequence_event_local_variables.rs"]
+mod sequence_event_local_variables;
 #[path = "scheduling/procedural_timing_controls_1717.rs"]
 mod procedural_timing_controls_1717;
 #[path = "scheduling/pending_intra_write_checkpoint.rs"]
