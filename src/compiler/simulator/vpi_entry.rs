@@ -532,9 +532,10 @@ pub(super) struct SimLoan(u64);
 
 pub(super) struct VpiWorkerContext {
     systfs: Arc<Mutex<vpi_api::VpiSystfState>>,
-    time: Arc<vpi_worker_time::VpiWorkerTime>,
-    owner: u64,
+    pub(super) time: Arc<vpi_worker_time::VpiWorkerTime>,
+    pub(super) owner: u64,
     puts: VpiPutQueue,
+    pub(super) cb_requests: Arc<vpi_cb::VpiCbRequests>,
 }
 
 impl Simulator {
@@ -550,6 +551,7 @@ impl Simulator {
             time: Arc::clone(time),
             owner: self.vpi_model_id,
             puts: self.vpi_puts.clone(),
+            cb_requests: Arc::clone(&self.vpi_cb.worker_requests),
         }
     }
 }
@@ -745,6 +747,7 @@ pub(super) struct VpiHandle {
     pub(super) value: Option<Value>,
     /// SysTfCall only: identity of the invocation, including across nesting.
     pub(super) frame: usize,
+    pub(super) callback: Option<Arc<vpi_cb::VpiCbRegistration>>,
 }
 
 impl VpiHandle {
@@ -765,6 +768,7 @@ impl VpiHandle {
             pos: 0,
             value: None,
             frame: 0,
+            callback: None,
         }
     }
 
@@ -839,6 +843,7 @@ impl VpiHandle {
             pos: 0,
             value: Some(v),
             frame: 0,
+            callback: None,
         }
     }
 
@@ -864,6 +869,7 @@ impl VpiHandle {
             pos: 0,
             value: None,
             frame,
+            callback: None,
         }
     }
 }
@@ -958,7 +964,7 @@ pub(super) fn with_vpi_systfs<R>(
     result
 }
 
-fn with_vpi_worker_state<R>(
+pub(super) fn with_vpi_worker_state<R>(
     who: &str,
     worker: impl FnOnce(&VpiWorkerContext) -> R,
     owner: impl FnOnce(&mut Simulator) -> R,
@@ -968,11 +974,15 @@ fn with_vpi_worker_state<R>(
     {
         return try_active_sim(who, owner);
     }
-    let result = with_worker_loan(|loan| worker(&loan.worker));
+    let result = try_vpi_worker_state(worker);
     if result.is_none() {
         report_inactive_vpi(who);
     }
     result
+}
+
+pub(super) fn try_vpi_worker_state<R>(f: impl FnOnce(&VpiWorkerContext) -> R) -> Option<R> {
+    with_worker_loan(|loan| f(&loan.worker))
 }
 
 pub(super) fn vpi_cancel_scheduled_event(event: VpiScheduledEvent) -> Option<bool> {
@@ -1359,6 +1369,7 @@ fn vpi_module_handle_val(sim: &Simulator, inst_idx: isize) -> VpiHandle {
         pos: 0,
         value: None,
         frame: 0,
+        callback: None,
     }
 }
 
@@ -1405,6 +1416,7 @@ fn vpi_slice_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
         pos: 0,
         value: None,
         frame: 0,
+        callback: None,
     })
 }
 
@@ -1551,6 +1563,7 @@ fn vpi_memory_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
         pos: 0,
         value: None,
         frame: 0,
+        callback: None,
     })
 }
 
@@ -1890,6 +1903,7 @@ pub(super) fn vpi_make_iterator(items: Vec<VpiHandle>) -> *mut libc::c_void {
         pos: 0,
         value: None,
         frame: 0,
+        callback: None,
     }
     .into_raw()
 }
@@ -2151,6 +2165,7 @@ impl Simulator {
         f(entry.user_data as *mut libc::c_char);
         drop(loan);
         drop(active_frame);
+        self.vpi_drain_worker_cb_requests();
 
         let result = std::mem::replace(
             &mut *frame.ret.lock().unwrap_or_else(|err| err.into_inner()),

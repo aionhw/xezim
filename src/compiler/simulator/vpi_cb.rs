@@ -166,6 +166,79 @@ pub(super) struct VpiCbEntry {
     internal: bool,
     /// The handle ID `vpi_register_cb` returned for a one-shot, else 0.
     handle: usize,
+    registration: Option<Arc<VpiCbRegistration>>,
+}
+
+/// C registration fields and a lifetime token shared with worker threads.
+pub(super) struct VpiCbRegistration {
+    owner: u64,
+    active: AtomicBool,
+    reason: c_int,
+    rtn: usize,
+    obj: usize,
+    user_data: usize,
+    time: Option<s_vpi_time>,
+    value_format: Option<c_int>,
+    index: c_int,
+}
+
+impl VpiCbRegistration {
+    fn new(owner: u64, entry: &VpiCbEntry) -> Self {
+        Self {
+            owner,
+            active: AtomicBool::new(true),
+            reason: entry.reason,
+            rtn: entry.rtn,
+            obj: entry.obj,
+            user_data: entry.user_data,
+            time: entry.reg_time,
+            value_format: entry.reg_value_format,
+            index: entry.reg_index,
+        }
+    }
+
+    fn active(&self) -> bool {
+        self.active.load(Ordering::Acquire)
+    }
+
+    fn retire(&self) -> bool {
+        self.active.swap(false, Ordering::AcqRel)
+    }
+}
+
+enum VpiCbRequest {
+    Register(u64, Box<VpiCbEntry>),
+    Remove(u64),
+}
+
+/// Commands from workers are applied at the owner's callback and scheduler
+/// boundaries. Inspection and revocation use the handle's registration.
+#[derive(Default)]
+pub(super) struct VpiCbRequests {
+    next_id: std::sync::atomic::AtomicU64,
+    pending: AtomicBool,
+    requests: Mutex<Vec<VpiCbRequest>>,
+}
+
+impl VpiCbRequests {
+    fn next_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn push(&self, request: VpiCbRequest) {
+        let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        requests.push(request);
+        self.pending.store(true, Ordering::Release);
+    }
+
+    fn take(&self) -> Vec<VpiCbRequest> {
+        if !self.pending.load(Ordering::Acquire) {
+            return Vec::new();
+        }
+        let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        self.pending.store(false, Ordering::Release);
+        std::mem::take(&mut *requests)
+    }
 }
 
 /// Deferred notifications, fired at the next checkpoint so they see the state
@@ -181,8 +254,8 @@ enum Pending {
 /// client registers callbacks.
 #[derive(Default)]
 pub(super) struct VpiCbState {
-    next_id: u64,
     entries: HashMap<u64, VpiCbEntry>,
+    pub(super) worker_requests: Arc<VpiCbRequests>,
     /// Live callbacks per reason, which `vpi_cb_mask` mirrors.
     counts: [u32; 32],
     at_start: BTreeSet<(u64, u64)>,
@@ -215,8 +288,21 @@ pub(super) struct VpiCbState {
 impl Drop for VpiCbState {
     fn drop(&mut self) {
         for entry in self.entries.values() {
+            if let Some(registration) = &entry.registration {
+                registration.retire();
+            }
             if entry.handle != 0 {
                 VpiHandle::take_raw(std::ptr::without_provenance_mut(entry.handle));
+            }
+        }
+        for request in self.worker_requests.take() {
+            if let VpiCbRequest::Register(_, entry) = request {
+                if let Some(registration) = &entry.registration {
+                    registration.retire();
+                }
+                if entry.handle != 0 {
+                    VpiHandle::take_raw(std::ptr::without_provenance_mut(entry.handle));
+                }
             }
         }
     }
@@ -372,7 +458,7 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     }
     let (reason, rtn, user_data, reg_obj, time_type, value_format, tpu, one_shot) =
         match sim.vpi_cb.entries.get_mut(&id) {
-            Some(e) if e.live => {
+            Some(e) if e.live && e.registration.as_ref().is_none_or(|reg| reg.active()) => {
                 if e.one_shot {
                     e.live = false;
                 }
@@ -491,10 +577,15 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
         unsafe { routine(&mut cb_data) };
     }
+    let sim = unsafe { &mut *sp };
+    sim.vpi_drain_worker_cb_requests();
     if one_shot {
         // Both the entry and the handle go: a client does not have to free
         // the handle of a callback that has fired.
-        if let Some(e) = unsafe { &mut *sp }.vpi_cb.entries.remove(&id) {
+        if let Some(e) = sim.vpi_cb.entries.remove(&id) {
+            if let Some(registration) = &e.registration {
+                registration.retire();
+            }
             VpiHandle::take_raw(std::ptr::without_provenance_mut(e.handle));
         }
     }
@@ -559,10 +650,8 @@ impl Simulator {
         self.vpi_cb_sync_mask();
     }
 
-    /// Store a new entry and index it. Returns its id.
-    fn vpi_cb_insert(&mut self, e: VpiCbEntry) -> u64 {
-        self.vpi_cb.next_id += 1;
-        let id = self.vpi_cb.next_id;
+    /// Store a new entry and index it by its assigned registration ID.
+    fn vpi_cb_insert(&mut self, id: u64, e: VpiCbEntry) {
         let reason = e.reason;
         if let Some(set) = timed_set_of(reason) {
             self.vpi_cb.set(set).insert((e.due, id));
@@ -582,7 +671,6 @@ impl Simulator {
             *n += 1;
         }
         self.vpi_cb_sync_mask();
-        id
     }
 
     /// Unindex and drop callback `id`. True when it was still registered
@@ -591,6 +679,9 @@ impl Simulator {
         let Some(e) = self.vpi_cb.entries.remove(&id) else {
             return false;
         };
+        if let Some(registration) = &e.registration {
+            registration.retire();
+        }
         if e.handle != 0 {
             VpiHandle::take_raw(std::ptr::without_provenance_mut(e.handle));
         }
@@ -618,6 +709,21 @@ impl Simulator {
         e.live
     }
 
+    pub(super) fn vpi_drain_worker_cb_requests(&mut self) {
+        for request in self.vpi_cb.worker_requests.take() {
+            match request {
+                VpiCbRequest::Register(id, entry) => {
+                    if entry.registration.as_ref().is_some_and(|reg| reg.active()) {
+                        self.vpi_cb_insert(id, *entry);
+                    }
+                }
+                VpiCbRequest::Remove(id) => {
+                    self.vpi_cb_delete(id);
+                }
+            }
+        }
+    }
+
     /// Register an xezim-internal value-change routine on `sig` (the UVM HDL
     /// polling service). Its `cb_data_p->value` is vpiSuppressVal.
     pub(super) fn vpi_cb_add_internal_watch(&mut self, sig: usize, rtn: usize, user_data: usize) {
@@ -626,29 +732,34 @@ impl Simulator {
             .get(sig)
             .cloned()
             .unwrap_or_else(|| Value::zero(1));
-        self.vpi_cb_insert(VpiCbEntry {
-            reason: CB_VALUE_CHANGE,
-            rtn,
-            user_data,
-            obj: 0,
-            reg_time: None,
-            reg_value_format: Some(vpi::SUPPRESS_VAL),
-            reg_index: 0,
-            time_type: vpi::SUPPRESS_TIME,
-            value_format: vpi::SUPPRESS_VAL,
-            ticks_per_unit: 1.0,
-            due: 0,
-            target: CbTarget::Watch {
-                sigs: vec![(sig, 0)],
-                slice: None,
-                last: vec![last],
-                type_code: vpi::REG,
+        let id = self.vpi_cb.worker_requests.next_id();
+        self.vpi_cb_insert(
+            id,
+            VpiCbEntry {
+                reason: CB_VALUE_CHANGE,
+                rtn,
+                user_data,
+                obj: 0,
+                reg_time: None,
+                reg_value_format: Some(vpi::SUPPRESS_VAL),
+                reg_index: 0,
+                time_type: vpi::SUPPRESS_TIME,
+                value_format: vpi::SUPPRESS_VAL,
+                ticks_per_unit: 1.0,
+                due: 0,
+                target: CbTarget::Watch {
+                    sigs: vec![(sig, 0)],
+                    slice: None,
+                    last: vec![last],
+                    type_code: vpi::REG,
+                },
+                live: true,
+                one_shot: false,
+                internal: true,
+                handle: 0,
+                registration: None,
             },
-            live: true,
-            one_shot: false,
-            internal: true,
-            handle: 0,
-        });
+        );
     }
 
     /// Remove the internal value-change routine `rtn`/`user_data` on `sig`.
@@ -1625,27 +1736,52 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     };
     let obj_h = vpi_lookup(d.obj);
 
+    let mut e = VpiCbEntry {
+        reason,
+        rtn: d.cb_rtn as usize,
+        user_data: d.user_data as usize,
+        obj: d.obj as usize,
+        reg_time,
+        reg_value_format,
+        reg_index: d.index,
+        time_type: vpi::SIM_TIME,
+        value_format: vpi::SUPPRESS_VAL,
+        ticks_per_unit: 1.0,
+        due: 0,
+        target: CbTarget::None,
+        live: true,
+        one_shot: is_one_shot(reason),
+        internal: false,
+        handle: 0,
+        registration: None,
+    };
+    // A positive timer without an object needs only the published tick.
+    // Same-slot callbacks also depend on the scheduler's active region.
+    if reason == CB_AFTER_DELAY
+        && d.obj.is_null()
+        && let Some(t) = reg_time
+        && matches!(t.type_, vpi::SIM_TIME | vpi::SCALED_REAL_TIME)
+        && let delay = time_to_ticks(&t, 1.0)
+        && delay != 0
+        && let Some(result) = try_vpi_worker_state(|worker| {
+            let mut entry = e.clone();
+            entry.due = worker.time.tick().saturating_add(delay);
+            entry.time_type = t.type_;
+            let id = worker.cb_requests.next_id();
+            let raw = callback_handle(worker.owner, id, &mut entry)?;
+            worker
+                .cb_requests
+                .push(VpiCbRequest::Register(id, Box::new(entry)));
+            Ok(raw)
+        })
+    {
+        return result.unwrap_or_else(fail);
+    }
+
     let r = try_active_sim("vpi_register_cb", |sim| -> Result<*mut c_void, String> {
         let now = sim.time;
         let tpu = ticks_per_unit_of(sim, d.obj);
-        let mut e = VpiCbEntry {
-            reason,
-            rtn: d.cb_rtn as usize,
-            user_data: d.user_data as usize,
-            obj: d.obj as usize,
-            reg_time,
-            reg_value_format,
-            reg_index: d.index,
-            time_type: vpi::SIM_TIME,
-            value_format: vpi::SUPPRESS_VAL,
-            ticks_per_unit: tpu,
-            due: 0,
-            target: CbTarget::None,
-            live: true,
-            one_shot: is_one_shot(reason),
-            internal: false,
-            handle: 0,
-        };
+        e.ticks_per_unit = tpu;
         // The time format a value / statement callback reports with.
         let event_time_type = || -> Result<c_int, String> {
             match reg_time.map(|t| t.type_) {
@@ -1812,18 +1948,9 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
                 return Err(format!("reason {} is not supported", other));
             }
         }
-        let one_shot = e.one_shot;
-        let id = sim.vpi_cb_insert(e);
-        let mut h = VpiHandle::signal(id as usize, VPI_CALLBACK, "", "");
-        h.kind = VpiKind::Callback;
-        let raw = if one_shot { h.into_raw_one_shot() } else { h.into_raw() };
-        if raw.is_null() {
-            sim.vpi_cb_delete(id);
-            return Err("could not allocate a callback handle".into());
-        }
-        if one_shot && let Some(e) = sim.vpi_cb.entries.get_mut(&id) {
-            e.handle = raw.addr();
-        }
+        let id = sim.vpi_cb.worker_requests.next_id();
+        let raw = callback_handle(sim.vpi_model_id, id, &mut e)?;
+        sim.vpi_cb_insert(id, e);
         Ok(raw)
     });
     match r {
@@ -1833,15 +1960,28 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
     }
 }
 
-/// The callback id a `vpi_register_cb` handle carries.
-fn cb_id_of(handle: *mut c_void) -> Option<u64> {
-    vpi_lookup(handle)
-        .filter(|h| h.kind == VpiKind::Callback)
-        .map(|h| h.signal_id as u64)
+fn callback_handle(owner: u64, id: u64, entry: &mut VpiCbEntry) -> Result<*mut c_void, String> {
+    let registration = Arc::new(VpiCbRegistration::new(owner, entry));
+    let mut h = VpiHandle::signal(id as usize, VPI_CALLBACK, "", "");
+    h.kind = VpiKind::Callback;
+    h.callback = Some(Arc::clone(&registration));
+    let raw = if entry.one_shot {
+        h.into_raw_one_shot()
+    } else {
+        h.into_raw()
+    };
+    if raw.is_null() {
+        return Err("could not allocate a callback handle".into());
+    }
+    entry.registration = Some(registration);
+    if entry.one_shot {
+        entry.handle = raw.addr();
+    }
+    Ok(raw)
 }
 
 /// Fill `cb_data_p` with the data `cb_obj` was registered with (§38.5).
-/// `time` and `value` point at simulator-owned copies (NULL when none was
+/// `time` and `value` point at caller-thread scratch (NULL when none was
 /// registered), valid until the next call. Returns 1, or 0 for a handle
 /// that is not a registered callback — including a one-shot that has fired.
 #[unsafe(no_mangle)]
@@ -1850,35 +1990,32 @@ pub unsafe extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_
         vpi_error(vpi::ERROR, "vpi_get_cb_info: NULL cb_data_p".into());
         return 0;
     }
-    let Some(id) = cb_id_of(cb_obj) else {
+    let Some(handle) = vpi_lookup(cb_obj).filter(|h| h.kind == VpiKind::Callback) else {
         vpi_error(vpi::ERROR, "vpi_get_cb_info: not a callback handle".into());
         return 0;
     };
-    let e = try_active_sim("vpi_get_cb_info", |sim| {
-        sim.vpi_cb.entries.get(&id).cloned()
-    })
-    .flatten();
-    let Some(e) = e else {
+    let registration = handle.callback.as_deref().filter(|registration| {
+        with_vpi_worker_state(
+            "vpi_get_cb_info",
+            |worker| registration.owner == worker.owner && registration.active(),
+            |sim| registration.owner == sim.vpi_model_id && registration.active(),
+        ) == Some(true)
+    });
+    let Some(e) = registration else {
         vpi_error(
             vpi::ERROR,
             "vpi_get_cb_info: the callback is no longer registered".into(),
         );
         return 0;
     };
-    let out = unsafe { &mut *cb_data_p };
-    out.reason = e.reason;
-    out.cb_rtn = e.rtn as *mut c_void;
-    out.obj = e.obj as *mut c_void;
-    out.index = e.reg_index;
-    out.user_data = e.user_data as *mut c_void;
-    out.time = match e.reg_time {
+    let time = match e.time {
         Some(t) => CB_INFO_TIME.with(|c| {
             *c.borrow_mut() = t;
             c.as_ptr()
         }),
         None => std::ptr::null_mut(),
     };
-    out.value = match e.reg_value_format {
+    let value = match e.value_format {
         Some(f) => CB_INFO_VALUE.with(|c| {
             let mut v = c.borrow_mut();
             v.format = f;
@@ -1888,6 +2025,17 @@ pub unsafe extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_
         }),
         None => std::ptr::null_mut(),
     };
+    unsafe {
+        cb_data_p.write(s_cb_data {
+            reason: e.reason,
+            cb_rtn: e.rtn as *mut c_void,
+            obj: e.obj as *mut c_void,
+            time,
+            value,
+            index: e.index,
+            user_data: e.user_data as *mut c_void,
+        });
+    }
     1
 }
 
@@ -1897,21 +2045,50 @@ pub unsafe extern "C" fn vpi_get_cb_info(cb_obj: *mut c_void, cb_data_p: *mut s_
 /// 1, or 0 when `cb_obj` is not a callback handle.
 #[unsafe(no_mangle)]
 pub extern "C" fn vpi_remove_cb(cb_obj: *mut c_void) -> c_int {
-    let Some(id) = cb_id_of(cb_obj) else {
+    let Some(handle) = vpi_lookup(cb_obj).filter(|h| h.kind == VpiKind::Callback) else {
         if is_one_shot_id(cb_obj) {
             return 1;
         }
         vpi_error(vpi::ERROR, "vpi_remove_cb: not a callback handle".into());
         return 0;
     };
-    if has_active_sim() && try_active_sim("vpi_remove_cb", |sim| {
-        // An assertion callback (Clause 39.4.2, `vpi_assert.rs`).
-        if id & vpi_assert::CB_ID_BASE != 0 {
-            sim.vpi_assert_remove_cb(id);
-        } else if sim.vpi_cb.entries.get(&id).is_some_and(|e| !e.internal) {
-            sim.vpi_cb_delete(id);
+    let id = handle.signal_id as u64;
+    if let Some(registration) = &handle.callback {
+        let result = with_vpi_worker_state(
+            "vpi_remove_cb",
+            |worker| {
+                if registration.owner != worker.owner {
+                    return false;
+                }
+                if registration.retire() {
+                    worker.cb_requests.push(VpiCbRequest::Remove(id));
+                }
+                true
+            },
+            |sim| {
+                if registration.owner != sim.vpi_model_id {
+                    return false;
+                }
+                registration.retire();
+                sim.vpi_cb_delete(id);
+                true
+            },
+        );
+        match result {
+            Some(true) => {}
+            Some(false) => {
+                vpi_error(
+                    vpi::ERROR,
+                    "vpi_remove_cb: callback belongs to another simulation".into(),
+                );
+                return 0;
+            }
+            None => return 0,
         }
-    }).is_none() {
+    } else if id & vpi_assert::CB_ID_BASE != 0
+        && has_active_sim()
+        && try_active_sim("vpi_remove_cb", |sim| sim.vpi_assert_remove_cb(id)).is_none()
+    {
         return 0;
     }
     vpi_free_object(cb_obj);

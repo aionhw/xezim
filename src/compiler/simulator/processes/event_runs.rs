@@ -236,6 +236,7 @@ impl Simulator {
             if self.finished {
                 break;
             }
+            self.vpi_drain_worker_cb_requests();
             if interrupt_requested() {
                 self.take_interrupt();
                 break;

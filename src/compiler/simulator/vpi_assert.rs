@@ -368,6 +368,7 @@ impl Simulator {
                     );
                 }
             }
+            self.vpi_drain_worker_cb_requests();
             self.vpi_assert.depth -= 1;
         }
     }

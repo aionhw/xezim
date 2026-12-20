@@ -2662,6 +2662,7 @@ impl Simulator {
         }
         while !self.finished && iters < max_iters {
             iters += 1;
+            self.vpi_drain_worker_cb_requests();
             if HANG_REPORT_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
                 && HANG_REPORT_REQUESTED.swap(false, std::sync::atomic::Ordering::Relaxed)
             {

@@ -43,6 +43,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   timing state, without borrowing the simulator (§38.13, §38.34, §38.35).
 - Let VPI workers cancel delayed writes through the scheduler's shared
   queue. Scheduled-event handles are scoped to their simulation (§38.34).
+- Let VPI workers inspect and remove callback registrations through owned
+  metadata and a shared callback queue (§38.35, §38.36).
+- Accept positive object-free `cbAfterDelay` requests from VPI workers
+  through the callback queue (§38.36.2).
 
 **Performance**
 
