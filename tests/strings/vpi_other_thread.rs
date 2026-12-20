@@ -11,7 +11,7 @@ const C: &str = r#"
 #include "vpi_user.h"
 
 enum { THREADS = 4, ROUNDS = 5000 };
-static vpiHandle a, b, removed, maturing;
+static vpiHandle a, b, removed, maturing, late;
 static int changes, removed_ran, bad;
 
 static int get(vpiHandle h) {
@@ -56,6 +56,11 @@ static void *inspect_matured(void *p) {
     vpi_get_time(maturing, &t);
     vpi_printf("T|other matured pending=%d time=%u\n", vpi_get(vpiScheduled, maturing), t.low);
     vpi_free_object(maturing);
+    s_cb_data info;
+    memset(&info, 0, sizeof info);
+    int live = vpi_get_cb_info(late, &info);
+    vpi_printf("T|other running callback=%d\n",
+               live && info.reason == cbAfterDelay && info.time && info.time->low == 5);
     return NULL;
 }
 
@@ -106,7 +111,9 @@ static void *other(void *p) {
     vpi_printf("T|other callback=%d\n",
                has_info && info.reason == cbAfterDelay && info.time && info.time->low == 1);
     vpi_printf("T|other remove=%d\n", (int)vpi_remove_cb(removed));
-    after(5, on_late);
+    vpiHandle discard = after(2, on_removed);
+    vpi_printf("T|other discard=%d\n", (int)vpi_remove_cb(discard));
+    late = after(5, on_late);
     return NULL;
 }
 
@@ -212,9 +219,11 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|other pending=1 due=27",
         "T|other callback=1",
         "T|other remove=1",
+        "T|other discard=1",
         "T|simulator b=7 changed=0",
         "T|together bad=0",
         "T|other matured pending=0 time=30",
+        "T|other running callback=1",
         "T|late t=30 b=7 changed=1 removed_ran=0",
         "T|design b=7 word=33",
     ];
