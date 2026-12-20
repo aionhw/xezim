@@ -18,7 +18,10 @@ fn xezim() -> String {
 }
 
 fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("xezim_ch9_blocks_{}_{}", tag, std::process::id()));
+    // Two tests may use one tag at the same time.
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let d = std::env::temp_dir().join(format!("xezim_ch9_blocks_{tag}_{}_{n}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
@@ -152,6 +155,268 @@ endmodule
         e.contains("'c' already exists; must not be redefined as a named block"),
         "stderr: {e}"
     );
+}
+
+/// §9.3.4, §23.9: a named block is a scope of its own, and so is an unnamed
+/// block that declares something, so a label inside one may repeat a name of
+/// an enclosing scope, the block's own label included.
+#[test]
+fn nested_scope_may_reuse_an_enclosing_name() {
+    let src = r#"
+module top;
+  int c, n;
+  int arr[2];
+  integer i;
+  initial begin
+    begin : a
+      int q;
+      q = 1;
+      begin : a
+        int q;
+        q = 5;
+      end
+      $display("R|label %0d", q);
+    end
+    begin : mux
+      for (i = 0; i < 3; i = i + 1) begin : mux
+        n = n + 1;
+      end
+      $display("R|loop %0d", n);
+    end
+    begin : v
+      int v;
+      v = 3;
+      $display("R|variable %0d", v);
+    end
+    begin : outer
+      begin : c
+        int z;
+        z = 2;
+        $display("R|module variable %0d", z);
+      end
+    end
+    for (int k = 0; k < 1; k++) begin : c
+      $display("R|for %0d", k);
+    end
+    foreach (arr[k]) begin : c
+      n = n + 1;
+    end
+    $display("R|foreach %0d", n);
+    begin
+      typedef logic [3:0] nibble;
+      begin : c
+        nibble z;
+        z = 6;
+        $display("R|typedef %0d", z);
+      end
+    end
+    begin : f
+      fork : f
+        #1;
+      join
+      $display("R|fork %0t", $time);
+    end
+  end
+  initial begin
+    int local_decl;
+    #2;
+    begin : c
+      local_decl = 4;
+    end
+    $display("R|declaring block %0d", local_decl);
+  end
+endmodule
+"#;
+    let d = scratch("nested_scope_label");
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["--no-cache", "-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let trace: Vec<&str> = stdout.lines().filter(|l| l.starts_with("R|")).collect();
+    assert_eq!(
+        trace,
+        [
+            "R|label 1",
+            "R|loop 3",
+            "R|variable 3",
+            "R|module variable 2",
+            "R|for 0",
+            "R|foreach 5",
+            "R|typedef 6",
+            "R|fork 1",
+            "R|declaring block 4",
+        ]
+    );
+}
+
+/// A label still may not repeat a name of the scope it is declared in, which
+/// for a block that declares nothing is the enclosing one.
+#[test]
+fn label_repeating_a_name_of_its_own_scope_is_rejected() {
+    for (tag, body, name) in [
+        ("named_siblings", "begin : t begin : d int z; end begin : d int y; end end", "d"),
+        ("local_variable", "begin : t int d; begin : d int z; end end", "d"),
+        ("module_variable", "begin : c int z; end", "c"),
+        ("loop_variable", "foreach (a[k]) begin : k int z; end", "k"),
+        ("local_type", "begin typedef int d; begin : d int z; end end", "d"),
+        // §9.3.4: an unnamed block or loop that declares nothing is no scope.
+        ("unnamed_block", "begin : d begin begin : d end end begin : d end end", "d"),
+        ("unnamed_fork", "begin fork begin : d end join begin : d end end", "d"),
+        ("loops", "begin repeat (1) begin : d end while (c) begin : d end end", "d"),
+        ("for_loop", "begin for (c = 0; c < 1; c++) begin : d end begin : d end end", "d"),
+    ] {
+        let src = format!("module top;\n  int c, a[2];\n  initial {body}\nendmodule\n");
+        let e = run_expect_err(tag, &src);
+        assert!(
+            e.contains(&format!(
+                "'{name}' already exists; must not be redefined as a named block"
+            )),
+            "{tag}: {e}"
+        );
+    }
+}
+
+/// The `R|` lines of a run of `src`.
+fn trace(tag: &str, src: &str) -> Vec<String> {
+    let d = scratch(tag);
+    std::fs::write(d.join("tb.sv"), src).unwrap();
+    let out = Command::new(xezim())
+        .current_dir(&d)
+        .args(["--no-cache", "-s", "top", "tb.sv"])
+        .output()
+        .expect("run xezim");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let lines = text.lines().filter_map(|l| l.strip_prefix("R|"));
+    lines.map(str::to_string).collect()
+}
+
+/// §9.6.2, §23.8: a `disable` in the block it names, with no other block of
+/// that label in between, ends that block. Where it would end the wrong one
+/// of two nested blocks of one label it is refused, as that would go
+/// unnoticed.
+#[test]
+fn disable_of_a_repeated_label() {
+    let nested = r#"
+module top;
+  initial begin
+    begin : a
+      begin : a
+        #1 $display("R|inner"); INNER
+        $display("R|inner end");
+      end
+      $display("R|middle"); MIDDLE
+      $display("R|outer end");
+    end
+    $display("R|after");
+  end
+  REST
+endmodule
+"#;
+    let src = |inner: &str, middle: &str, rest: &str| {
+        nested.replace("INNER", inner).replace("MIDDLE", middle).replace("REST", rest)
+    };
+    let ends_inner = ["inner", "middle", "outer end", "after"];
+    let ends_outer = ["inner", "inner end", "middle", "after"];
+    for (tag, inner, middle, want) in [
+        ("inner_by_name", "disable a;", "", ends_inner),
+        ("inner_by_path", "disable top.a.a;", "", ends_inner),
+        ("outer_after_inner", "", "disable top.a;", ends_outer),
+    ] {
+        assert_eq!(trace(tag, &src(inner, middle, "")), want, "{tag}");
+    }
+    for (tag, inner, middle, rest) in [
+        ("outer_by_path", "disable top.a;", "", ""),
+        ("randcase", "randcase 1: disable top.a; endcase", "", ""),
+        ("in_a_fork", "fork disable a; join", "", ""),
+        ("class_method", "", "", "class c; task t; disable top.a; endtask endclass"),
+        ("beside_the_inner", "", "disable a;", ""),
+        ("other_process", "", "", "initial disable a;"),
+        ("task", "", "", "task t; disable a; endtask"),
+        ("instance", "", "", "sub u();"),
+    ] {
+        let sub = if tag == "instance" { "disable top.a" } else { "" };
+        let src = format!("module sub; initial {sub}; endmodule\n{}", src(inner, middle, rest));
+        let e = run_expect_err(tag, &src);
+        assert!(e.contains("`disable` of 'a' is not supported here"), "{tag}: {e}");
+    }
+}
+
+/// §27.5, §23.8: the branches of a conditional generate may share a label, and
+/// a module may have instances in several others: every block a path may lead
+/// to counts.
+#[test]
+fn disable_that_may_reach_a_repeated_label() {
+    let one = "begin : b initial begin : a #5; end end";
+    let two = "begin : b initial begin : a begin : a #5; end end end";
+    for (tag, src) in [
+        ("branches", format!("module top; if (0) {one} else {two} initial #1 disable b.a; endmodule")),
+        (
+            "parents",
+            format!(
+                "module leaf; initial #1 disable b.a; endmodule\n\
+                 module p; if (1) {one} leaf l(); endmodule\n\
+                 module q; if (1) {two} leaf l(); endmodule\n\
+                 module top; p p(); q q(); endmodule"
+            ),
+        ),
+    ] {
+        let e = run_expect_err(tag, &src);
+        assert!(e.contains("`disable` of 'a' is not supported here"), "{tag}: {e}");
+    }
+}
+
+/// §23.8: nested blocks of one label elsewhere leave a `disable` of another
+/// block of that label alone.
+#[test]
+fn disable_beside_unrelated_repeated_labels() {
+    for (tag, body) in [
+        ("named_block", "initial begin : b begin : a #1; disable top.b.a; $display(\"R|no\"); end end"),
+        ("relative", "initial begin : b begin : a #1; disable b.a; $display(\"R|no\"); end end"),
+        ("by_name", "initial begin : b begin : a #1; disable a; $display(\"R|no\"); end end"),
+        ("task", "task t; begin : a #1; disable a; $display(\"R|no\"); end endtask initial t;"),
+        ("instance", "leaf b();"),
+        ("generate", "if (1) begin : b initial begin : a #1; disable top.b.a; $display(\"R|no\"); end end"),
+    ] {
+        let leaf = if tag == "instance" {
+            "module leaf; initial begin : a #1; disable top.b.a; $display(\"R|no\"); end endmodule"
+        } else {
+            ""
+        };
+        let src = format!(
+            "module other; initial begin : a begin : a end end endmodule\n{leaf}\n\
+             module top; other o();\n  {body}\n  initial #2 $display(\"R|end\");\nendmodule\n"
+        );
+        assert_eq!(trace(tag, &src), ["end"], "{tag}");
+    }
+}
+
+/// §23.9: a block label hides a variable or function of the definition, so a
+/// `disable` in its scope names the block.
+#[test]
+fn disable_of_a_label_that_hides_a_name() {
+    for (tag, open, close) in [
+        ("block", "", ""),
+        ("randcase", "randcase 1:", "endcase"),
+        ("fork", "fork", "join"),
+    ] {
+        let src = format!(
+            "module top; int c; function int f; return 1; endfunction\n\
+             initial begin : outer\n  {open} begin : c #1 disable c; $display(\"R|no\"); end {close}\n\
+             {open} begin : f #1 disable f; $display(\"R|no\"); end {close}\n  $display(\"R|end\");\n\
+             end endmodule\n"
+        );
+        assert_eq!(trace(tag, &src), ["end"], "{tag}");
+    }
+    let e = run_expect_err("data", "module top; int c; initial begin : outer disable c; end endmodule\n");
+    assert!(e.contains("cannot target a data object `c`"), "{e}");
 }
 
 #[test]

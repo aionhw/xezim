@@ -19,13 +19,17 @@ use xezim_core::ast::decl::{
 };
 use xezim_core::ast::module::ModuleDeclaration;
 use xezim_core::ast::expr::{
-    AssignmentPatternItem, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind,
+    AssignmentPatternItem, ExprKind, Expression, HierPathSegment, HierarchicalIdentifier, NumberBase,
+    NumberLiteral, RangeKind,
 };
 use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, UnpackedDimension,
 };
 use xezim_core::elaborate::{ElaboratedModule, ParamEnv, ParamLookup};
+
+mod disable_scopes;
+use disable_scopes::DisableScopes;
 
 /// The elaboration's parameter table type (`ElaboratedModule::parameters`).
 type ParamMap = xezim_core::hasher::HashMap<String, Value>;
@@ -273,7 +277,9 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     check_undeclared_type_names(defs, elab, &pkg_names, declared, &mut errs);
     check_nettype_partial_drivers(defs, elab, &mut errs);
     check_named_block_refs(defs, &mut errs);
-    check_disable_targets(defs, &mut errs);
+    let disable_scopes = DisableScopes::new(defs);
+    check_disable_targets(defs, &disable_scopes, &mut errs);
+    check_disable_of_repeated_label(&disable_scopes, &mut errs);
     check_forward_typedefs(defs, elab, &mut errs);
     check_unspecialized_class_scopes(defs, &mut errs);
     check_process_restrictions(defs, &global, &mut errs);
@@ -1515,20 +1521,30 @@ fn for_each_stmt_expr(stmt: &Statement, f: &mut dyn FnMut(&Expression)) {
 /// Visit every statement node, recursing into blocks, loops and branches.
 fn for_each_stmt(stmt: &Statement, f: &mut dyn FnMut(&Statement)) {
     f(stmt);
+    for_each_child_stmt(stmt, &mut |s| for_each_stmt(s, f));
+}
+
+/// Visit the statements directly inside `stmt`.
+fn for_each_child_stmt<'a>(stmt: &'a Statement, f: &mut dyn FnMut(&'a Statement)) {
     match &stmt.kind {
         StatementKind::If {
             then_stmt,
             else_stmt,
             ..
         } => {
-            for_each_stmt(then_stmt, f);
+            f(then_stmt);
             if let Some(e) = else_stmt {
-                for_each_stmt(e, f);
+                f(e);
             }
         }
         StatementKind::Case { items, .. } => {
             for it in items {
-                for_each_stmt(&it.stmt, f);
+                f(&it.stmt);
+            }
+        }
+        StatementKind::RandCase { items } => {
+            for (_, st) in items {
+                f(st);
             }
         }
         StatementKind::For { body, .. }
@@ -1538,9 +1554,9 @@ fn for_each_stmt(stmt: &Statement, f: &mut dyn FnMut(&Statement)) {
         | StatementKind::Repeat { body, .. }
         | StatementKind::Forever { body }
         | StatementKind::TimingControl { stmt: body, .. }
-        | StatementKind::Wait { stmt: body, .. } => for_each_stmt(body, f),
+        | StatementKind::Wait { stmt: body, .. } => f(body),
         StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-            stmts.iter().for_each(|s| for_each_stmt(s, f));
+            stmts.iter().for_each(|s| f(s));
         }
         _ => {}
     }
@@ -3149,6 +3165,18 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
 // a data object.
 // ---------------------------------------------------------------------------
 
+/// §9.3.4: whether an unnamed block of `stmts` is a scope of its own.
+fn block_declares(stmts: &[Statement]) -> bool {
+    stmts.iter().any(|s| {
+        matches!(
+            s.kind,
+            StatementKind::VarDecl { .. }
+                | StatementKind::ParamDecl { .. }
+                | StatementKind::Typedef(_)
+        )
+    })
+}
+
 /// §9.6.2: "The `disable` statement can be used to disable named blocks within
 /// a function, but cannot be used to disable functions." A variable/net/port
 /// is likewise not a valid `disable` target.
@@ -3158,10 +3186,12 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
 /// hierarchical block path, so they are left alone here (the walk stops after
 /// the first segment the same way the named-block ref check does).
 ///
-/// Conservative: blocked by scope. A variable shadowed by a block label does
-/// not trigger, because only names that resolve at definition level are in the
-/// set this function consults.
-fn check_disable_targets(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
+/// A name that a block label in scope hides is left alone (§23.9).
+fn check_disable_targets(
+    defs: &[&SourceDefinition],
+    scopes: &DisableScopes,
+    errs: &mut Vec<String>,
+) {
     // Function names and data-object (variable/net/port/param) names that a
     // single-segment `disable` could wrongly name.
     let mut functions: std::collections::HashSet<String> = std::collections::HashSet::new();
@@ -3276,9 +3306,12 @@ fn check_disable_targets(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
     if functions.is_empty() && data.is_empty() {
         return;
     }
+    let blocks = scopes.naming_a_block();
     for st in &stmts {
         for_each_stmt(st, &mut |s| {
-            if let StatementKind::Disable(h) = &s.kind {
+            if let StatementKind::Disable(h) = &s.kind
+                && !blocks.contains(&std::ptr::from_ref(h))
+            {
                 // Only a plain single-segment, unqualified target: hierarchical
                 // block paths are valid `disable` targets and not checked here.
                 if h.root.is_none() && h.path.len() == 1 {
@@ -3305,6 +3338,18 @@ fn check_disable_targets(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
                 }
             }
         });
+    }
+}
+
+/// §9.6.2, §23.8: a `disable` is matched to a running block by its label
+/// alone, so one that would end the wrong of two nested blocks of one label
+/// (`begin : a begin : a`) is refused.
+fn check_disable_of_repeated_label(scopes: &DisableScopes, errs: &mut Vec<String>) {
+    for name in scopes.ambiguous() {
+        errs.push(format!(
+            "`disable` of '{name}' is not supported here: a block of that label holds \
+             another one (IEEE 1800-2023 §9.6.2, §23.8)"
+        ));
     }
 }
 
@@ -5584,13 +5629,12 @@ fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>
         }
     }
 
-    /// Walk one statement at the current scope. `visible` is every name
-    /// (variables, parameters, block labels, subroutines — anything a named
-    /// block may not shadow, §9.3.1); `labels` holds the block labels among
-    /// the visible set, checked when a variable declaration would shadow a
-    /// labelled block (also illegal). A variable that merely shadows an outer
-    /// *variable* is legal. Each block / loop body descends into a fresh scope
-    /// that still sees the enclosing names.
+    /// Walk one statement at the current scope. `visible` is every name the
+    /// scope declares (variables, parameters, block labels, subroutines —
+    /// anything a block label in it may not repeat, §9.3.1); `labels` holds
+    /// the block labels among them, checked when a variable declaration would
+    /// repeat one (also illegal). A name of an enclosing scope may be
+    /// redeclared, so a block that is a scope starts with both sets empty.
     fn walk_stmt(
         st: &Statement,
         visible: &mut HashSet<String>,
@@ -5611,12 +5655,19 @@ fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>
                         labels.insert(n.name.clone());
                     }
                 }
-                // The block body is its own scope, but still sees the
-                // enclosing names (lexical scoping).
-                let mut inner_visible = visible.clone();
-                let mut inner_labels = labels.clone();
+                // §9.3.4, §23.9: a named block is a scope of its own, and so
+                // is an unnamed one that declares something, so a label in it
+                // may repeat any enclosing name, the block's own included.
+                // Any other unnamed block's labels go to the enclosing scope.
+                let is_scope = name.is_some() || block_declares(stmts);
+                let mut own: (HashSet<String>, HashSet<String>) = Default::default();
+                let (visible, labels) = if is_scope {
+                    (&mut own.0, &mut own.1)
+                } else {
+                    (visible, labels)
+                };
                 for s in stmts.iter() {
-                    walk_stmt(s, &mut inner_visible, &mut inner_labels, errs);
+                    walk_stmt(s, visible, labels, errs);
                 }
             }
             StatementKind::VarDecl { declarators, .. }
@@ -5634,6 +5685,16 @@ fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>
                     visible.insert(d.name.name.clone());
                 }
             }
+            StatementKind::Typedef(td) => {
+                if labels.contains(&td.name.name) {
+                    errs.push(format!(
+                        "'{}' already exists; must not be redefined as a named block \
+                         (§3.13, §9.3.1)",
+                        td.name.name
+                    ));
+                }
+                visible.insert(td.name.name.clone());
+            }
             StatementKind::If {
                 then_stmt,
                 else_stmt,
@@ -5650,24 +5711,34 @@ fn check_proc_block_name_collisions(items: &[ModuleItem], errs: &mut Vec<String>
                 }
             }
             StatementKind::For { init, body, .. } => {
-                let mut loop_visible = visible.clone();
-                let mut loop_labels = labels.clone();
+                // §12.7.1: a loop that declares its variables is a scope.
+                let declares = init.iter().any(|i| matches!(i, ForInit::VarDecl { .. }));
+                let mut own: (HashSet<String>, HashSet<String>) = Default::default();
+                let (visible, labels) = if declares {
+                    (&mut own.0, &mut own.1)
+                } else {
+                    (visible, labels)
+                };
                 for ini in init {
                     if let ForInit::VarDecl { name, .. } = ini {
-                        loop_visible.insert(name.name.clone());
+                        visible.insert(name.name.clone());
                     }
                 }
-                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+                walk_stmt(body, visible, labels, errs);
             }
-            StatementKind::Foreach { body, .. }
-            | StatementKind::While { body, .. }
+            StatementKind::Foreach { vars, body, .. } => {
+                // §12.7.3: a foreach loop declares its variables, so it is a
+                // scope as well.
+                let mut loop_visible: HashSet<String> =
+                    vars.iter().flatten().map(|v| v.name.clone()).collect();
+                walk_stmt(body, &mut loop_visible, &mut HashSet::new(), errs);
+            }
+            StatementKind::While { body, .. }
             | StatementKind::DoWhile { body, .. }
             | StatementKind::Repeat { body, .. }
             | StatementKind::Forever { body }
             | StatementKind::ForeverTail { body } => {
-                let mut loop_visible = visible.clone();
-                let mut loop_labels = labels.clone();
-                walk_stmt(body, &mut loop_visible, &mut loop_labels, errs);
+                walk_stmt(body, visible, labels, errs);
             }
             StatementKind::TimingControl { stmt, .. } | StatementKind::Wait { stmt, .. } => {
                 walk_stmt(stmt, visible, labels, errs);

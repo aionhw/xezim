@@ -1647,7 +1647,12 @@ impl Simulator {
                 // (`p2.outer.inner`) resolves to None here and falls through
                 // to `disable_remote_block_of` below (only unwinding the
                 // nested block, leaving p2 alive).
-                if let Some(pid) = self.disable_label_pid(target) {
+                // §23.9: a plain name is the block this process is inside,
+                // before another process's of that label.
+                let own = target.root.is_none()
+                    && target.path.len() == 1
+                    && self.m_scope_stack.iter().any(|n| n == name);
+                if let Some(pid) = self.disable_label_pid(target).filter(|_| !own) {
                     if pid != self.current_pid {
                         self.proc_kill(pid);
                         return;
