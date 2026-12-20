@@ -2979,9 +2979,19 @@ pub extern "C" fn vpi_get64(property: libc::c_int, handle: *mut libc::c_void) ->
 mod vpi_safety_tests {
     use super::*;
 
+    /// The parked nested callback exposes scheduler phase and VPI metadata
+    /// while its outer callback still owns a simulator borrow (§37.3, §38.36).
     #[test]
-    fn worker_can_read_the_phase_of_a_parked_nested_callback() {
-        let mut sim = crate::simulate("module top; endmodule", 0).unwrap();
+    fn worker_can_read_metadata_of_a_parked_nested_callback() {
+        let mut sim = crate::simulate(
+            "`default_nettype none\nmodule child; endmodule\n\
+             `default_nettype tri0\nmodule top; child u(); endmodule",
+            0,
+        )
+        .unwrap();
+        sim.set_args(&["xezim".into(), "+worker_metadata".into()]);
+        let top = vpi_module_handle(&sim, -1).addr();
+        let child = vpi_module_handle(&sim, 0).addr();
         let sim_ptr = std::ptr::from_mut(&mut sim);
         let outer = SimLoan::new(sim_ptr, sim.vpi_worker_context());
         let outer_use = LoanUse::own(sim_ptr).unwrap();
@@ -2994,7 +3004,20 @@ mod vpi_safety_tests {
                 let tick = worker.metadata.tick();
                 (tick, worker.metadata.slot_started(tick))
             });
-            sender.send(phase).unwrap();
+            let mut info = s_vpi_vlog_info {
+                argc: 0,
+                argv: std::ptr::null_mut(),
+                product: std::ptr::null_mut(),
+                version: std::ptr::null_mut(),
+            };
+            let success = vpi_get_vlog_info(&mut info);
+            let arg = (success == 1 && info.argc == 2 && !info.argv.is_null())
+                .then(|| unsafe { std::ffi::CStr::from_ptr(*info.argv.add(1)).to_owned() });
+            let net_type =
+                |handle| vpi_get(vpi::DEF_NET_TYPE, std::ptr::without_provenance_mut(handle));
+            sender
+                .send((phase, arg, net_type(top), net_type(child)))
+                .unwrap();
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         loop {
@@ -3020,7 +3043,17 @@ mod vpi_safety_tests {
         drop(outer_use);
         drop(outer);
         worker.join().unwrap();
-        assert_eq!(result.unwrap(), Some((11, true)));
+        vpi_free_object(std::ptr::without_provenance_mut(top));
+        vpi_free_object(std::ptr::without_provenance_mut(child));
+        assert_eq!(
+            result.unwrap(),
+            (
+                Some((11, true)),
+                Some(c"+worker_metadata".to_owned()),
+                vpi_model::c::TRI0,
+                vpi_model::c::NONE_NET,
+            )
+        );
     }
 
     #[test]

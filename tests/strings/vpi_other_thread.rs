@@ -141,17 +141,23 @@ static PLI_INT32 on_late(p_cb_data cb) {
 }
 
 static void *other(void *p) {
+    const s_vpi_vlog_info *owner = p;
+    s_vpi_vlog_info worker = {0};
     s_vpi_value v;
     s_vpi_time delay = {vpiSimTime, 0, 2, 0.0};
     s_vpi_time due = {vpiSimTime, 0, 0, 0.0};
     s_cb_data info;
-    (void)p;
     vpi_printf("T|other t=%u a=%d\n", now(), get(a));
     v.format = vpiIntVal;
     v.value.integer = 7;
     vpi_put_value(b, &v, NULL, vpiNoDelay);
     vpi_printf("T|other b=%d\n", get(b));
     vpiHandle top = vpi_handle_by_name("top", NULL);
+    int has_args = vpi_get_vlog_info(&worker);
+    vpi_printf("T|other metadata argv=%d net=%d\n",
+               has_args && worker.argc > 0 && worker.argc == owner->argc
+                   && worker.argv == owner->argv && strcmp(worker.product, "xezim") == 0,
+               vpi_get(vpiDefNetType, top) == vpiWire);
     timer_scope = top;
     vpiHandle words = vpi_handle_by_name("words", top);
     vpiHandle word = vpi_handle_by_index(words, 1);
@@ -202,6 +208,7 @@ static void *reader(void *p) {
 
 static PLI_INT32 at25(p_cb_data cb) {
     pthread_t th[THREADS];
+    s_vpi_vlog_info info = {0};
     s_vpi_value v;
     s_cb_data d;
     int i;
@@ -217,7 +224,8 @@ static PLI_INT32 at25(p_cb_data cb) {
     vpi_register_cb(&d);
     removed = after(1, on_removed);
 
-    pthread_create(&th[0], NULL, other, NULL);
+    vpi_get_vlog_info(&info);
+    pthread_create(&th[0], NULL, other, &info);
     pthread_join(th[0], NULL);
     vpi_printf("T|simulator b=%d changed=%d\n", get(b), changes > 0);
 
@@ -288,6 +296,7 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
     let want = vec![
         "T|other t=25 a=90",
         "T|other b=7",
+        "T|other metadata argv=1 net=1",
         "T|other array 11 -> 33",
         "T|other scale module=-9/-12 design=-12/-12",
         "T|other replaced pending=0 time=25",
