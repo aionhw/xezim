@@ -2842,6 +2842,7 @@ impl Simulator {
                 // their values between calls.
                 // (A class method, here when defined out of its class, is
                 // automatic, §8.6.)
+                let suspending = Self::suspending_task_names(&module);
                 let mut static_mark_cache: HashMap<usize, (bool, bool)> = HashMap::default();
                 let mut needs_static_mark =
                     |items: &crate::ast::shared_vec::SharedVec<Statement>,
@@ -2851,7 +2852,7 @@ impl Simulator {
                         let (mark, has_typeref) =
                             *static_mark_cache.entry(ptr).or_insert_with(|| {
                                 (
-                                    Self::static_locals_to_mark(items),
+                                    Self::static_locals_to_mark(items, &suspending),
                                     body_has_typeref_decl(items),
                                 )
                             });
@@ -2871,7 +2872,7 @@ impl Simulator {
                     Self::materialize_task_fields(&mut module.tasks, &mut module.deferred_task_bodies, &module.packages, &key);
                     if let Some(td) = module.tasks.get_mut(&key) {
                         crate::ast::cache::without_scope_caches(|| {
-                            Self::mark_static_locals(&mut td.items)
+                            Self::mark_static_locals(&mut td.items, &suspending)
                         });
                     }
                 }
@@ -2890,7 +2891,7 @@ impl Simulator {
                     if let Some(fd) = module.functions.get(&key) {
                         let mut fd = fd.clone();
                         crate::ast::cache::without_scope_caches(|| {
-                            Self::mark_static_locals(&mut fd.items)
+                            Self::mark_static_locals(&mut fd.items, &suspending)
                         });
                         module.functions.insert(key, fd);
                     }
@@ -5155,6 +5156,7 @@ impl Simulator {
         let addressed_statics = Self::addressed_subroutine_statics(&module, &deferred_always);
         let (hoisted_sub_static_names, hoisted_static_subroutines) =
             Self::hoist_subroutine_statics(&mut module, &addressed_statics);
+        Self::split_same_named_statics(&mut module);
         let port_formal_two_state: HashMap<String, bool> = {
             let top = format!("{}.", module.name);
             module
@@ -5704,6 +5706,7 @@ impl Simulator {
             hoisted_static_subroutines,
             static_local_first: [false; 256],
             static_local_keys: HashSet::default(),
+            static_frame_copies: false,
             static_local_syncs: Vec::new(),
             in_const_param_eval: false,
             return_value: None,

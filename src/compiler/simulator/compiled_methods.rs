@@ -6810,6 +6810,74 @@ impl Simulator {
         })
     }
 
+    /// §8.7, §8.12: `new(h)` runs the constructor; only `new h` copies. A
+    /// handle `h` passed to a constructor that cannot take one is no legal
+    /// call, and is taken for a copy of `h`: the copy, if `args` is one such
+    /// handle of class `cn`.
+    pub(super) fn copy_for_handle_new(&mut self, cn: &str, args: &[Expression]) -> Option<Value> {
+        let [src] = args else {
+            return None;
+        };
+        if !matches!(
+            src.kind,
+            ExprKind::Ident(_)
+                | ExprKind::MemberAccess { .. }
+                | ExprKind::Index { .. }
+                | ExprKind::This
+        ) || self.ctor_may_take_handle(cn)
+            || self.hides_a_handle(src)
+            || !self.expr_is_class_handle(src)
+        {
+            return None;
+        }
+        let h = self.eval_expr(src).to_u64().unwrap_or(0) as usize;
+        let copies = h != 0
+            && matches!(self.heap.get(h), Some(Some(inst))
+                if self.class_extends(&inst.class_name, cn));
+        copies.then(|| self.copy_construct(h))
+    }
+
+    /// §12.7.1: is `e` a variable of the current frame with no class type,
+    /// such as a loop's `int`? `expr_is_class_handle` may then answer for a
+    /// handle of the same name further out.
+    fn hides_a_handle(&self, e: &Expression) -> bool {
+        let ExprKind::Ident(h) = &e.kind else {
+            return false;
+        };
+        let [seg] = h.path.as_slice() else {
+            return false;
+        };
+        let name = seg.name.name.as_str();
+        seg.selects.is_empty()
+            && self.frame_get(name).is_some()
+            && !self
+                .local_type_stack
+                .last()
+                .is_some_and(|(classes, _)| classes.contains_key(name))
+    }
+
+    /// Can the first formal of class `cn`'s constructor be a handle? A class
+    /// without a constructor has its base's, or one with no formals (§8.7).
+    fn ctor_may_take_handle(&self, cn: &str) -> bool {
+        use crate::ast::decl::ClassMethodKind;
+        let mut class = self.module.classes.get(cn);
+        while let Some(cd) = class {
+            let Some(m) = cd.methods.get("new") else {
+                class = cd.extends.as_ref().and_then(|b| self.module.classes.get(b));
+                continue;
+            };
+            let ports = match &m.kind {
+                ClassMethodKind::Function(f) => &f.ports,
+                ClassMethodKind::Task(t) => &t.ports,
+                _ => return true,
+            };
+            return ports.first().is_some_and(|p| {
+                !p.dimensions.is_empty() || !Self::type_is_plain_scalar(&p.data_type)
+            });
+        }
+        false
+    }
+
     /// True when `expr`'s DECLARED type is the given built-in class (`"mailbox"`,
     /// `"semaphore"`, `"weak_reference"`), whatever its current value is.
     pub(super) fn is_declared_builtin_container(&self, expr: &Expression, kind: &str) -> bool {

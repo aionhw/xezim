@@ -285,7 +285,8 @@ thread_local! {}
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
 // §11.8.1: retain unsigned conversions on signed bitwise results.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b3;
+// §6.21, §13.3.1: locals of static subroutines that wait or fork are static cells.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b4;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -2784,6 +2785,9 @@ pub struct Simulator {
     /// subroutine's same-named (plain/automatic) local is never wrongly
     /// shared.
     static_local_keys: HashSet<String>,
+    /// Was a `static` local declared that some reads take from the frame copy
+    /// (a string, class handle or packed struct)? See `sync_static_frames`.
+    static_frame_copies: bool,
     /// True while evaluating elaboration-time constant (local)parameter
     /// initializers that call user functions. Each such constant-function call
     /// is independent (§13.4.3), so `static` locals must NOT share the runtime
