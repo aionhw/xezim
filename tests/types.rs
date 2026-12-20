@@ -348,6 +348,8 @@ mod struct_return_variable_whole_struct;
 mod struct_unpacked_array_member;
 #[path = "types/submodule_packed_struct_member_contassign.rs"]
 mod submodule_packed_struct_member_contassign;
+#[path = "types/cont_assign_packed_member_targets.rs"]
+mod cont_assign_packed_member_targets;
 #[path = "types/subroutine_local_struct_defaults.rs"]
 mod subroutine_local_struct_defaults;
 #[path = "types/subroutine_aggregate_defaults.rs"]

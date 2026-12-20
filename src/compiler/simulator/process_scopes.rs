@@ -6213,6 +6213,12 @@ impl Simulator {
             if let Some(&id) = self.signal_name_to_id.get(resolved.as_ref()) {
                 return Some(id);
             }
+            // §7.2.1: a packed-struct member (`s.resp`, `s.r.resp`) is a run of
+            // its container's bits and has no signal of its own. The leaf
+            // fallback below would name an unrelated `resp` instead.
+            if hier.path.len() >= 2 && self.packed_leaf_of_hier(resolved.as_ref()).is_some() {
+                return None;
+            }
             // Fallback for legacy single-segment names.
             let leaf = hier.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
             self.signal_name_to_id.get(leaf).copied()

@@ -4046,6 +4046,15 @@ impl Simulator {
             return Some((0, total_w));
         }
         let dims = self.packed_dim_bounds(dt, params)?;
+        Self::packed_dims_slice(&dims, total_w, rest)
+    }
+
+    /// [`Self::packed_array_slice`] for known dimensions, outermost first.
+    pub(super) fn packed_dims_slice(
+        dims: &[(i64, i64)],
+        total_w: u32,
+        rest: &[MemberSel],
+    ) -> Option<(u32, u32)> {
         let counts: Vec<u32> = dims
             .iter()
             .map(|&(l, r)| u32::try_from((l - r).unsigned_abs() + 1).ok().unwrap_or(0))
@@ -4150,6 +4159,48 @@ impl Simulator {
             _ => return None,
         }
         (!out.is_empty()).then_some(out)
+    }
+
+    /// Every dimension a select of a `width`-bit packed value of type `dt` can
+    /// index, outermost first. Unlike [`Self::packed_dim_bounds`] it looks
+    /// through an enum to its base type, and gives an element with no declared
+    /// range, such as a packed struct, the range `[w-1:0]` (§7.2.1, §7.4.1).
+    pub(super) fn packed_select_dims(&self, dt: &DataType, width: u32) -> Option<Vec<(i64, i64)>> {
+        use crate::ast::types::DataType as DT;
+        let params = &self.module.parameters;
+        let mut out: Vec<(i64, i64)> = Vec::new();
+        let mut cur = dt;
+        for _ in 0..64 {
+            let (dims, next) = match cur {
+                DT::TypeReference {
+                    name, dimensions, ..
+                } => (
+                    dimensions,
+                    Some(self.module.typedef_types.get(&name.name.name)?),
+                ),
+                DT::Enum(e) => (&e.dimensions, e.base_type.as_deref()),
+                DT::IntegerVector { dimensions, .. } | DT::Implicit { dimensions, .. } => {
+                    (dimensions, None)
+                }
+                DT::Struct(su) => (&su.dimensions, None),
+                DT::IntegerAtom { .. } => break,
+                _ => return None,
+            };
+            out.extend(Self::packed_range_bounds(dims, params)?);
+            let Some(next) = next else { break };
+            cur = next;
+        }
+        let count = out.iter().try_fold(1u32, |n, &(l, r)| {
+            n.checked_mul(u32::try_from(l.abs_diff(r) + 1).ok()?)
+        })?;
+        if width % count != 0 {
+            return None;
+        }
+        let elem = width / count;
+        if elem > 1 || matches!(cur, DT::Struct(_)) {
+            out.push((i64::from(elem) - 1, 0));
+        }
+        Some(out)
     }
 
     /// Const-resolved `(left, right)` of each of `dims`, in order; `None` for
