@@ -1051,3 +1051,5 @@ mod packed_struct_local_member_store;
 mod nested_string_concat_param;
 #[path = "types/submodule_struct_array_member_writes.rs"]
 mod submodule_struct_array_member_writes;
+#[path = "types/loop_variable_from_x.rs"]
+mod loop_variable_from_x;

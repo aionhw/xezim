@@ -949,6 +949,12 @@ impl Simulator {
         );
         self.widths.insert(name.to_string(), w);
         let mut v = v.resize(w);
+        // §6.11.2: a 2-state variable takes an x or z bit as 0.
+        if v.has_xz()
+            && super::elaborate::is_type_two_state_resolved(data_type, &self.module.typedef_types)
+        {
+            v = v.to_two_state();
+        }
         v.is_signed = self.type_is_signed_concrete(data_type);
         if v.is_signed {
             class_metadata!(self.signed_signals, insert(name.to_string()));
