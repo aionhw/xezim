@@ -91,6 +91,24 @@ pub(super) fn time0_arm_all_roots_first() -> bool {
         })
 }
 
+/// `--always-rerun-late-inputs`: a level-sensitive `always` block that reads a
+/// variable and then overwrites it runs again when another of its inputs
+/// changes later in the same settle (§9.4.2.2, §4.7).
+static ALWAYS_RERUN_LATE_INPUTS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_always_rerun_late_inputs(enabled: bool) {
+    ALWAYS_RERUN_LATE_INPUTS.store(enabled, Ordering::Relaxed);
+}
+
+/// `--always-rerun-late-inputs` or `XEZIM_ALWAYS_RERUN_LATE_INPUTS=1`.
+pub fn always_rerun_late_inputs() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    ALWAYS_RERUN_LATE_INPUTS.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_ALWAYS_RERUN_LATE_INPUTS").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

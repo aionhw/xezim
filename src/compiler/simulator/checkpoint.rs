@@ -75,7 +75,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: PendingPut retains zero-delay inertial batch membership.
 // §16.4: deferred reports retain their process and action scope.
 // §9.6.2: task frames and adopted forks retain their fork origins.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3a";
+// §9.4.2.2: CombEntryCold::self_latch, Simulator::self_latch.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3b";
 
 #[derive(Default)]
 struct Session {
@@ -1206,6 +1207,10 @@ impl Simulator {
             }
             Ok(())
         })?;
+        // The first settle would build both from the values it finds.
+        let self_latch = std::mem::take(&mut self.self_latch);
+        self.build_comb_self_exempt();
+        self.self_latch = self_latch;
         self.signals.rebuild_owner_index();
         self.rebuild_class_metadata_keys();
         self.rebuild_mailbox_put_index();
@@ -1887,6 +1892,7 @@ checkpoint_state!(
     sdf_delays,
     sdf_interconnect_bits,
     select_store_copies,
+    self_latch,
     semaphore_get_waiters,
     semaphores,
     sensitivity_trigger_count,

@@ -24,6 +24,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Elab: accept static-lifetime locals with initializers without warning",
     ),
     (
+        "XEZIM_ALWAYS_RERUN_LATE_INPUTS",
+        "Same as --always-rerun-late-inputs: a self-latching level-sensitive always block runs again for a later input (§4.7, §9.2.2; 1 enables)",
+    ),
+    (
         "XEZIM_AOT",
         "AOT: compile eligible blocks to native code via generated Rust + rustc (needs --features jit build)",
     ),

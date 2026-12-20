@@ -875,6 +875,7 @@ impl Simulator {
             .iter()
             .map(CombEntry::reads_own_writes)
             .collect();
+        self.build_self_latch();
     }
 
     /// `comb_observer` for the current `comb_entries`: a level-sensitive

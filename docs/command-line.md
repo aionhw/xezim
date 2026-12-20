@@ -81,6 +81,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--relax-use-before-decl` | Accept a reference to module data before its declaration (§6.5), including in call arguments, with a warning naming the module and data |
 | `--verilog-2005-initializers` | Treat module variable declaration assignments in `.v` inputs as time-zero procedures (IEEE 1364-2005 §6.2.1). Without this flag, variable declaration initialization uses SystemVerilog semantics. |
 | `--time0-arm-all-roots-first` | With several top-level modules, arm the `always` blocks that start with an event control and no `iff` guard (`always @(e) ...`) in every top before the other time-0 processes of any top, so one top's `always @(e)` sees an `initial` block in another top that writes `e` at time 0. Without the flag each top starts as one block, in elaboration order, and arms its own event-headed `always` blocks before its own other processes only. The LRM leaves this order unspecified (§4.7, §9.2). Same as `XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1` |
+| `--always-rerun-late-inputs` | Run a level-sensitive `always` block that reads a variable and then overwrites it (`always @(*) begin d = sel ? in : q; q = aq; end`) a second time when the source of the overwritten variable changed two or more logic levels before another of its inputs in the same settle, so the second run reads the new value, as an event-driven simulator that runs the block for each input change does. A block keeps its single run when the new value, a condition, a case selector or an index depends on something it writes. Without the flag the block runs once, after its inputs have settled. The LRM leaves this order unspecified (§4.7, §9.2.2). Same as `XEZIM_ALWAYS_RERUN_LATE_INPUTS=1` |
 | `--keywords <ver>` | Keyword set outside `` `begin_keywords `` regions (§22.14): `1364-1995`, `1364-2001`, `1364-2005`, `1800-2005` … `1800-2023`, each also with `-noconfig`; an explicit region still wins |
 | `--no-config-keywords` | Read the ten configuration keywords (`instance`, `cell`, `use`, `library`, …) as names outside `` `begin_keywords `` regions |
 | `--error-exit` | Exit nonzero if any `$error` was reported (`$fatal` always does) |
@@ -139,6 +140,7 @@ unless noted.
 | `XEZIM_VPI_START_SAMPLED_DEFAULTS=1` | Same as `--vpi-start-sampled-defaults` |
 | `XEZIM_SVA_OR_SETTLE_EARLY=1` | Same as `--sva-or-settle-early` |
 | `XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1` | Same as `--time0-arm-all-roots-first` |
+| `XEZIM_ALWAYS_RERUN_LATE_INPUTS=1` | Same as `--always-rerun-late-inputs` |
 | `XEZIM_PROFILE_REPORT=1` | Same as `--profile` |
 | `XEZIM_VERBOSE=1` | Same as `--verbose` (for scripts that grep `[PHASE]`/`[PROF]` lines without adding a flag) |
 | `XEZIM_CODE_COVERAGE=<kinds>` | Same as `--code-coverage=<kinds>`; the flag wins |

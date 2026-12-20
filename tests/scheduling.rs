@@ -759,3 +759,5 @@ mod lazy_initial_order;
 mod lazy_initial_unrolled_1056;
 #[path = "scheduling/process_condition_effects.rs"]
 mod process_condition_effects;
+#[path = "scheduling/self_latching_star.rs"]
+mod self_latching_star;

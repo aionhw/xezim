@@ -11,7 +11,7 @@ use crate::{log_eprintln as eprintln, log_println as println};
 /// (`Vec<Value>`) would exhaust memory orders of magnitude sooner — so this
 /// cast is lossless. The `debug_assert!` catches a hypothetical future overflow
 /// in debug builds rather than silently truncating.
-fn signal_id_u32(id: usize) -> u32 {
+pub(super) fn signal_id_u32(id: usize) -> u32 {
     debug_assert!(id <= u32::MAX as usize, "signal id {id} exceeds u32");
     id as u32
 }
@@ -2075,6 +2075,7 @@ impl Simulator {
                             read_packed_segs: Vec::new(),
                             read_sig_ranges: Vec::new(),
                             always_pid: None,
+                            self_latch: None,
                         }),
                         has_unresolved_reads: false,
                         defer_at_time0: false,
@@ -3165,6 +3166,7 @@ impl Simulator {
                     read_packed_segs,
                     read_sig_ranges,
                     always_pid: None,
+                    self_latch: None,
                 }),
                 has_unresolved_reads,
                 defer_at_time0: false,
@@ -3304,7 +3306,14 @@ impl Simulator {
                 };
                 let mut read_packed_segs: Vec<usize> = Vec::new();
                 let mut read_sig_ranges: Vec<(usize, usize)> = Vec::new();
+                let latch_names = if is_always_comb || !always_rerun_late_inputs() {
+                    Vec::new()
+                } else {
+                    self_latch::self_latch_sources(&ab.stmt)
+                };
+                let mut latch_ids: Vec<usize> = Vec::new();
                 for r in sens_reads.iter() {
+                    let first_rid = rids.len();
                     if let Some(scope) = &scope_hint {
                         let q = format!("{}.{}", scope, r);
                         if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
@@ -3440,6 +3449,10 @@ impl Simulator {
                             }
                         }
                     }
+                    let name = r.split_once('[').map_or(r.as_str(), |(base, _)| base);
+                    if latch_names.iter().any(|n| n == name) {
+                        latch_ids.extend(&rids[first_rid..]);
+                    }
                 }
                 // §9.2.2.2.1 + §7.2: a WHOLE unpacked struct read (`l = t;`)
                 // resolves to the container signal, which never changes, or
@@ -3570,6 +3583,7 @@ impl Simulator {
                 rids.shrink_to_fit();
                 wids.shrink_to_fit();
                 alias_t0_reads.shrink_to_fit();
+                let self_latch = self_latch::self_latch_of(&rids, &latch_ids);
                 let always_pid = next_always_pid;
                 next_always_pid += 1;
                 new_always_pids.push(always_pid);
@@ -3588,6 +3602,7 @@ impl Simulator {
                         read_packed_segs,
                         read_sig_ranges,
                         always_pid: Some(always_pid),
+                        self_latch,
                     }),
                     has_unresolved_reads,
                     // §9.2.2.1: a level-only `always @(sensitivity)` block
@@ -4017,6 +4032,7 @@ impl Simulator {
             }
         }
         entries.extend(deferred_udp_entries);
+        self_latch::set_self_latch_cone(&mut entries);
 
         // Collapse replicated exact-width copies with a common source into a
         // single worklist entry. Only single-writer destinations qualify: a
@@ -4462,8 +4478,15 @@ impl Simulator {
             let n = entries.len();
             // An entry with unresolved reads re-runs every settle pass; the
             // merged entry would drop that flag for its absorbed members.
+            let latch_cone = self_latch::self_latch_cone_signals(&entries);
             let mergeable = |e: &CombEntry| {
                 !e.has_unresolved_reads
+                    && e.cold.self_latch.is_none()
+                    && !e
+                        .cold
+                        .write_signal_ids
+                        .iter()
+                        .any(|w| latch_cone.contains(w))
                     && matches!(
                         e.item,
                         CombItem::CompiledContAssign { .. } | CombItem::CompiledAlwaysBlock { .. }
@@ -6215,6 +6238,7 @@ impl Simulator {
                 };
                 let ok = c.is_some()
                     && !e.has_unresolved_reads
+                    && e.cold.self_latch.is_none()
                     && !e.cold.read_signal_ids.is_empty()
                     && e.cold
                         .write_signal_ids
