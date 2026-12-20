@@ -3756,7 +3756,7 @@ impl Simulator {
                     // §7.8.6: a missing element reads the element type's
                     // default, at the element's width.
                     return self
-                        .assoc_missing_elem_value(&base)
+                        .coll_missing_elem_value(&base)
                         .unwrap_or_else(|| Value::new(ctx_width.max(1)));
                 }
                 // §7.4.2 element of a DYNAMIC ARRAY OF DYNAMIC ARRAYS reached

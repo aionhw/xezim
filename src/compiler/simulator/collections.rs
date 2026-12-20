@@ -248,11 +248,37 @@ impl Simulator {
             .get(name)
             .or_else(|| self.module.var_decl_types.get(leaf))
             .or_else(|| self.module.var_decl_types.get(root));
-        matches!(
-            dt.map(|d| self.resolve_dt_ref(d)),
-            Some(DataType::TypeReference { name: tn, .. })
-                if self.module.classes.contains_key(&tn.name.name)
-        )
+        dt.is_some_and(|d| Self::dt_is_class_handle(d, &self.module))
+            || self.class_coll_elem_is_handle(name)
+    }
+
+    /// `coll_elem_is_class_handle` for a class property, stored as
+    /// `<handle>#<member>` or, when static, as `Cls::<member>`. A type
+    /// parameter is bound through the object or the specialization (§8.25).
+    fn class_coll_elem_is_handle(&self, name: &str) -> bool {
+        let Some(dt) = self.class_member_coll_type(name) else {
+            return false;
+        };
+        if Self::dt_is_class_handle(dt, &self.module) {
+            return true;
+        }
+        let DataType::TypeReference { name: tn, .. } = dt else {
+            return false;
+        };
+        let bound = match name.split_once("::") {
+            Some((class, _)) => class.split_once('#').and_then(|(base, sig)| {
+                let spec = Some((base.to_string(), sig.to_string()));
+                self.resolve_type_param_with(&tn.name.name, &spec)
+            }),
+            None => name.split_once('#').and_then(|(h, member)| {
+                self.class_prop_type_name(h.parse().ok()?, member.split('[').next()?)
+            }),
+        };
+        bound.is_some_and(|t| {
+            let base = t.split('#').next().unwrap_or(&t);
+            Self::dt_name_is_class_handle(base, &self.module)
+                || self.resolved_class_key(base).is_some()
+        })
     }
 
     /// The class of the elements of the collection of handles `name`.
@@ -352,6 +378,9 @@ impl Simulator {
                     {
                         // The final member (or a nested collection member):
                         // `leaf_dt` is the element type.
+                        if Self::dt_is_class_handle(&leaf_dt, &self.module) {
+                            return Some(Value::zero(32));
+                        }
                         let r = self.resolve_dt_ref(&leaf_dt);
                         let four_state = match r {
                             DataType::IntegerVector { kind, .. } => !matches!(kind, IVT::Bit),
