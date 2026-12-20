@@ -2415,7 +2415,8 @@ impl Simulator {
                 let two_state = ids
                     .iter()
                     .all(|&id| self.signal_two_state.get(id).copied().unwrap_or(false));
-                let changed = if two_state {
+                // A real-valued actual starts at 0.0, never X (§9.4.2).
+                let changed = if two_state || v.is_real {
                     v.is_nonzero().unwrap_or(false)
                 } else {
                     Self::value_has_non_x(&v)
@@ -2507,6 +2508,18 @@ impl Simulator {
     }
 
     pub(super) fn alias_t0_kind(&self, name: &str, id: usize) -> u8 {
+        let kind = self.alias_t0_kind_4state(name, id);
+        // A real-valued net (`wreal`, a `real` port) has no X or Z: before its
+        // time-0 update it holds 0.0, whose bits are all zero, which is the
+        // 2-state prior. Tagged as X or Z, an update to 0.0 read as a change
+        // and woke its readers with no change of value (§9.4.2).
+        if kind != 0 && self.signal_real.get(id).copied().unwrap_or(false) {
+            return 2;
+        }
+        kind
+    }
+
+    fn alias_t0_kind_4state(&self, name: &str, id: usize) -> u8 {
         if self.time == 0
             && self.name_opt(id).is_some_and(|name| self.has_implicit_time0_driver(name))
         {
@@ -2596,7 +2609,9 @@ impl Simulator {
             if w == 0 {
                 continue;
             }
-            let kind = if two_state { 2 } else { 1 };
+            // A real-valued actual starts at 0.0 (all-zero bits), never X.
+            let real = self.signal_real.get(id).copied().unwrap_or(false);
+            let kind = if two_state || real { 2 } else { 1 };
             let inst = Self::port_formal_inst(formal);
             let inst = inst.strip_prefix(top.as_str()).unwrap_or(inst);
             if w <= 64 {
