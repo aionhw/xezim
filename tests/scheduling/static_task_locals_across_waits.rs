@@ -135,7 +135,7 @@ module top;
     if (x == 1) h = null;
     #3 $display("T|%0d", h == null);
   endtask
-  initial begin foreach (st[i]) st[i] = new(i); fork t(1); #1 t(2); join end
+  initial begin st[0] = new(0); st[1] = new(1); st[2] = new(2); fork t(1); #1 t(2); join end
 endmodule
 "#;
     for (life, want) in [
