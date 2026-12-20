@@ -209,6 +209,14 @@ pub(super) struct DeclScope {
     pub(super) flat: std::rc::Rc<std::cell::OnceCell<HashMap<String, Value>>>,
 }
 
+/// The element type, packed dimensions and width of a packed declaration (see
+/// `Simulator::instance_packed_type`).
+pub(super) type LaidOutPackedType = (
+    std::rc::Rc<crate::ast::types::DataType>,
+    std::rc::Rc<[(i64, i64)]>,
+    u32,
+);
+
 /// One selected region of a declared packed value (§7.4.1 / §11.5.1).
 pub(super) struct DeclaredPackedAccess {
     pub(super) storage: String,

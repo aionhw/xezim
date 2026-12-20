@@ -1616,6 +1616,50 @@ impl Simulator {
             .set(self.decl_param_rows.get().saturating_add(rows as u64));
     }
 
+    /// Is `e` a select or member of a variable declared in an instance, and not
+    /// of a subroutine's local or a class property?
+    fn instance_variable_root(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Paren(x)
+            | ExprKind::Index { expr: x, .. }
+            | ExprKind::RangeSelect { expr: x, .. }
+            | ExprKind::MemberAccess { expr: x, .. } => self.instance_variable_root(x),
+            ExprKind::Ident(h) => {
+                let head = h.path.first().map_or("", |s| s.name.name.as_str());
+                self.frame_get(head).is_none()
+                    && !self.this_prop_hides(head)
+                    && !self.bare_name_is_class_channel(head)
+                    && self.resolve_hier_name(h).contains('.')
+            }
+            _ => false,
+        }
+    }
+
+    /// §23.10: `declared_packed_type_in` for the variable `name` of an
+    /// instance, declared as `dt` and sized in `scope`. Nothing in it changes
+    /// during a run but the typedef tables, so a declaration is laid out once:
+    /// walking and copying a large struct's type on every read of a member was
+    /// most of the run time of a design that reads them in interpreted code.
+    fn instance_packed_type(
+        &self,
+        name: &str,
+        dt: &DataType,
+        scope: &DeclScope,
+    ) -> Option<LaidOutPackedType> {
+        let mut memo = self.instance_packed_types.borrow_mut();
+        if memo.0 != self.type_tables_gen {
+            *memo = (self.type_tables_gen, HashMap::default());
+        }
+        if let Some(known) = memo.1.get(name) {
+            return known.clone();
+        }
+        let laid_out = self
+            .declared_packed_type_in(dt, &self.decl_scope_params(scope))
+            .map(|(element, dims, width)| (std::rc::Rc::new(element), dims.into(), width));
+        memo.1.insert(name.into(), laid_out.clone());
+        laid_out
+    }
+
     pub(super) fn declared_packed_type_in<P: super::elaborate::ParamLookup>(
         &self,
         dt: &DataType,
@@ -2245,35 +2289,39 @@ impl Simulator {
                 // `par[i].a` (1-bit first member) read and wrote bit `i` of
                 // the array (#816). Size the declaration in its own scope.
                 let mut unpacked_struct: Option<crate::ast::types::StructUnionType> = None;
-                let (element_type, mut dimensions, mut width) = match (
-                    &scope,
-                    is_assoc,
-                    self.resolve_dt_ref(dt),
-                ) {
-                    (Some(scope), _, _) => {
-                        match self.declared_packed_type_in(dt, &self.decl_scope_params(scope)) {
-                            Some(r) => r,
-                            None if is_assoc => match self.resolve_dt_ref(dt) {
-                                DataType::Struct(su) if !su.packed => {
-                                    unpacked_struct = Some(su.clone());
-                                    (DataType::Struct(su.clone()), Vec::new(), 0)
-                                }
-                                _ => return None,
-                            },
-                            None => return None,
+                let (element_type, mut dimensions, mut width): (std::rc::Rc<DataType>, _, _) =
+                    match (&scope, is_assoc, self.resolve_dt_ref(dt)) {
+                        (Some(scope), false, _) => {
+                            let (element, dims, width) =
+                                self.instance_packed_type(&name, dt, scope)?;
+                            (element, dims.to_vec(), width)
                         }
-                    }
-                    (None, true, DataType::Struct(su)) if !su.packed => {
-                        unpacked_struct = Some(su.clone());
-                        (DataType::Struct(su.clone()), Vec::new(), 0)
-                    }
-                    (None, _, _) => self.declared_packed_type(dt)?,
-                };
+                        (Some(scope), true, resolved) => {
+                            match self.declared_packed_type_in(dt, &self.decl_scope_params(scope)) {
+                                Some((element, dims, width)) => (element.into(), dims, width),
+                                None => match resolved {
+                                    DataType::Struct(su) if !su.packed => {
+                                        unpacked_struct = Some(su.clone());
+                                        (DataType::Struct(su.clone()).into(), Vec::new(), 0)
+                                    }
+                                    _ => return None,
+                                },
+                            }
+                        }
+                        (None, true, DataType::Struct(su)) if !su.packed => {
+                            unpacked_struct = Some(su.clone());
+                            (DataType::Struct(su.clone()).into(), Vec::new(), 0)
+                        }
+                        (None, _, _) => {
+                            let (element, dims, width) = self.declared_packed_type(dt)?;
+                            (element.into(), dims, width)
+                        }
+                    };
                 // Elaboration recorded a vector's dimensions per instance;
                 // prefer them (a `[N-1:0]` of an unresolvable `N` is width 0).
                 if let Some(recorded) = self.module.packed_full_dims.get(&name)
                     && matches!(
-                        element_type,
+                        *element_type,
                         DataType::IntegerVector { .. } | DataType::Implicit { .. }
                     )
                 {
@@ -2333,7 +2381,7 @@ impl Simulator {
                     width,
                     elem_width: width,
                     dimensions,
-                    element_type: std::rc::Rc::new(element_type),
+                    element_type,
                     unpacked,
                     invalid: false,
                     from_unpacked: unpacked > 0,
@@ -2603,12 +2651,21 @@ impl Simulator {
                         DeclaredStaticAccess::Other => None,
                     };
                 }
+                // A packed value of an instance's variable is no object, so it
+                // is found first: the class probe evaluates the whole receiver,
+                // at every level of a nested member.
+                let packed = (!self.no_class_objects() && self.instance_variable_root(base))
+                    .then(|| self.declared_packed_access(base));
                 if !self.no_class_objects()
+                    && !matches!(packed, Some(Some(_)))
                     && let Some(access) = self.class_coll_packed_access(expr)
                 {
                     return Some(access);
                 }
-                let mut access = self.declared_packed_access(base)?;
+                let mut access = match packed {
+                    Some(access) => access,
+                    None => self.declared_packed_access(base),
+                }?;
                 if access.unpacked == 0
                     && let Some(su) = access.unpacked_struct.take()
                 {
@@ -2661,12 +2718,17 @@ impl Simulator {
                 // element indices in `storage` are stripped so large unpacked
                 // arrays of packed structs share one entry per member instead
                 // of allocating per element, and hits allocate nothing.
-                let root_base = access
-                    .storage
-                    .split('[')
-                    .next()
-                    .unwrap_or(&access.storage);
-                let can_memo = access.params.is_none()
+                // §23.10: the path of an instance stays whole, as `u[0]` and
+                // `u[1]` may size the members differently.
+                let path = match &access.params {
+                    Some(scope) if access.storage.starts_with(&*scope.prefix) => scope.prefix.len(),
+                    _ => 0,
+                };
+                let root_base = match access.storage[path..].find('[') {
+                    Some(i) => &access.storage[..path + i],
+                    None => access.storage.as_str(),
+                };
+                let can_memo = (access.params.is_none() || path > 0)
                     && access.static_target.is_none()
                     && !root_base.is_empty()
                     && !(su.span.start == 0 && su.span.end == 0);
