@@ -5515,6 +5515,7 @@ impl Simulator {
             dist_geometry_memo: std::cell::RefCell::new(HashMap::default()),
             dist_dealt: Vec::new(),
             class_prop_dims_memo: std::cell::RefCell::new(HashMap::default()),
+            class_param_dims_memo: std::cell::RefCell::new(HashMap::default()),
             class_prop_signed_memo: std::cell::RefCell::new(HashMap::default()),
             rand_ranges: HashMap::default(),
             rand_elem_ranges: HashMap::default(),

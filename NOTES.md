@@ -10,6 +10,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Iterate a `foreach` over a packed property of a parameterized class over
+  the range its class parameter gives, also when the module declares a
+  constant of the same name. With `localparam W = 3` in the module,
+  `foreach (v[i])` over `bit [W-1:0] v` in `class c #(int W = 16)` ran 3
+  times, and a `foreach` over a `bit [1:0][W-1:0]` property ran once
+  (§8.25, §23.9, §12.7.3).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
