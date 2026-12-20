@@ -3163,6 +3163,11 @@ impl<'a> Ck<'a> {
                 Some(Dim::Fixed { len: Some(len), .. }) => Some(*len),
                 _ => None,
             },
+            // A call whose result type the lint cannot determine (a call to
+            // a function of an outer scope, unresolved in class scope) has an
+            // unknown extent: fail open instead of counting it as a
+            // one-element scalar (§10.10.1).
+            Ty::Unknown if matches!(e.kind, ExprKind::Call { .. }) => None,
             _ => Some(1),
         }
     }
