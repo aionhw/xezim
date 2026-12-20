@@ -3168,7 +3168,7 @@ impl Simulator {
             span_key,
             stat_key,
             stat_loc: (src, span_key),
-            dedup_scope: self.current_scope.clone(),
+            dedup_scope: self.running_instance_scope().to_string(),
             kind,
             all_matches: a.is_sequence,
             clock_signal,

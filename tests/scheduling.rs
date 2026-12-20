@@ -115,6 +115,8 @@ mod deferred_immediate_assertions;
 mod deferred_assertion_actions;
 #[path = "scheduling/procedural_assert_after_delay.rs"]
 mod procedural_assert_after_delay;
+#[path = "scheduling/procedural_assert_per_instance.rs"]
+mod procedural_assert_per_instance;
 #[path = "scheduling/procedural_assert_woken_off_tick.rs"]
 mod procedural_assert_woken_off_tick;
 #[path = "scheduling/wait_released_by_edge_woken_writer.rs"]
