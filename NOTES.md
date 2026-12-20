@@ -18,6 +18,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   and clamp the selected output lanes.
 - Restore saved retention values and honor explicit exclusions from
   retention.
+- Read a character from an index into a `string` parameter in a constant
+  expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
+  the text (#2272).
 
 **Performance**
 
