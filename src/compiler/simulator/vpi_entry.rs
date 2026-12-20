@@ -3024,25 +3024,42 @@ pub extern "C" fn vpi_get64(property: libc::c_int, handle: *mut libc::c_void) ->
 mod vpi_safety_tests {
     use super::*;
 
-    /// The parked nested callback exposes scheduler phase and VPI metadata
-    /// while its outer callback still owns a simulator borrow (§37.3, §38.36).
+    /// A parked nested callback lets workers read values and metadata and
+    /// report errors while its outer callback holds a borrow (§38).
     #[test]
     fn worker_can_read_metadata_of_a_parked_nested_callback() {
         let mut sim = crate::simulate(
             "`default_nettype none\nmodule child; endmodule\n\
-             `default_nettype tri0\nmodule top; child u(); endmodule",
+             `default_nettype tri0\nmodule top; child u(); logic [7:0] sample; endmodule",
             0,
         )
         .unwrap();
         sim.set_args(&["xezim".into(), "+worker_metadata".into()]);
         let top = vpi_module_handle(&sim, -1).addr();
         let child = vpi_module_handle(&sim, 0).addr();
+        let signal_id = *sim.signal_name_to_id.get("sample").unwrap();
+        let mut slice = VpiHandle::signal(signal_id, vpi::REG, "sample[7:4]", "top.sample[7:4]");
+        slice.kind = VpiKind::Slice;
+        slice.lsb = 4;
+        slice.width = 4;
+        let slice = slice.into_raw().addr();
+        let packed_id = sim.packed.admit(1, 32, false, false, (31, 0)).unwrap();
+        let packed = VpiHandle::signal(packed_id, vpi::REG, "packed[0]", "top.packed[0]")
+            .into_raw()
+            .addr();
+        let worker_context = sim.vpi_worker_context();
         let sim_ptr = std::ptr::from_mut(&mut sim);
-        let outer = SimLoan::new(sim_ptr, sim.vpi_worker_context());
+        // SAFETY: sim stays parked until the loan is dropped. The owner
+        // takes the loan guard before touching it.
+        let outer = unsafe { SimLoan::new(sim_ptr, worker_context) };
         let outer_use = LoanUse::own(sim_ptr).unwrap();
 
-        sim.set_sim_time(11);
-        sim.vpi_mark_slot_started();
+        // SAFETY: outer_use excludes other borrows during these updates.
+        let sim_access = unsafe { &mut *sim_ptr };
+        sim_access.set_sim_time(11);
+        sim_access.vpi_mark_slot_started();
+        sim_access.signal_table[signal_id] = Value::from_u64(0xa5, 8);
+        let worker_context = sim_access.vpi_worker_context();
         let (sender, receiver) = std::sync::mpsc::channel();
         let worker = std::thread::spawn(move || {
             let phase = try_vpi_worker_phase(|worker| {
@@ -3060,8 +3077,28 @@ mod vpi_safety_tests {
                 .then(|| unsafe { std::ffi::CStr::from_ptr(*info.argv.add(1)).to_owned() });
             let net_type =
                 |handle| vpi_get(vpi::DEF_NET_TYPE, std::ptr::without_provenance_mut(handle));
+            let read_int = |handle| {
+                let mut value = s_vpi_value {
+                    format: vpi::INT_VAL,
+                    value: s_vpi_value_union { integer: 0 },
+                };
+                unsafe {
+                    vpi_get_value(std::ptr::without_provenance_mut(handle), &mut value);
+                    (value.format == vpi::INT_VAL).then(|| value.value.integer)
+                }
+            };
+            vpi_error(vpi::ERROR, "parked worker diagnostic".into());
+            let error = vpi_chk_error(std::ptr::null_mut());
             sender
-                .send((phase, arg, net_type(top), net_type(child)))
+                .send((
+                    phase,
+                    arg,
+                    net_type(top),
+                    net_type(child),
+                    error,
+                    read_int(slice),
+                    read_int(packed),
+                ))
                 .unwrap();
         });
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
@@ -3077,7 +3114,9 @@ mod vpi_safety_tests {
             );
             std::thread::yield_now();
         }
-        let nested = SimLoan::new(sim_ptr, sim.vpi_worker_context());
+        // SAFETY: the simulator is parked during the nested loan, and
+        // reentry takes the loan guard.
+        let nested = unsafe { SimLoan::new(sim_ptr, worker_context) };
         // This borrow must mark the inner invocation, even while the same
         // thread still holds its outer borrow.
         let nested_use = LoanUse::own(sim_ptr).unwrap();
@@ -3090,6 +3129,8 @@ mod vpi_safety_tests {
         worker.join().unwrap();
         vpi_free_object(std::ptr::without_provenance_mut(top));
         vpi_free_object(std::ptr::without_provenance_mut(child));
+        vpi_free_object(std::ptr::without_provenance_mut(slice));
+        vpi_free_object(std::ptr::without_provenance_mut(packed));
         assert_eq!(
             result.unwrap(),
             (
@@ -3097,6 +3138,9 @@ mod vpi_safety_tests {
                 Some(c"+worker_metadata".to_owned()),
                 vpi_model::c::TRI0,
                 vpi_model::c::NONE_NET,
+                vpi::ERROR,
+                Some(10),
+                Some(31),
             )
         );
     }
