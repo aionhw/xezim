@@ -1179,9 +1179,9 @@ impl Simulator {
         }
         let now = self.time;
         if self.vpi_cb.ro.first().is_some_and(|&(t, _)| t <= now) {
-            self.vpi_cb.in_ro = true;
+            self.vpi_set_read_only(true);
             self.vpi_fire_due(TimedSet::Ro);
-            self.vpi_cb.in_ro = false;
+            self.vpi_set_read_only(false);
             return true;
         }
         false
@@ -1599,6 +1599,13 @@ impl Simulator {
     pub(super) fn vpi_in_read_only(&self) -> bool {
         self.vpi_cb.in_ro
     }
+
+    fn vpi_set_read_only(&mut self, active: bool) {
+        self.vpi_cb.in_ro = active;
+        if let Some(clock) = &self.vpi_worker_time {
+            clock.set_read_only(active);
+        }
+    }
 }
 
 /// cbPLIError: a VPI routine reported an error (which `vpi_chk_error` returns
@@ -1887,14 +1894,14 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
         handle: 0,
         registration: None,
     };
-    if let Some(result) = try_vpi_worker_state(|worker| {
+    let queue_registration = |worker: &VpiWorkerContext, now, phase| {
         let mut entry = e.clone();
         let module = obj_h
             .as_deref()
             .filter(|h| h.kind == VpiKind::Module)
             .map(|h| h.def_name.as_str());
         entry.ticks_per_unit = worker.time.ticks_per_unit(module);
-        let prepared = prepare_callback(&mut entry, obj_h.as_deref(), worker.time.tick(), None);
+        let prepared = prepare_callback(&mut entry, obj_h.as_deref(), now, phase);
         if matches!(prepared, Ok(false)) {
             return None;
         }
@@ -1906,9 +1913,22 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
                 .push(VpiCbRequest::Register(id, Box::new(entry)));
             Ok(raw)
         }))
-    })
-    .flatten()
-    {
+    };
+    let result = try_vpi_worker_state(|worker| queue_registration(worker, worker.time.tick(), None))
+        .flatten()
+        .or_else(|| {
+            timed_set_of(reason)?;
+            try_vpi_worker_phase(|worker| {
+                let now = worker.time.tick();
+                let phase = CallbackSlotPhase {
+                    started: worker.time.slot_started(now),
+                    read_only: worker.time.read_only(),
+                };
+                queue_registration(worker, now, Some(phase))
+            })
+            .flatten()
+        });
+    if let Some(result) = result {
         return result.unwrap_or_else(|msg| fail(format!("reason {}: {}", reason, msg)));
     }
 

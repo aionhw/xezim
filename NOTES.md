@@ -49,6 +49,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through the callback queue (§38.36.2).
 - Extend the worker callback queue to future timed callbacks, next-time
   callbacks and registrations that only need handle metadata (§38.36).
+- Validate same-slot timer registrations from workers against the published
+  slot-start and read-only phase (§38.36.2).
 
 **Performance**
 

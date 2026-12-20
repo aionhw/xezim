@@ -41,6 +41,8 @@ impl Simulator {
         live_queue.restore_from(&self.vpi_puts, || {
             if let Some(clock) = &self.vpi_worker_time {
                 clock.set_tick(self.time);
+                clock.set_started_slot(self.vpi_slot_started);
+                clock.set_read_only(self.vpi_in_read_only());
             }
         });
         self.vpi_puts = live_queue;

@@ -307,7 +307,7 @@ impl Simulator {
                         self.dirty_any = true;
                         vpi_fired = true;
                     }
-                    self.vpi_slot_started = self.time;
+                    self.vpi_mark_slot_started();
                 }
             }
             // Commit delayed updates whose target time matches first —

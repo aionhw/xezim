@@ -1875,7 +1875,7 @@ impl Simulator {
             if self.vpi_cb_mask & vpi_cb::MASK_SLOT_START != 0 && self.vpi_slot_start() {
                 self.dirty_any = true;
             }
-            self.vpi_slot_started = self.time;
+            self.vpi_mark_slot_started();
         }
         if self.fire_due_after_delay_cbs() {
             self.dirty_any = true;

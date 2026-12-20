@@ -4,6 +4,8 @@ use std::sync::atomic::AtomicU64;
 
 pub(super) struct VpiWorkerTime {
     tick: AtomicU64,
+    started_slot: AtomicU64,
+    read_only: AtomicBool,
     design_tick_s: f64,
     design_exp: i32,
     module_exp: HashMap<String, (i32, i32)>,
@@ -13,6 +15,8 @@ impl VpiWorkerTime {
     pub(super) fn new(sim: &Simulator) -> Self {
         Self {
             tick: AtomicU64::new(sim.time),
+            started_slot: AtomicU64::new(sim.vpi_slot_started),
+            read_only: AtomicBool::new(sim.vpi_in_read_only()),
             design_tick_s: sim.module.tick_s,
             design_exp: secs_to_exp(sim.module.tick_s),
             module_exp: sim.module.module_timescale_exp.clone(),
@@ -25,6 +29,22 @@ impl VpiWorkerTime {
 
     pub(super) fn tick(&self) -> u64 {
         self.tick.load(Ordering::Relaxed)
+    }
+
+    pub(super) fn set_started_slot(&self, tick: u64) {
+        self.started_slot.store(tick, Ordering::Relaxed);
+    }
+
+    pub(super) fn slot_started(&self, tick: u64) -> bool {
+        self.started_slot.load(Ordering::Relaxed) == tick
+    }
+
+    pub(super) fn set_read_only(&self, active: bool) {
+        self.read_only.store(active, Ordering::Relaxed);
+    }
+
+    pub(super) fn read_only(&self) -> bool {
+        self.read_only.load(Ordering::Relaxed)
     }
 
     pub(super) fn timescale(&self, module: Option<&str>) -> (i32, i32) {
@@ -55,6 +75,14 @@ impl Simulator {
         self.time = tick;
         if let Some(clock) = &self.vpi_worker_time {
             clock.set_tick(tick);
+        }
+    }
+
+    #[inline]
+    pub(super) fn vpi_mark_slot_started(&mut self) {
+        self.vpi_slot_started = self.time;
+        if let Some(clock) = &self.vpi_worker_time {
+            clock.set_started_slot(self.time);
         }
     }
 }

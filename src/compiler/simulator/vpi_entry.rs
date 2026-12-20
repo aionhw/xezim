@@ -514,6 +514,8 @@ struct Loan {
 /// The loans of every simulator in the process, innermost last.
 static LOANS: Mutex<Vec<Loan>> = Mutex::new(Vec::new());
 static LOAN_FREED: std::sync::Condvar = std::sync::Condvar::new();
+// Read and update with the registry locked.
+static PHASE_WAITERS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 fn loans() -> std::sync::MutexGuard<'static, Vec<Loan>> {
     LOANS.lock().unwrap_or_else(|e| e.into_inner())
@@ -546,6 +548,8 @@ impl Simulator {
         let time = self.vpi_worker_time.as_ref().unwrap();
         // An embedding may set the public time field between runs.
         time.set_tick(self.time);
+        time.set_started_slot(self.vpi_slot_started);
+        time.set_read_only(self.vpi_in_read_only());
         VpiWorkerContext {
             systfs: Arc::clone(&self.vpi_systfs),
             time: Arc::clone(time),
@@ -576,6 +580,11 @@ impl SimLoan {
             worker,
             user: None,
         });
+        // A nested C callback can park a simulator whose outer invocation
+        // is still executing a Rust VPI or DPI operation.
+        if PHASE_WAITERS.load(Ordering::Relaxed) != 0 {
+            LOAN_FREED.notify_all();
+        }
         Self(id)
     }
 }
@@ -591,6 +600,9 @@ impl Drop for SimLoan {
                 .any(|l| l.sim == sim && l.user.is_some_and(|u| u != me));
             if held[k].user.is_none() && !other_using_sim {
                 held.remove(k);
+                if PHASE_WAITERS.load(Ordering::Relaxed) != 0 {
+                    LOAN_FREED.notify_all();
+                }
                 break;
             }
             held = wait_for_loan(held);
@@ -603,23 +615,22 @@ struct LoanUse(u64);
 
 impl LoanUse {
     /// For the thread that runs `simulator`. `None` when there is nothing to
-    /// exclude: it is not lent, or this thread has the use of it already.
+    /// exclude in the innermost callback. A reentry from a nested C
+    /// callback marks that callback busy even if an outer borrow is active.
     fn own(simulator: *mut Simulator) -> Option<Self> {
         let me = std::thread::current().id();
         let sim = simulator.addr();
         let mut held = loans();
         loop {
-            if !held.iter().any(|l| l.sim == sim) {
-                return None;
-            }
-            if held.iter().any(|l| l.sim == sim && l.user == Some(me)) {
+            let index = held.iter().rposition(|l| l.sim == sim)?;
+            if held[index].user == Some(me) {
                 return None;
             }
             if !held
                 .iter()
                 .any(|l| l.sim == sim && l.user.is_some_and(|u| u != me))
             {
-                let loan = held.iter_mut().rfind(|l| l.sim == sim)?;
+                let loan = &mut held[index];
                 loan.user = Some(me);
                 return Some(Self(loan.id));
             }
@@ -983,6 +994,37 @@ pub(super) fn with_vpi_worker_state<R>(
 
 pub(super) fn try_vpi_worker_state<R>(f: impl FnOnce(&VpiWorkerContext) -> R) -> Option<R> {
     with_worker_loan(|loan| f(&loan.worker))
+}
+
+/// A same-slot registration uses the clock and phase only while the
+/// innermost C callback is parked. The registry lock keeps that callback
+/// parked through validation and enqueueing.
+pub(super) fn try_vpi_worker_phase<R>(f: impl FnOnce(&VpiWorkerContext) -> R) -> Option<R> {
+    let active = ACTIVE_SIMULATOR.with(|cell| cell.get());
+    if !active.is_null() && !ACTIVE_SIM_FOREIGN.with(|cell| cell.get()) {
+        return None;
+    }
+    let mut held = loans();
+    let sim = if active.is_null() {
+        single_lent_sim(&held)?
+    } else {
+        active.addr()
+    };
+    loop {
+        if active.is_null() && single_lent_sim(&held) != Some(sim) {
+            return None;
+        }
+        let loan = held.iter().rfind(|loan| loan.sim == sim)?;
+        match loan.user {
+            None => return Some(f(&loan.worker)),
+            Some(thread) if thread == std::thread::current().id() => return None,
+            Some(_) => {
+                PHASE_WAITERS.fetch_add(1, Ordering::Relaxed);
+                held = wait_for_loan(held);
+                PHASE_WAITERS.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+    }
 }
 
 pub(super) fn vpi_cancel_scheduled_event(event: VpiScheduledEvent) -> Option<bool> {
