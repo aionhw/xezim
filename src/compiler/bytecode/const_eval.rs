@@ -132,6 +132,20 @@ impl<'a> BytecodeCompiler<'a> {
                 r.is_signed = true;
                 r
             }
+            // §6.24.1: an integer cast assigns the operand to the target type:
+            // truncate/widen to the target width, then adopt the target's
+            // signedness. The old folder left the operand's signedness on, so
+            // a signed narrow cast of a negative value kept its source bits
+            // but read back as an unsigned large constant.
+            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
+                let (bits, signed) = cast_target(&args[0])?;
+                let mut v = self.fold_const(&args[1])?;
+                if v.width != bits {
+                    v = v.resize(bits);
+                }
+                v.is_signed = signed;
+                v
+            }
             _ => return None,
         };
         (!v.has_xz() && !v.is_real).then_some(v)
@@ -318,9 +332,20 @@ impl<'a> BytecodeCompiler<'a> {
                 self.eval_const_bound(&args[0]).filter(|&v| v >= 0)
             }
             ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
-                let bits = cast_target_int_bits(&args[0])?;
+                let (bits, signed) = cast_target(&args[0])?;
                 let v = self.eval_const_bound(&args[1])?;
-                (v >= 0 && (bits >= 64 || v < (1i64 << (bits - 1)))).then_some(v)
+                // §6.24.1: the operand is assigned to the target type, so the
+                // low `bits` bits are kept and reinterpreted under the
+                // target's signedness. A signed narrow cast of `-1` truncates
+                // to all-ones and sign-extends back to `-1`; the old code
+                // treated the target as unsigned and folded it to 2^bits-1,
+                // a large out-of-range index.
+                let raw = truncate_bits(v as u64, bits);
+                let folded = reinterpret_as(raw, bits, signed);
+                // A signed negative bound keeps its sign here; the select
+                // consumers reject it as out of range instead of reading the
+                // fallback unsigned truncation as a large index.
+                Some(folded)
             }
             _ => self.eval_const_expr(e).map(|v| v as i64),
         }
@@ -524,9 +549,22 @@ impl<'a> BytecodeCompiler<'a> {
                 self.eval_const_expr(&args[0])
             }
             ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" && args.len() == 2 => {
-                let bits = cast_target_int_bits(&args[0])?;
+                let (bits, signed) = cast_target(&args[0])?;
                 let v = self.eval_const_expr(&args[1])?;
-                Some(if bits >= 32 { v } else { v & ((1u32 << bits) - 1) })
+                let masked = if bits >= 32 {
+                    v
+                } else {
+                    v & ((1u32 << bits) - 1)
+                };
+                // §6.24.1: a signed narrow cast sign-extends the truncated
+                // value. Folding it as the raw masked bits loses the sign, so
+                // a constant select index like `byte'(8'hff)` became 255
+                // instead of -1 and read the high end of the packed vector.
+                if signed && bits > 0 && bits < 32 && (masked >> (bits - 1)) & 1 == 1 {
+                    Some(masked | !((1u32 << bits) - 1))
+                } else {
+                    Some(masked)
+                }
             }
             _ => None,
         }
@@ -594,20 +632,36 @@ impl<'a> BytecodeCompiler<'a> {
     }
 }
 
-/// §6.11, §6.24.1: the width of the integer atom type a cast names
-/// (`int'(e)`, `byte'(e)`); `None` for any other cast target.
-fn cast_target_int_bits(t: &Expression) -> Option<u32> {
-    use crate::ast::types::{DataType, IntegerAtomType};
+/// §6.11, §6.24.1: the width and signedness of the integer type a cast names
+/// (`int'(e)`, `byte'(e)`, `logic signed [3:0]'(e)`); `None` for any other
+/// cast target.
+fn cast_target(t: &Expression) -> Option<(u32, bool)> {
     let ExprKind::TypeLiteral(dt) = &t.kind else {
         return None;
     };
-    match &**dt {
-        DataType::IntegerAtom { kind, .. } => Some(match kind {
-            IntegerAtomType::Byte => 8,
-            IntegerAtomType::ShortInt => 16,
-            IntegerAtomType::Int | IntegerAtomType::Integer => 32,
-            IntegerAtomType::LongInt | IntegerAtomType::Time => 64,
-        }),
-        _ => None,
+    let bits = crate::compiler::elaborate::resolve_type_width(dt, None, None);
+    if bits == 0 {
+        return None;
+    }
+    let signed = crate::compiler::elaborate::is_type_signed(dt);
+    Some((bits, signed))
+}
+
+/// Keep the low `bits` bits of a raw word (§6.24.1 narrowing truncation).
+fn truncate_bits(raw: u64, bits: u32) -> u64 {
+    if bits >= 64 {
+        raw
+    } else {
+        raw & ((1u64 << bits) - 1)
+    }
+}
+
+/// Reinterpret a truncated word as a signed or unsigned `i64`: sign-extend
+/// when the target is signed and its MSB is a known 1.
+fn reinterpret_as(raw: u64, bits: u32, signed: bool) -> i64 {
+    if signed && bits > 0 && bits < 64 && (raw >> (bits - 1)) & 1 == 1 {
+        (raw | !((1u64 << bits) - 1)) as i64
+    } else {
+        raw as i64
     }
 }
