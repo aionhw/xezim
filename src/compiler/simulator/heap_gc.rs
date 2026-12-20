@@ -581,6 +581,7 @@ impl Simulator {
             sampled_defaults,
             proc_sampled_blocks,
             sva_lv,
+            sva_consts,
             sva_proc_pending,
             sva_default_disable,
             sva_preponed,
@@ -752,6 +753,7 @@ impl Simulator {
                 &site.captured,
                 &site.matured,
             ))?;
+            trace.trace(&site.future)?;
         }
         for report in &self.deferred_asserts {
             trace.trace(&report.this_handle)?;

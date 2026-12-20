@@ -754,6 +754,7 @@ mod aggregate_expressions;
 mod aggregate_members;
 mod arguments;
 mod assertions;
+mod sva_future;
 mod sva_until;
 mod assignments;
 mod bytecode_runtime;
@@ -1506,6 +1507,9 @@ pub struct Simulator {
     /// §16.10: the local variables of the attempt thread being evaluated,
     /// read through slot markers (see `sva_bind_locals`).
     sva_lv: Vec<Value>,
+    /// §16.9.4: the operand values taken at the assertion tick being run
+    /// later (`sva_future.rs`); empty otherwise.
+    sva_consts: Vec<Value>,
     /// `(width, signed, two-state)` of each local variable slot of the site
     /// being registered (see `sva_bind_locals`).
     sva_lv_types: Vec<(u32, bool, bool)>,

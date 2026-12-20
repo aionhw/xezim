@@ -59,6 +59,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Evaluate the global clocking future sampled value functions
+  (`$future_gclk`, `$rising_gclk`, `$falling_gclk`, `$steady_gclk`,
+  `$changing_gclk`). An assertion that uses them is decided, and runs its
+  action block, at the next global clock tick (§16.9.4).
 
 **Performance**
 

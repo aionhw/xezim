@@ -708,6 +708,8 @@ mod sva_empty_repetition;
 #[path = "scheduling/inferred_clock_default_argument.rs"]
 mod inferred_clock_default_argument;
 
+#[path = "scheduling/global_clocking_future_functions.rs"]
+mod global_clocking_future_functions;
 #[path = "scheduling/global_clocking_sampled_functions.rs"]
 mod global_clocking_sampled_functions;
 

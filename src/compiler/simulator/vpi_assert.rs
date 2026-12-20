@@ -443,6 +443,23 @@ impl Simulator {
     /// flight (those started at `at`, when given), each a cbAssertionKill.
     /// The assertion stays enabled and keeps its sampled-value history.
     pub(super) fn vpi_assert_kill_site(&mut self, i: usize, at: Option<u64>) {
+        if self.sva_defer_cancel(i, sva_future::SvaDeferred::Kill(at)) {
+            if at.is_none() {
+                self.sva_sites[i].matured.clear();
+                self.sva_proc_pending.retain(|p| p.0 != i);
+            }
+            return;
+        }
+        if at.is_none() {
+            // The instances waiting for their first tick go too.
+            self.sva_sites[i].matured.clear();
+            self.sva_proc_pending.retain(|p| p.0 != i);
+        }
+        self.vpi_assert_kill_attempts(i, at);
+    }
+
+    /// Discard the attempts of site `i` in flight, each a cbAssertionKill.
+    pub(super) fn vpi_assert_kill_attempts(&mut self, i: usize, at: Option<u64>) {
         let attempts = std::mem::take(&mut self.sva_sites[i].attempts);
         let metas = self.sva_take_meta(i, attempts.len());
         let mut killed: Vec<u64> = Vec::new();
@@ -458,11 +475,6 @@ impl Simulator {
         }
         self.sva_sites[i].attempts = live;
         self.sva_sites[i].attempt_meta = live_meta;
-        if at.is_none() {
-            // The instances waiting for their first tick go too.
-            self.sva_sites[i].matured.clear();
-            self.sva_proc_pending.retain(|p| p.0 != i);
-        }
         if self.vpi_assert_on {
             for start in killed {
                 self.vpi_assert_fire(i, CB_KILL, start);
@@ -478,6 +490,9 @@ impl Simulator {
         s.attempt_meta.clear();
         s.settled.clear();
         s.settled_meta.clear();
+        if let Some(f) = s.future.as_mut() {
+            f.queue.clear();
+        }
         s.matured.clear();
         s.past_snapshots.clear();
         s.fired = false;

@@ -228,6 +228,19 @@ pub(super) struct SvaClockedSite {
     /// §16.13.6: the end-point sites whose `matched` the body reads; each
     /// tick of this site is recorded on them (`seq_note_reader_tick`).
     pub(super) seq_reads: Vec<usize>,
+    /// §16.9.4: the body reads future global clock samples; its ticks wait
+    /// for them here (`sva_future.rs`).
+    pub(super) future: Option<Box<sva_future::SvaFuture>>,
+}
+
+impl SvaClockedSite {
+    /// Nothing a `disable iff` could cancel: no attempt in flight, no
+    /// matured procedural instance and no tick waiting for a future sample.
+    pub(super) fn idle(&self) -> bool {
+        self.attempts.is_empty()
+            && self.matured.is_empty()
+            && self.future.as_ref().is_none_or(|f| f.queue.is_empty())
+    }
 }
 
 /// A sequence (§16.9) as parsed, before it is turned into an automaton.
