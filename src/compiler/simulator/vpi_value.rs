@@ -201,34 +201,53 @@ pub unsafe extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut 
     }
     let sig_id = h.signal_id;
 
-    let ok = try_active_sim("vpi_get_value", |sim| {
-        let val = if h.kind == VpiKind::Slice {
-            match vpi_slice_read(sim, h) {
-                Some(v) => v,
-                None => return false,
-            }
-        } else if sig_id == usize::MAX {
-            let rel = vpi_strip_top(sim, &h.full_name);
-            match sim.get_signal_value_by_name(rel) {
-                Some(v) => v,
-                None => return false,
-            }
-        } else {
-            match vpi_api::cell_value(sim, sig_id) {
-                Some(v) => v,
-                None => return false,
-            }
-        };
-        let current_time = sim.time;
-        // vpiStrengthVal reports the driving strength of a net.
-        if sig_id != usize::MAX {
-            vpi_api::set_strength_hint(sim, sig_id, h.type_code, vp.format);
-        }
-        let ok = fill_vpi_value(&val, current_time, Some(h.type_code), vp);
-        vpi_api::clear_strength_hint();
-        ok
-    })
-    .unwrap_or(false);
+    // A flat handle already identifies its storage. Strength queries also
+    // need driver metadata, and a name-only handle still needs resolution.
+    let worker_read = if sig_id != usize::MAX && vp.format != vpi_api::vc::STRENGTH_VAL {
+        try_vpi_worker_cell(sig_id).map(|(value, now)| {
+            value.is_some_and(|value| {
+                let value = if h.kind == VpiKind::Slice {
+                    vpi_slice_value(&value, h)
+                } else {
+                    value
+                };
+                fill_vpi_value(&value, now, Some(h.type_code), vp)
+            })
+        })
+    } else {
+        None
+    };
+    let ok = worker_read
+        .or_else(|| {
+            try_active_sim("vpi_get_value", |sim| {
+                let val = if h.kind == VpiKind::Slice {
+                    match vpi_slice_read(sim, h) {
+                        Some(v) => v,
+                        None => return false,
+                    }
+                } else if sig_id == usize::MAX {
+                    let rel = vpi_strip_top(sim, &h.full_name);
+                    match sim.get_signal_value_by_name(rel) {
+                        Some(v) => v,
+                        None => return false,
+                    }
+                } else {
+                    match vpi_api::cell_value(sim, sig_id) {
+                        Some(v) => v,
+                        None => return false,
+                    }
+                };
+                let current_time = sim.time;
+                // vpiStrengthVal reports the driving strength of a net.
+                if sig_id != usize::MAX {
+                    vpi_api::set_strength_hint(sim, sig_id, h.type_code, vp.format);
+                }
+                let ok = fill_vpi_value(&val, current_time, Some(h.type_code), vp);
+                vpi_api::clear_strength_hint();
+                ok
+            })
+        })
+        .unwrap_or(false);
 
     if !ok {
         // vpiSuppressVal is the only failure channel this function has, and a

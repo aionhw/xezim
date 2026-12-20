@@ -53,6 +53,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   slot-start and read-only phase (§38.36.2).
 - Answer VPI worker queries for the simulator arguments and module default
   net types from the callback context (§37.3, Clause 38).
+- Record worker VPI errors directly when no `cbPLIError` callback is registered
+  (§38.36.3).
+- Read signal slots, slices and packed memory words from parked callbacks
+  through shared signal storage (§38.16).
 
 **Performance**
 

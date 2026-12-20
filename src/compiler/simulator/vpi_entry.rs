@@ -507,6 +507,8 @@ struct Loan {
     sim: usize,
     systf: Option<Arc<VpiSystfFrame>>,
     worker: VpiWorkerContext,
+    signals: std::sync::atomic::AtomicPtr<Vec<Value>>,
+    packed: std::sync::atomic::AtomicPtr<PackedMem>,
     /// The thread that holds a `&mut Simulator` under this loan, if any.
     user: Option<std::thread::ThreadId>,
 }
@@ -578,11 +580,24 @@ impl Simulator {
 }
 
 impl SimLoan {
-    pub(super) fn new(simulator: *mut Simulator, worker: VpiWorkerContext) -> Self {
+    /// # Safety
+    /// The simulator must remain at this address until the loan is dropped.
+    /// While C is running, simulator access must go through `LoanUse` or
+    /// through the typed worker accessors protected by the loan registry.
+    pub(super) unsafe fn new(simulator: *mut Simulator, worker: VpiWorkerContext) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         // Publish only after the pointer may be reconstructed by a borrower.
         let sim = simulator.expose_provenance();
+        // SAFETY: the caller guarantees a live simulator for this scope.
+        // Project directly from the same raw pointer used for owner borrows.
+        // Forming the field pointers does not create a Rust reference.
+        let signals = std::sync::atomic::AtomicPtr::new(unsafe {
+            std::ptr::addr_of_mut!((*simulator).signal_table)
+        });
+        let packed = std::sync::atomic::AtomicPtr::new(unsafe {
+            std::ptr::addr_of_mut!((*simulator).packed)
+        });
         let systf = ACTIVE_SYSTF.with(|frame| frame.borrow().clone());
         let mut held = loans();
         let systf = systf.or_else(|| {
@@ -595,6 +610,8 @@ impl SimLoan {
             sim,
             systf,
             worker,
+            signals,
+            packed,
             user: None,
         });
         // A nested C callback can park a simulator whose outer invocation
@@ -1017,6 +1034,10 @@ pub(super) fn try_vpi_worker_state<R>(f: impl FnOnce(&VpiWorkerContext) -> R) ->
 /// innermost C callback is parked. The registry lock keeps that callback
 /// parked through validation and enqueueing.
 pub(super) fn try_vpi_worker_phase<R>(f: impl FnOnce(&VpiWorkerContext) -> R) -> Option<R> {
+    with_parked_worker_loan(|loan| f(&loan.worker))
+}
+
+fn with_parked_worker_loan<R>(f: impl FnOnce(&Loan) -> R) -> Option<R> {
     let active = ACTIVE_SIMULATOR.with(|cell| cell.get());
     if !active.is_null() && !ACTIVE_SIM_FOREIGN.with(|cell| cell.get()) {
         return None;
@@ -1033,7 +1054,7 @@ pub(super) fn try_vpi_worker_phase<R>(f: impl FnOnce(&VpiWorkerContext) -> R) ->
         }
         let loan = held.iter().rfind(|loan| loan.sim == sim)?;
         match loan.user {
-            None => return Some(f(&loan.worker)),
+            None => return Some(f(loan)),
             Some(thread) if thread == std::thread::current().id() => return None,
             Some(_) => {
                 PHASE_WAITERS.fetch_add(1, Ordering::Relaxed);
@@ -1042,6 +1063,24 @@ pub(super) fn try_vpi_worker_phase<R>(f: impl FnOnce(&VpiWorkerContext) -> R) ->
             }
         }
     }
+}
+
+/// Read a stable signal while a native callback is parked. Return owned
+/// data before releasing the registry lock so no HDL reference can escape.
+pub(super) fn try_vpi_worker_cell(id: usize) -> Option<(Option<Value>, u64)> {
+    // SAFETY: the registry must keep the relevant loan parked during access.
+    // The Sync bound statically excludes thread-affine field types.
+    unsafe fn parked_field<T: Sync>(field: &std::sync::atomic::AtomicPtr<T>) -> &T {
+        unsafe { &*field.load(Ordering::Relaxed) }
+    }
+    with_parked_worker_loan(|loan| {
+        // SAFETY: loan retirement and mutable reentry both require the
+        // registry lock, which remains held for this entire closure.
+        let value = unsafe {
+            vpi_api::stored_cell_value(parked_field(&loan.signals), parked_field(&loan.packed), id)
+        };
+        (value, loan.worker.metadata.tick())
+    })
 }
 
 pub(super) fn vpi_cancel_scheduled_event(event: VpiScheduledEvent) -> Option<bool> {
@@ -1483,12 +1522,16 @@ fn vpi_slice_of(sim: &Simulator, name: &str) -> Option<VpiHandle> {
 
 /// Read a slice out of its parent signal.
 pub(super) fn vpi_slice_read(sim: &Simulator, h: &VpiHandle) -> Option<Value> {
-    let parent = &vpi_api::cell_value(sim, h.signal_id)?;
+    let parent = vpi_api::cell_value(sim, h.signal_id)?;
+    Some(vpi_slice_value(&parent, h))
+}
+
+pub(super) fn vpi_slice_value(parent: &Value, h: &VpiHandle) -> Value {
     let mut v = Value::zero(h.width);
     for i in 0..h.width as usize {
         v.set_bit_code(i, parent.get_bit_code(h.lsb as usize + i));
     }
-    Some(v)
+    v
 }
 
 /// Write a slice back into its parent signal.
@@ -2214,7 +2257,9 @@ impl Simulator {
         let worker = self.vpi_worker_context();
         let sim = std::ptr::from_mut(self);
         let _active = ActiveSimGuard::enter(sim);
-        let loan = SimLoan::new(sim, worker);
+        // SAFETY: self is parked at sim until this loan is dropped, and
+        // foreign entry points take the loan guard before borrowing it.
+        let loan = unsafe { SimLoan::new(sim, worker) };
         type TfFn = extern "C" fn(*mut libc::c_char) -> libc::c_int;
         // compiletf runs once per call instance, just before that instance's
         // first calltf: xezim has no separate compile phase to run it in.

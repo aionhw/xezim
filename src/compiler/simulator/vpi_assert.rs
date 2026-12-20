@@ -353,7 +353,9 @@ impl Simulator {
             let sp = self as *mut Simulator;
             {
                 let _sim_guard = ActiveSimGuard::enter(sp);
-                let _loan = SimLoan::new(sp, worker);
+                // SAFETY: the simulator stays parked until the routine
+                // returns and reentry takes the loan guard.
+                let _loan = unsafe { SimLoan::new(sp, worker) };
                 // SAFETY: `rtn` was registered via `unsafe extern "C" fn
                 // vpi_register_assertion_cb` and verified non-null; `self` is
                 // not accessed directly while `_sim_guard` is live.

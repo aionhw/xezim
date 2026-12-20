@@ -556,10 +556,14 @@ pub(super) fn get_property(property: c_int, h: &VpiHandle) -> Option<c_int> {
 /// The value of a signal or a packed-arena memory word; `None` for an id
 /// that is neither.
 pub(super) fn cell_value(sim: &Simulator, id: usize) -> Option<Value> {
+    stored_cell_value(&sim.signal_table, &sim.packed, id)
+}
+
+pub(super) fn stored_cell_value(signals: &[Value], packed: &PackedMem, id: usize) -> Option<Value> {
     if is_packed_id(id) {
-        sim.packed.locate(id).is_some().then(|| sim.packed.read(id))
+        packed.locate(id).is_some().then(|| packed.read(id))
     } else {
-        sim.signal_table.get(id).cloned()
+        signals.get(id).cloned()
     }
 }
 

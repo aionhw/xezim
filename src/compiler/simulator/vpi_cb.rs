@@ -217,6 +217,7 @@ enum VpiCbRequest {
 pub(super) struct VpiCbRequests {
     next_id: std::sync::atomic::AtomicU64,
     pending: AtomicBool,
+    pli_error_installed: AtomicBool,
     requests: Mutex<Vec<VpiCbRequest>>,
 }
 
@@ -238,6 +239,23 @@ impl VpiCbRequests {
         let mut requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
         self.pending.store(false, Ordering::Release);
         std::mem::take(&mut *requests)
+    }
+
+    // Called while the scheduler is parked. It cannot be midway through
+    // moving a registration from the request queue into the live table.
+    fn may_deliver_pli_error(&self) -> bool {
+        if self.pli_error_installed.load(Ordering::Relaxed) {
+            return true;
+        }
+        if !self.pending.load(Ordering::Acquire) {
+            return false;
+        }
+        let requests = self.requests.lock().unwrap_or_else(|err| err.into_inner());
+        requests.iter().any(|request| {
+            matches!(request, VpiCbRequest::Register(_, entry)
+                if entry.reason == CB_PLI_ERROR
+                    && entry.registration.as_ref().is_some_and(|reg| reg.active()))
+        })
     }
 }
 
@@ -571,7 +589,9 @@ fn vpi_cb_invoke(sp: *mut Simulator, id: u64, f: &Fire) -> bool {
     let worker = sim.vpi_worker_context();
     {
         let _context = CallbackContext::enter(sp, depth);
-        let _loan = SimLoan::new(sp, worker);
+        // SAFETY: `sp` stays parked through the routine and its VPI
+        // reentry takes the loan guard before accessing the simulator.
+        let _loan = unsafe { SimLoan::new(sp, worker) };
         type CbFn = unsafe extern "C" fn(*mut s_cb_data) -> c_int;
         // SAFETY: the VPI client registered this routine with the callback ABI.
         let routine: CbFn = unsafe { std::mem::transmute(rtn as *const ()) };
@@ -634,7 +654,15 @@ fn value_format_supported(format: c_int) -> bool {
 impl Simulator {
     /// Recompute `vpi_cb_mask` from the per-reason counts.
     fn vpi_cb_sync_mask(&mut self) {
+        let previous = self.vpi_cb_mask;
         self.vpi_cb_mask = self.vpi_cb.mask();
+        let pli_error = m(CB_PLI_ERROR);
+        if (previous ^ self.vpi_cb_mask) & pli_error != 0 {
+            self.vpi_cb
+                .worker_requests
+                .pli_error_installed
+                .store(self.vpi_cb_mask & pli_error != 0, Ordering::Relaxed);
+        }
     }
 
     fn vpi_cb_uncount(&mut self, reason: c_int) {
@@ -1616,6 +1644,9 @@ pub(super) fn vpi_notify_pli_error() {
     }
     if ACTIVE_SIM_BORROWED.with(|c| c.get()) {
         PENDING_PLI_ERROR.with(|c| c.set(true));
+        return;
+    }
+    if try_vpi_worker_phase(|worker| worker.cb_requests.may_deliver_pli_error()) == Some(false) {
         return;
     }
     try_active_sim("cbPLIError", |sim| {
