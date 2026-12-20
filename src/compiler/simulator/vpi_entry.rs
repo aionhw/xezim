@@ -2961,6 +2961,50 @@ mod vpi_safety_tests {
     use super::*;
 
     #[test]
+    fn worker_can_read_the_phase_of_a_parked_nested_callback() {
+        let mut sim = crate::simulate("module top; endmodule", 0).unwrap();
+        let sim_ptr = std::ptr::from_mut(&mut sim);
+        let outer = SimLoan::new(sim_ptr, sim.vpi_worker_context());
+        let outer_use = LoanUse::own(sim_ptr).unwrap();
+
+        sim.set_sim_time(11);
+        sim.vpi_mark_slot_started();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let phase = try_vpi_worker_phase(|worker| {
+                let tick = worker.time.tick();
+                (tick, worker.time.slot_started(tick))
+            });
+            sender.send(phase).unwrap();
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let held = loans();
+            if PHASE_WAITERS.load(Ordering::Relaxed) != 0 {
+                break;
+            }
+            drop(held);
+            assert!(
+                std::time::Instant::now() < deadline,
+                "worker did not wait for the phase"
+            );
+            std::thread::yield_now();
+        }
+        let nested = SimLoan::new(sim_ptr, sim.vpi_worker_context());
+        // This borrow must mark the inner invocation, even while the same
+        // thread still holds its outer borrow.
+        let nested_use = LoanUse::own(sim_ptr).unwrap();
+        drop(nested_use);
+
+        let result = receiver.recv_timeout(std::time::Duration::from_secs(5));
+        drop(nested);
+        drop(outer_use);
+        drop(outer);
+        worker.join().unwrap();
+        assert_eq!(result.unwrap(), Some((11, true)));
+    }
+
+    #[test]
     fn vpi_handle_rejects_double_free_and_stale_deref() {
         let raw = VpiHandle::constant(Value::from_u64(42, 32)).into_raw();
         assert!(VpiHandle::is_live(raw));

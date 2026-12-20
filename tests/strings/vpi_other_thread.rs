@@ -56,6 +56,8 @@ static PLI_INT32 on_read_only_error(p_cb_data cb) {
     return 0;
 }
 
+static vpiHandle register_timer(int reason, vpiHandle obj, p_vpi_time time, const char *label);
+
 static void *register_in_read_only(void *p) {
     (void)p;
     s_cb_data d;
@@ -69,6 +71,14 @@ static void *register_in_read_only(void *p) {
         vpi_remove_cb(refused);
     if (error)
         vpi_remove_cb(error);
+    register_timer(cbReadOnlySynch, NULL, NULL, "read-only-same-slot");
+    return NULL;
+}
+
+static void *register_at_start(void *p) {
+    (void)p;
+    s_vpi_time time = {vpiSimTime, 0, now(), 0.0};
+    register_timer(cbAtStartOfSimTime, NULL, &time, "start-same-slot");
     return NULL;
 }
 
@@ -78,9 +88,11 @@ static PLI_INT32 timer(p_cb_data cb) {
         vpi_printf("T|timer %s t=%u scaled=%0.3f\n", label, now(), cb->time->real);
     else
         vpi_printf("T|timer %s t=%u\n", label, now());
-    if (cb->reason == cbReadOnlySynch) {
+    if (strcmp(label, "read-only") == 0 || strcmp(label, "start") == 0) {
         pthread_t worker;
-        if (pthread_create(&worker, NULL, register_in_read_only, NULL) == 0)
+        void *(*registration)(void *) = cb->reason == cbReadOnlySynch
+            ? register_in_read_only : register_at_start;
+        if (pthread_create(&worker, NULL, registration, NULL) == 0)
             pthread_join(worker, NULL);
     }
     if (cb->reason == cbEndOfSimulation)
@@ -88,7 +100,7 @@ static PLI_INT32 timer(p_cb_data cb) {
     return 0;
 }
 
-static void register_timer(int reason, vpiHandle obj, p_vpi_time time, const char *label) {
+static vpiHandle register_timer(int reason, vpiHandle obj, p_vpi_time time, const char *label) {
     s_cb_data d;
     memset(&d, 0, sizeof d);
     d.reason = reason;
@@ -96,8 +108,7 @@ static void register_timer(int reason, vpiHandle obj, p_vpi_time time, const cha
     d.time = time;
     d.cb_rtn = timer;
     d.user_data = (PLI_BYTE8 *)label;
-    if (!vpi_register_cb(&d))
-        vpi_printf("T|timer registration failed %s\n", label);
+    return vpi_register_cb(&d);
 }
 
 static void *inspect_matured(void *p) {
@@ -111,6 +122,12 @@ static void *inspect_matured(void *p) {
     int live = vpi_get_cb_info(late, &info);
     vpi_printf("T|other running callback=%d\n",
                live && info.reason == cbAfterDelay && info.time && info.time->low == 5);
+    s_vpi_time here = {vpiSimTime, 0, now(), 0.0};
+    vpiHandle refused = register_timer(cbAtStartOfSimTime, NULL, &here, "late-start");
+    vpi_printf("T|started slot refused=%d\n", refused == NULL);
+    if (refused)
+        vpi_remove_cb(refused);
+    register_timer(cbAtEndOfSimTime, NULL, &here, "end-same-slot");
     return NULL;
 }
 
@@ -285,11 +302,15 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|timer read-only t=28 scaled=0.028",
         "T|read-only worker error callback=1",
         "T|read-only zero delay refused=1",
+        "T|timer read-only-same-slot t=28",
         "T|timer start t=29 scaled=0.029",
+        "T|timer start-same-slot t=29",
         "T|timer end t=29 scaled=0.029",
         "T|other matured pending=0 time=30",
         "T|other running callback=1",
+        "T|started slot refused=1",
         "T|late t=30 b=7 changed=1 removed_ran=0",
+        "T|timer end-same-slot t=30",
         "T|design b=7 word=33",
         "T|timer finish t=40000",
     ];
