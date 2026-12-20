@@ -1900,7 +1900,7 @@ impl Simulator {
                             _ => None,
                         })
                         .collect();
-                    let saved = self.snapshot_loop_vars(&names);
+                    let saved = self.open_loop_vars(&names);
                     let owns_loop_frame = self.local_stack.is_empty() && !names.is_empty();
                     if owns_loop_frame {
                         self.push_loop_frame();
@@ -2315,29 +2315,6 @@ impl Simulator {
                         if let Some((keys, is_str, var_scope, live_size_name, key_type)) =
                             self.foreach_materialize_keys_1d(array, vars)
                         {
-                            // §12.7.3 (blocking-body trampoline): this path
-                            // bypasses `exec_stmt_foreach`, so the loop
-                            // variable's class binding (assoc KEY class, then
-                            // element class) must be recorded HERE — a
-                            // `foreach (m_successors[succ])` body writing
-                            // `succ.m_state = …` dropped every write without
-                            // it, because the id-collision receiver gate
-                            // could not classify the bare name. Recorded into
-                            // the task's live frame, the binding rides the
-                            // process-context snapshot through every
-                            // park/restore cycle of the ForeachTail unrolling.
-                            if let Some(arr_name) = Self::foreach_array_root_name(array) {
-                                if let Some(cls) = self
-                                    .assoc_key_class_of_foreach(&arr_name, array)
-                                    .or_else(|| self.elem_class_of_arr(&arr_name))
-                                {
-                                    if self.module.classes.contains_key(&cls)
-                                        && let Some(v) = vars.first().and_then(|v| v.as_ref())
-                                    {
-                                        self.record_local_class_type(&v.name, &cls);
-                                    }
-                                }
-                            }
                             if keys.is_empty() {
                                 i += 1;
                                 continue;
@@ -2346,7 +2323,7 @@ impl Simulator {
                                 .iter()
                                 .filter_map(|v| v.as_ref().map(|id| id.name.clone()))
                                 .collect();
-                            let fe_saved = self.snapshot_loop_vars(&fe_names);
+                            let fe_saved = self.open_loop_vars(&fe_names);
                             let fe_auto_len = self.auto_loop_vars.len();
                             // §12.7.3: an automatic foreach index must stay
                             // private while the body is suspended. Reuse the
@@ -2355,6 +2332,10 @@ impl Simulator {
                             if owns_loop_frame {
                                 self.push_loop_frame();
                             }
+                            // This path bypasses `exec_stmt_foreach`. Recorded into
+                            // the live frame, the binding rides the process-context
+                            // snapshot through every park/restore cycle.
+                            self.bind_foreach_key_class(array, vars);
                             let loop_var = vars
                                 .first()
                                 .and_then(|v| v.as_ref().map(|id| id.name.clone()));

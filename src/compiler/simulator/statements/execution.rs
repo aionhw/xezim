@@ -455,7 +455,7 @@ impl Simulator {
                         _ => None,
                     })
                     .collect();
-                let fv_saved = self.snapshot_loop_vars(&fv_names);
+                let fv_saved = self.open_loop_vars(&fv_names);
                 // An init-declared loop variable is automatic and loop-scoped
                 // (§12.7/§6.21): it always gets its own frame when the
                 // process has none. Probing for same-named outer signals only

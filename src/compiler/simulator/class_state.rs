@@ -164,7 +164,8 @@ pub(super) struct ClassMemberNames {
 
 /// A foreach/for index variable's outer state, restored when the loop exits:
 /// (name, value, lived in a frame, typedef binding, trusted mark, packed
-/// struct layout, (width, signed), shadowed vif frame alias).
+/// struct layout, (width, signed), shadowed vif frame alias, class type (in
+/// the frame, in the flat map)).
 pub(super) type LoopVarSnapshot = (
     String,
     Option<Value>,
@@ -174,6 +175,7 @@ pub(super) type LoopVarSnapshot = (
     Option<Vec<(String, u32, u32)>>,
     (Option<u32>, bool),
     Option<String>,
+    (Option<String>, Option<String>),
 );
 
 /// `instance_assoc_member`'s class-only verdict for a bare name inside a
