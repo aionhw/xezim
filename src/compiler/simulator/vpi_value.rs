@@ -438,6 +438,7 @@ pub unsafe extern "C" fn vpi_put_value(
     }
 
     try_active_sim("vpi_put_value", |sim| {
+        sim.vpi_drain_worker_cb_requests();
         // VPI object model (vpi_model.rs): objects with no writable value.
         if vpi_model::put_value_rejected(sim, h) {
             return std::ptr::null_mut();

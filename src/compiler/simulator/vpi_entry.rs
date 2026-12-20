@@ -1197,7 +1197,9 @@ where
     }
     let in_use = LoanUse::own(sim_ptr);
     let borrow = SimBorrowGuard::enter(false);
-    let result = f(unsafe { &mut *sim_ptr });
+    let sim = unsafe { &mut *sim_ptr };
+    sim.vpi_drain_worker_cb_requests();
+    let result = f(sim);
     drop(borrow);
     drop(in_use);
     super::vpi_cb::vpi_flush_pli_error();

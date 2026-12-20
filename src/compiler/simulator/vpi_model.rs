@@ -4932,6 +4932,7 @@ fn eval_obj(m: &VpiModel, sim: &mut Simulator, o: u32) -> Option<Value> {
     match &m.objs[o as usize].d {
         OData::Expr(ed) => {
             let e = flatten_expr(m, ed.scope, &ed.expr);
+            sim.vpi_drain_worker_cb_requests();
             Some(sim.eval_expr(&e))
         }
         OData::PrimTerm { expr, .. }
@@ -5575,6 +5576,7 @@ fn obj_rel(
             e = *inner;
         }
         let eval_int = |m: &VpiModel, sim: &mut Simulator, x: &Expression| -> Option<VpiHandle> {
+            sim.vpi_drain_worker_cb_requests();
             let v = sim.eval_expr(&flatten_expr(m, scope, x));
             v.to_i64().map(int_const)
         };

@@ -607,16 +607,10 @@ pub(super) fn time_to_ticks(t: &s_vpi_time, ticks_per_unit: f64) -> u64 {
 /// timeunit, else (NULL or any other object) the simulation's, which is the
 /// tick. Matches `vpi_get(vpiTimeUnit, obj)`.
 pub(super) fn ticks_per_unit_of(sim: &Simulator, obj: *mut c_void) -> f64 {
-    let def = vpi_lookup(obj)
+    let unit = vpi_lookup(obj)
         .filter(|h| h.kind == VpiKind::Module)
-        .map(|h| h.def_name.clone());
-    match def {
-        Some(d) if sim.module.tick_s > 0.0 => {
-            let (unit, _) = sim.reported_timescale_exp(&d);
-            (10f64.powi(unit) / sim.module.tick_s).max(1.0)
-        }
-        _ => 1.0,
-    }
+        .map(|h| sim.reported_timescale_exp(&h.def_name).0);
+    vpi_worker_time::ticks_per_vpi_unit(sim.module.tick_s, unit)
 }
 
 /// Leaf of a `m_scope_stack` entry or a hierarchical name.
@@ -656,7 +650,9 @@ impl Simulator {
         if let Some(set) = timed_set_of(reason) {
             self.vpi_cb.set(set).insert((e.due, id));
         } else {
-            self.vpi_cb.lists.entry(reason).or_default().push(id);
+            let ids = self.vpi_cb.lists.entry(reason).or_default();
+            let index = ids.partition_point(|&registered| registered < id);
+            ids.insert(index, id);
         }
         if let CbTarget::Watch { sigs, .. } = &e.target {
             for &(sig, _) in sigs {
@@ -709,7 +705,15 @@ impl Simulator {
         e.live
     }
 
+    #[inline(always)]
     pub(super) fn vpi_drain_worker_cb_requests(&mut self) {
+        if self.vpi_cb.worker_requests.pending.load(Ordering::Acquire) {
+            self.vpi_apply_worker_cb_requests();
+        }
+    }
+
+    #[cold]
+    fn vpi_apply_worker_cb_requests(&mut self) {
         for request in self.vpi_cb.worker_requests.take() {
             match request {
                 VpiCbRequest::Register(id, entry) => {
@@ -1489,6 +1493,7 @@ impl Simulator {
 
     /// Fire every callback of an action `reason`.
     fn vpi_fire_action(&mut self, reason: c_int, f: &Fire) -> bool {
+        self.vpi_drain_worker_cb_requests();
         if self.vpi_cb_mask & m(reason) == 0 {
             return false;
         }
@@ -1522,6 +1527,7 @@ impl Simulator {
 
     /// `$stop` (or `vpi_control(vpiStop)`) executed.
     pub(super) fn vpi_note_stop(&mut self) {
+        self.vpi_drain_worker_cb_requests();
         if self.vpi_cb_mask & m(CB_ENTER_INTERACTIVE) != 0 {
             self.vpi_cb.stop_requested = true;
         }
@@ -1531,6 +1537,7 @@ impl Simulator {
     /// violation): cbError, with `vpi_chk_error` reporting it inside the
     /// routine.
     pub(super) fn vpi_notify_error(&mut self, message: &str) {
+        self.vpi_drain_worker_cb_requests();
         if self.vpi_cb_mask & m(CB_ERROR) == 0 {
             return;
         }
@@ -1569,6 +1576,7 @@ impl Simulator {
     /// register the name with `vpi_register_systf`. True when the name is
     /// registered afterwards, so the caller dispatches it instead of warning.
     pub(super) fn vpi_resolve_unknown_systf(&mut self, name: &str) -> bool {
+        self.vpi_drain_worker_cb_requests();
         if self.vpi_cb_mask & m(CB_UNRESOLVED_SYSTF) == 0
             || name.starts_with("$__")
             || Self::known_system_name(name)
@@ -1604,6 +1612,7 @@ pub(super) fn vpi_notify_pli_error() {
         return;
     }
     try_active_sim("cbPLIError", |sim| {
+        sim.vpi_drain_worker_cb_requests();
         if sim.vpi_cb_mask & m(CB_PLI_ERROR) == 0 {
             return;
         }
@@ -1709,6 +1718,129 @@ fn vpi_watch_target(sim: &Simulator, h: &VpiHandle) -> Result<CbTarget, String> 
     }
 }
 
+struct CallbackSlotPhase {
+    started: bool,
+    read_only: bool,
+}
+
+fn callback_event_time_type(reg_time: Option<s_vpi_time>) -> Result<c_int, String> {
+    match reg_time.map(|t| t.type_) {
+        None => Ok(vpi::SIM_TIME),
+        Some(t @ (vpi::SIM_TIME | vpi::SCALED_REAL_TIME | vpi::SUPPRESS_TIME)) => Ok(t),
+        Some(t) => Err(format!("time->type {} is not a time format", t)),
+    }
+}
+
+/// Prepare registrations that can be resolved from time and handle metadata
+/// (§38.36). A same-slot timer needs the owner's current phase.
+fn prepare_callback(
+    entry: &mut VpiCbEntry,
+    object: Option<&VpiHandle>,
+    now: u64,
+    phase: Option<CallbackSlotPhase>,
+) -> Result<bool, String> {
+    let reason = entry.reason;
+    let time = entry.reg_time;
+    let tpu = entry.ticks_per_unit;
+    match reason {
+        CB_AT_START_OF_SIM_TIME | CB_AT_END_OF_SIM_TIME => {
+            let t = time.ok_or("a simulation-time callback needs a time")?;
+            if !matches!(t.type_, vpi::SIM_TIME | vpi::SCALED_REAL_TIME) {
+                return Err(format!(
+                    "time->type {} is not vpiSimTime/vpiScaledRealTime",
+                    t.type_
+                ));
+            }
+            let due = time_to_ticks(&t, tpu);
+            let too_late = if due == now {
+                let Some(phase) = phase else {
+                    return Ok(false);
+                };
+                phase.read_only || (reason == CB_AT_START_OF_SIM_TIME && phase.started)
+            } else {
+                due < now
+            };
+            if too_late {
+                return Err(format!("time {} has already started (now {})", due, now));
+            }
+            entry.due = due;
+            entry.time_type = t.type_;
+        }
+        CB_AFTER_DELAY | CB_READ_WRITE_SYNCH | CB_READ_ONLY_SYNCH | CB_NBA_SYNCH => {
+            // A NULL time is a zero delay.
+            let (delay, time_type) = match time {
+                None => (0, vpi::SIM_TIME),
+                Some(t) if matches!(t.type_, vpi::SIM_TIME | vpi::SCALED_REAL_TIME) => {
+                    (time_to_ticks(&t, tpu), t.type_)
+                }
+                Some(t) => {
+                    return Err(format!(
+                        "time->type {} is not vpiSimTime/vpiScaledRealTime",
+                        t.type_
+                    ));
+                }
+            };
+            let due = now.saturating_add(delay);
+            if due == now {
+                let Some(phase) = phase else {
+                    return Ok(false);
+                };
+                if delay == 0 && phase.read_only && reason != CB_READ_ONLY_SYNCH {
+                    return Err("the current time is in its read-only region".into());
+                }
+            }
+            entry.due = due;
+            entry.time_type = time_type;
+        }
+        CB_NEXT_SIM_TIME => {
+            entry.due = now;
+            entry.time_type = match time.map(|t| t.type_) {
+                Some(vpi::SCALED_REAL_TIME) => vpi::SCALED_REAL_TIME,
+                _ => vpi::SIM_TIME,
+            };
+        }
+        CB_FORCE | CB_RELEASE | CB_ASSIGN | CB_DEASSIGN => {
+            entry.target = match object {
+                None => CbTarget::Override(None),
+                Some(h) if matches!(h.kind, VpiKind::Signal | VpiKind::Port) => {
+                    CbTarget::Override(Some(h.signal_id))
+                }
+                Some(_) => return Err("obj must be a net or variable, or NULL".into()),
+            };
+            entry.time_type = callback_event_time_type(time)?;
+            let format = entry.reg_value_format.unwrap_or(vpi::SUPPRESS_VAL);
+            if !value_format_supported(format) {
+                return Err(format!("value->format {} is not supported", format));
+            }
+            entry.value_format = format;
+        }
+        CB_END_OF_COMPILE
+        | CB_START_OF_SIMULATION
+        | CB_END_OF_SIMULATION
+        | CB_ERROR
+        | CB_PLI_ERROR
+        | CB_TCHK_VIOLATION
+        | CB_SIGNAL
+        | CB_UNRESOLVED_SYSTF
+        | CB_ENTER_INTERACTIVE
+        | CB_EXIT_INTERACTIVE
+        | CB_INTERACTIVE_SCOPE_CHANGE
+        | CB_START_OF_RESET
+        | CB_END_OF_RESET
+        | CB_START_OF_SAVE
+        | CB_END_OF_SAVE
+        | CB_START_OF_RESTART
+        | CB_END_OF_RESTART => {
+            entry.time_type = match time.map(|t| t.type_) {
+                Some(vpi::SCALED_REAL_TIME) => vpi::SCALED_REAL_TIME,
+                _ => vpi::SIM_TIME,
+            };
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 /// Register a callback (§38.36). Returns a callback handle, or NULL (with a
 /// `vpi_chk_error` diagnostic) when the request cannot be honoured.
 #[unsafe(no_mangle)]
@@ -1755,197 +1887,111 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
         handle: 0,
         registration: None,
     };
-    // A positive timer without an object needs only the published tick.
-    // Same-slot callbacks also depend on the scheduler's active region.
-    if reason == CB_AFTER_DELAY
-        && d.obj.is_null()
-        && let Some(t) = reg_time
-        && matches!(t.type_, vpi::SIM_TIME | vpi::SCALED_REAL_TIME)
-        && let delay = time_to_ticks(&t, 1.0)
-        && delay != 0
-        && let Some(result) = try_vpi_worker_state(|worker| {
-            let mut entry = e.clone();
-            entry.due = worker.time.tick().saturating_add(delay);
-            entry.time_type = t.type_;
+    if let Some(result) = try_vpi_worker_state(|worker| {
+        let mut entry = e.clone();
+        let module = obj_h
+            .as_deref()
+            .filter(|h| h.kind == VpiKind::Module)
+            .map(|h| h.def_name.as_str());
+        entry.ticks_per_unit = worker.time.ticks_per_unit(module);
+        let prepared = prepare_callback(&mut entry, obj_h.as_deref(), worker.time.tick(), None);
+        if matches!(prepared, Ok(false)) {
+            return None;
+        }
+        Some(prepared.and_then(|_| {
             let id = worker.cb_requests.next_id();
             let raw = callback_handle(worker.owner, id, &mut entry)?;
             worker
                 .cb_requests
                 .push(VpiCbRequest::Register(id, Box::new(entry)));
             Ok(raw)
-        })
+        }))
+    })
+    .flatten()
     {
-        return result.unwrap_or_else(fail);
+        return result.unwrap_or_else(|msg| fail(format!("reason {}: {}", reason, msg)));
     }
 
     let r = try_active_sim("vpi_register_cb", |sim| -> Result<*mut c_void, String> {
-        let now = sim.time;
-        let tpu = ticks_per_unit_of(sim, d.obj);
-        e.ticks_per_unit = tpu;
-        // The time format a value / statement callback reports with.
-        let event_time_type = || -> Result<c_int, String> {
-            match reg_time.map(|t| t.type_) {
-                None => Ok(vpi::SIM_TIME),
-                Some(t @ (vpi::SIM_TIME | vpi::SCALED_REAL_TIME | vpi::SUPPRESS_TIME)) => Ok(t),
-                Some(t) => Err(format!("time->type {} is not a time format", t)),
-            }
+        e.ticks_per_unit = ticks_per_unit_of(sim, d.obj);
+        let phase = CallbackSlotPhase {
+            started: sim.vpi_slot_started == sim.time,
+            read_only: sim.vpi_cb.in_ro,
         };
-        match reason {
-            CB_VALUE_CHANGE => {
-                let h = obj_h.as_deref().ok_or("cbValueChange needs an obj")?;
-                e.target = vpi_watch_target(sim, h)?;
-                e.time_type = event_time_type()?;
-                // A NULL value struct reads as vpiIntVal (compatibility).
-                let fmt = reg_value_format.unwrap_or(vpi::INT_VAL);
-                if !value_format_supported(fmt) {
-                    return Err(format!("value->format {} is not supported", fmt));
-                }
-                e.value_format = fmt;
-            }
-            CB_STMT => {
-                let h = obj_h.as_deref().ok_or("cbStmt needs a scope obj")?;
-                if h.kind != VpiKind::Module {
-                    return Err(
-                        "cbStmt needs a module (scope) obj; xezim has no statement objects".into(),
-                    );
-                }
-                let scope = if h.inst_idx < 0 {
-                    String::new()
-                } else {
-                    sim.module
-                        .instances
-                        .get(h.inst_idx as usize)
-                        .map(|i| i.path.to_string())
-                        .unwrap_or_default()
-                };
-                e.target = CbTarget::Scope(scope);
-                e.time_type = event_time_type()?;
-            }
-            CB_FORCE | CB_RELEASE | CB_ASSIGN | CB_DEASSIGN => {
-                e.target = match obj_h {
-                    None => CbTarget::Override(None),
-                    Some(h) if matches!(h.kind, VpiKind::Signal | VpiKind::Port) => {
-                        CbTarget::Override(Some(h.signal_id))
+        if !prepare_callback(&mut e, obj_h.as_deref(), sim.time, Some(phase))? {
+            match reason {
+                CB_VALUE_CHANGE => {
+                    let h = obj_h.as_deref().ok_or("cbValueChange needs an obj")?;
+                    e.target = vpi_watch_target(sim, h)?;
+                    e.time_type = callback_event_time_type(reg_time)?;
+                    // A NULL value struct reads as vpiIntVal (compatibility).
+                    let fmt = reg_value_format.unwrap_or(vpi::INT_VAL);
+                    if !value_format_supported(fmt) {
+                        return Err(format!("value->format {} is not supported", fmt));
                     }
-                    Some(_) => return Err("obj must be a net or variable, or NULL".into()),
-                };
-                e.time_type = event_time_type()?;
-                let fmt = reg_value_format.unwrap_or(vpi::SUPPRESS_VAL);
-                if !value_format_supported(fmt) {
-                    return Err(format!("value->format {} is not supported", fmt));
+                    e.value_format = fmt;
                 }
-                e.value_format = fmt;
-            }
-            CB_DISABLE => {
-                let h = obj_h.as_deref().ok_or("cbDisable needs an obj")?;
-                e.target = match h.kind {
-                    // The call's enclosing named blocks and subroutines, in
-                    // the process that made it.
-                    VpiKind::SysTfCall => {
-                        // The process's own (flattened) outermost label is
-                        // kept apart from `m_scope_stack`.
-                        let pid = sim.current_pid;
-                        let mut names: Vec<String> =
-                            sim.m_scope_stack.iter().map(|s| scope_leaf(s)).collect();
-                        if let Some(l) = sim.process_m_label.get(&pid) {
-                            names.push(scope_leaf(l));
-                        }
-                        CbTarget::Disable {
-                            pid: Some(pid),
-                            names,
-                        }
-                    }
-                    VpiKind::Signal
-                    | VpiKind::Port
-                    | VpiKind::Slice
-                    | VpiKind::Memory
-                    | VpiKind::Module
-                    | VpiKind::Iterator
-                    | VpiKind::Constant
-                    | VpiKind::Callback => {
+                CB_STMT => {
+                    let h = obj_h.as_deref().ok_or("cbStmt needs a scope obj")?;
+                    if h.kind != VpiKind::Module {
                         return Err(
-                            "cbDisable needs a $systf call, named block or subroutine obj".into(),
+                            "cbStmt needs a module (scope) obj; xezim has no statement objects".into(),
                         );
                     }
-                    #[allow(unreachable_patterns)]
-                    _ => CbTarget::Disable {
-                        pid: None,
-                        names: vec![scope_leaf(&h.full_name)],
-                    },
-                };
-                e.time_type = event_time_type()?;
-            }
-            CB_AT_START_OF_SIM_TIME | CB_AT_END_OF_SIM_TIME => {
-                let t = reg_time.ok_or("a simulation-time callback needs a time")?;
-                if t.type_ != vpi::SIM_TIME && t.type_ != vpi::SCALED_REAL_TIME {
-                    return Err(format!(
-                        "time->type {} is not vpiSimTime/vpiScaledRealTime",
-                        t.type_
-                    ));
+                    let scope = if h.inst_idx < 0 {
+                        String::new()
+                    } else {
+                        sim.module
+                            .instances
+                            .get(h.inst_idx as usize)
+                            .map(|i| i.path.to_string())
+                            .unwrap_or_default()
+                    };
+                    e.target = CbTarget::Scope(scope);
+                    e.time_type = callback_event_time_type(reg_time)?;
                 }
-                let due = time_to_ticks(&t, tpu);
-                let started = sim.vpi_slot_started == now;
-                let too_late = due < now
-                    || (due == now
-                        && (sim.vpi_cb.in_ro || (reason == CB_AT_START_OF_SIM_TIME && started)));
-                if too_late {
-                    return Err(format!("time {} has already started (now {})", due, now));
+                CB_DISABLE => {
+                    let h = obj_h.as_deref().ok_or("cbDisable needs an obj")?;
+                    e.target = match h.kind {
+                        // The call's enclosing named blocks and subroutines, in
+                        // the process that made it.
+                        VpiKind::SysTfCall => {
+                            // The process's own (flattened) outermost label is
+                            // kept apart from `m_scope_stack`.
+                            let pid = sim.current_pid;
+                            let mut names: Vec<String> =
+                                sim.m_scope_stack.iter().map(|s| scope_leaf(s)).collect();
+                            if let Some(l) = sim.process_m_label.get(&pid) {
+                                names.push(scope_leaf(l));
+                            }
+                            CbTarget::Disable {
+                                pid: Some(pid),
+                                names,
+                            }
+                        }
+                        VpiKind::Signal
+                        | VpiKind::Port
+                        | VpiKind::Slice
+                        | VpiKind::Memory
+                        | VpiKind::Module
+                        | VpiKind::Iterator
+                        | VpiKind::Constant
+                        | VpiKind::Callback => {
+                            return Err(
+                                "cbDisable needs a $systf call, named block or subroutine obj".into(),
+                            );
+                        }
+                        #[allow(unreachable_patterns)]
+                        _ => CbTarget::Disable {
+                            pid: None,
+                            names: vec![scope_leaf(&h.full_name)],
+                        },
+                    };
+                    e.time_type = callback_event_time_type(reg_time)?;
                 }
-                e.due = due;
-                e.time_type = t.type_;
-            }
-            CB_AFTER_DELAY | CB_READ_WRITE_SYNCH | CB_READ_ONLY_SYNCH | CB_NBA_SYNCH => {
-                // Relative to now. A NULL time is a zero delay (lenient).
-                let (delay, tt) = match reg_time {
-                    None => (0, vpi::SIM_TIME),
-                    Some(t) if t.type_ == vpi::SIM_TIME || t.type_ == vpi::SCALED_REAL_TIME => {
-                        (time_to_ticks(&t, tpu), t.type_)
-                    }
-                    Some(t) => {
-                        return Err(format!(
-                            "time->type {} is not vpiSimTime/vpiScaledRealTime",
-                            t.type_
-                        ));
-                    }
-                };
-                if delay == 0 && sim.vpi_cb.in_ro && reason != CB_READ_ONLY_SYNCH {
-                    return Err("the current time is in its read-only region".into());
+                other => {
+                    return Err(format!("reason {} is not supported", other));
                 }
-                e.due = now.saturating_add(delay);
-                e.time_type = tt;
-            }
-            CB_NEXT_SIM_TIME => {
-                // The time value is ignored; its type picks the report format.
-                e.due = now;
-                e.time_type = match reg_time.map(|t| t.type_) {
-                    Some(vpi::SCALED_REAL_TIME) => vpi::SCALED_REAL_TIME,
-                    _ => vpi::SIM_TIME,
-                };
-            }
-            CB_END_OF_COMPILE
-            | CB_START_OF_SIMULATION
-            | CB_END_OF_SIMULATION
-            | CB_ERROR
-            | CB_PLI_ERROR
-            | CB_TCHK_VIOLATION
-            | CB_SIGNAL
-            | CB_UNRESOLVED_SYSTF
-            | CB_ENTER_INTERACTIVE
-            | CB_EXIT_INTERACTIVE
-            | CB_INTERACTIVE_SCOPE_CHANGE
-            | CB_START_OF_RESET
-            | CB_END_OF_RESET
-            | CB_START_OF_SAVE
-            | CB_END_OF_SAVE
-            | CB_START_OF_RESTART
-            | CB_END_OF_RESTART => {
-                e.time_type = match reg_time.map(|t| t.type_) {
-                    Some(vpi::SCALED_REAL_TIME) => vpi::SCALED_REAL_TIME,
-                    _ => vpi::SIM_TIME,
-                };
-            }
-            other => {
-                return Err(format!("reason {} is not supported", other));
             }
         }
         let id = sim.vpi_cb.worker_requests.next_id();

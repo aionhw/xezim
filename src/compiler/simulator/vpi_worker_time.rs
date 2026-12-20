@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicU64;
 
 pub(super) struct VpiWorkerTime {
     tick: AtomicU64,
+    design_tick_s: f64,
     design_exp: i32,
     module_exp: HashMap<String, (i32, i32)>,
 }
@@ -12,6 +13,7 @@ impl VpiWorkerTime {
     pub(super) fn new(sim: &Simulator) -> Self {
         Self {
             tick: AtomicU64::new(sim.time),
+            design_tick_s: sim.module.tick_s,
             design_exp: secs_to_exp(sim.module.tick_s),
             module_exp: sim.module.module_timescale_exp.clone(),
         }
@@ -30,6 +32,20 @@ impl VpiWorkerTime {
             Some(def) => self.module_exp.get(def).copied().unwrap_or((-9, -9)),
             None => (self.design_exp, self.design_exp),
         }
+    }
+
+    pub(super) fn ticks_per_unit(&self, module: Option<&str>) -> f64 {
+        ticks_per_vpi_unit(
+            self.design_tick_s,
+            module.map(|def| self.timescale(Some(def)).0),
+        )
+    }
+}
+
+pub(super) fn ticks_per_vpi_unit(tick_s: f64, unit: Option<i32>) -> f64 {
+    match unit {
+        Some(unit) if tick_s > 0.0 => (10f64.powi(unit) / tick_s).max(1.0),
+        _ => 1.0,
     }
 }
 

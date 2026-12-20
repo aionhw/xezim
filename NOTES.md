@@ -47,6 +47,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   metadata and a shared callback queue (§38.35, §38.36).
 - Accept positive object-free `cbAfterDelay` requests from VPI workers
   through the callback queue (§38.36.2).
+- Extend the worker callback queue to future timed callbacks, next-time
+  callbacks and registrations that only need handle metadata (§38.36).
 
 **Performance**
 

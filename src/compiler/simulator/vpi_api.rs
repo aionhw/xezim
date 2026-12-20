@@ -1870,6 +1870,7 @@ pub extern "C" fn vpi_put_value_array(
         let one_value = av.flags & vc::ONE_VALUE != 0;
         let quiet = av.flags & vc::PROPAGATE_OFF != 0;
         try_active_sim("vpi_put_value_array", |sim| -> Result<(), String> {
+            sim.vpi_drain_worker_cb_requests();
             // §38.35 permits only variable and net arrays.
             if vpi_model::handle_is_param(sim, h) {
                 return Err("parameter arrays cannot be written".into());
