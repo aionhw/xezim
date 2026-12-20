@@ -11,7 +11,7 @@ const C: &str = r#"
 #include "vpi_user.h"
 
 enum { THREADS = 4, ROUNDS = 5000 };
-static vpiHandle a, b, removed, maturing, late;
+static vpiHandle a, b, removed, maturing, late, timer_scope;
 static int changes, removed_ran, bad;
 
 static int get(vpiHandle h) {
@@ -50,6 +50,56 @@ static PLI_INT32 on_removed(p_cb_data cb) {
     return 0;
 }
 
+static PLI_INT32 on_read_only_error(p_cb_data cb) {
+    (void)cb;
+    vpi_printf("T|read-only worker error callback=%d\n", vpi_chk_error(NULL) == vpiError);
+    return 0;
+}
+
+static void *register_in_read_only(void *p) {
+    (void)p;
+    s_cb_data d;
+    memset(&d, 0, sizeof d);
+    d.reason = cbPLIError;
+    d.cb_rtn = on_read_only_error;
+    vpiHandle error = vpi_register_cb(&d);
+    vpiHandle refused = after(0, on_removed);
+    vpi_printf("T|read-only zero delay refused=%d\n", refused == NULL);
+    if (refused)
+        vpi_remove_cb(refused);
+    if (error)
+        vpi_remove_cb(error);
+    return NULL;
+}
+
+static PLI_INT32 timer(p_cb_data cb) {
+    const char *label = (const char *)cb->user_data;
+    if (cb->time && cb->time->type == vpiScaledRealTime)
+        vpi_printf("T|timer %s t=%u scaled=%0.3f\n", label, now(), cb->time->real);
+    else
+        vpi_printf("T|timer %s t=%u\n", label, now());
+    if (cb->reason == cbReadOnlySynch) {
+        pthread_t worker;
+        if (pthread_create(&worker, NULL, register_in_read_only, NULL) == 0)
+            pthread_join(worker, NULL);
+    }
+    if (cb->reason == cbEndOfSimulation)
+        vpi_free_object(timer_scope);
+    return 0;
+}
+
+static void register_timer(int reason, vpiHandle obj, p_vpi_time time, const char *label) {
+    s_cb_data d;
+    memset(&d, 0, sizeof d);
+    d.reason = reason;
+    d.obj = obj;
+    d.time = time;
+    d.cb_rtn = timer;
+    d.user_data = (PLI_BYTE8 *)label;
+    if (!vpi_register_cb(&d))
+        vpi_printf("T|timer registration failed %s\n", label);
+}
+
 static void *inspect_matured(void *p) {
     (void)p;
     s_vpi_time t = {vpiSimTime, 0, 0, 0.0};
@@ -85,6 +135,7 @@ static void *other(void *p) {
     vpi_put_value(b, &v, NULL, vpiNoDelay);
     vpi_printf("T|other b=%d\n", get(b));
     vpiHandle top = vpi_handle_by_name("top", NULL);
+    timer_scope = top;
     vpiHandle words = vpi_handle_by_name("words", top);
     vpiHandle word = vpi_handle_by_index(words, 1);
     int before = get(word);
@@ -99,9 +150,16 @@ static void *other(void *p) {
     vpi_get_time(replaced, &due);
     vpi_printf("T|other replaced pending=%d time=%u\n", vpi_get(vpiScheduled, replaced), due.low);
     vpi_free_object(replaced);
+    s_vpi_time absolute = {vpiScaledRealTime, 0, 0, 0.029};
+    s_vpi_time relative = {vpiScaledRealTime, 0, 0, 0.003};
+    register_timer(cbReadWriteSynch, NULL, NULL, "same-slot-rw");
+    register_timer(cbNextSimTime, NULL, NULL, "next");
+    register_timer(cbReadOnlySynch, top, &relative, "read-only");
+    register_timer(cbAtStartOfSimTime, top, &absolute, "start");
+    register_timer(cbAtEndOfSimTime, top, &absolute, "end");
+    register_timer(cbEndOfSimulation, NULL, NULL, "finish");
     vpi_free_object(word);
     vpi_free_object(words);
-    vpi_free_object(top);
     vpiHandle pending = vpi_put_value(b, &v, &delay, vpiTransportDelay | vpiReturnEvent);
     vpi_get_time(pending, &due);
     vpi_printf("T|other pending=%d due=%u\n", vpi_get(vpiScheduled, pending), due.low);
@@ -205,8 +263,8 @@ fn run(tag: &str, c: &str, sv: &str) -> Vec<String> {
         .collect()
 }
 
-/// Time, reads, writes, callback registration and removal work from another
-/// thread, and calls from several threads at once do not disturb each other.
+/// Time, reads, writes and callbacks work from another thread. Future and
+/// same-slot callback reasons keep their scheduler ordering (§38.36.2).
 #[test]
 fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
     let got = run("callback", C, SV);
@@ -222,10 +280,18 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
         "T|other discard=1",
         "T|simulator b=7 changed=0",
         "T|together bad=0",
+        "T|timer same-slot-rw t=25",
+        "T|timer next t=27",
+        "T|timer read-only t=28 scaled=0.028",
+        "T|read-only worker error callback=1",
+        "T|read-only zero delay refused=1",
+        "T|timer start t=29 scaled=0.029",
+        "T|timer end t=29 scaled=0.029",
         "T|other matured pending=0 time=30",
         "T|other running callback=1",
         "T|late t=30 b=7 changed=1 removed_ran=0",
         "T|design b=7 word=33",
+        "T|timer finish t=40000",
     ];
     assert_eq!(got, want);
 }
