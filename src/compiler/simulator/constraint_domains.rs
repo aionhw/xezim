@@ -1880,11 +1880,55 @@ impl Simulator {
         excluded
     }
 
+    /// §6.19/§18.4: the `enum_members` key for an ANONYMOUS enum declared
+    /// as a class property's type (`rand enum {LOW, HIGH} scale;`), which
+    /// has no typedef name to key the domain by. The members are
+    /// registered once under the synthetic `Class::prop` key (a typedef
+    /// of that name cannot coexist with the property in the class scope),
+    /// so every domain lookup that keys by type name works unchanged.
+    /// Without it the property randomized over its full base width
+    /// instead of its members.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn anon_enum_prop_key(
+        enum_members: &mut HashMap<String, Vec<(String, u64)>>,
+        parameters: &HashMap<String, Value>,
+        typedefs: &HashMap<String, u32>,
+        typedef_types: &HashMap<String, DataType>,
+        class_name: &str,
+        prop: &str,
+        dt: &DataType,
+    ) -> Option<String> {
+        let DataType::Enum(et) = dt else {
+            return None;
+        };
+        let key = format!("{}::{}", class_name, prop);
+        if !enum_members.contains_key(&key) {
+            let w = super::elaborate::resolve_type_width(dt, Some(parameters), Some(typedefs))
+                .max(1);
+            let signed = super::elaborate::is_type_signed_resolved(dt, typedef_types);
+            let members = super::elaborate::enum_members_values(et, w, signed, parameters)
+                .into_iter()
+                .map(|(n, v, _)| (n, v))
+                .collect();
+            enum_members.insert(key.clone(), members);
+        }
+        Some(key)
+    }
+
     /// Declared enum type of a class property, walking the `extends` chain
     /// from the instance's dynamic class. Used by the `!=` solver arm so a
     /// re-pick on an enum-typed field draws a *valid* member rather than a
     /// raw width-masked random.
-    pub(super) fn prop_enum_type(&self, handle: usize, prop: &str) -> Option<String> {
+    ///
+    /// §6.19/§18.4: an anonymous enum declared as the property's type has
+    /// no type name; its domain is registered under the synthetic
+    /// `Class::prop` key (see `anon_enum_prop_key`). Registration happens
+    /// HERE, on demand and in the declaring class's constant scope —
+    /// returning the key only when some earlier `randomize()` of that
+    /// exact class had lazily registered it made every earlier lookup
+    /// (a sub-object, a non-`rand` or subset-excluded property) silently
+    /// see no enum domain at all.
+    pub(super) fn prop_enum_type(&mut self, handle: usize, prop: &str) -> Option<String> {
         let mut cur = self
             .heap
             .get(handle)
@@ -1896,18 +1940,45 @@ impl Simulator {
             if guard > 64 {
                 break;
             }
-            if let Some(class_def) = self.module.classes.get(&cname) {
-                if let Some(sig) = class_def.properties.get(prop) {
-                    return sig
-                        .type_name
-                        .as_deref()
-                        .cloned()
-                        .filter(|tn| self.module.enum_members.contains_key(tn));
-                }
-                cur = class_def.extends.clone();
-            } else {
+            let Some(class_def) = self.module.classes.get(&cname).cloned() else {
                 break;
+            };
+            if let Some(sig) = class_def.properties.get(prop) {
+                if let Some(tn) = sig
+                    .type_name
+                    .as_deref()
+                    .cloned()
+                    .filter(|tn| self.module.enum_members.contains_key(tn))
+                {
+                    return Some(tn);
+                }
+                if let Some(dt) = class_def.property_types.get(prop)
+                    && matches!(dt, DataType::Enum(_))
+                {
+                    // Hot path: the domain is normally registered eagerly
+                    // at startup; only a miss needs the class constant
+                    // scope (building it clones the design parameter
+                    // table for a parameterized class).
+                    let key = format!("{}::{}", cname, prop);
+                    if self.module.enum_members.contains_key(&key) {
+                        return Some(key);
+                    }
+                    let dt = dt.clone();
+                    let owned = self.class_enum_const_scope_owned(&class_def);
+                    let scope = owned.as_ref().unwrap_or(&self.module.parameters);
+                    return Self::anon_enum_prop_key(
+                        &mut self.module.enum_members,
+                        scope,
+                        &self.module.typedefs,
+                        &self.module.typedef_types,
+                        &cname,
+                        prop,
+                        &dt,
+                    );
+                }
+                return None;
             }
+            cur = class_def.extends.clone();
         }
         None
     }
@@ -1916,23 +1987,53 @@ impl Simulator {
     /// type. A member of a package struct names its type `pkg::name`, while
     /// `enum_members` holds that enum under its bare name; the bare entry is
     /// used only when it is the same declaration.
-    pub(super) fn struct_member_enum_key(&self, dt: &DataType) -> Option<String> {
+    ///
+    /// §6.19: an ANONYMOUS enum member (`struct { rand enum {S0, S1} mode; }`)
+    /// has no type name at all; its domain is registered under the
+    /// caller-supplied synthetic `hint` key (`Class::prop.member`), in the
+    /// declaring class's constant `scope`. Returning `None` for it drew
+    /// the member as an unconstrained integer.
+    /// Disjoint `module` fields rather than `&mut self`, so a caller
+    /// can pass a scope borrowed from `module.parameters` (the
+    /// non-parameterized class case) without cloning the table.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn struct_member_enum_key(
+        enum_members: &mut HashMap<String, Vec<(String, u64)>>,
+        typedefs: &HashMap<String, u32>,
+        typedef_types: &HashMap<String, DataType>,
+        packages: &HashSet<String>,
+        dt: &DataType,
+        hint: Option<&str>,
+        scope: &HashMap<String, Value>,
+    ) -> Option<String> {
+        if let DataType::Enum(et) = dt {
+            let key = hint?.to_string();
+            if !enum_members.contains_key(&key) {
+                let w = super::elaborate::resolve_type_width(dt, Some(scope), Some(typedefs))
+                    .max(1);
+                let signed = super::elaborate::is_type_signed_resolved(dt, typedef_types);
+                let members = super::elaborate::enum_members_values(et, w, signed, scope)
+                    .into_iter()
+                    .map(|(n, v, _)| (n, v))
+                    .collect();
+                enum_members.insert(key.clone(), members);
+            }
+            return Some(key);
+        }
         let DataType::TypeReference { name, .. } = dt else {
             return None;
         };
         let n = &name.name.name;
-        if self.module.enum_members.contains_key(n) {
+        if enum_members.contains_key(n) {
             return Some(n.clone());
         }
         let (pkg, leaf) = n.rsplit_once("::")?;
         let same_decl = matches!(
-            (self.module.typedef_types.get(n), self.module.typedef_types.get(leaf)),
+            (typedef_types.get(n), typedef_types.get(leaf)),
             (Some(DataType::Enum(a)), Some(DataType::Enum(b))) if a.span == b.span
         );
-        (same_decl
-            && self.module.packages.contains(pkg)
-            && self.module.enum_members.contains_key(leaf))
-        .then(|| leaf.to_string())
+        (same_decl && packages.contains(pkg) && enum_members.contains_key(leaf))
+            .then(|| leaf.to_string())
     }
 
     /// The rand SCALAR properties that appear in `e`, in source order of first

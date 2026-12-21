@@ -853,10 +853,18 @@ impl Simulator {
         // — not in `rand_arrays` (built from the 1-D table only) and skipped by
         // the collection pipeline (`CollKind::Fixed`) — so nothing seeded them
         // and nothing coordinated a foreach constraint with a baseline.
-        let mut rand_nd_arrays: Vec<(String, String, Vec<(i64, i64)>, u32)> = Vec::new();
+        let mut rand_nd_arrays: Vec<(String, String, Vec<(i64, i64)>, u32, Option<String>)> =
+            Vec::new();
         // §18.4 classification input: rand prop -> its declared type name.
         let mut prop_type_names: HashMap<String, String> = HashMap::default();
         let mut prop_decl_types: HashMap<String, DataType> = HashMap::default();
+        // Declaring class of each rand prop (derived first), for the
+        // class-scope constant evaluation of anonymous-enum members.
+        let mut prop_owners: HashMap<String, String> = HashMap::default();
+        // §18.4: `rand struct { rand enum {S0, S1} mode; } s;` — an
+        // anonymous struct property has no type name, so it never joined
+        // `prop_type_names` and its members were never drawn at all.
+        let mut anon_struct_props: HashMap<String, DataType> = HashMap::default();
 
         // §18.4/§18.5.9/§18.6 — rand class-handle members (`rand SubObject
         // sub_inst`). A rand handle is NOT a random value: "the object handle
@@ -877,13 +885,44 @@ impl Simulator {
         let nested_under = self.rand_solve_chain.len().saturating_sub(1);
         let mut cur = Some(class_name.clone());
         while let Some(cname) = cur {
-            if let Some(class_def) = self.module.classes.get(&cname) {
-                for prop in &self.randomize_members(class_def, &rand_disabled) {
+            if let Some(class_def) = self.module.classes.get(&cname).cloned() {
+                for prop in &self.randomize_members(&class_def, &rand_disabled) {
                     let enum_t = class_def
                         .properties
                         .get(prop)
                         .and_then(|sig| sig.type_name.as_deref().cloned())
-                        .filter(|tn| self.module.enum_members.contains_key(tn));
+                        .filter(|tn| self.module.enum_members.contains_key(tn))
+                        .or_else(|| {
+                            // §6.19/§18.4: anonymous enum property type —
+                            // no type name; register its domain under the
+                            // synthetic `Class::prop` key, evaluated in
+                            // the declaring class's constant scope (its
+                            // `#(...)` parameters and localparams may size
+                            // the base and seed the members).
+                            let dt = class_def.property_types.get(prop)?;
+                            if !matches!(dt, DataType::Enum(_)) {
+                                return None;
+                            }
+                            // Registered eagerly at startup normally;
+                            // only a miss needs the class constant
+                            // scope (see `prop_enum_type`).
+                            let key = format!("{}::{}", cname, prop);
+                            if self.module.enum_members.contains_key(&key) {
+                                return Some(key);
+                            }
+                            let dt = dt.clone();
+                            let owned = self.class_enum_const_scope_owned(&class_def);
+                            let scope = owned.as_ref().unwrap_or(&self.module.parameters);
+                            Self::anon_enum_prop_key(
+                                &mut self.module.enum_members,
+                                scope,
+                                &self.module.typedefs,
+                                &self.module.typedef_types,
+                                &cname,
+                                prop,
+                                &dt,
+                            )
+                        });
                     // A member typed by a class (a handle, or a collection of
                     // handles) holds object references, not random values.
                     // §8.25: so does one typed by a class type parameter
@@ -896,7 +935,7 @@ impl Simulator {
                     if let Some(&(lo, hi, w)) = class_def.array_properties.get(prop)
                         && !is_handle
                     {
-                        let (lo, hi) = self.inst_fixed_bounds(class_def, handle, prop, (lo, hi));
+                        let (lo, hi) = self.inst_fixed_bounds(&class_def, handle, prop, (lo, hi));
                         rand_arrays.push((
                             prop.clone(),
                             format!("{}#{}", handle, prop),
@@ -914,6 +953,7 @@ impl Simulator {
                             format!("{}#{}", handle, prop),
                             shape.clone(),
                             *w,
+                            enum_t.clone(),
                         ));
                     }
                     // A dynamic array / queue / associative member has no
@@ -965,6 +1005,17 @@ impl Simulator {
                             if let Some(tn) = enum_t {
                                 enum_prop_types.insert(prop.clone(), tn);
                             }
+                        }
+                        prop_owners.entry(prop.clone()).or_insert_with(|| cname.clone());
+                        if let Some(dt @ DataType::Struct(_)) = class_def.property_types.get(prop)
+                            && !class_def.queue_properties.contains_key(prop)
+                            && !class_def.assoc_properties.contains_key(prop)
+                            && !class_def.array_properties.contains_key(prop)
+                            && !class_def.array_nd_properties.contains_key(prop)
+                        {
+                            anon_struct_props
+                                .entry(prop.clone())
+                                .or_insert_with(|| dt.clone());
                         }
                         if let Some(tn) = &sig.type_name {
                             prop_type_names.insert(prop.clone(), tn.to_string());
@@ -1183,22 +1234,45 @@ impl Simulator {
         // `<prop>.<member>` of the signed rand members of those.
         let mut unpacked_agg_signed: HashSet<String> = HashSet::default();
         // Sorted so the member-draw order (and hence the RNG stream) does not
-        // depend on hash iteration order.
-        let mut typed_props: Vec<(&String, &String)> = prop_type_names.iter().collect();
-        typed_props.sort_by(|a, b| a.0.cmp(b.0));
-        for (prop, tn) in typed_props {
+        // depend on hash iteration order. Anonymous struct properties join
+        // the typedef-typed ones (§18.4): they have no type name, so the
+        // typed list alone never classified them and their rand members
+        // were never drawn.
+        let mut struct_props: Vec<(String, DataType)> = Vec::new();
+        for (prop, tn) in &prop_type_names {
             let dt = match prop_decl_types.get(prop) {
-                Some(dt) => dt,
+                Some(dt) => dt.clone(),
                 None => match self.module.typedef_types.get(tn.as_str()) {
-                    Some(dt) => dt,
+                    Some(dt) => dt.clone(),
                     None => continue,
                 },
             };
+            struct_props.push((prop.clone(), dt));
+        }
+        for (prop, dt) in &anon_struct_props {
+            if !prop_type_names.contains_key(prop) {
+                struct_props.push((prop.clone(), dt.clone()));
+            }
+        }
+        struct_props.sort_by(|a, b| a.0.cmp(&b.0));
+        for (prop, dt) in &struct_props {
             // §7.4.1: `cand_t [0:2] a` and `typedef cand_t [0:2] carr_t` keep
             // their dimensions.
             let Some(su) = self.packed_struct_with_dims(dt).map(|su| su.into_owned()) else {
                 continue;
             };
+            // §6.19/§8.25: member widths and anonymous-enum domains are
+            // evaluated in the declaring class's constant scope. Owned
+            // only when the class chain binds parameters; otherwise the
+            // scope is the design table, borrowed — cloning it here ran
+            // on every `randomize()` of every struct property.
+            let owner = prop_owners.get(prop).cloned().unwrap_or_default();
+            let owned_scope = self
+                .module
+                .classes
+                .get(&owner)
+                .and_then(|cd| self.class_enum_const_scope_owned(cd));
+            let scope = owned_scope.as_ref().unwrap_or(&self.module.parameters);
             if Self::spreads_member_wise(&su) {
                 let mut members = Vec::new();
                 for m in &su.members {
@@ -1206,23 +1280,41 @@ impl Simulator {
                         continue;
                     };
                     let is_randc = matches!(rq, crate::ast::types::RandQualifier::Randc);
-                    let w = self
-                        .declared_packed_type(&m.data_type)
-                        .map(|(_, _, w)| w)
-                        .unwrap_or_else(|| {
-                            resolve_type_width(
-                                &m.data_type,
-                                Some(&self.module.parameters),
-                                Some(&self.module.typedefs),
-                            )
-                        })
-                        .max(1);
-                    let et = self.struct_member_enum_key(&m.data_type);
+                    let w = if matches!(m.data_type, DataType::Enum(_)) {
+                        resolve_type_width(
+                            &m.data_type,
+                            Some(scope),
+                            Some(&self.module.typedefs),
+                        )
+                    } else {
+                        self.declared_packed_type(&m.data_type)
+                            .map(|(_, _, w)| w)
+                            .unwrap_or_else(|| {
+                                resolve_type_width(
+                                    &m.data_type,
+                                    Some(scope),
+                                    Some(&self.module.typedefs),
+                                )
+                            })
+                    }
+                    .max(1);
                     let signed = super::elaborate::is_type_signed_resolved(
                         &m.data_type,
                         &self.module.typedef_types,
                     );
                     for d in &m.declarators {
+                        // §6.19/§18.3: an anonymous-enum member's domain is
+                        // registered under `Class::prop.member`.
+                        let hint = format!("{}::{}.{}", owner, prop, d.name.name);
+                        let et = Self::struct_member_enum_key(
+                            &mut self.module.enum_members,
+                            &self.module.typedefs,
+                            &self.module.typedef_types,
+                            &self.module.packages,
+                            &m.data_type,
+                            Some(&hint),
+                            scope,
+                        );
                         // §18.4: a class handle is never drawn as a value;
                         // drawing one overwrote the object reference.
                         if let DataType::TypeReference { name, .. } = &m.data_type
@@ -1259,8 +1351,7 @@ impl Simulator {
                 // rewrote a 27-bit `cand_t [0:2]` property as 9 bits (#928).
                 let (_, elem_w) = self.packed_agg_layout(&su);
                 let total =
-                    Self::packed_struct_array_width(&su, elem_w.max(1), &self.module.parameters)
-                        .unwrap_or(elem_w);
+                    Self::packed_struct_array_width(&su, elem_w.max(1), scope).unwrap_or(elem_w);
                 packed_agg_props.insert(prop.clone(), total);
             }
         }
@@ -1502,20 +1593,32 @@ impl Simulator {
         let mut rand_diag = rand_diag::rand_diag_enabled().then(rand_diag::RandDiag::default);
         // Enum domains apply to every unpacked collection, not only fixed
         // arrays. A packed enum's unused bit patterns are not legal draws.
-        let array_enums: HashMap<String, String> = rand_colls
-            .iter()
-            .filter_map(|c| {
-                if let Some(m) = &c.member {
-                    return m.enum_type.clone().map(|tn| (c.prop.clone(), tn));
+        // §6.19/§18.4: an anonymous-enum collection (`rand enum {LOW, HIGH}
+        // q[$]`, `da[]`, `aa[int]`, `nd[2][2]`) has no type name for
+        // `class_prop_type_name` to return; its domain is the synthetic
+        // `Class::prop` key `prop_enum_type` registers. Consulting only
+        // the type name drew every element as an unconstrained integer.
+        let mut array_enums: HashMap<String, String> = HashMap::default();
+        for c in &rand_colls {
+            if let Some(m) = &c.member {
+                if let Some(tn) = &m.enum_type {
+                    array_enums.insert(c.prop.clone(), tn.clone());
                 }
-                let prop = c.nd_base.as_ref().map_or(c.prop.as_str(), |(p, _)| p);
-                let tn = self.class_prop_type_name(handle, prop)?;
-                self.module
-                    .enum_members
-                    .contains_key(&tn)
-                    .then(|| (c.prop.clone(), tn))
-            })
-            .collect();
+                continue;
+            }
+            let prop = c
+                .nd_base
+                .as_ref()
+                .map_or(c.prop.as_str(), |(p, _)| p)
+                .to_string();
+            let tn = self
+                .class_prop_type_name(handle, &prop)
+                .filter(|tn| self.module.enum_members.contains_key(tn))
+                .or_else(|| self.prop_enum_type(handle, &prop));
+            if let Some(tn) = tn {
+                array_enums.insert(c.prop.clone(), tn);
+            }
+        }
         // §18.4: a `rand` class-handle member of a rand unpacked-struct
         // property (`rand struct { rand C h; } r;`) names an object that is
         // randomized with this one. It is solved first, under its own
@@ -2756,7 +2859,7 @@ impl Simulator {
             // N-D fixed rand arrays: fresh per-element baseline over the whole
             // shape, unless a positive foreach body owns the array (same
             // skip-set as the 1-D pool pass above).
-            for (prop, scoped, shape, width) in &rand_nd_arrays {
+            for (prop, scoped, shape, width, enum_t) in &rand_nd_arrays {
                 let signed = self.class_prop_signed_of(handle, prop);
                 if shape.iter().any(|&(lo, hi)| hi < lo) {
                     continue;
@@ -2768,13 +2871,22 @@ impl Simulator {
                     // §18.4.2: each element of a randc array cycles on its own.
                     let cycled = if cyclic {
                         let key = format!("{prop}{suffix}");
-                        let domain = self.randc_domain(&key, *width, None, None);
+                        let domain = self.randc_domain(&key, *width, enum_t.as_deref(), None);
                         (!domain.is_empty()).then(|| self.pick_randc(handle, &key, &domain))
                     } else {
                         None
                     };
+                    // §6.19/§18.4: an anonymous-enum N-D array's elements
+                    // draw from its members, not the full base width.
+                    let enum_pool: Vec<u64> = enum_t
+                        .as_ref()
+                        .and_then(|tn| self.module.enum_members.get(tn))
+                        .map(|m| m.iter().map(|x| x.1).collect())
+                        .unwrap_or_default();
                     let v = if let Some(c) = cycled {
                         c
+                    } else if !enum_pool.is_empty() {
+                        enum_pool[self.cur_rng().gen_range(0..enum_pool.len())]
                     } else if *width <= 64 {
                         let mask = if *width >= 64 {
                             u64::MAX

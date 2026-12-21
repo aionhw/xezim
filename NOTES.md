@@ -59,11 +59,32 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Resolve the members of an anonymous enum declared as a class property's
+  type (`rand enum {LOW, HIGH} scale;`) as class-scope constants in
+  constraints, methods, initializers and `ClassName::LOW` references
+  (§6.19, §8.23, §18.3). Members are evaluated in the declaring class's
+  constant scope, so a base sized by a class parameter and a member
+  seeded by a `localparam` keep their values and width; `parameter` /
+  `localparam` enum types, typedef-struct and method-local struct
+  embedded enums, and name-range members (`A[3]`) resolve the same way.
+- Randomize anonymous-enum collections (`q[$]`, `da[]`, `aa[int]`,
+  `nd[2][2]`), anonymous-enum members of `rand` structs, and
+  anonymous-enum members of nested `rand` sub-objects over their member
+  values instead of the full base width (§18.3, §18.4).
+- Expand an enum name range bounded by a `localparam`
+  (`localparam int N = 3; enum {R[N]} r;` declares `R0`–`R2`) in class,
+  module, package, generate and block scopes; the name collectors and
+  the binder expanded it with no parameters, keeping only `R0` and
+  rejecting legal `R1`/`R2` references (§6.19.2, §6.20.1).
 
 **Performance**
 
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
+- Stop deep-cloning the design parameter table on every `randomize()`
+  of a class with an anonymous-enum or struct property: registered
+  domains are found by key first, and a non-parameterized class's
+  constant scope is borrowed instead of owned (§18.4).
 
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 

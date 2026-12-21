@@ -344,6 +344,51 @@ impl Simulator {
         self.set_signal_value_by_name(name, v);
     }
 
+    /// §6.19.2: members of a procedural-block enum, expanding name
+    /// ranges. A range bound or seed may name a block `localparam`
+    /// (`localparam int N = 3; enum {R[N]} r;`), which lives in
+    /// neither `module.parameters` nor (for a static initial block)
+    /// a frame — evaluating the bound/seed expressions in the
+    /// current execution context resolves it wherever it is stored.
+    /// Expanding against `module.parameters` alone kept only `R0`.
+    pub(super) fn local_enum_members(
+        &mut self,
+        dt: &DataType,
+    ) -> Option<Vec<(String, u64)>> {
+        let DataType::Enum(et) = dt else {
+            return None;
+        };
+        let mut out = Vec::new();
+        let mut next: u64 = 0;
+        for m in &et.members {
+            let mut val = match &m.init {
+                Some(e) => self.eval_expr(e).to_u64().unwrap_or(next),
+                None => next,
+            };
+            match &m.range {
+                None => {
+                    out.push((m.name.name.clone(), val));
+                    val = val.wrapping_add(1);
+                }
+                Some((lo_e, hi_e)) => {
+                    let lo = self.eval_expr(lo_e).to_i64().unwrap_or(0);
+                    let hi = self.eval_expr(hi_e).to_i64().unwrap_or(lo);
+                    let idxs: Vec<i64> = if lo <= hi {
+                        (lo..=hi).collect()
+                    } else {
+                        (hi..=lo).rev().collect()
+                    };
+                    for i in idxs {
+                        out.push((format!("{}{}", m.name.name, i), val));
+                        val = val.wrapping_add(1);
+                    }
+                }
+            }
+            next = val;
+        }
+        Some(out)
+    }
+
     /// Whether the plain name `name` is a whole unpacked array, queue or
     /// associative array: a variable the design tables hold as one, or a
     /// collection property of the method's class.

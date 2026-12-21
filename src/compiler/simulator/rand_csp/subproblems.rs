@@ -615,12 +615,23 @@ impl Simulator {
                     Some(_) => return None,
                     None => sig.width,
                 };
+                // §6.19/§18.4: an anonymous-enum member of a rand
+                // sub-object has no type name; without its synthetic
+                // `Class::prop` domain the joint solver gave it the full
+                // base-width range.
                 let enum_dom = sig
                     .type_name
                     .as_ref()
                     .and_then(|tn| self.module.enum_members.get(tn.as_str()))
                     .filter(|m| !m.is_empty())
-                    .map(|m| dom_norm(m.iter().map(|e| (e.1 as i128, e.1 as i128)).collect()));
+                    .map(|m| dom_norm(m.iter().map(|e| (e.1 as i128, e.1 as i128)).collect()))
+                    .or_else(|| {
+                        let key = self.prop_enum_type(sub, &name)?;
+                        let m = self.module.enum_members.get(&key)?;
+                        (!m.is_empty()).then(|| {
+                            dom_norm(m.iter().map(|e| (e.1 as i128, e.1 as i128)).collect())
+                        })
+                    });
                 if width > 64 {
                     if enum_dom.is_some() {
                         return None;
@@ -680,20 +691,30 @@ impl Simulator {
         };
         if !colls.is_empty() {
             let colls = self.csp_expand_rows(&colls);
-            let enums: HashMap<String, String> = colls
-                .iter()
-                .filter_map(|c| {
-                    if let Some(m) = &c.member {
-                        return m.enum_type.clone().map(|tn| (c.prop.clone(), tn));
+            // §6.19/§18.4: anonymous-enum collections of the sub-object
+            // resolve through `prop_enum_type`'s synthetic key, like the
+            // parent object's own collections.
+            let mut enums: HashMap<String, String> = HashMap::default();
+            for c in &colls {
+                if let Some(m) = &c.member {
+                    if let Some(tn) = &m.enum_type {
+                        enums.insert(c.prop.clone(), tn.clone());
                     }
-                    let p = c.nd_base.as_ref().map_or(c.prop.as_str(), |(p, _)| p);
-                    let tn = self.class_prop_type_name(sub, p)?;
-                    self.module
-                        .enum_members
-                        .contains_key(&tn)
-                        .then(|| (c.prop.clone(), tn))
-                })
-                .collect();
+                    continue;
+                }
+                let p = c
+                    .nd_base
+                    .as_ref()
+                    .map_or(c.prop.as_str(), |(p, _)| p)
+                    .to_string();
+                let tn = self
+                    .class_prop_type_name(sub, &p)
+                    .filter(|tn| self.module.enum_members.contains_key(tn))
+                    .or_else(|| self.prop_enum_type(sub, &p));
+                if let Some(tn) = tn {
+                    enums.insert(c.prop.clone(), tn);
+                }
+            }
             let child = self.csp_vars(
                 sub,
                 &[],

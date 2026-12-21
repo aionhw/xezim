@@ -4455,6 +4455,171 @@ impl Simulator {
     /// is the CLASS-SCOPED half of `class_scoped_const`, split out so a BARE
     /// reference inside a class body can consult its own scope before the
     /// flat design-wide map (§6.19).
+    /// Whether a type declares an anonymous enum (§6.19), directly or
+    /// inside a struct member's type.
+    pub(super) fn dt_has_anon_enum(dt: &DataType) -> bool {
+        match dt {
+            DataType::Enum(_) => true,
+            DataType::Struct(su) => su.members.iter().any(|m| Self::dt_has_anon_enum(&m.data_type)),
+            _ => false,
+        }
+    }
+
+    /// §6.19/§8.25: the constant scope an anonymous enum declared in
+    /// class `cd` is evaluated in — the design table overlaid with the
+    /// class chain's value-parameter defaults and body
+    /// `parameter`/`localparam` values (ancestors first). Evaluating
+    /// against the design table alone collapsed a base sized by a class
+    /// parameter (`enum logic [W-1:0] {LOW = K, HIGH}` in
+    /// `class cfg #(int W = 8); localparam int K = 5;`) to 1 bit and
+    /// seeded `LOW` from an unbound `K` as 0, so `HIGH` read 1 not 6.
+    /// This is the default specialization's scope; a non-default
+    /// specialization's member VALUES that depend on its arguments are
+    /// resolved through the instance paths, not this table.
+    pub(super) fn class_enum_const_scope_in<'a>(
+        module: &'a crate::compiler::elaborate::ElaboratedModule,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+    ) -> std::borrow::Cow<'a, HashMap<String, Value>> {
+        let mut chain: Vec<&crate::compiler::elaborate::ElaboratedClass> = Vec::new();
+        let mut cur: Option<&crate::compiler::elaborate::ElaboratedClass> = Some(cd);
+        let mut seen: HashSet<&str> = HashSet::default();
+        while let Some(c) = cur {
+            if !seen.insert(c.name.as_str()) || chain.len() >= 64 {
+                break;
+            }
+            chain.push(c);
+            cur = c.extends.as_deref().and_then(|e| module.classes.get(e).map(|a| a.as_ref()));
+        }
+        if let Some(enc) = cd.enclosing.as_deref().and_then(|e| module.classes.get(e)) {
+            if !seen.contains(enc.name.as_str()) {
+                chain.push(enc.as_ref());
+            }
+        }
+        if chain.iter().all(|c| c.param_defaults.is_empty()) {
+            return std::borrow::Cow::Borrowed(&module.parameters);
+        }
+        let mut scope = module.parameters.clone();
+        for c in chain.iter().rev() {
+            for (name, init) in &c.param_defaults {
+                if let Some(init) = init {
+                    let v = super::elaborate::eval_const_expr_val_env(init, &scope);
+                    // A default that cannot fold here (a type-parameter
+                    // `$bits(T)`, an unbound name) must not clobber a
+                    // value the design table already resolved.
+                    if v.has_xz() && scope.get(name).is_some_and(|old| !old.has_xz()) {
+                        continue;
+                    }
+                    scope.insert(name.clone(), v);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(scope)
+    }
+
+    pub(super) fn class_enum_const_scope<'a>(
+        &'a self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+    ) -> std::borrow::Cow<'a, HashMap<String, Value>> {
+        Self::class_enum_const_scope_in(&self.module, cd)
+    }
+
+    /// Owned form of [`Self::class_enum_const_scope`] for callers that
+    /// must mutate another `module` field (domain registration) while
+    /// the scope is live: `None` when the scope IS the design table
+    /// (no class-chain parameters), so the caller borrows
+    /// `module.parameters` directly instead of deep-cloning the whole
+    /// table on every `randomize()` via `Cow::into_owned`.
+    pub(super) fn class_enum_const_scope_owned(
+        &self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+    ) -> Option<HashMap<String, Value>> {
+        Self::class_enum_const_scope_owned_in(&self.module, cd)
+    }
+
+    pub(super) fn class_enum_const_scope_owned_in(
+        module: &crate::compiler::elaborate::ElaboratedModule,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+    ) -> Option<HashMap<String, Value>> {
+        match Self::class_enum_const_scope_in(module, cd) {
+            std::borrow::Cow::Borrowed(_) => None,
+            std::borrow::Cow::Owned(scope) => Some(scope),
+        }
+    }
+
+    /// §6.19/§8.23: members of every anonymous enum `cd` declares as a
+    /// property type, a parameter/localparam type, or inside a
+    /// `typedef struct` member — all class-scope constants. Scanning
+    /// only `property_types` missed the parameter form
+    /// (`localparam enum {LA, LB} LP`) and the typedef-struct form, so
+    /// those members fell back to the flat design-wide bare table,
+    /// where another class's same-named member silently won.
+    pub(super) fn property_enum_members(
+        &self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+    ) -> Vec<(String, Value)> {
+        fn collect(
+            sim: &Simulator,
+            dt: &DataType,
+            scope: &HashMap<String, Value>,
+            out: &mut Vec<(String, Value)>,
+        ) {
+            match dt {
+                DataType::Enum(et) => {
+                    let w = super::elaborate::resolve_type_width(
+                        dt,
+                        Some(scope),
+                        Some(&sim.module.typedefs),
+                    )
+                    .max(1);
+                    let signed =
+                        super::elaborate::is_type_signed_resolved(dt, &sim.module.typedef_types);
+                    out.extend(
+                        super::elaborate::enum_members_values(et, w, signed, scope)
+                            .into_iter()
+                            .map(|(n, _, v)| (n, v)),
+                    );
+                }
+                DataType::Struct(su) => {
+                    for m in &su.members {
+                        collect(sim, &m.data_type, scope, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let dts: Vec<&DataType> = cd
+            .property_types
+            .values()
+            .chain(cd.param_types.values())
+            .chain(
+                cd.typedef_targets
+                    .values()
+                    .filter(|dt| matches!(dt, DataType::Struct(_))),
+            )
+            .filter(|dt| Self::dt_has_anon_enum(dt))
+            .collect();
+        if dts.is_empty() {
+            return Vec::new();
+        }
+        let scope = self.class_enum_const_scope(cd);
+        let mut out = Vec::new();
+        for dt in dts {
+            collect(self, dt, &scope, &mut out);
+        }
+        out
+    }
+
+    fn property_enum_member(
+        &self,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        member: &str,
+    ) -> Option<Value> {
+        self.property_enum_members(cd)
+            .into_iter()
+            .find(|(n, _)| n == member)
+            .map(|(_, v)| v)
+    }
+
     pub(super) fn class_enum_member(&self, start_class: &str, member: &str) -> Option<Value> {
         let mut cur: Option<&str> = Some(start_class);
         let mut seen: HashSet<String> = HashSet::default();
@@ -4502,6 +4667,9 @@ impl Simulator {
                         return Some(Value::from_u64(*val, w));
                     }
                 }
+            }
+            if let Some(v) = self.property_enum_member(cd, member) {
+                return Some(v);
             }
             cur = cd.extends.as_deref();
         }
@@ -4638,21 +4806,27 @@ impl Simulator {
                         super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types);
                     return Some(v);
                 }
+                // §6.19/§8.25: a class-local typedef enum may size/seed
+                // from the class's own parameters/localparams.
+                let scope = self.class_enum_const_scope(cd);
                 let w = super::elaborate::resolve_type_width(
                     dt,
-                    Some(&self.module.parameters),
+                    Some(&scope),
                     Some(&self.module.typedefs),
                 )
                 .max(1);
                 let signed =
                     super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types);
                 if let Some((_, _, v)) =
-                    super::elaborate::enum_members_values(et, w, signed, &self.module.parameters)
+                    super::elaborate::enum_members_values(et, w, signed, &scope)
                         .into_iter()
                         .find(|(n, _, _)| n == member)
                 {
                     return Some(v);
                 }
+            }
+            if let Some(v) = self.property_enum_member(cd, member) {
+                return Some(v);
             }
             cur = cd.extends.as_deref();
         }
