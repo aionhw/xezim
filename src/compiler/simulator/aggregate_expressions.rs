@@ -1612,10 +1612,9 @@ impl Simulator {
     /// of a subroutine's local or a class property?
     fn instance_variable_root(&self, e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::Paren(x)
-            | ExprKind::Index { expr: x, .. }
-            | ExprKind::RangeSelect { expr: x, .. }
-            | ExprKind::MemberAccess { expr: x, .. } => self.instance_variable_root(x),
+            ExprKind::Paren(x) | ExprKind::Index { expr: x, .. } => self.instance_variable_root(x),
+            ExprKind::RangeSelect(sel) => self.instance_variable_root(&sel.expr),
+            ExprKind::MemberAccess(access) => self.instance_variable_root(&access.expr),
             ExprKind::Ident(h) => {
                 let head = h.path.first().map_or("", |s| s.name.name.as_str());
                 self.frame_get(head).is_none()
