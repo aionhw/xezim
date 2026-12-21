@@ -736,6 +736,9 @@ pub(super) struct CombEntryCold {
     /// read signals accessed through a collapsed identity input port formal,
     /// for top-scope non-`always_comb` entries checked by `fire_time0_input_port_blocks`.
     pub(super) alias_t0_reads: Option<Box<Vec<(usize, u8)>>>,
+    /// Indices into `input_port_actuals` for zero-signal-ID actual expressions
+    /// whose preserved spans were substituted into this plain always block.
+    pub(super) time0_const_port_reads: Option<Box<Vec<u32>>>,
     /// Packed-arena segments (`packed_seg_idx`) read as whole/dynamic unpacked arrays (#1716).
     pub(super) read_packed_segs: Vec<usize>,
     /// Signal-ID ranges `(first_id, end_id)` for large non-packed unpacked arrays

@@ -270,6 +270,8 @@ mod shared_task_frames;
 mod specify_delays_and_event_list;
 #[path = "scheduling/star_sensitivity_and_implicit_port_net.rs"]
 mod star_sensitivity_and_implicit_port_net;
+#[path = "scheduling/always_star_const_port_time0.rs"]
+mod always_star_const_port_time0;
 #[path = "scheduling/static_local_nba_per_instance.rs"]
 mod static_local_nba_per_instance;
 #[path = "scheduling/struct_member_read_sensitivity.rs"]
