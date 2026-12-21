@@ -234,7 +234,7 @@ impl Simulator {
     /// A statement-coverage marker inserted by `--code-coverage`.
     fn is_cov_marker(s: &Statement) -> bool {
         matches!(&s.kind, StatementKind::Expr(e)
-            if matches!(&e.kind, ExprKind::SystemCall { name, .. } if name == super::COV_HIT_TASK))
+            if matches!(&e.kind, ExprKind::SystemCall(__z) if matches!(&**__z, SystemCallData { name, .. } if name == super::COV_HIT_TASK)))
     }
 
     pub fn exec_statement(&mut self, stmt: &Statement) {
@@ -1469,7 +1469,7 @@ impl Simulator {
                             .last()
                             .copied()
                             .unwrap_or(false)
-                        && matches!(Self::unparen(e).kind, ExprKind::RangeSelect { .. })
+                        && matches!(Self::unparen(e).kind, ExprKind::RangeSelect(_))
                     {
                         if let Some((src, idx, width)) =
                             self.collection_slice_indices(Self::unparen(e))
@@ -1550,7 +1550,7 @@ impl Simulator {
                         && matches!(
                             e.kind,
                             ExprKind::Ident(_)
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                         )
                         && self.root_may_hold_struct(e)
@@ -1890,9 +1890,9 @@ impl Simulator {
                 if a.is_property {
                     // §16.15 `default disable iff <guard>;` (a marker item
                     // the parser emits in the declaring scope).
-                    if let ExprKind::SystemCall { name, args } = &a.expr.kind
-                        && name == "$sva_default_disable"
-                    {
+                    if let ExprKind::SystemCall(bx_system_call) = &a.expr.kind
+                        && bx_system_call.name == "$sva_default_disable"
+                    {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                         if let Some(g) = args.first() {
                             let mut g = g.clone();
                             self.sva_resolve_signals(&mut g);
@@ -1921,7 +1921,7 @@ impl Simulator {
                     // (common `@(clk) <expr>` shape) and stored in
                     // `module.property_decls`.
                     let resolved_expr: Expression = match &a.expr.kind {
-                        ExprKind::Ident(_) | ExprKind::MemberAccess { .. }
+                        ExprKind::Ident(_) | ExprKind::MemberAccess(_)
                             if let Some(name) = self.sva_named_key(&a.expr) =>
                         {
                             if let Some(body) = self.sva_body_with_defaults(&name) {
@@ -1939,7 +1939,7 @@ impl Simulator {
                         // this shape fell through unresolved and the assert
                         // was silently dropped: it never passed, never
                         // failed, and read as always-true.
-                        ExprKind::Call { func, args } => {
+                        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
                             // §26.3: `pkg::p(...)` names that package's
                             // property; any other dotted name its leaf.
                             let pname: Option<String> =
@@ -1984,12 +1984,12 @@ impl Simulator {
                     // into the unclocked (boolean observed-probe) path, which
                     // silently drops a temporal property.
                     let mut clocked: Option<(Vec<EventExpr>, Expression)> = None;
-                    if !matches!(resolved_expr.kind, ExprKind::SvaClocked { .. }) {
+                    if !matches!(resolved_expr.kind, ExprKind::SvaClocked(_)) {
                         clocked = self.sva_lift_embedded_clock(&resolved_expr);
                     }
                     if clocked.is_none() {
                         clocked = match &resolved_expr.kind {
-                            ExprKind::SvaClocked { events, body } => {
+                            ExprKind::SvaClocked(bx_sva_clocked) => {let (events, body) = (&bx_sva_clocked.events, &bx_sva_clocked.body);
                                 let mut events = events.clone();
                                 self.sva_resolve_inferred_events(
                                     &mut events, a.inferred_clock.as_deref(), a.span,
@@ -2154,8 +2154,8 @@ impl Simulator {
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. }
-                                | ExprKind::RangeSelect { .. }
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::RangeSelect(_)
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Ident(_)
                         ) {
                         self.force_select_range(lvalue)
@@ -2290,8 +2290,8 @@ impl Simulator {
                         && matches!(
                             lvalue.kind,
                             ExprKind::Index { .. }
-                                | ExprKind::RangeSelect { .. }
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::RangeSelect(_)
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Ident(_)
                         )
                     {
@@ -2705,7 +2705,7 @@ impl Simulator {
         // (`lhs <= [repeat(n)] @(edge sig) rhs`): capture RHS now into
         // `PendingIntraWrite` and park directly without virtual PIDs or AST
         // synthesis.
-        if matches!(&rvalue.kind, ExprKind::SystemCall { .. })
+        if matches!(&rvalue.kind, ExprKind::SystemCall(_))
             && let Some((n, event, rhs)) = self.intra_event_parts(rvalue, stmt.span)
         {
             let frozen_lvalue = self.freeze_lvalue_indices(lvalue);
@@ -2839,10 +2839,12 @@ impl Simulator {
                 // Fixed arrays and records use stable leaf storage. Runtime-sized
                 // collections retain their own size/default update path.
                 let mut root = lvalue;
-                while let ExprKind::Index { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } = &root.kind
-                {
-                    root = expr;
+                loop {
+                    match &root.kind {
+                        ExprKind::Index { expr, .. } => root = expr,
+                        ExprKind::MemberAccess(__z) => root = &__z.expr,
+                        _ => break,
+                    }
                 }
                 let capture = if let ExprKind::Ident(h) = &root.kind {
                     let name = self.resolve_hier_name(h);
@@ -2973,9 +2975,18 @@ impl Simulator {
         // edge (output skew) instead of driving now.
         let mut cb_sels: Vec<&Expression> = Vec::new();
         let mut cb_base = lvalue;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &cb_base.kind {
-            cb_sels.push(cb_base);
-            cb_base = expr;
+        loop {
+            match &cb_base.kind {
+                ExprKind::Index { expr, .. } => {
+                    cb_sels.push(cb_base);
+                    cb_base = expr;
+                }
+                ExprKind::RangeSelect(__z) => {
+                    cb_sels.push(cb_base);
+                    cb_base = &__z.expr;
+                }
+                _ => break,
+            }
         }
         let cb_base_flat;
         if let Some(f) = Self::member_chain_as_flat_ident(cb_base) {
@@ -3027,7 +3038,7 @@ impl Simulator {
                         .cloned();
                     let net_ident = |selects| {
                         Expression::new(
-                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
                                 module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
@@ -3041,7 +3052,7 @@ impl Simulator {
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                                 bound: crate::ast::binding::Bound::UNSET,
-                            }),
+                            })),
                             lvalue.span,
                         )
                     };
@@ -3050,10 +3061,10 @@ impl Simulator {
                         for (depth, seg) in hier.path[sig_at..].iter().enumerate() {
                             if depth != 0 {
                                 target = Expression::new(
-                                    ExprKind::MemberAccess {
+                                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                                         expr: Box::new(target),
                                         member: seg.name.clone(),
-                                    },
+                                    })),
                                     lvalue.span,
                                 );
                             }
@@ -3078,10 +3089,10 @@ impl Simulator {
                     let target = base.map(|mut t| {
                         for layer in cb_sels.iter().rev() {
                             let mut l = (*layer).clone();
-                            if let ExprKind::Index { expr, .. }
-                            | ExprKind::RangeSelect { expr, .. } = &mut l.kind
-                            {
-                                *expr = Box::new(t);
+                            match &mut l.kind {
+                                ExprKind::Index { expr, .. } => *expr = Box::new(t),
+                                ExprKind::RangeSelect(__z) => *__z.expr = t,
+                                _ => {}
                             }
                             t = l;
                         }

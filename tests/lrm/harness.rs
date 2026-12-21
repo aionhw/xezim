@@ -85,11 +85,36 @@ pub fn check_error(name: &str, src: &str, top: &str, needle: &str) {
     );
 }
 
-/// Keep the `T|...` tail of every output line that has one.
+/// Keep the `T|...` tail of every output line that has one. Diagnostic lines
+/// that re-print a SOURCE LINE (`    N |     $display("T|...")`) also contain
+/// `T|`; they are the offending source echoed under the `^` marker, not
+/// simulation output, so they are dropped (a real `$display`/`$fdisplay`
+/// line is never gutter-stamped).
 pub fn extract<'a>(messages: impl Iterator<Item = &'a str>) -> Vec<String> {
     let mut out = Vec::new();
     for m in messages {
         for line in m.lines() {
+            // `N | code` gutter re-print: a diagnostic's source context, not
+            // simulation output. The marker line `   |   ^` has no leading
+            // digit and carries no `T|`, so only the gutter-stamped source
+            // line (whose code may literally contain `T|` inside a
+            // `$display` format) needs dropping, by requiring a digit before
+            // the pipe.
+            let is_source_context = {
+                let t = line.trim_start();
+                let mut i = 0;
+                // Skip leading line number, then any space, to the `|` gutter.
+                while i < t.len() && t.as_bytes()[i].is_ascii_digit() {
+                    i += 1;
+                }
+                while i < t.len() && t.as_bytes()[i] == b' ' {
+                    i += 1;
+                }
+                i > 0 && t.as_bytes().get(i) == Some(&b'|')
+            };
+            if is_source_context {
+                continue;
+            }
             if let Some(i) = line.find("T|") {
                 out.push(line[i..].trim_end().to_string());
             }

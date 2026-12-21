@@ -162,7 +162,9 @@ impl Simulator {
                 return Some(dollar);
             }
             let value = match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer { .. }) => eval_const_expr_val_env(e, &params),
+                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {
+                    eval_const_expr_val_env(e, &params)
+                }
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     params.get(&h.path[0].name.name)?.clone()
                 }
@@ -259,13 +261,13 @@ impl Simulator {
     /// A 64-bit literal of `v` (negated for a negative `v`).
     fn dist_literal(v: i128, span: crate::ast::Span) -> Expression {
         let lit = Expression::new(
-            ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: Some(64),
                 signed: v <= i64::MAX as i128,
                 base: crate::ast::expr::NumberBase::Decimal,
                 value: v.unsigned_abs().to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             span,
         );
         if v < 0 {

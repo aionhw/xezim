@@ -392,8 +392,9 @@ impl Simulator {
             e = inner;
         }
         let callee = match &e.kind {
-            ExprKind::Call { func, .. } => &**func,
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => e,
+            ExprKind::Call(bx_call) => { let func = &bx_call.func; &**func },
+            ExprKind::Ident(_) => e,
+            ExprKind::MemberAccess(_bx_member_access) => e,
             // A cast (`void'(f())`) or any other expression evaluates
             // functions only, which cannot wait.
             _ => return false,
@@ -411,7 +412,7 @@ impl Simulator {
                     _ => true,
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess(bx_member_access1) => {let (recv, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                 let name = member.name.as_str();
                 let (base, selected) = match &recv.kind {
                     ExprKind::Index { expr, .. } => (&**expr, true),
@@ -491,10 +492,7 @@ impl Simulator {
                 // or a signal, whose type name may name a class.
                 self.ts_pkg_var_kind(&h.path[0].name.name)
             }
-            ExprKind::MemberAccess {
-                expr: inner,
-                member,
-            } => {
+            ExprKind::MemberAccess(bx_member_access2) => {let (inner, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                 let TsRecv::Class(c) = self.ts_chain_recv(inner, cx)? else {
                     return None;
                 };
