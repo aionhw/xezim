@@ -59,6 +59,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Accept a bare parameterized-class scope (`db::exists(...)`) as the
+  default specialization when every parameter has a default — a
+  compatibility divergence from §8.25.1, which forbids the bare form,
+  for library code that writes it anyway. It shares static storage and
+  parameter bindings with `db#()::`/`db#(int)::`; a parameter without a
+  default still requires `#(...)`.
+- Size a class-scoped cast (`C::T'(x)`) by the specialization its
+  lexical scope binds, including a subclass specialization mapped
+  through its extends clause (§8.25.1), and evaluate a call argument
+  naming the caller's type parameter in the caller's scope (§13.5).
 
 **Performance**
 

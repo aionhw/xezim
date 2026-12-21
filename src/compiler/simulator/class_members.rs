@@ -289,6 +289,15 @@ impl Simulator {
     }
 
     pub(super) fn class_static_set(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
+        // A bare-scope write (`db::cnt = v`) binds the default
+        // specialization, like the read (see `bind_bare_scope_spec`).
+        let saved = self.bind_bare_scope_spec(start_class);
+        let done = self.class_static_set_inner(start_class, prop, val);
+        self.restore_bare_scope_spec(saved);
+        done
+    }
+
+    fn class_static_set_inner(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
             if !self.class_statics.contains_key(&key) {
                 let _ = self.class_static_get(start_class, prop);
@@ -1697,7 +1706,14 @@ impl Simulator {
                                 return key;
                             }
                         }
-                        if self.is_associative_array(&member.name) {
+                        // A bare scope on a parameterized class binds its
+                        // default specialization: run its static
+                        // initializers so the collection store exists
+                        // under the per-spec key below.
+                        self.ensure_bare_scope_statics(&bh.path[0].name.name);
+                        if self.is_associative_array(&member.name)
+                            && !self.class_is_parameterized(&bh.path[0].name.name)
+                        {
                             return Some(member.name.clone());
                         }
                         // §8.9: `ClassName::S[i]` — the class-qualified
@@ -1876,6 +1892,7 @@ impl Simulator {
                     return self.handle_collection_name(hd, &h.path[1].name.name);
                 }
                 if self.module.classes.contains_key(&h.path[0].name.name) {
+                    self.ensure_bare_scope_statics(&h.path[0].name.name);
                     if let Some(k) =
                         self.static_fixed_key_in(&h.path[0].name.name, &h.path[1].name.name)
                     {
@@ -5772,6 +5789,65 @@ impl Simulator {
         method_name: &str,
         args: &[Expression],
     ) -> Option<Value> {
+        // A bare-scope call (`db::exists(...)`) binds the default
+        // specialization when no relating one is active, so the body
+        // shares statics with `db#()::`/`db#(int)::` and sees the default
+        // type/value parameters. When the method is inherited from a
+        // parameterized ancestor, the receiver's default specialization
+        // mapped through its extends clause binds instead. Inside a
+        // relating specialization (`C#(32)` calling `C::m()`) the current
+        // specialization stays, per §8.25.1.
+        let saved = if self.current_spec_relates_to(class_name)
+            || self.lexical_context_is_a(class_name)
+        {
+            None
+        } else {
+            let declaring = {
+                let mut cur = Some(class_name.to_string());
+                let mut found = None;
+                while let Some(cn) = cur {
+                    let Some((has, parent)) = self
+                        .module
+                        .classes
+                        .get(&cn)
+                        .map(|cd| (cd.methods.contains_key(method_name), cd.extends.clone()))
+                    else {
+                        break;
+                    };
+                    if has {
+                        found = Some(cn);
+                        break;
+                    }
+                    cur = parent;
+                }
+                found
+            };
+            match declaring
+                .as_deref()
+                .and_then(|d| self.derive_static_spec(class_name, d))
+            {
+                Some((base, sig)) => {
+                    self.ensure_spec_statics(&base, &sig);
+                    let saved = self.current_spec.replace((base, sig));
+                    if let Some(cs) = &saved {
+                        self.spec_scope_stack.push(cs.clone());
+                    }
+                    Some(saved)
+                }
+                None => self.bind_bare_scope_spec(class_name),
+            }
+        };
+        let v = self.exec_static_method_inner(class_name, method_name, args);
+        self.restore_bare_scope_spec(saved);
+        v
+    }
+
+    fn exec_static_method_inner(
+        &mut self,
+        class_name: &str,
+        method_name: &str,
+        args: &[Expression],
+    ) -> Option<Value> {
         // Constructors (`new`) are never static — they always require an
         // instance to be allocated first. If we dispatch them through the
         // static path, the constructor body executes with `this`=0 (null),
@@ -5871,7 +5947,13 @@ impl Simulator {
                 // specialization. Generic: applies to any concrete receiver of
                 // a parameterized method (`derive_static_spec` is the shared
                 // path; this is its method-dispatch home).
-                if let Some(spec) = self.derive_static_spec(class_name, &cname) {
+                // Only seed when no relating specialization is active:
+                // an explicit `C#(32)::m()` (or a null receiver declared
+                // `C#(32)`) already carries its specialization, and the
+                // bare-scope default derivation must not override it.
+                if !self.current_spec_relates_to(&cname)
+                    && let Some(spec) = self.derive_static_spec(class_name, &cname)
+                {
                     let saved = self.current_spec.clone();
                     self.current_spec = Some(spec);
                     let v = self.exec_method_in_class_hierarchy(0, &cname, method_name, args);

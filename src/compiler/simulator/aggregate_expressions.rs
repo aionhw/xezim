@@ -6006,7 +6006,9 @@ impl Simulator {
                 } else {
                     match target.as_deref() {
                         Some(nm) => {
-                            if let Some(dt) = self.module.typedef_types.get(nm) {
+                            if let Some(w) = self.scoped_typedef_width(nm) {
+                                w
+                            } else if let Some(dt) = self.module.typedef_types.get(nm) {
                                 self.cast_context_width(dt)
                             } else if let Some(&w) = self.module.typedefs.get(nm) {
                                 w.max(1)
@@ -6070,8 +6072,8 @@ impl Simulator {
                 }
                 if let Some(nm) = target {
                     // (a) Full typedef (carries signedness / real-ness).
-                    if let Some(dt) = self.module.typedef_types.get(&nm) {
-                        if self.dt_is_real(dt) {
+                    if let Some(dt) = self.module.typedef_types.get(&nm).cloned() {
+                        if self.dt_is_real(&dt) {
                             return Value::from_f64(inner_v.to_f64());
                         }
                         // §6.24.1 cast to an UNPACKED ARRAY / QUEUE typedef
@@ -6086,23 +6088,28 @@ impl Simulator {
                             let mut out = if inner_v.is_real {
                                 Self::real_to_int(
                                     inner_v.to_f64(),
-                                    self.cast_context_width(dt).max(1),
+                                    self.cast_context_width(&dt).max(1),
                                 )
                             } else {
                                 inner_v
                             };
                             out.is_signed = super::elaborate::is_type_signed_resolved(
-                                dt,
+                                &dt,
                                 &self.module.typedef_types,
                             );
                             return out;
                         }
-                        let w = super::elaborate::resolve_type_width(
-                            dt,
-                            Some(&self.module.parameters),
-                            Some(&self.module.typedefs),
-                        )
-                        .max(1);
+                        // A parameterized-class-scoped target (`db::T`)
+                        // is sized by the specialization its scope binds
+                        // — see `scoped_typedef_width`.
+                        let w = self.scoped_typedef_width(&nm).unwrap_or_else(|| {
+                            super::elaborate::resolve_type_width(
+                                &dt,
+                                Some(&self.module.parameters),
+                                Some(&self.module.typedefs),
+                            )
+                            .max(1)
+                        });
                         let mut out = if inner_v.is_real {
                             Self::real_to_int(inner_v.to_f64(), w)
                         } else {
@@ -6110,13 +6117,13 @@ impl Simulator {
                         };
                         // §6.24.1: a 2-state typedef target takes x/z as 0.
                         if super::elaborate::is_type_two_state_resolved(
-                            dt,
+                            &dt,
                             &self.module.typedef_types,
                         ) {
                             out = out.to_two_state();
                         }
                         out.is_signed = super::elaborate::is_type_signed_resolved(
-                            dt,
+                            &dt,
                             &self.module.typedef_types,
                         );
                         return out;

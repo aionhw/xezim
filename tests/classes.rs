@@ -1715,3 +1715,5 @@ mod compiled_method_local_coll_compare;
 mod compiled_super_hidden_method_width;
 #[path = "classes/randomize_empty_dyn_foreach.rs"]
 mod randomize_empty_dyn_foreach;
+#[path = "classes/bare_param_class_scope_default_spec.rs"]
+mod bare_param_class_scope_default_spec;

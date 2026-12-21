@@ -375,35 +375,57 @@ endmodule
 
 #[test]
 fn unspecialized_parameterized_class_scope_negative_and_positive_controls() {
-    // Negative cases: unspecialized parameterized class before `::`.
+    // Negative cases: a parameterized class with NO default for W before
+    // `::` — there is no default specialization for the bare name to
+    // denote, so `#(...)` is required. (With a default, the same
+    // spellings are accepted as a compatibility divergence from
+    // §8.25.1; see the positive controls below.)
     expect_fail(
-        "class PC #(int W = 4); typedef int T; endclass module top; PC::T x; endmodule",
+        "class PC #(int W); typedef int T; endclass module top; PC::T x; endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "class PC #(int W = 4); typedef int T; endclass module top; typedef PC::T u_t; endmodule",
+        "class PC #(int W); typedef int T; endclass module top; typedef PC::T u_t; endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "class PC #(int W = 4); typedef logic [W-1:0] T; endclass module sub(input PC::T x); endmodule module top; endmodule",
+        "class PC #(int W); typedef logic [W-1:0] T; endclass module sub(input PC::T x); endmodule module top; endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "class PC #(int W = 4); static int K = 1; endclass module top; int x; initial x = PC::K; endmodule",
+        "class PC #(int W); static int K = 1; endclass module top; int x; initial x = PC::K; endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "class PC #(int W = 4); typedef logic [W-1:0] T; endclass module top; int x; initial x = PC::T'(5); endmodule",
+        "class PC #(int W); typedef logic [W-1:0] T; endclass module top; int x; initial x = PC::T'(5); endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "package pkg; class PC #(int W = 4); typedef int T; endclass endpackage module top; pkg::PC::T x; endmodule",
+        "package pkg; class PC #(int W); typedef int T; endclass endpackage module top; pkg::PC::T x; endmodule",
         "needs a parameter value list",
     );
     expect_fail(
-        "package pkg; class PC #(int W = 4); typedef logic [W-1:0] T; endclass endpackage module top; int x; initial x = pkg::PC::T'(5); endmodule",
+        "package pkg; class PC #(int W); typedef logic [W-1:0] T; endclass endpackage module top; int x; initial x = pkg::PC::T'(5); endmodule",
         "needs a parameter value list",
     );
+
+    // Positive controls: bare PC:: with every parameter defaulted binds
+    // the default specialization (compatibility divergence from
+    // §8.25.1) — typedef width, static member and cast all read W = 4.
+    let bare_default = r#"
+class PC #(int W = 4);
+  typedef logic [W-1:0] T;
+  static int K = 1;
+endclass
+module top;
+  PC::T v;
+  initial begin
+    v = '1;
+    $display("BARE|%0d %0d %0d %0d", $bits(v), v, PC::K, PC::T'(5));
+  end
+endmodule
+"#;
+    assert!(sim_lines(bare_default).contains(&"BARE|4 15 1 5".to_string()));
 
     // Positive controls: PC#()::, pkg::PC#()::, self-scope PC::, out-of-block PC::m, and unrelated package.
     let positive_controls = r#"

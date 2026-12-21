@@ -5055,9 +5055,66 @@ impl Simulator {
         // ~8x per cycle and its interpreted evaluation was 43% of a 3M-cycle
         // run. Real-typed targets are deliberately absent (interpreter path).
         let cast_widths: HashMap<String, (u32, bool)> = {
+            // §6.24.1: only an INTEGRAL target (keyword, enum, packed
+            // struct, or a typedef chain ending in one) imposes its width
+            // as the cast operand's context. A real, string, or unpacked
+            // aggregate target's operand stays self-determined, so such a
+            // name must not enter this table at all — the typedefs table
+            // records a storage width for it (64 for `real`), and a
+            // compiled cast then widened the operand to that width.
+            fn cast_target_is_integral(
+                dt: &crate::ast::types::DataType,
+                typedef_types: &super::elaborate::SharedMap<crate::ast::types::DataType>,
+            ) -> bool {
+                use crate::ast::types::DataType;
+                let mut cur = dt;
+                for _ in 0..16 {
+                    match cur {
+                        DataType::IntegerAtom { .. } | DataType::IntegerVector { .. } => {
+                            return true;
+                        }
+                        DataType::Enum(_) => return true,
+                        DataType::Struct(su) => return su.packed,
+                        DataType::TypeReference { name, .. } => {
+                            let key = &name.name.name;
+                            match typedef_types.get(key) {
+                                Some(next)
+                                    if !matches!(next, DataType::TypeReference { name: n, .. }
+                                        if &n.name.name == key) =>
+                                {
+                                    cur = next
+                                }
+                                _ => return false,
+                            }
+                        }
+                        _ => return false,
+                    }
+                }
+                false
+            }
+            // Whether `scope` (all but the leaf of a scoped typedef key)
+            // resolves to a parameterized class, allowing a package
+            // qualifier before the class (`pkg::db`, `pkg::Outer::Inner`).
+            fn scope_is_parameterized_class(
+                module: &super::elaborate::ElaboratedModule,
+                scope: &str,
+            ) -> bool {
+                let mut cand = scope;
+                loop {
+                    if let Some(cd) = module.classes.get(cand) {
+                        return !cd.param_order.is_empty() || !cd.type_param_names.is_empty();
+                    }
+                    match cand.split_once("::") {
+                        Some((_, rest)) => cand = rest,
+                        None => return false,
+                    }
+                }
+            }
             let mut m: HashMap<String, (u32, bool)> = HashMap::default();
             for (name, dt) in &module.typedef_types {
-                if super::elaborate::is_type_real_resolved(dt, &module.typedef_types) {
+                if !cast_target_is_integral(dt, &module.typedef_types)
+                    || module.typedef_unpacked_dims.contains_key(name)
+                {
                     continue;
                 }
                 let w = super::elaborate::resolve_type_width(
@@ -5066,6 +5123,23 @@ impl Simulator {
                     Some(&module.typedefs),
                 )
                 .max(1);
+                // A parameterized-class-scoped key (`db::T`, `pkg::db::T`)
+                // names the DEFAULT specialization in compiled process
+                // code; its stored type still carries the class parameter
+                // in its dimensions (`logic [W-1:0]`), which the design
+                // parameter table cannot size. The typedefs table holds
+                // that specialization's width. A package-scoped or
+                // non-parameterized class-scoped typedef sizes from its
+                // stored type, as before.
+                let w = match name.rsplit_once("::") {
+                    Some((scope, _)) if scope_is_parameterized_class(&module, scope) => module
+                        .typedefs
+                        .get(name)
+                        .copied()
+                        .filter(|&tw| tw > 0)
+                        .unwrap_or(w),
+                    _ => w,
+                };
                 m.insert(
                     name.clone(),
                     (
@@ -5075,6 +5149,15 @@ impl Simulator {
                 );
             }
             for (name, &w) in module.typedefs.iter() {
+                // A width-only entry whose stored type is not integral
+                // (a real or unpacked-struct typedef) stays out, above.
+                if module
+                    .typedef_types
+                    .get(name)
+                    .is_some_and(|dt| !cast_target_is_integral(dt, &module.typedef_types))
+                {
+                    continue;
+                }
                 m.entry(name.clone()).or_insert((w.max(1), false));
             }
             m

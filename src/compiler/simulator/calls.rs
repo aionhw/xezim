@@ -603,6 +603,11 @@ impl Simulator {
                         if self.module.classes.contains_key(cls)
                             && self.member_is_static_coll(cls, coll)
                         {
+                            // A bare scope binds the default
+                            // specialization; its collection store must
+                            // exist before the membership gate below.
+                            let cls_owned = cls.to_string();
+                            self.ensure_bare_scope_statics(&cls_owned);
                             recv_name = if self.static_coll_name_collides(coll)
                                 || self.class_is_parameterized(cls)
                             {

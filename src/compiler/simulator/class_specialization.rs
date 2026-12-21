@@ -3619,11 +3619,107 @@ impl Simulator {
         if !integral {
             return None;
         }
+        // A `$bits(type)` default (`int W = $bits(pkg::byte_t)`): the
+        // operand is a type, not a value the fold below can bind, so it
+        // fell through to the parameter's own name in the signature
+        // (`C#(W)`), splitting the default specialization's statics from
+        // `C#(8)`'s and reading the ancestor's default width. Size the
+        // named type from the typedef tables, with the earlier
+        // parameters bound for a dimension that names one.
+        if let ExprKind::SystemCall { name, args } = &init.kind
+            && name == "$bits"
+            && let Some(arg) = args.first()
+        {
+            let width = match &arg.kind {
+                ExprKind::TypeLiteral(dt) => {
+                    let mut ptab: HashMap<String, Value> = HashMap::default();
+                    for (j, p) in earlier.iter().enumerate() {
+                        if let Some(n) = self.spec_number_i64(bound[j].trim()) {
+                            ptab.insert(p.clone(), Value::from_u64(n as u64, 64));
+                        }
+                    }
+                    let env = super::elaborate::ParamEnv::Overlay {
+                        base: &self.module.parameters,
+                        top: &ptab,
+                    };
+                    super::elaborate::resolve_type_width_env(
+                        dt,
+                        Some(&env),
+                        Some(&self.module.typedefs),
+                    )
+                }
+                ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
+                    let joined = h
+                        .path
+                        .iter()
+                        .map(|s| s.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("::");
+                    self.bits_of_named_type(&joined, earlier, bound)
+                }
+                // `pkg::byte_t` also parses as a member-access chain.
+                ExprKind::MemberAccess { .. } => {
+                    let mut links: Vec<&str> = Vec::new();
+                    let mut cur = arg;
+                    while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+                        links.push(member.name.as_str());
+                        cur = expr;
+                    }
+                    match &cur.kind {
+                        ExprKind::Ident(h)
+                            if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                        {
+                            links.push(h.path[0].name.name.as_str());
+                            links.reverse();
+                            self.bits_of_named_type(&links.join("::"), earlier, bound)
+                        }
+                        _ => 0,
+                    }
+                }
+                _ => 0,
+            };
+            if width > 0 {
+                return Some(width.to_string());
+            }
+        }
         let mut ptab: HashMap<String, Value> = HashMap::default();
         if !self.bind_default_operands(init, earlier, bound, &mut ptab) {
             return None;
         }
         super::elaborate::const_eval_i64_with_params(init, Some(&ptab)).map(|n| n.to_string())
+    }
+
+    /// `$bits(<named type>)` for `param_default_fragment`: the typedef
+    /// tables' width for the joined scoped name, or an earlier type
+    /// parameter's bound fragment. 0 when neither names a sized type.
+    fn bits_of_named_type(&self, joined: &str, earlier: &[String], bound: &[String]) -> u32 {
+        // An earlier type parameter bound to a type fragment
+        // (`type T = logic [7:0], int W = $bits(T)`).
+        if !joined.contains("::")
+            && let Some(j) = earlier.iter().position(|p| p == joined)
+        {
+            let frag = bound[j].trim();
+            if let Some(n) = self.spec_number_i64(frag) {
+                return n.max(0) as u32;
+            }
+            if let Some(&w) = self.module.typedefs.get(frag) {
+                return w;
+            }
+        }
+        self.module
+            .typedefs
+            .get(joined)
+            .copied()
+            .or_else(|| {
+                self.module.typedef_types.get(joined).map(|dt| {
+                    super::elaborate::resolve_type_width(
+                        dt,
+                        Some(&self.module.parameters),
+                        Some(&self.module.typedefs),
+                    )
+                })
+            })
+            .unwrap_or(0)
     }
 
     /// The operands of a parameter default `e` for constant folding, keyed as
@@ -4129,6 +4225,31 @@ impl Simulator {
                         .or(self.current_spec.as_ref())
                         .cloned()
                         .or_else(|| self.derive_static_spec(start_class, &cname));
+                    // An active specialization of an UNRELATED class (a
+                    // bare `wc::cnt` read inside `other#(9)`) does not bind
+                    // this access: the bare scope names `cname`'s default
+                    // specialization, the cell `wc#()::cnt` uses. Keying
+                    // it unspecialized split the storage. The caller's own
+                    // specialization still wins when the lexical context
+                    // is `cname` or a subclass of it (the §13.5 case
+                    // below), as does an explicit override.
+                    let active_spec = match active_spec {
+                        Some((b, s))
+                            if spec_override.is_none()
+                                && b != cname
+                                && self.class_is_parameterized(&cname)
+                                && !self.class_extends(&self.spec_entry_cow(&b, &s), &cname)
+                                && !self
+                                    .class_context_stack
+                                    .last()
+                                    .and_then(|c| c.as_deref())
+                                    .is_some_and(|ctx| self.class_is_a(ctx, &cname)) =>
+                        {
+                            self.derive_static_spec(start_class, &cname)
+                                .or(Some((b, s)))
+                        }
+                        other => other,
+                    };
                     // §8.25 / §13.5: the actuals of `D#(X)::m(cb)` are
                     // evaluated in the caller's scope, but the callee's
                     // specialization is already active. A static of the
@@ -4295,8 +4416,21 @@ impl Simulator {
         receiver: &str,
         ancestor: &str,
     ) -> Option<(String, String)> {
-        let mut carried: std::collections::HashMap<String, String> =
-            std::collections::HashMap::new();
+        self.static_receiver_spec_seeded(receiver, ancestor, std::collections::HashMap::new())
+    }
+
+    /// `static_receiver_spec` with the receiver's own parameter bindings
+    /// already carried — a bare scope on a parameterized receiver
+    /// (`D::cnt` where `D #(int W = 8) extends C #(W)`) binds the
+    /// receiver's DEFAULT specialization, so its defaults seed the walk
+    /// instead of leaking the parameter names into the ancestor signature.
+    pub(super) fn static_receiver_spec_seeded(
+        &self,
+        receiver: &str,
+        ancestor: &str,
+        seed: std::collections::HashMap<String, String>,
+    ) -> Option<(String, String)> {
+        let mut carried: std::collections::HashMap<String, String> = seed;
         let mut cur: Option<&str> = Some(receiver);
         let mut level = 0;
         while let Some(cn) = cur {
@@ -4430,13 +4564,217 @@ impl Simulator {
         start_class: &str,
         cname: &str,
     ) -> Option<(String, String)> {
-        if self.class_is_parameterized(start_class) || !self.class_is_parameterized(cname) {
+        if !self.class_is_parameterized(cname) {
             return None;
+        }
+        if self.class_is_parameterized(start_class) {
+            // A bare scope on the parameterized class itself (`db::exists`)
+            // binds its default specialization — the same storage
+            // `db#()::exists` and `db#(int)::exists` (the default spelled
+            // out) use, never a separate unspecialized cell. A bare scope
+            // on a parameterized SUBCLASS binds that subclass's default
+            // specialization, mapped through its extends clause.
+            if self.class_origin(start_class) == cname {
+                return self
+                    .default_spec_sig(cname)
+                    .map(|sig| (cname.to_string(), sig));
+            }
+            if !self.class_extends(start_class, cname) {
+                return None;
+            }
+            let seed = self.default_param_bindings(start_class)?;
+            return self.static_receiver_spec_seeded(start_class, cname, seed);
         }
         if !self.class_extends(start_class, cname) {
             return None;
         }
         self.static_receiver_spec(start_class, cname)
+    }
+
+    /// The specialization signature of `class`'s DEFAULT specialization
+    /// (every parameter at its declared default, exactly what
+    /// `class#()::member` canonicalizes to), or `None` when the class is
+    /// not parameterized or some parameter has no default — then no
+    /// default specialization exists for a bare scope to bind.
+    pub(super) fn default_spec_sig(&self, class: &str) -> Option<String> {
+        let bindings = self.default_param_bindings(class)?;
+        let _ = bindings;
+        Some(self.canonicalize_spec_sig(class, ""))
+    }
+
+    /// Each header parameter of `class` bound to its declared default
+    /// fragment, in declaration order; `None` when the class is not
+    /// parameterized or a parameter has no default.
+    pub(super) fn default_param_bindings(
+        &self,
+        class: &str,
+    ) -> Option<std::collections::HashMap<String, String>> {
+        if let Some(cached) = self
+            .spec_sig_cache
+            .borrow()
+            .default_bindings
+            .get(class)
+            .cloned()
+        {
+            return cached;
+        }
+        let result = self.default_param_bindings_uncached(class);
+        self.spec_sig_cache
+            .borrow_mut()
+            .default_bindings
+            .insert(class.to_string(), result.clone());
+        result
+    }
+
+    fn default_param_bindings_uncached(
+        &self,
+        class: &str,
+    ) -> Option<std::collections::HashMap<String, String>> {
+        let cd = self.module.classes.get(class)?;
+        let order: &[String] = if cd.param_order.is_empty() {
+            &cd.type_param_names
+        } else {
+            &cd.param_order
+        };
+        if order.is_empty() {
+            return None;
+        }
+        let mut bound: Vec<String> = Vec::with_capacity(order.len());
+        let mut out: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+        for (i, pname) in order.iter().enumerate() {
+            let has_default = cd.type_param_defaults.iter().any(|(n, _)| n == pname)
+                || cd
+                    .param_defaults
+                    .iter()
+                    .any(|(n, init)| n == pname && init.is_some());
+            if !has_default {
+                return None;
+            }
+            // A default that cannot be reduced to a fragment here keeps
+            // its spelled form (earlier parameters substituted), which
+            // canonicalization resolves the same way the explicit
+            // spelling does. The parameter's own NAME is never a
+            // fragment: it keyed the default specialization as `C#(W)`,
+            // a cell no explicit specialization shares.
+            let frag = self.param_default_fragment(cd, i, &bound).unwrap_or_else(|| {
+                let spelled = cd
+                    .param_defaults
+                    .iter()
+                    .find(|(n, _)| n == pname)
+                    .and_then(|(_, init)| init.as_ref())
+                    .and_then(|init| self.expr_to_spec_fragment(init));
+                match spelled {
+                    Some(mut text) => {
+                        for (j, p) in order[..i.min(bound.len())].iter().enumerate() {
+                            text = Self::replace_ident_token(&text, p, bound[j].trim());
+                        }
+                        text
+                    }
+                    None => pname.clone(),
+                }
+            });
+            bound.push(frag.clone());
+            out.insert(pname.clone(), frag);
+        }
+        Some(out)
+    }
+
+    /// Whether the active specialization is one of `class` or of a
+    /// subclass of it — the accesses whose statics key by that
+    /// specialization rather than by a bare scope's default.
+    /// Whether the lexically enclosing class is `class` or a subclass of
+    /// it — inside its own declaration a bare scope (or an unqualified
+    /// static) is the CURRENT specialization (§8.25.1), even while a
+    /// callee specialization is active for argument evaluation (§13.5:
+    /// `registry#(cb_t)::add(cb)` inside `seq#(real)` reads
+    /// `seq#(real)`'s `cb`, not the default specialization's).
+    pub(super) fn lexical_context_is_a(&self, class: &str) -> bool {
+        self.class_context_stack
+            .last()
+            .and_then(|c| c.as_deref())
+            .is_some_and(|ctx| self.class_is_a(ctx, class))
+    }
+
+    pub(super) fn current_spec_relates_to(&self, class: &str) -> bool {
+        self.current_spec.as_ref().is_some_and(|(b, s)| {
+            b == class || self.class_extends(&self.spec_entry_cow(b, s), class)
+        })
+    }
+
+    /// Run the per-specialization static initializers for the
+    /// specialization a bare `class::member` access binds: the active one
+    /// when it relates to `class`, else `class`'s default specialization.
+    /// Without this, a first bare access (`db::q.size()`) read a
+    /// collection store that was never created while `db#(int)::q` held
+    /// the initializer's contents.
+    pub(super) fn ensure_bare_scope_statics(&mut self, class: &str) {
+        if self.lexical_context_is_a(class) {
+            // The current specialization's statics, which may be the
+            // caller's on the scope stack while a callee spec is active.
+            let spec = self
+                .current_spec
+                .clone()
+                .filter(|(b, s)| {
+                    b == class || self.class_extends(&self.spec_entry_cow(b, s), class)
+                })
+                .or_else(|| {
+                    self.spec_scope_stack
+                        .iter()
+                        .rev()
+                        .find(|(b, s)| {
+                            b == class
+                                || self.class_extends(&self.spec_entry_cow(b, s), class)
+                        })
+                        .cloned()
+                });
+            if let Some((b, s)) = spec {
+                self.ensure_spec_statics(&b, &s);
+            }
+            return;
+        }
+        if let Some((b, s)) = self.current_spec.clone()
+            && (b == class || self.class_extends(&self.spec_entry_cow(&b, &s), class))
+        {
+            self.ensure_spec_statics(&b, &s);
+            return;
+        }
+        if let Some(sig) = self.default_spec_sig(class) {
+            self.ensure_spec_statics(class, &sig);
+        }
+    }
+
+    /// Bind the default specialization of `class` as the active one for a
+    /// bare-scope access (`db::exists(...)`, `db::cnt`) when no relating
+    /// specialization is active, so the access shares storage with
+    /// `db#()::`/`db#(int)::` and a static method body sees the default
+    /// type/value parameters. Returns the saved specialization to pass to
+    /// `restore_bare_scope_spec`, or `None` when nothing was bound (a
+    /// relating specialization is active — inside `C#(32)`, `C::member`
+    /// is the current specialization, §8.25.1 — or the class has no
+    /// default specialization).
+    pub(super) fn bind_bare_scope_spec(
+        &mut self,
+        class: &str,
+    ) -> Option<Option<(String, String)>> {
+        if self.current_spec_relates_to(class) || self.lexical_context_is_a(class) {
+            return None;
+        }
+        let sig = self.default_spec_sig(class)?;
+        self.ensure_spec_statics(class, &sig);
+        let saved = self.current_spec.replace((class.to_string(), sig));
+        if let Some(cs) = &saved {
+            self.spec_scope_stack.push(cs.clone());
+        }
+        Some(saved)
+    }
+
+    pub(super) fn restore_bare_scope_spec(&mut self, saved: Option<Option<(String, String)>>) {
+        if let Some(saved) = saved {
+            if saved.is_some() {
+                self.spec_scope_stack.pop();
+            }
+            self.current_spec = saved;
+        }
     }
 
     /// Resolve a CLASS-SCOPED constant `ClassName::member` — an enum literal
@@ -4899,6 +5237,16 @@ impl Simulator {
     }
 
     pub(super) fn class_static_get(&mut self, start_class: &str, prop: &str) -> Option<Value> {
+        // A bare-scope read (`db::cnt`) binds the default specialization
+        // (see `bind_bare_scope_spec`): same cell as `db#()::cnt`, with
+        // its initializers run.
+        let saved = self.bind_bare_scope_spec(start_class);
+        let v = self.class_static_get_inner(start_class, prop);
+        self.restore_bare_scope_spec(saved);
+        v
+    }
+
+    fn class_static_get_inner(&mut self, start_class: &str, prop: &str) -> Option<Value> {
         let key = self.static_prop_key(start_class, prop)?;
         if !self.class_statics.contains_key(&key) {
             // Key head is `DeclClass` or `DeclClass#spec`; strip the spec
@@ -5504,6 +5852,12 @@ pub(super) struct SpecSigCache {
     no_ctx: HashMap<String, HashMap<String, String>>,
     last_in_ctx: Option<(SpecSigCtxKey, HashMap<String, HashMap<String, String>>)>,
     in_ctx: HashMap<SpecSigCtxKey, HashMap<String, HashMap<String, String>>>,
+    /// `default_param_bindings` per class: a pure function of the class
+    /// declaration, rebuilt on every bare-scope access before this cache
+    /// (a HashMap and a signature per static read of a parameterized
+    /// class).
+    default_bindings:
+        HashMap<String, Option<std::collections::HashMap<String, String>>>,
 }
 
 impl SpecSigCache {
