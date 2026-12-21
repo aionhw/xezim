@@ -59,6 +59,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Allow registering an abstract class with a factory: its own
+  macro-generated `create()` no longer fails elaboration (§8.21).
+  Actually creating an abstract object is a run-time fatal. A virtual
+  method that does not return the class or an ancestor is not a
+  factory `create()` and its `new` stays an elaboration error.
 
 **Performance**
 

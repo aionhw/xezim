@@ -3876,6 +3876,27 @@ impl Simulator {
         type_args: Option<&[Expression]>,
         caller_spec: Option<Option<(String, String)>>,
     ) -> Value {
+        // §8.21: actually creating an abstract (or interface) class object
+        // is illegal. Most spellings are rejected at elaboration, but a
+        // factory `create()` inside the abstract class itself — and a
+        // generic registry whose type parameter is bound to an abstract
+        // class — can only be judged when the `new` executes: registering
+        // an abstract class is legal, creating one is not.
+        if class_def.is_interface || class_def.is_virtual || class_def.has_pure_virtual {
+            let kind = if class_def.is_interface {
+                "interface"
+            } else {
+                "abstract"
+            };
+            let m = format!(
+                "[xezim][fatal] Cannot instantiate {kind} class '{}' (t={})",
+                class_def.name, self.time
+            );
+            self.record_output(m.clone());
+            self.stdout_writeln(&m);
+            self.abort_run();
+            return Value::zero(32);
+        }
         // Per-specialization static initialization for a PARAMETERIZED
         // class: run its static-call initializers (e.g. callback registration
         // macro expansions: `static bit = callbacks#(T,CB)::m_register_pair(...)`)
