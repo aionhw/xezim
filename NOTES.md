@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Decay a trireg's charge to x after its charge decay time, the third
+  delay of the declaration (`trireg #(0, 0, 50) t;`), unless a driver
+  drives it again first. The charge never decayed, and the third delay
+  acted as a turn-off delay (§28.16.2).
 - Hold a trireg's charge at its declared size (`small`, `medium`, `large`)
   for `%v`; every charge showed as `Me`. A trireg with a driver of pull
   strength keeps its value when the driver turns off; it went to z

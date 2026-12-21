@@ -149,5 +149,7 @@ mod path_delay_output_reg;
 mod resistive_mos_strength;
 #[path = "gates/resistive_tran_strength.rs"]
 mod resistive_tran_strength;
+#[path = "gates/trireg_charge_decay.rs"]
+mod trireg_charge_decay;
 #[path = "gates/trireg_charge_strength.rs"]
 mod trireg_charge_strength;
