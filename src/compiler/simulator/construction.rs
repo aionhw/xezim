@@ -5724,6 +5724,7 @@ impl Simulator {
                     return Value::zero(32);
                 }
                 "get" | "peek" => {
+                    let kind = self.mbx_front_kind(handle);
                     let val = if method_name == "get" {
                         self.mbx_dequeue(handle)
                     } else {
@@ -5749,7 +5750,7 @@ impl Simulator {
                         }
                     }
                     if let (Some(v), Some(arg)) = (&val, args.first()) {
-                        self.mbx_assign_delivered(arg, v, method_name == "get");
+                        self.mbx_assign_delivered(arg, v, method_name == "get", &kind);
                     } else if method_name == "get"
                         && let Some(v) = &val
                     {
@@ -5789,13 +5790,14 @@ impl Simulator {
                     {
                         return Self::mbx_type_mismatch_result();
                     }
+                    let kind = self.mbx_front_kind(handle);
                     let val = if method_name == "try_get" {
                         self.mbx_dequeue(handle)
                     } else {
                         self.mailboxes.get(&handle).and_then(|q| q.front().cloned())
                     };
                     if let (Some(v), Some(arg)) = (&val, args.first()) {
-                        self.mbx_assign_delivered(arg, v, method_name == "try_get");
+                        self.mbx_assign_delivered(arg, v, method_name == "try_get", &kind);
                         if method_name == "try_get" {
                             self.admit_mailbox_put_waiter(handle);
                         }

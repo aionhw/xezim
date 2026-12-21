@@ -17,6 +17,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- Deliver a `mailbox #(string)` message whole into a `string` variable
+  (§15.4.2, §6.16). Delivery resized the message to the destination's
+  inferred width, so an empty subroutine local silently received `""`
+  and a class property only the last four characters.
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

@@ -170,6 +170,8 @@ mod foreach_packed_multidim;
 mod lrm_audit_argument_passing;
 #[path = "collections/mailbox_unpacked_struct.rs"]
 mod mailbox_unpacked_struct;
+#[path = "collections/mailbox_string_message.rs"]
+mod mailbox_string_message;
 #[path = "collections/queue_concat_index_prefilled_prefix.rs"]
 mod queue_concat_index_prefilled_prefix;
 #[path = "collections/std_randomize_multidim.rs"]

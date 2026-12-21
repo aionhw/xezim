@@ -1646,9 +1646,9 @@ impl Simulator {
                 let arg_val = args.first().map(|a| self.eval_expr(a));
 
                 if self.mailboxes.contains_key(&handle) {
-                    if let Some(val) = self.mbx_dequeue(handle) {
+                    if let Some((val, kind)) = self.mbx_dequeue_kind(handle) {
                         if let Some(arg) = args.first() {
-                            self.mbx_assign_delivered(arg, &val, true);
+                            self.mbx_assign_delivered(arg, &val, true, &kind);
                         } else {
                             self.discard_mailbox_pattern(&val);
                         }
@@ -1698,9 +1698,9 @@ impl Simulator {
                     {
                         return Self::mbx_type_mismatch_result();
                     }
-                    if let Some(v) = self.mbx_dequeue(handle) {
+                    if let Some((v, kind)) = self.mbx_dequeue_kind(handle) {
                         if let Some(arg) = args.first() {
-                            self.mbx_assign_delivered(arg, &v, true);
+                            self.mbx_assign_delivered(arg, &v, true, &kind);
                             self.admit_mailbox_put_waiter(handle);
                             return Value::from_u64(1, 32);
                         }
