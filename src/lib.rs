@@ -675,13 +675,13 @@ const ELAB_CONST_SYSFUNCS: &[&str] = &[
 fn contains_simtime_syscall(e: &ast::expr::Expression) -> bool {
     let mut found = false;
     type_lint::visit_expr(e, &mut |e| {
-        if let ast::expr::ExprKind::SystemCall { name, .. } = &e.kind
-            && !ELAB_CONST_SYSFUNCS.contains(&name.as_str())
+        if let ast::expr::ExprKind::SystemCall(bx_system_call) = &e.kind
+            && !ELAB_CONST_SYSFUNCS.contains(&bx_system_call.name.as_str())
             && !matches!(
-                name.as_str(),
+                bx_system_call.name.as_str(),
                 "$__xz_named_cast" | "$__xz_type_cast" | "$__xz_size_cast"
             )
-        {
+        {let _name = &bx_system_call.name;
             found = true;
         }
     });
@@ -733,13 +733,13 @@ fn elab_classifies_const(
             parts.iter().all(|p| elab_classifies_const(p, elab, scope))
         }
         ExprKind::Paren(inner) => elab_classifies_const(inner, elab, scope),
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
             elab_classifies_const(expr, elab, scope) || has_param(&member.name)
         }
         ExprKind::Index { expr, index } => {
             elab_classifies_const(expr, elab, scope) && elab_classifies_const(index, elab, scope)
         }
-        ExprKind::SystemCall { args, .. } => {
+        ExprKind::SystemCall(bx_system_call1) => {let args = &bx_system_call1.args;
             args.iter().all(|a| elab_classifies_const(a, elab, scope))
         }
         _ => false,
@@ -749,7 +749,7 @@ fn elab_classifies_const(
 fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
     use ast::expr::{ExprKind, Expression, HierPathSegment, HierarchicalIdentifier};
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -763,7 +763,7 @@ fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         span,
     )
 }
@@ -1029,10 +1029,10 @@ pub fn defer_static_syscall_inits(
         let mut bindings = xezim_core::hasher::HashMap::default();
         let qualify = |name: &ast::Identifier| {
             ast::expr::Expression::new(
-                ast::expr::ExprKind::MemberAccess {
+                ast::expr::ExprKind::MemberAccess(Box::new(ast::expr::MemberAccessData {
                     expr: Box::new(make_bare_ident(&p.name.name, name.span)),
                     member: name.clone(),
-                },
+                })),
                 name.span,
             )
         };

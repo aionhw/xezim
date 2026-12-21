@@ -445,6 +445,19 @@ pub enum TsInsn {
         i: u16,
         w: u32,
     },
+    /// Dynamic-indexed part-select `base[idx +: w]` (up) / `base[idx -: w]`
+    /// (down) of a ≤64-bit operand: `regs[d] = (regs[s] >> lo) & mask` with
+    /// `lo = idx` / `lo = idx - (w-1)` (clamped to 0). The base is X-free, so
+    /// an out-of-range index just truncates to the in-range bits (the
+    /// four-state all-X fill cannot arise).
+    RangeSelW {
+        d: u16,
+        s: u16,
+        i: u16,
+        w: u32,
+        down: bool,
+        mask: u64,
+    },
     Leq {
         d: u16,
         a: u16,
@@ -826,6 +839,17 @@ pub enum TsInsn {
         lo: u16,
         w: u16,
     },
+    /// Wide (65..=512) arithmetic shift-right in the wide bank. `amt` is a
+    /// NARROW register. Result width = `w` = the source width: the MSB is the
+    /// sign bit (bytecode emits AShr only in a signed context), the vacated
+    /// high bits are sign-filled, and an amount ≥ w yields all-sign-bits (not
+    /// 0, unlike a logical shift).
+    WAShr {
+        d: u16,
+        s: u16,
+        amt: u16,
+        w: u32,
+    },
     /// Narrow (≤64) slice of a wide register.
     RangeFromW {
         d: u16,
@@ -889,6 +913,33 @@ pub enum TsInsn {
         a: u16,
         b: u16,
         mask: u64,
+    },
+    /// Unsigned divide at max operand width (both operands unsigned); bails
+    /// on `b == 0`, matching the 4-state all-X result. `mask` keeps the
+    /// quotient masked to the static width.
+    Div {
+        d: u16,
+        a: u16,
+        b: u16,
+        mask: u64,
+    },
+    /// Two's-complement negation at the operand width, masked (`-src`). The
+    /// 4-state form yields all-X only when an operand bit is unknown; the
+    /// two-state pipeline runs X-free, so negation is just `!src + 1`.
+    Negate {
+        d: u16,
+        s: u16,
+        mask: u64,
+    },
+    /// Arithmetic shift-right of an UNSIGNED bit pattern, sign-filling from
+    /// its MSB (the bytecode emits this only for a signed context; the MSB
+    /// bit is runtime data, so the executor re-derives it). `w` is the
+    /// operand width.
+    AShr {
+        d: u16,
+        s: u16,
+        amt: u16,
+        w: u32,
     },
     /// Wide (65..=512-bit) slice of a SIGNAL into the wide bank; bails
     /// when any bit of the slice holds X/Z.
@@ -1040,6 +1091,7 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WOr { .. }
             | TsInsn::WNot { .. }
             | TsInsn::WRange { .. }
+            | TsInsn::WAShr { .. }
             | TsInsn::RangeFromW { .. }
             | TsInsn::BitFromW { .. }
             | TsInsn::WConcat { .. }
@@ -1257,8 +1309,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Lt { .. }
             | TsInsn::CmpS { .. }
             | TsInsn::BitDyn { .. }
-            | TsInsn::Leq { .. }
-            | TsInsn::Gt { .. }
+            | TsInsn::Leq { .. }            | TsInsn::Gt { .. }
             | TsInsn::Geq { .. }
             | TsInsn::LogNot { .. }
             | TsInsn::LogAnd { .. }
@@ -1277,6 +1328,10 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::RedOr { .. }
             | TsInsn::RedXor { .. }
             | TsInsn::Mod { .. }
+            | TsInsn::Div { .. }
+            | TsInsn::Negate { .. }
+            | TsInsn::AShr { .. }
+            | TsInsn::RangeSelW { .. }
             | TsInsn::WRedOr { .. }
             | TsInsn::WRedAnd { .. }
             | TsInsn::RedAnd { .. }
@@ -1287,6 +1342,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::WOr { .. }
             | TsInsn::WNot { .. }
             | TsInsn::WRange { .. }
+            | TsInsn::WAShr { .. }
             | TsInsn::RangeFromW { .. }
             | TsInsn::BitFromW { .. }
             | TsInsn::WConcat { .. }
@@ -1428,29 +1484,38 @@ fn ts_raw_hazard(
             ));
         };
         match insn {
-            Insn::LoadSignal(_, sig) | Insn::LoadSignalSigned(_, sig) => ld(Base::Sig(*sig), FULL),
+            Insn::LoadSignal(_, sig) => ld(Base::Sig(*sig), FULL), Insn::LoadSignalSigned(_, sig) => ld(Base::Sig(*sig), FULL),
             Insn::LoadSignalBit(_, sig, b) => ld(Base::Sig(*sig), (*b, *b)),
-            Insn::LoadSignalRange(_, sig, l, r) => ld(Base::Sig(*sig), rng(*l, *r)),
+            Insn::LoadSignalRange(b_load_signal_range) => { let (_, sig, l, r) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); ld(Base::Sig(*sig), rng(*l, *r))},
             Insn::BranchIfSignalFalse(sig, _, b) => ld(
                 Base::Sig(*sig),
                 if *b == u32::MAX { FULL } else { (*b, *b) },
             ),
-            Insn::LoadArrayElem(_, arr, _) => ld(arr_base(arr), FULL),
-            Insn::NbaAssignArrayRead(_, arr, isig, _) => {
-                ld(arr_base(arr), FULL);
-                ld(Base::Sig(*isig), FULL);
+            Insn::LoadArrayElem(b_load_array_elem) => { let (_, arr, _) = (&b_load_array_elem.dest, &b_load_array_elem.array, &b_load_array_elem.index_reg); ld(arr_base(arr), FULL)},
+            Insn::NbaAssignArrayRead(d) => {
+                ld(arr_base(&d.array), FULL);
+                ld(Base::Sig(d.idx_sig), FULL);
             }
             _ => {}
         }
         let st = match insn {
-            Insn::BlockingAssign(sig, _, _) | Insn::BlockingAssignString(sig, _)
-            | Insn::BlockingAssignDelayed(sig, _, _) => Some(Acc {
+            Insn::BlockingAssign(sig, _, _) => Some(Acc {
                 base: Base::Sig(*sig),
                 lo: 0,
                 hi: u32::MAX,
                 protects: true,
-            }),
-            Insn::BlockingAssignRange(sig, hi, lo, _) => {
+            }), Insn::BlockingAssignString(sig, _) => Some(Acc {
+                base: Base::Sig(*sig),
+                lo: 0,
+                hi: u32::MAX,
+                protects: true,
+            }), Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (sig, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); Some(Acc {
+                base: Base::Sig(*sig),
+                lo: 0,
+                hi: u32::MAX,
+                protects: true,
+            }) },
+            Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig, hi, lo, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
                 let r = rng(*hi, *lo);
                 Some(Acc {
                     base: Base::Sig(*sig),
@@ -1465,9 +1530,14 @@ fn ts_raw_hazard(
                 hi: u32::MAX,
                 protects: false,
             }),
-            Insn::BlockingAssignArray(arr, _, _, _)
-            | Insn::BlockingAssignArrayRange(arr, _, _, _, _) => Some(Acc {
-                base: arr_base(arr),
+            Insn::BlockingAssignArray(d) => Some(Acc {
+                base: arr_base(&d.array),
+                lo: 0,
+                hi: u32::MAX,
+                protects: false,
+            }),
+            Insn::BlockingAssignArrayRange(d) => Some(Acc {
+                base: arr_base(&d.array),
                 lo: 0,
                 hi: u32::MAX,
                 protects: false,
@@ -1514,11 +1584,8 @@ fn ts_raw_hazard(
     let succs = |i: usize| -> Vec<usize> {
         match &insns[i] {
             Insn::Jump(t) => vec![*t as usize],
-            Insn::BranchIfFalse(_, t)
-            | Insn::BranchUnlessZero(_, t)
-            | Insn::BranchIfSignalFalse(_, t, _)
-            | Insn::CmpBranch(_, _, _, _, t)
-            | Insn::CmpBranchConst(_, _, _, _, t) => vec![i + 1, *t as usize],
+            Insn::BranchIfFalse(_, t) => vec![i + 1, *t as usize], Insn::BranchUnlessZero(_, t) => vec![i + 1, *t as usize], Insn::BranchIfSignalFalse(_, t, _) => vec![i + 1, *t as usize], Insn::CmpBranch(b_cmp_branch) => { let (_, _, _, _, t) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); vec![i + 1, *t as usize] },
+            Insn::CmpBranchConst(d) => vec![i + 1, d.target as usize],
             Insn::CaseJump(_, cj) => cj
                 .table
                 .iter()
@@ -2027,16 +2094,12 @@ fn ts_for_each_reg_def(ins: &Insn, mut f: impl FnMut(RegId)) {
         f(a);
     }
     match ins {
-        Insn::CmpBranchConst(_, _, _, tmp, _) => f(*tmp),
+        Insn::CmpBranchConst(d) => f(d.tmp),
         Insn::BinOpConstAdd2(a) => {
             f(a.d1);
             f(a.d2);
         }
-        Insn::EvalExprFallback(_, d, _)
-        | Insn::LoadDynElem(d, _, _)
-        | Insn::QueuePop(d, ..)
-        | Insn::Format(d, _)
-        | Insn::StrOp(d, _, _) => f(*d),
+        Insn::EvalExprFallback(b_eval_expr_fallback) => { let (_, d, _) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width); f(*d) }, Insn::LoadDynElem(b_load_dyn_elem) => { let (d, _, _) = (&b_load_dyn_elem.dest, &b_load_dyn_elem.op, &b_load_dyn_elem.index_reg); f(*d) }, Insn::QueuePop(d, ..) => f(*d), Insn::Format(d, _) => f(*d), Insn::StrOp(b_str_op) => { let (d, _, _) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); f(*d) },
         _ => {}
     }
 }
@@ -2057,9 +2120,9 @@ fn ts_earliest_forward_branch(insns: &[Insn]) -> Vec<Option<usize>> {
             Insn::BranchIfFalse(_, t)
             | Insn::BranchUnlessZero(_, t)
             | Insn::BranchIfSignalFalse(_, t, _)
-            | Insn::CmpBranch(_, _, _, _, t)
-            | Insn::CmpBranchConst(_, _, _, _, t)
             | Insn::Jump(t) => note(*t),
+            Insn::CmpBranch(bx) => note(bx.target),
+            Insn::CmpBranchConst(d) => note(d.target),
             Insn::CaseJump(_, cj) => {
                 cj.table.iter().for_each(|&t| note(t));
                 note(cj.default);
@@ -2288,9 +2351,9 @@ pub fn lower_two_state(
             Insn::BranchIfFalse(_, t)
             | Insn::BranchUnlessZero(_, t)
             | Insn::BranchIfSignalFalse(_, t, _)
-            | Insn::CmpBranch(_, _, _, _, t)
-            | Insn::CmpBranchConst(_, _, _, _, t)
             | Insn::Jump(t) => tgts.push(*t),
+            Insn::CmpBranch(bx) => tgts.push(bx.target),
+            Insn::CmpBranchConst(d) => tgts.push(d.target),
             Insn::CaseJump(_, cj) => {
                 tgts.extend(cj.table.iter().copied());
                 tgts.push(cj.default);
@@ -2565,16 +2628,17 @@ pub fn lower_two_state(
             // No-op here: every lowered register is unsigned by construction
             // (signed sources bail below).
             Insn::ClearSigned(r) => sg[*r as usize] = false,
-            Insn::LoadSignal(d, sig) | Insn::LoadSignalSigned(d, sig) => {
+            Insn::LoadSignal(d, sig) => {
                 let sig = *sig as usize;
                 // A signed source (an `integer` loop counter, typically) is
-                // admitted narrow only, as an unsigned bit pattern tagged
-                // signed in `sg`; wide signed sources still bail.
+                // admitted narrow as an unsigned bit pattern tagged signed in
+                // `sg`; a WIDE signed source is admitted into the wide bank the
+                // same way — the bank stores raw bit patterns, so a signedness
+                // tag only drives signed compares/widening (which gate
+                // themselves) and AShr (which re-derives the sign from the
+                // runtime MSB).
                 let signed = signal_signed.get(sig).copied().unwrap_or(true)
                     || matches!(insn, Insn::LoadSignalSigned(..));
-                if signed && !sig_ok(sig) {
-                    gate!("wide signed signal");
-                }
                 if sig_ok(sig) {
                     note_read(
                         sig,
@@ -2600,6 +2664,51 @@ pub fn lower_two_state(
                         reads_wide.push((s32, skip));
                     }
                     def!(rw, *d, signal_widths[sig]);
+                    sg[*d as usize] = signed;
+                    out.push(TsInsn::WLoadSig {
+                        d: *d as u16,
+                        sig: sig as u32,
+                    });
+                } else {
+                    gate!("signal >512b");
+                }
+            }, Insn::LoadSignalSigned(d, sig) => {
+                let sig = *sig as usize;
+                // A signed source (an `integer` loop counter, typically) is
+                // admitted narrow as an unsigned bit pattern tagged signed in
+                // `sg`; a WIDE signed source is admitted into the wide bank the
+                // same way — the bank stores raw bit patterns, so a signedness
+                // tag only drives signed compares/widening (which gate
+                // themselves) and AShr (which re-derives the sign from the
+                // runtime MSB).
+                let signed = signal_signed.get(sig).copied().unwrap_or(true)
+                    || matches!(insn, Insn::LoadSignalSigned(..));
+                if sig_ok(sig) {
+                    note_read(
+                        sig,
+                        0,
+                        signal_widths[sig],
+                        true,
+                        stored.contains(&(sig as u32)),
+                        &mut reads_whole,
+                        &mut reads_slice,
+                    );
+                    def!(rw, *d, signal_widths[sig]);
+                    sg[*d as usize] = signed;
+                    out.push(TsInsn::LoadSig {
+                        d: *d as u16,
+                        sig: sig as u32,
+                    });
+                } else if sig_ok_wide(sig) {
+                    let skip = !side_effects || stored.contains(&(sig as u32));
+                    let s32 = sig as u32;
+                    if let Some(e) = reads_wide.iter_mut().find(|(x, _)| *x == s32) {
+                        e.1 &= skip;
+                    } else {
+                        reads_wide.push((s32, skip));
+                    }
+                    def!(rw, *d, signal_widths[sig]);
+                    sg[*d as usize] = signed;
                     out.push(TsInsn::WLoadSig {
                         d: *d as u16,
                         sig: sig as u32,
@@ -2709,7 +2818,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::LoadSignalRange(d, sig, l, r) => {
+            Insn::LoadSignalRange(b_load_signal_range1) => {let (d, sig, l, r) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right);
                 let sig = *sig as usize;
                 let (hi, lo) = (*l.max(r), *l.min(r));
                 if !sig_ok_slice(sig) || hi >= signal_widths[sig] || hi > u16::MAX as u32 {
@@ -2803,7 +2912,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::RangeSelectConst(d, s, l, r) => {
+            Insn::RangeSelectConst(b_range_select_const) => {let (d, s, l, r) = (&b_range_select_const.dest, &b_range_select_const.base, &b_range_select_const.left, &b_range_select_const.right);
                 let sw = rw[*s as usize]?;
                 let (hi, lo) = (*l.max(r), *l.min(r));
                 if hi >= sw || hi > 511 {
@@ -2834,6 +2943,31 @@ pub fn lower_two_state(
                         lo: lo as u8,
                         mask: ts_mask(w),
                     }
+                });
+            }
+            // §11.5.1 indexed part-select `base[idx +: w]` / `base[idx -: w]`
+            // with a constant width. The index is runtime; the base is an
+            // X-free two-state pattern, so an out-of-range index truncates the
+            // read to the in-range bits (no x fill). Computed as a dynamic
+            // shift+mask, matching `oob_range_select` on a clean value.
+            Insn::RangeSelectW(b_range_select_w) => {let (d, base, idx, w, up) = (&b_range_select_w.dest, &b_range_select_w.base, &b_range_select_w.idx, &b_range_select_w.width, &b_range_select_w.up);
+                narrow_reg!(rw, *base, "wide operand (rngselw)");
+                let wi = narrow_reg!(rw, *idx, "wide part-select index");
+                if wi > 24 {
+                    gate!("wide part-select index");
+                }
+                let w = *w;
+                if w == 0 || w > 64 || rw[*base as usize].unwrap() > 64 {
+                    gate!("bare bail at bytecode.rs:range-select-w");
+                }
+                def!(rw, *d, w);
+                out.push(TsInsn::RangeSelW {
+                    d: *d as u16,
+                    s: *base as u16,
+                    i: *idx as u16,
+                    w,
+                    down: !*up,
+                    mask: ts_mask(w),
                 });
             }
             // A plain register copy. Lowered as `d = s | s`, which is exact
@@ -2888,7 +3022,10 @@ pub fn lower_two_state(
             // by the register width, so adopting the max would change those
             // results. Unequal branches bail (conservative, still covers the
             // ordinary same-width mux).
-            Insn::Select(d, c, a, b) => {
+            Insn::Select(b_select) => {let (d, c, a, b) = (&b_select.dest, &b_select.cond, &b_select.r#then, &b_select.r#else);
+                if b_select.kind != SelectKind::Bits {
+                    gate!("nonintegral select");
+                }
                 let (wc, wa, wb) = (rw[*c as usize]?, rw[*a as usize]?, rw[*b as usize]?);
                 if wa != wb {
                     gate!("select branch widths differ");
@@ -2914,10 +3051,151 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::BitXor(d, a, b)
-            | Insn::BitXnor(d, a, b)
-            | Insn::BitAnd(d, a, b)
-            | Insn::BitOr(d, a, b) => {
+            Insn::BitXor(d, a, b) => {
+                let (wa, wb) = (rw[*a as usize]?, rw[*b as usize]?);
+                let (aw, bw) = (wa > 64, wb > 64);
+                if aw != bw {
+                    // Mixed-bank operands — bail rather than model the
+                    // zero-extension across banks.
+                    gate!("mixed-width bitop");
+                }
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                if both_sg && wa != wb && (if wa < wb { mn!(*a) } else { mn!(*b) }) {
+                    gate!("signed widening (bitop)");
+                }
+                let w = wa.max(wb);
+                if aw && w > 512 {
+                    gate!("wide bitop >512b");
+                }
+                def!(rw, *d, w);
+                sg[*d as usize] = both_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if aw {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::WXor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::WXor { d, a, b });
+                            out.push(TsInsn::WNot {
+                                d,
+                                s: d,
+                                w: w as u16,
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::WAnd { d, a, b }),
+                        _ => out.push(TsInsn::WOr { d, a, b }),
+                    }
+                } else {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::Xor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::Xor { d, a, b });
+                            out.push(TsInsn::Not {
+                                d,
+                                s: d,
+                                mask: ts_mask(w),
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::And { d, a, b }),
+                        _ => out.push(TsInsn::Or { d, a, b }),
+                    }
+                }
+            }, Insn::BitXnor(d, a, b) => {
+                let (wa, wb) = (rw[*a as usize]?, rw[*b as usize]?);
+                let (aw, bw) = (wa > 64, wb > 64);
+                if aw != bw {
+                    // Mixed-bank operands — bail rather than model the
+                    // zero-extension across banks.
+                    gate!("mixed-width bitop");
+                }
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                if both_sg && wa != wb && (if wa < wb { mn!(*a) } else { mn!(*b) }) {
+                    gate!("signed widening (bitop)");
+                }
+                let w = wa.max(wb);
+                if aw && w > 512 {
+                    gate!("wide bitop >512b");
+                }
+                def!(rw, *d, w);
+                sg[*d as usize] = both_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if aw {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::WXor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::WXor { d, a, b });
+                            out.push(TsInsn::WNot {
+                                d,
+                                s: d,
+                                w: w as u16,
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::WAnd { d, a, b }),
+                        _ => out.push(TsInsn::WOr { d, a, b }),
+                    }
+                } else {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::Xor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::Xor { d, a, b });
+                            out.push(TsInsn::Not {
+                                d,
+                                s: d,
+                                mask: ts_mask(w),
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::And { d, a, b }),
+                        _ => out.push(TsInsn::Or { d, a, b }),
+                    }
+                }
+            }, Insn::BitAnd(d, a, b) => {
+                let (wa, wb) = (rw[*a as usize]?, rw[*b as usize]?);
+                let (aw, bw) = (wa > 64, wb > 64);
+                if aw != bw {
+                    // Mixed-bank operands — bail rather than model the
+                    // zero-extension across banks.
+                    gate!("mixed-width bitop");
+                }
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                if both_sg && wa != wb && (if wa < wb { mn!(*a) } else { mn!(*b) }) {
+                    gate!("signed widening (bitop)");
+                }
+                let w = wa.max(wb);
+                if aw && w > 512 {
+                    gate!("wide bitop >512b");
+                }
+                def!(rw, *d, w);
+                sg[*d as usize] = both_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if aw {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::WXor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::WXor { d, a, b });
+                            out.push(TsInsn::WNot {
+                                d,
+                                s: d,
+                                w: w as u16,
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::WAnd { d, a, b }),
+                        _ => out.push(TsInsn::WOr { d, a, b }),
+                    }
+                } else {
+                    match insn {
+                        Insn::BitXor(..) => out.push(TsInsn::Xor { d, a, b }),
+                        Insn::BitXnor(..) => {
+                            out.push(TsInsn::Xor { d, a, b });
+                            out.push(TsInsn::Not {
+                                d,
+                                s: d,
+                                mask: ts_mask(w),
+                            });
+                        }
+                        Insn::BitAnd(..) => out.push(TsInsn::And { d, a, b }),
+                        _ => out.push(TsInsn::Or { d, a, b }),
+                    }
+                }
+            }, Insn::BitOr(d, a, b) => {
                 let (wa, wb) = (rw[*a as usize]?, rw[*b as usize]?);
                 let (aw, bw) = (wa > 64, wb > 64);
                 if aw != bw {
@@ -2988,9 +3266,55 @@ pub fn lower_two_state(
                     }
                 });
             }
+            // §11.4.3 two's-complement negation. Two-state patterns are X-free,
+            // and every lowered register is an unsigned bit pattern, so `-x`
+            // is `(!x + 1) & mask` — the 4-state all-X case (unknown operand
+            // bit) cannot arise. Result keeps the operand width.
+            Insn::Negate(d, s) => {
+                let w = rw[*s as usize]?;
+                if w > 64 {
+                    gate!("wide operand (negate)");
+                }
+                let s_sg = sg[*s as usize];
+                def!(rw, *d, w);
+                sg[*d as usize] = s_sg;
+                out.push(TsInsn::Negate {
+                    d: *d as u16,
+                    s: *s as u16,
+                    mask: ts_mask(w),
+                });
+            }
             // Wrapping at max operand width; zero-extension is the correct
             // §11.8.1 widening because both registers are unsigned.
-            Insn::Add(d, a, b) | Insn::Sub(d, a, b) => {
+            Insn::Add(d, a, b) => {
+                let (wa, wb) = (
+                    narrow_reg!(rw, *a, "wide operand (add/sub)"),
+                    narrow_reg!(rw, *b, "wide operand (add/sub)"),
+                );
+                let w = wa.max(wb);
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                if both_sg && wa != wb && (if wa < wb { mn!(*a) } else { mn!(*b) }) {
+                    gate!("signed widening (add/sub)");
+                }
+                def!(rw, *d, w);
+                sg[*d as usize] = both_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                out.push(if matches!(insn, Insn::Add(..)) {
+                    TsInsn::Add {
+                        d,
+                        a,
+                        b,
+                        mask: ts_mask(w),
+                    }
+                } else {
+                    TsInsn::Sub {
+                        d,
+                        a,
+                        b,
+                        mask: ts_mask(w),
+                    }
+                });
+            }, Insn::Sub(d, a, b) => {
                 let (wa, wb) = (
                     narrow_reg!(rw, *a, "wide operand (add/sub)"),
                     narrow_reg!(rw, *b, "wide operand (add/sub)"),
@@ -3022,7 +3346,25 @@ pub fn lower_two_state(
             // §11.4.10 logical shifts. Result width = LEFT operand width.
             // AShr is excluded: every lowered register is unsigned, so an
             // arithmetic shift would need sign tracking the bank lacks.
-            Insn::Shl(d, a, b) | Insn::Shr(d, a, b) => {
+            Insn::Shl(d, a, b) => {
+                let wa = narrow_reg!(rw, *a, "wide operand (shift)");
+                narrow_reg!(rw, *b, "wide shift amount");
+                let a_sg = sg[*a as usize];
+                def!(rw, *d, wa);
+                sg[*d as usize] = a_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                out.push(if matches!(insn, Insn::Shl(..)) {
+                    TsInsn::Shl {
+                        d,
+                        a,
+                        b,
+                        w: wa,
+                        mask: ts_mask(wa),
+                    }
+                } else {
+                    TsInsn::Shr { d, a, b, w: wa }
+                });
+            }, Insn::Shr(d, a, b) => {
                 let wa = narrow_reg!(rw, *a, "wide operand (shift)");
                 narrow_reg!(rw, *b, "wide shift amount");
                 let a_sg = sg[*a as usize];
@@ -3041,6 +3383,32 @@ pub fn lower_two_state(
                     TsInsn::Shr { d, a, b, w: wa }
                 });
             }
+            // §11.4.10 arithmetic shift-right: preserves the SIGN bit, filling
+            // the vacated high bits with it. The bytecode emits `AShr` only in
+            // a signed context (§11.8.1), so the left operand is a signed bit
+            // pattern (MSB = sign, runtime data): the executor re-derives it.
+            // Result width = left operand width, like `Shr`.
+            Insn::AShr(d, a, b) => {
+                let a_sg = sg[*a as usize];
+                if !a_sg {
+                    // A logical shift on an unsigned register; bytecode normally
+                    // lowers this to `Shr`, but keep the identity explicit.
+                    gate!("ashr unsigned");
+                }
+                narrow_reg!(rw, *b, "wide shift amount");
+                let wa = rw[*a as usize]?;
+                if wa > 512 {
+                    gate!("wide ashr >512b");
+                }
+                def!(rw, *d, wa);
+                sg[*d as usize] = a_sg;
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if wa > 64 {
+                    out.push(TsInsn::WAShr { d, s: a, amt: b, w: wa });
+                } else {
+                    out.push(TsInsn::AShr { d, s: a, amt: b, w: wa });
+                }
+            }
             // 4-state table semantics (x/z selector -> default) cannot lower
             // to the 2-state pipeline. `CaseJump` is the exception and is
             // handled below, as is `CaseMaskJump`: the eval-site prefilter
@@ -3053,7 +3421,43 @@ pub fn lower_two_state(
             Insn::StrOp(..) => return None,
             Insn::BlockingAssignString(..) => return None,
             // 1-bit results. CaseEq/CaseNeq equal Eq/Neq on X-free values.
-            Insn::CasezEq(d, a, b) | Insn::CasexEq(d, a, b) => {
+            Insn::CasezEq(d, a, b) => {
+                has_wild_case = true;
+                let sw = narrow_reg!(rw, *a, "wide operand (casez)");
+                let Some(pw) = rw[*b as usize] else {
+                    gate!("casez pattern width unknown");
+                };
+                if pw > 64 {
+                    gate!("wide operand (casez)");
+                }
+                let casex = matches!(insn, Insn::CasexEq(..));
+                let (pv, px) = if let Some((v, x)) = xc[*b as usize] {
+                    (v, x)
+                } else if let Some(v) = rc[*b as usize] {
+                    (v, 0u64)
+                } else {
+                    gate!("casez pattern not const");
+                };
+                let m = ts_mask(sw.max(pw));
+                // Z (val=1,xz=1) is the wildcard for casez; casex also
+                // treats X (val=0,xz=1) as one. A literal X in a casez
+                // pattern never equals a clean selector bit.
+                let wild = if casex { px } else { px & pv };
+                let (d, a) = (*d as u16, *a as u16);
+                def!(rw, d, 1);
+                if !casex && (px & !pv) != 0 {
+                    rc[d as usize] = Some(0);
+                    out.push(TsInsn::Const { d, v: 0 });
+                } else {
+                    let mask = m & !wild;
+                    out.push(TsInsn::MaskEq {
+                        d,
+                        s: a,
+                        mask,
+                        v: pv & mask,
+                    });
+                }
+            }, Insn::CasexEq(d, a, b) => {
                 has_wild_case = true;
                 let sw = narrow_reg!(rw, *a, "wide operand (casez)");
                 let Some(pw) = rw[*b as usize] else {
@@ -3090,7 +3494,26 @@ pub fn lower_two_state(
                     });
                 }
             }
-            Insn::Eq(d, a, b) | Insn::CaseEq(d, a, b) => {
+            Insn::Eq(d, a, b) => {
+                if matches!(insn, Insn::CaseEq(..)) {
+                    has_case_eq = true;
+                }
+                let wa = narrow_reg!(rw, *a, "wide operand (eq)");
+                let wb = narrow_reg!(rw, *b, "wide operand (eq)");
+                if sg[*a as usize]
+                    && sg[*b as usize]
+                    && wa != wb
+                    && (if wa < wb { mn!(*a) } else { mn!(*b) })
+                {
+                    gate!("signed widening (eq)");
+                }
+                def!(rw, *d, 1);
+                out.push(TsInsn::Eq {
+                    d: *d as u16,
+                    a: *a as u16,
+                    b: *b as u16,
+                });
+            }, Insn::CaseEq(d, a, b) => {
                 if matches!(insn, Insn::CaseEq(..)) {
                     has_case_eq = true;
                 }
@@ -3129,7 +3552,94 @@ pub fn lower_two_state(
             }
             // §5.5.1: unsigned compare when either operand is unsigned —
             // always here, since every lowered register is unsigned.
-            Insn::Lt(d, a, b) | Insn::Leq(d, a, b) | Insn::Gt(d, a, b) | Insn::Geq(d, a, b) => {
+            Insn::Lt(d, a, b) => {
+                let wa = narrow_reg!(rw, *a, "wide operand (cmp)");
+                let wb = narrow_reg!(rw, *b, "wide operand (cmp)");
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                def!(rw, *d, 1);
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if both_sg {
+                    let kind = match insn {
+                        Insn::Lt(..) => 0,
+                        Insn::Leq(..) => 1,
+                        Insn::Gt(..) => 2,
+                        _ => 3,
+                    };
+                    out.push(TsInsn::CmpS {
+                        d,
+                        a,
+                        b,
+                        kind,
+                        sa: (64 - wa) as u8,
+                        sb: (64 - wb) as u8,
+                    });
+                    continue;
+                }
+                out.push(match insn {
+                    Insn::Lt(..) => TsInsn::Lt { d, a, b },
+                    Insn::Leq(..) => TsInsn::Leq { d, a, b },
+                    Insn::Gt(..) => TsInsn::Gt { d, a, b },
+                    _ => TsInsn::Geq { d, a, b },
+                });
+            }, Insn::Leq(d, a, b) => {
+                let wa = narrow_reg!(rw, *a, "wide operand (cmp)");
+                let wb = narrow_reg!(rw, *b, "wide operand (cmp)");
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                def!(rw, *d, 1);
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if both_sg {
+                    let kind = match insn {
+                        Insn::Lt(..) => 0,
+                        Insn::Leq(..) => 1,
+                        Insn::Gt(..) => 2,
+                        _ => 3,
+                    };
+                    out.push(TsInsn::CmpS {
+                        d,
+                        a,
+                        b,
+                        kind,
+                        sa: (64 - wa) as u8,
+                        sb: (64 - wb) as u8,
+                    });
+                    continue;
+                }
+                out.push(match insn {
+                    Insn::Lt(..) => TsInsn::Lt { d, a, b },
+                    Insn::Leq(..) => TsInsn::Leq { d, a, b },
+                    Insn::Gt(..) => TsInsn::Gt { d, a, b },
+                    _ => TsInsn::Geq { d, a, b },
+                });
+            }, Insn::Gt(d, a, b) => {
+                let wa = narrow_reg!(rw, *a, "wide operand (cmp)");
+                let wb = narrow_reg!(rw, *b, "wide operand (cmp)");
+                let both_sg = sg[*a as usize] && sg[*b as usize];
+                def!(rw, *d, 1);
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                if both_sg {
+                    let kind = match insn {
+                        Insn::Lt(..) => 0,
+                        Insn::Leq(..) => 1,
+                        Insn::Gt(..) => 2,
+                        _ => 3,
+                    };
+                    out.push(TsInsn::CmpS {
+                        d,
+                        a,
+                        b,
+                        kind,
+                        sa: (64 - wa) as u8,
+                        sb: (64 - wb) as u8,
+                    });
+                    continue;
+                }
+                out.push(match insn {
+                    Insn::Lt(..) => TsInsn::Lt { d, a, b },
+                    Insn::Leq(..) => TsInsn::Leq { d, a, b },
+                    Insn::Gt(..) => TsInsn::Gt { d, a, b },
+                    _ => TsInsn::Geq { d, a, b },
+                });
+            }, Insn::Geq(d, a, b) => {
                 let wa = narrow_reg!(rw, *a, "wide operand (cmp)");
                 let wb = narrow_reg!(rw, *b, "wide operand (cmp)");
                 let both_sg = sg[*a as usize] && sg[*b as usize];
@@ -3167,7 +3677,17 @@ pub fn lower_two_state(
                     s: *s as u16,
                 });
             }
-            Insn::LogAnd(d, a, b) | Insn::LogOr(d, a, b) => {
+            Insn::LogAnd(d, a, b) => {
+                narrow_reg!(rw, *a, "wide operand (logic)");
+                narrow_reg!(rw, *b, "wide operand (logic)");
+                def!(rw, *d, 1);
+                let (d, a, b) = (*d as u16, *a as u16, *b as u16);
+                out.push(if matches!(insn, Insn::LogAnd(..)) {
+                    TsInsn::LogAnd { d, a, b }
+                } else {
+                    TsInsn::LogOr { d, a, b }
+                });
+            }, Insn::LogOr(d, a, b) => {
                 narrow_reg!(rw, *a, "wide operand (logic)");
                 narrow_reg!(rw, *b, "wide operand (logic)");
                 def!(rw, *d, 1);
@@ -3206,8 +3726,13 @@ pub fn lower_two_state(
                     mask: ts_mask(wr2),
                 });
             }
-            Insn::BinOpConst(d, s, k, kind) | Insn::CmpBranchConst(kind, s, k, d, _) => {
-                if matches!(insn, Insn::CmpBranchConst(..))
+            Insn::BinOpConst(..) | Insn::CmpBranchConst(..) => {
+                let (d, s, k, kind, branch_t) = match insn {
+                    Insn::BinOpConst(b_bin_op_const) => { let (d, s, k, kind) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); (d, s, k, kind, None)},
+                    Insn::CmpBranchConst(c) => (&c.tmp, &c.src, &c.val, &c.kind, Some(c.target)),
+                    _ => unreachable!(),
+                };
+                if branch_t.is_some()
                     && !matches!(kind, BinOpConstKind::Eq | BinOpConstKind::CaseEq)
                 {
                     gate!("unsupported constant comparison");
@@ -3228,8 +3753,8 @@ pub fn lower_two_state(
                     def!(rw, *d, 1);
                     rc[*d as usize] = Some(0);
                     out.push(TsInsn::Const { d: *d as u16, v: 0 });
-                    if let Insn::CmpBranchConst(_, _, _, _, t) = insn {
-                        out.push(TsInsn::Jmp { t: *t });
+                    if let Some(t) = branch_t {
+                        out.push(TsInsn::Jmp { t });
                     }
                     continue;
                 }
@@ -3308,8 +3833,8 @@ pub fn lower_two_state(
                         });
                     }
                 }
-                if let Insn::CmpBranchConst(_, _, _, _, t) = insn {
-                    out.push(TsInsn::BrFalse { s: *d, t: *t });
+                if let Some(t) = branch_t {
+                    out.push(TsInsn::BrFalse { s: *d, t });
                 }
             }
             Insn::Concat(d, parts) => {
@@ -3468,7 +3993,7 @@ pub fn lower_two_state(
             }
             // Fused compare+branch: decompose to the exact unfused lowering,
             // reusing the embedded dead register as the compare scratch.
-            Insn::CmpBranch(kind, a, b, tmp, t) => {
+            Insn::CmpBranch(b_cmp_branch1) => {let (kind, a, b, tmp, t) = (&b_cmp_branch1.kind, &b_cmp_branch1.l, &b_cmp_branch1.r, &b_cmp_branch1.r#tmp, &b_cmp_branch1.target);
                 let wa = narrow_reg!(rw, *a, "wide operand (cmpbranch)");
                 let wb = narrow_reg!(rw, *b, "wide operand (cmpbranch)");
                 let both_sg = sg[*a as usize] && sg[*b as usize];
@@ -3620,6 +4145,31 @@ pub fn lower_two_state(
                     mask: ts_mask(w),
                 });
             }
+            // §11.4.3 integer division at max operand width. Two-state
+            // operands are X-free so `b == 0` (the only all-X case) bails to
+            // the 4-state VM; a non-zero divisor needs no x-plane merge.
+            Insn::Div(d, a, b) => {
+                let (wa, wb) = (
+                    narrow_reg!(rw, *a, "wide operand (div)"),
+                    narrow_reg!(rw, *b, "wide operand (div)"),
+                );
+                if sg[*a as usize] && sg[*b as usize] {
+                    gate!("signed div");
+                }
+                let w = wa.max(wb);
+                if sg[*a as usize] && sg[*b as usize] && wa != wb
+                    && (if wa < wb { mn!(*a) } else { mn!(*b) })
+                {
+                    gate!("signed widening (div)");
+                }
+                def!(rw, *d, w);
+                out.push(TsInsn::Div {
+                    d: *d as u16,
+                    a: *a as u16,
+                    b: *b as u16,
+                    mask: ts_mask(w),
+                });
+            }
             // A signed tag on a narrow register: the LoadSignalSigned
             // treatment — an unsigned bit pattern marked in `sg`, which the
             // consumers that care (`mn!`) test. `int` loop counters produce
@@ -3675,7 +4225,7 @@ pub fn lower_two_state(
             }
             // `sig[lo +: W]` with a run-time `lo`: the whole signal counts
             // as read, since the slice can land anywhere in it.
-            Insn::LoadSignalRangeDyn(d, sig, lo, w) => {
+            Insn::LoadSignalRangeDyn(b_load_signal_range_dyn) => {let (d, sig, lo, w) = (&b_load_signal_range_dyn.dest, &b_load_signal_range_dyn.signal_id, &b_load_signal_range_dyn.lo_reg, &b_load_signal_range_dyn.width);
                 let sig = *sig as usize;
                 let Some(&sw) = signal_widths.get(sig) else {
                     gate!("dyn slice source oob");
@@ -3722,8 +4272,7 @@ pub fn lower_two_state(
             // `sig[lo +: W] = v` / `<= v` with a run-time `lo`. The width is
             // static only in the compiler's own shapes: `hi == lo` (one
             // bit) or `hi` defined as `lo + K` immediately upstream.
-            Insn::BlockingAssignRangeDyn(sig, hi, lo, r)
-            | Insn::NbaAssignRangeDyn(sig, hi, lo, r) => {
+            Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (sig, hi, lo, r) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); {
                 let sig = *sig as usize;
                 let Some(&sw) = signal_widths.get(sig) else {
                     gate!("dyn range dest oob");
@@ -3748,9 +4297,13 @@ pub fn lower_two_state(
                         if BytecodeCompiler::dest_reg(ins) == Some(*hi)
                             || BytecodeCompiler::in_place_reg(ins) == Some(*hi)
                         {
-                            if let Insn::BinOpConst(_, s, kk, BinOpConstKind::Add) = ins {
-                                if *s == *lo && !kk.is_signed && !kk.has_xz() {
-                                    k = kk.to_u64();
+                            if let Insn::BinOpConst(bx) = ins {
+                                if bx.kind == BinOpConstKind::Add
+                                    && bx.src == *lo
+                                    && !bx.val.is_signed
+                                    && !bx.val.has_xz()
+                                {
+                                    k = bx.val.to_u64();
                                 }
                             }
                             break;
@@ -3795,7 +4348,83 @@ pub fn lower_two_state(
                         mask,
                     }
                 });
-            }
+            } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (sig, hi, lo, r) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
+                let sig = *sig as usize;
+                let Some(&sw) = signal_widths.get(sig) else {
+                    gate!("dyn range dest oob");
+                };
+                if signal_real[sig] || sw > u16::MAX as u32 {
+                    gate!("dyn range dest shape");
+                }
+                let w = if hi == lo {
+                    1
+                } else {
+                    let mut k = None;
+                    for j in (0..ins_i).rev() {
+                        if bt_map[j + 1] {
+                            break;
+                        }
+                        let ins = &insns[j];
+                        if BytecodeCompiler::dest_reg(ins) == Some(*lo)
+                            || BytecodeCompiler::in_place_reg(ins) == Some(*lo)
+                        {
+                            break;
+                        }
+                        if BytecodeCompiler::dest_reg(ins) == Some(*hi)
+                            || BytecodeCompiler::in_place_reg(ins) == Some(*hi)
+                        {
+                            if let Insn::BinOpConst(bx) = ins {
+                                if bx.kind == BinOpConstKind::Add
+                                    && bx.src == *lo
+                                    && !bx.val.is_signed
+                                    && !bx.val.has_xz()
+                                {
+                                    k = bx.val.to_u64();
+                                }
+                            }
+                            break;
+                        }
+                    }
+                    match k {
+                        Some(k) if k < 64 => k as u32 + 1,
+                        _ => gate!("dyn range width"),
+                    }
+                };
+                if xc[*r as usize].is_some() || wfill[*r as usize].is_some() {
+                    gate!("x-const dyn range store");
+                }
+                narrow_reg!(rw, *lo, "wide range offset");
+                let cw = narrow_reg!(rw, *r, "wide store source");
+                if cw < w && mn!(*r) {
+                    gate!("signed widening (dyn range store)");
+                }
+                side_effects = true;
+                let nba = matches!(insn, Insn::NbaAssignRangeDyn(..));
+                if !nba {
+                    stored.push(sig as u32);
+                }
+                let (sig, i, s, w16, mask) =
+                    (sig as u32, *lo as u16, *r as u16, w as u16, ts_mask(w));
+                out.push(if nba {
+                    TsInsn::RangeStoreNbaDyn {
+                        sig,
+                        i,
+                        s,
+                        w: w16,
+                        sw,
+                        mask,
+                    }
+                } else {
+                    TsInsn::RangeStoreDyn {
+                        sig,
+                        i,
+                        s,
+                        w: w16,
+                        sw,
+                        mask,
+                    }
+                });
+            } }
             Insn::NbaAssignBitDyn(sig, idx, r) => {
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] || signal_widths[sig] > 64 {
@@ -3904,8 +4533,11 @@ pub fn lower_two_state(
                 }
                 if *w > 64 {
                     // Wide store: register and destination agree exactly (a
-                    // Resize precedes otherwise); signed wide targets bail.
-                    if *w > 512 || cw != *w || signal_signed[sig] {
+                    // Resize precedes otherwise). Same-width signed targets
+                    // are a plain bit-pattern copy (no sign-extension); the
+                    // two-state bank stores raw bits and signedness only
+                    // biases later signed ops (which gate themselves).
+                    if *w > 512 || cw != *w {
                         gate!("bare bail at bytecode.rs:16082");
                     }
                     side_effects = true;
@@ -3930,7 +4562,12 @@ pub fn lower_two_state(
                     });
                 }
             }
-            Insn::NbaAssignConst(sig, k, w) => {
+            Insn::NbaAssignConst(d) => {
+                let NbaAssignConstData {
+                    signal_id: sig,
+                    val: k,
+                    width: w,
+                } = &**d;
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] || *w > 64 {
                     gate!("bare bail at bytecode.rs:16102");
@@ -3943,7 +4580,7 @@ pub fn lower_two_state(
                     w: *w,
                 });
             }
-            Insn::BlockingAssignRange(sig, hi, lo, r) => {
+            Insn::BlockingAssignRange(b_blocking_assign_range1) => {let (sig, hi, lo, r) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg);
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("dest oob/real");
@@ -4055,7 +4692,7 @@ pub fn lower_two_state(
                     }
                 });
             }
-            Insn::NbaAssignRange(sig, hi, lo, r) => {
+            Insn::NbaAssignRange(b_nba_assign_range) => {let (sig, hi, lo, r) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("nba range dest oob/real");
@@ -4198,7 +4835,7 @@ pub fn lower_two_state(
                     });
                 }
             }
-            Insn::LoadArrayElem(d, array, idx_reg) => {
+            Insn::LoadArrayElem(b_load_array_elem1) => {let (d, array, idx_reg) = (&b_load_array_elem1.dest, &b_load_array_elem1.array, &b_load_array_elem1.index_reg);
                 // Every element shares the first one's shape. Wide elements
                 // (65..=512 bits) load into the wide bank; narrow signed
                 // elements (<= 64 bits) are tagged in `sg`; wide signed and
@@ -4287,7 +4924,13 @@ pub fn lower_two_state(
                     TsInsn::ElemLoad(op)
                 });
             }
-            Insn::NbaAssignArray(array, idx_reg, val_reg, w) => {
+            Insn::NbaAssignArray(d) => {
+                let NbaAssignArrayData {
+                    array,
+                    index_reg: idx_reg,
+                    value_reg: val_reg,
+                    width: w,
+                } = &**d;
                 let (first, lo, hi, ew, elem_signed) = array_info(array)?;
                 let vw = rw[*val_reg as usize]?;
                 if ew != *w {
@@ -4362,7 +5005,13 @@ pub fn lower_two_state(
                     })));
                 }
             }
-            Insn::BlockingAssignArray(array, idx_reg, val_reg, w) => {
+            Insn::BlockingAssignArray(d) => {
+                let BlockingAssignArrayData {
+                    array,
+                    index_reg: idx_reg,
+                    value_reg: val_reg,
+                    width: w,
+                } = &**d;
                 let (first, lo, hi, ew, elem_signed) = array_info(array)?;
                 let vw = rw[*val_reg as usize]?;
                 if ew != *w {
@@ -4433,7 +5082,13 @@ pub fn lower_two_state(
                     })));
                 }
             }
-            Insn::NbaAssignArrayRead(dst, array, idx_sig, w) => {
+            Insn::NbaAssignArrayRead(d) => {
+                let NbaAssignArrayReadData {
+                    dst_sig: dst,
+                    array,
+                    idx_sig,
+                    width: w,
+                } = &**d;
                 let isig = *idx_sig as usize;
                 let d = *dst as usize;
                 if !sig_ok(isig) || d >= signal_widths.len() || signal_real[d] {
@@ -4541,6 +5196,38 @@ pub fn lower_two_state(
                         mask: ts_mask(w),
                     });
                 }
+            }
+            Insn::Pow(d, a, b) => {
+                // §11.8.1 Table 11-21/§11.4.3: the result takes the BASE's
+                // width and signedness; the exponent is self-determined.
+                // Only fold the constant-exponent, narrow case here; a
+                // variable or wide exponent keeps the (correct) 4-state Pow
+                // path via the gate below.
+                let wa = rw[*a as usize]?;
+                let wb = rw[*b as usize]?;
+                if wa > 64 || wb > 64 {
+                    gate!("power wide operand");
+                }
+                let (Some(ka), Some(kb)) = (rc[*a as usize], rc[*b as usize]) else {
+                    gate!("power dynamic exponent");
+                };
+                let mut base = Value::from_u64(ka, wa);
+                base.is_signed = sg[*a as usize];
+                let mut expo = Value::from_u64(kb, wb);
+                expo.is_signed = sg[*b as usize];
+                let r = base.power(&expo);
+                // §11.4.3 Table 11-4: `0 ** negative` has an all-x IEEE result
+                // (e.g. `0 ** -1`). A 2-state Const cannot represent it;
+                // to_u64() would x/z-mask it to `v: 0`. Keep the block on the
+                // 4-state Pow path so the case stays correct.
+                if r.has_xz() {
+                    gate!("power x/z result");
+                }
+                def!(rw, *d, wa);
+                sg[*d as usize] = sg[*a as usize];
+                let v = r.to_u64().unwrap_or(0) & ts_mask(wa);
+                rc[*d as usize] = Some(v);
+                out.push(TsInsn::Const { d: *d as u16, v });
             }
             Insn::Replicate(d, src, n) => {
                 let sw = rw[*src as usize]?;
@@ -4778,6 +5465,7 @@ pub fn lower_two_state(
                 | TsInsn::WElemStoreNba(..)
                 | TsInsn::WNot { .. }
                 | TsInsn::WRange { .. }
+                | TsInsn::WAShr { .. }
                 | TsInsn::RangeFromW { .. }
                 | TsInsn::BitFromW { .. }
                 | TsInsn::WConcat { .. }
