@@ -17,6 +17,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- `--relax-format-zero-pad` (or `XEZIM_RELAX_FORMAT_ZERO_PAD=1`) zero-pads
+  a leading-zero decimal field width (`%02d` of 0 is `00`), in both
+  `$display`-family formatting and compiled `$sformatf` templates, for
+  flows whose UVM env naming relies on the C-style shape
+  (`master_agent[00]`). The default is the IEEE 1800-2023 §21.2.1.2/.3
+  space-pad (` 0`): the width is a plain decimal number, with no
+  zero-fill flag; this also moves the `%+08d` sign extension's zero-fill
+  behind the flag (default `    +123`, was `+0000123`). Text conversions
+  zero-fill in front of the whole field either way (`%04s` of `"-a"` is
+  `"00-a"`), and field width counts byte-string characters (a packed
+  `%s` byte ≥ 0x80 counts once).
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

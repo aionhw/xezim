@@ -81,6 +81,7 @@ impl Simulator {
                     spec,
                     width,
                     left,
+                    zero,
                     str_valued,
                 } => {
                     let v = &regs[f.args[ai] as usize];
@@ -93,16 +94,46 @@ impl Simulator {
                     } else {
                         v
                     };
-                    let pad = |out: &mut String, core: String, w: usize, left: bool| {
-                        if core.len() >= w {
+                    // Mirrors the AST formatter's `field`: left-justify
+                    // pads spaces on the right; a leading-zero width
+                    // pads zeros — after any sign for `%d` (only under
+                    // `--relax-format-zero-pad`; §21.2.1.3 space-pads
+                    // decimals by default), in front of the whole field
+                    // for `%s`/`%c` (`%04s` of "-a" is `00-a`, never
+                    // `-00a`); otherwise spaces on the left. Width counts
+                    // characters, not UTF-8 bytes.
+                    let pad = |out: &mut String,
+                               core: String,
+                               w: usize,
+                               left: bool,
+                               zero: bool,
+                               sign_aware: bool| {
+                        let core_w = core.chars().count();
+                        if core_w >= w {
                             out.push_str(&core);
                         } else if left {
                             out.push_str(&core);
-                            for _ in 0..w - core.len() {
+                            for _ in 0..w - core_w {
                                 out.push(' ');
                             }
+                        } else if zero {
+                            match core.chars().next() {
+                                Some(sign @ ('-' | '+')) if sign_aware => {
+                                    out.push(sign);
+                                    for _ in 0..w - core_w {
+                                        out.push('0');
+                                    }
+                                    out.push_str(&core[1..]);
+                                }
+                                _ => {
+                                    for _ in 0..w - core_w {
+                                        out.push('0');
+                                    }
+                                    out.push_str(&core);
+                                }
+                            }
                         } else {
-                            for _ in 0..w - core.len() {
+                            for _ in 0..w - core_w {
                                 out.push(' ');
                             }
                             out.push_str(&core);
@@ -115,7 +146,20 @@ impl Simulator {
                                 None => Self::dec_default_width(v.width, v.is_signed),
                                 Some(n) => *n as usize,
                             };
-                            pad(&mut out, core, w, *left);
+                            // An unknown value's bare x/z letter
+                            // space-pads, matching the AST formatter.
+                            let unknown = core
+                                .trim_start_matches(['-', '+'])
+                                .chars()
+                                .all(|c| matches!(c, 'x' | 'X' | 'z' | 'Z'));
+                            pad(
+                                &mut out,
+                                core,
+                                w,
+                                *left,
+                                *zero && !unknown && relax_format_zero_pad(),
+                                true,
+                            );
                         }
                         'b' => {
                             let full = v.to_bin_string();
@@ -141,7 +185,7 @@ impl Simulator {
                         's' => {
                             let w = width.unwrap_or(0) as usize;
                             if *str_valued {
-                                pad(&mut out, v.to_sv_string(), w, *left);
+                                pad(&mut out, v.to_sv_string(), w, *left, *zero, false);
                             } else {
                                 // §21.2.1.3 packed operand: every byte
                                 // prints, NUL as space; %0s strips leading
@@ -169,7 +213,7 @@ impl Simulator {
                                     .iter()
                                     .map(|&b| if b == 0 { ' ' } else { b as char })
                                     .collect();
-                                pad(&mut out, sres, w, *left);
+                                pad(&mut out, sres, w, *left, *zero, false);
                             }
                         }
                         'c' => {
@@ -179,6 +223,8 @@ impl Simulator {
                                 (b as char).to_string(),
                                 width.unwrap_or(0) as usize,
                                 *left,
+                                *zero,
+                                false,
                             );
                         }
                         _ => unreachable!("unsupported spec in compiled template"),

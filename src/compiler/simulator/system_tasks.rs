@@ -3265,9 +3265,11 @@ impl Simulator {
             if c == '%' {
                 // §21.2.1.2: %[flags][width][.precision]<spec>. Flags: '-'
                 // left-justifies (pad spaces on the right), '+' forces a sign
-                // on decimal/real output. A width with a leading '0' zero-pads
-                // AND selects the minimal (leading-zero-trimmed) form for
-                // b/o/h; a bare `%0<spec>` means "minimal width, no padding".
+                // on decimal/real output. A width with a leading '0' selects
+                // the minimal (leading-zero-trimmed) form for b/o/h; a bare
+                // `%0<spec>` means "minimal width, no padding". For decimal
+                // it zero-pads only under `--relax-format-zero-pad`, an
+                // opt-in divergence from §21.2.1.2/.3 (see the 'd' arm).
                 let mut left_align = false;
                 let mut plus_sign = false;
                 loop {
@@ -3301,22 +3303,37 @@ impl Simulator {
                 let has_width = !width_str.is_empty();
                 // Resolve the final field width/pad-char and justify `core`.
                 // `default_width` applies only when no explicit width is given.
-                let field = |core: String, default_width: usize| -> String {
+                // `sign_aware`: only numeric conversions place zero-fill
+                // after a sign. Text conversions zero-fill in front of
+                // the whole field (`%04c` of 'c' is `000c`, `%04s` of
+                // "-a" is `00-a` — never the corrupted `-00a`).
+                // `zero_allowed`: decimal passes the
+                // `--relax-format-zero-pad` opt-in (§21.2.1.3 space-pads
+                // by default); other conversions keep their zero-fill.
+                let field = |core: String,
+                             default_width: usize,
+                             sign_aware: bool,
+                             zero_allowed: bool|
+                 -> String {
                     let (w, zero) = if has_width {
-                        (pad_width, zero_pad)
+                        (pad_width, zero_pad && zero_allowed)
                     } else {
                         (default_width, false)
                     };
-                    if core.len() >= w {
+                    // Width counts characters, not UTF-8 bytes: a packed
+                    // %s byte >= 0x80 is one character but two bytes.
+                    let core_w = core.chars().count();
+                    if core_w >= w {
                         return core;
                     }
-                    let pad = w - core.len();
+                    let pad = w - core_w;
                     if left_align {
                         format!("{}{}", core, " ".repeat(pad))
                     } else if zero {
-                        // Zero-padding goes between the sign and the digits.
+                        // Zero-padding goes between the sign and the
+                        // digits for numeric conversions only.
                         match core.chars().next() {
-                            Some(sign @ ('-' | '+')) => {
+                            Some(sign @ ('-' | '+')) if sign_aware => {
                                 format!("{}{}{}", sign, "0".repeat(pad), &core[1..])
                             }
                             _ => format!("{}{}", "0".repeat(pad), core),
@@ -3387,7 +3404,7 @@ impl Simulator {
                                         self.format_time_parts(&value)
                                     }
                                 };
-                                result.push_str(&field(body, tf_width));
+                                result.push_str(&field(body, tf_width, false, true));
                                 ai += 1;
                             }
                         }
@@ -4180,37 +4197,51 @@ impl Simulator {
                                         // §21.2.1.2: default field width is
                                         // the widest decimal the operand's
                                         // type can take (sign included).
-                                        // %0d = minimum width; %0Nd zero-pads;
-                                        // %Nd space-pads; %-Nd left-justifies.
+                                        // %0d = minimum width; %0Nd and %Nd
+                                        // space-pad (§21.2.1.3; zero-fill is
+                                        // --relax-format-zero-pad only);
+                                        // %-Nd left-justifies.
                                         let mut core = v.to_dec_string();
                                         if plus_sign && !core.starts_with('-') {
                                             core.insert(0, '+');
                                         }
                                         let dw = Self::dec_default_width(v.width, v.is_signed);
-                                        // Reference-simulator behavior: a
-                                        // leading zero in a %d width (`%06d`)
-                                        // is part of the WIDTH, not a
-                                        // zero-fill flag — decimals space-pad.
-                                        // (`%0d` alone stays the §21.2.1.2
-                                        // minimum-width form.) Exception: the
-                                        // `%+d` sign flag is an xezim
-                                        // EXTENSION the reference simulator
-                                        // rejects outright — keep C-style
-                                        // zero-fill there (`%+08d` ->
-                                        // `+0000123`).
-                                        if plus_sign {
-                                            result.push_str(&field(core, dw));
-                                        } else {
+                                        // §21.2.1.2/.3: the width is a
+                                        // plain decimal number (`02` is 2,
+                                        // no zero-fill flag) and decimals
+                                        // space-pad, so `%02d` of 0 is
+                                        // ` 0` by default. The C-style
+                                        // zero-fill UVM env naming relies
+                                        // on (`master_agent[00]`) is the
+                                        // opt-in `--relax-format-zero-pad`
+                                        // divergence. `%0d` alone is the
+                                        // minimum-width form (width 0,
+                                        // nothing to pad) and `%-06d`
+                                        // left-justifies with spaces either
+                                        // way. Under the flag `field` places
+                                        // the zeros after any sign (`%04d`
+                                        // of -5 is `-005`). An unknown
+                                        // value prints a bare x/z status
+                                        // letter (§21.2.1.2), which
+                                        // space-pads like inf/nan rather
+                                        // than zero-padding to `000x`.
+                                        let unknown = core
+                                            .trim_start_matches(['-', '+'])
+                                            .chars()
+                                            .all(|c| matches!(c, 'x' | 'X' | 'z' | 'Z'));
+                                        if unknown && zero_pad && !left_align {
                                             let w = if has_width { pad_width } else { dw };
-                                            if core.len() >= w {
-                                                result.push_str(&core);
-                                            } else if left_align {
-                                                result.push_str(&core);
-                                                result.push_str(&" ".repeat(w - core.len()));
-                                            } else {
-                                                result.push_str(&" ".repeat(w - core.len()));
-                                                result.push_str(&core);
-                                            }
+                                            result.push_str(
+                                                &" ".repeat(w.saturating_sub(core.len())),
+                                            );
+                                            result.push_str(&core);
+                                        } else {
+                                            result.push_str(&field(
+                                                core,
+                                                dw,
+                                                true,
+                                                relax_format_zero_pad(),
+                                            ));
                                         }
                                     }
                                     'b' | 'B' => {
@@ -4279,7 +4310,7 @@ impl Simulator {
                                             core.insert(0, '+');
                                         }
                                         if x.is_finite() {
-                                            result.push_str(&field(core, 0));
+                                            result.push_str(&field(core, 0, true, true));
                                         } else {
                                             // §21.2.1.1 Table 21-2 gives the real
                                             // specifiers C's formatting, and C ignores
@@ -4308,9 +4339,14 @@ impl Simulator {
                                         // lose a literal's embedded NULs.)
                                         if let ExprKind::StringLiteral(s) = &args[ai - 1].kind {
                                             let lit = s.clone();
-                                            result.push_str(&field(lit, 0));
+                                            result.push_str(&field(lit, 0, false, true));
                                         } else if self.expr_is_string_valued(&args[ai - 1]) {
-                                            result.push_str(&field(v.to_sv_string(), 0));
+                                            result.push_str(&field(
+                                                v.to_sv_string(),
+                                                0,
+                                                false,
+                                                true,
+                                            ));
                                         } else {
                                             // §21.2.1.3 (measured): %s of a PACKED
                                             // operand renders ceil(width/8) chars —
@@ -4341,12 +4377,17 @@ impl Simulator {
                                                 .iter()
                                                 .map(|&b| if b == 0 { ' ' } else { b as char })
                                                 .collect();
-                                            result.push_str(&field(s, 0));
+                                            result.push_str(&field(s, 0, false, true));
                                         }
                                     }
                                     'c' | 'C' => {
                                         let b = (v.to_u64().unwrap_or(0) & 0xff) as u8;
-                                        result.push_str(&field((b as char).to_string(), 0));
+                                        result.push_str(&field(
+                                            (b as char).to_string(),
+                                            0,
+                                            false,
+                                            true,
+                                        ));
                                     }
                                     'u' | 'U' => {
                                         // §21.2.1.4: unformatted 2-state dump —
@@ -4370,7 +4411,7 @@ impl Simulator {
                                         // strength abbreviation + logic value;
                                         // `z` displays as HiZ.
                                         let s = self.strength_field(&args[ai - 1], &v);
-                                        result.push_str(&field(s, 0));
+                                        result.push_str(&field(s, 0, false, true));
                                     }
                                     _ => unreachable!("specifier admitted above"),
                                 }

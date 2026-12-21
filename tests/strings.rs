@@ -51,6 +51,8 @@ mod dpi_unit_scope;
 mod fixed_string_array_dims;
 #[path = "strings/format_lrm_compliance.rs"]
 mod format_lrm_compliance;
+#[path = "strings/format_decimal_zero_pad.rs"]
+mod format_decimal_zero_pad;
 #[path = "strings/format_real_integral_889.rs"]
 mod format_real_integral_889;
 #[path = "strings/format_sibling_fixes.rs"]

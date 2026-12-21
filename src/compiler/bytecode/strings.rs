@@ -393,6 +393,7 @@ impl<'a> BytecodeCompiler<'a> {
                 spec: spec_lc,
                 width,
                 left,
+                zero: wstr.starts_with('0'),
                 str_valued: false,
             });
             nargs += 1;
