@@ -306,7 +306,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_DELAYED_CA_BYTECODE",
-        "Continuous assign: set to 0 to force pure explicit-#N whole-net delayed assigns onto the AST interpreter instead of the BlockingAssignDelayed bytecode tier (differential A/B validation)",
+        "Continuous assign: set to 0 to force whole-net delayed assigns with one delay (explicit #N or a run-time #(expr)) onto the AST interpreter instead of the BlockingAssignDelayed / BlockingAssignDelayedReg bytecode tier (differential A/B validation)",
     ),
     (
         "XEZIM_DEPOSIT_STICKY",

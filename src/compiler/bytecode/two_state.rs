@@ -1444,7 +1444,8 @@ fn ts_raw_hazard(
         }
         let st = match insn {
             Insn::BlockingAssign(sig, _, _) | Insn::BlockingAssignString(sig, _)
-            | Insn::BlockingAssignDelayed(sig, _, _) => Some(Acc {
+            | Insn::BlockingAssignDelayed(sig, _, _)
+            | Insn::BlockingAssignDelayedReg(sig, _, _, _) => Some(Acc {
                 base: Base::Sig(*sig),
                 lo: 0,
                 hi: u32::MAX,
@@ -1459,6 +1460,12 @@ fn ts_raw_hazard(
                     protects: true,
                 })
             }
+            Insn::BlockingAssignDelayedSliceReg(sig, _, _, lo, w, _) => Some(Acc {
+                base: Base::Sig(*sig),
+                lo: u32::from(*lo),
+                hi: u32::from(*lo) + u32::from(*w) - 1,
+                protects: true,
+            }),
             Insn::BlockingAssignBitDyn(sig, _, _) => Some(Acc {
                 base: Base::Sig(*sig),
                 lo: 0,
@@ -2522,6 +2529,8 @@ pub fn lower_two_state(
                     | Insn::Move(..)
                     | Insn::BlockingAssign(..)
                     | Insn::BlockingAssignDelayed(..)
+                    | Insn::BlockingAssignDelayedReg(..)
+                    | Insn::BlockingAssignDelayedSliceReg(..)
                     | Insn::BlockingAssignRange(..)
                     | Insn::NbaAssign(..)
                     | Insn::NbaAssignRange(..)
@@ -3830,7 +3839,9 @@ pub fn lower_two_state(
                     w: signal_widths[sig],
                 });
             }
-            Insn::BlockingAssignDelayed(..) => {
+            Insn::BlockingAssignDelayed(..)
+            | Insn::BlockingAssignDelayedReg(..)
+            | Insn::BlockingAssignDelayedSliceReg(..) => {
                 // The delayed scheduler must own the write (inertial
                 // cancellation + transition selection); the two-state
                 // lowering can only fold immediate X/Z fills, so bail to the

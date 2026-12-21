@@ -207,6 +207,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             Insn::NbaAssign(_, v, _) | Insn::BlockingAssign(_, v, _)
             | Insn::BlockingAssignDelayed(_, v, _) => f(*v),
+            Insn::BlockingAssignDelayedReg(_, v, d, _)
+            | Insn::BlockingAssignDelayedSliceReg(_, v, d, _, _, _) => {
+                f(*v);
+                f(*d);
+            }
             Insn::NbaAssignRange(_, _, _, v) | Insn::BlockingAssignRange(_, _, _, v) => f(*v),
             Insn::NbaAssignRangeDyn(_, h, l, v) | Insn::BlockingAssignRangeDyn(_, h, l, v) => {
                 f(*h);
@@ -1482,6 +1487,8 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::NbaAssignArrayRead(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignDelayed(..)
+                | Insn::BlockingAssignDelayedReg(..)
+                | Insn::BlockingAssignDelayedSliceReg(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -2295,6 +2302,8 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::NbaAssignArrayRead(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignDelayed(..)
+                | Insn::BlockingAssignDelayedReg(..)
+                | Insn::BlockingAssignDelayedSliceReg(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -2558,6 +2567,8 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::CmpBranchConst(..)
                 | Insn::BlockingAssign(_, _, _)
                 | Insn::BlockingAssignDelayed(_, _, _)
+                | Insn::BlockingAssignDelayedReg(_, _, _, _)
+                | Insn::BlockingAssignDelayedSliceReg(_, _, _, _, _, _)
                 | Insn::NbaAssign(_, _, _)
                 | Insn::BlockingAssignRange(_, _, _, _)
                 | Insn::NbaAssignRange(_, _, _, _)

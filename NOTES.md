@@ -62,6 +62,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a continuous assignment with one run-time delay, such as
+  `assign #(d) y = a;` with a `real d` (§10.3.3), when its target is a whole
+  net or a constant bit- or part-select of a vector, and a whole-net
+  assignment with an explicit `#N`. These ran on the AST interpreter, which
+  resolved the delay variable by name and looked up its module's precision
+  on every evaluation. The compiled stores keep inertial cancellation,
+  rounding to the module's precision (§3.14.3), re-evaluation of the delay at
+  each change, and zero for an x or z delay. Fall and turn-off delays, a
+  select target with a constant delay, and designs read with SDF stay on the
+  interpreter; `XEZIM_DELAYED_CA_BYTECODE=0` turns the compiled stores off.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

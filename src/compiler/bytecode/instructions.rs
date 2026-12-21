@@ -842,6 +842,19 @@ pub enum Insn {
     /// Rust store target only — every other executor/optimizer treats it
     /// as unsupported (falls back to the AST `ContAssign` path).
     BlockingAssignDelayed(SigId, RegId, u64), // (signal_id, value_reg, delay)
+    /// `BlockingAssignDelayed` for a continuous assignment with one run-time
+    /// delay (`assign #(d) sig = expr;`, §10.3.3): the delay is the value in
+    /// the second register, converted to ticks when the store executes, as
+    /// the interpreter converts it (§3.14.3: rounded to the module
+    /// precision, `10^precision_diff` ticks; §9.4.1: x/z is zero). Kept last
+    /// for the same reason. (signal_id, value_reg, delay_reg, precision_diff)
+    BlockingAssignDelayedReg(SigId, RegId, RegId, i32),
+    /// `BlockingAssignDelayedReg` for a constant bit- or part-select target
+    /// of a plain vector (`assign #(d) v[3] = expr;`): the value register
+    /// holds the select's bits, scheduled into bits `lo .. lo + width` of the
+    /// signal by the delayed-slice scheduler. Kept last for the same reason.
+    /// (signal_id, value_reg, delay_reg, lo, width, precision_diff)
+    BlockingAssignDelayedSliceReg(SigId, RegId, RegId, u16, u16, i32),
 }
 
 /// The element a `StoreDynElem` writes.
@@ -1024,6 +1037,8 @@ impl Insn {
                 | NbaAssignBitDyn(..)
                 | BlockingAssign(..)
                 | BlockingAssignDelayed(..)
+                | BlockingAssignDelayedReg(..)
+                | BlockingAssignDelayedSliceReg(..)
                 | BlockingAssignRange(..)
                 | BlockingAssignRangeDyn(..)
                 | BlockingAssignBitDyn(..)
@@ -1145,6 +1160,11 @@ impl Insn {
             | BlockingAssignDelayed(_, a, _)
             | BlockingAssignRange(_, _, _, a)
             | BlockingAssignString(_, a) => *a += rb,
+            BlockingAssignDelayedReg(_, a, b, _)
+            | BlockingAssignDelayedSliceReg(_, a, b, _, _, _) => {
+                *a += rb;
+                *b += rb;
+            }
             LoadSignalRangeDyn(a, _, b, _) => {
                 *a += rb;
                 *b += rb;
@@ -1409,6 +1429,8 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::LoadDynElem(..) => "LoadDynElem",
         Insn::BlockingAssign(..) => "Assign",
         Insn::BlockingAssignDelayed(..) => "AssignDly",
+        Insn::BlockingAssignDelayedReg(..) => "AssignDlyReg",
+        Insn::BlockingAssignDelayedSliceReg(..) => "AssignDlySliceReg",
         Insn::BlockingAssignRange(..) => "AssignRng",
         Insn::BlockingAssignRangeDyn(..) => "AssignRngDyn",
         Insn::BlockingAssignBitDyn(..) => "AssignBitDyn",

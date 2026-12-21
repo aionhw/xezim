@@ -2854,6 +2854,123 @@ impl<'a> BytecodeCompiler<'a> {
         width: u32,
         delay: u64,
     ) -> bool {
+        let Some(val_reg) = self.compile_cont_assign_rhs(lhs, rhs, dst_id, width) else {
+            return false;
+        };
+        if delay > 0 {
+            self.emit(Insn::BlockingAssignDelayed(
+                as_sig_id(dst_id),
+                val_reg,
+                delay,
+            ));
+        } else {
+            self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
+        }
+        true
+    }
+
+    /// Compile a whole-net continuous assign with one run-time delay
+    /// (`assign #(d) net = rhs;`, §10.3.3) to a `BlockingAssignDelayedReg`
+    /// store. The RHS compiles as in [`Self::compile_cont_assign`]; the
+    /// delay expression (already scaled to global ticks by elaboration)
+    /// compiles self-determined, as the interpreter evaluates it, and is
+    /// re-evaluated each time the store executes. `precision_diff` is the
+    /// assignment's module precision in ticks (`10^precision_diff`).
+    pub fn compile_cont_assign_delay_reg(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dst_id: usize,
+        width: u32,
+        delay: &Expression,
+        precision_diff: i32,
+    ) -> bool {
+        if Self::is_one_step_delay(delay) {
+            return false;
+        }
+        let Some(val_reg) = self.compile_cont_assign_rhs(lhs, rhs, dst_id, width) else {
+            return false;
+        };
+        let Some(delay_reg) = self.compile_delay_reg(delay) else {
+            return false;
+        };
+        self.emit(Insn::BlockingAssignDelayedReg(
+            as_sig_id(dst_id),
+            val_reg,
+            delay_reg,
+            precision_diff,
+        ));
+        true
+    }
+
+    /// [`Self::compile_cont_assign_delay_reg`] for a constant bit- or
+    /// part-select of a plain vector, bits `lo .. lo + width` of `dst_id`
+    /// (`assign #(d) v[3] = rhs;`), to a `BlockingAssignDelayedSliceReg`
+    /// store. The RHS is sized to the select, as the interpreter sizes it.
+    /// A real or assignment-pattern RHS stays on the interpreter.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compile_cont_assign_delay_slice_reg(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dst_id: usize,
+        lo: u16,
+        width: u16,
+        delay: &Expression,
+        precision_diff: i32,
+    ) -> bool {
+        if width == 0
+            || Self::is_one_step_delay(delay)
+            || self.value_may_be_real(rhs)
+            || crate::compiler::packed_assignment_pattern_plan::has_pattern(rhs)
+        {
+            return false;
+        }
+        let Some(val_reg) = self.compile_cont_assign_rhs(lhs, rhs, dst_id, u32::from(width)) else {
+            return false;
+        };
+        let Some(delay_reg) = self.compile_delay_reg(delay) else {
+            return false;
+        };
+        self.emit(Insn::BlockingAssignDelayedSliceReg(
+            as_sig_id(dst_id),
+            val_reg,
+            delay_reg,
+            lo,
+            width,
+            precision_diff,
+        ));
+        true
+    }
+
+    /// §3.14.3: `1step` is one unrounded tick, which only the interpreter's
+    /// delay path knows.
+    fn is_one_step_delay(delay: &Expression) -> bool {
+        matches!(&delay.kind, ExprKind::SystemCall { name, .. }
+            if name == crate::compiler::elaborate::ONE_STEP_DELAY)
+    }
+
+    /// A run-time delay expression (already scaled to global ticks by
+    /// elaboration), compiled self-determined as the interpreter evaluates
+    /// it.
+    fn compile_delay_reg(&mut self, delay: &Expression) -> Option<RegId> {
+        let delay_reg = self.compile_expr(delay, 0)?;
+        if self.register_overflow {
+            self.bail("bytecode_register_limit");
+            return None;
+        }
+        Some(delay_reg)
+    }
+
+    /// The RHS of a whole-net continuous assign, fitted to the target
+    /// (`compile_cont_assign`, `compile_cont_assign_delay_reg`).
+    fn compile_cont_assign_rhs(
+        &mut self,
+        lhs: &Expression,
+        rhs: &Expression,
+        dst_id: usize,
+        width: u32,
+    ) -> Option<RegId> {
         // Verilog context width = max(LHS width, RHS self-determined width).
         // Using just the LHS width truncates intermediates when operands
         // (e.g. 32-bit parameters) are wider than the target wire — but the
@@ -2866,34 +2983,22 @@ impl<'a> BytecodeCompiler<'a> {
         self.pattern_ctx = self.lvalue_pattern_ctx(lhs, rhs);
         let compiled = self.compile_expr(rhs, ctx);
         self.pattern_ctx = None;
-        if let Some(val_reg) = compiled {
-            if self.register_overflow {
-                self.bail("bytecode_register_limit");
-                return false;
-            }
-            // §10.3.2, §6.12.1: an integral net or variable driven by a real
-            // takes the real rounded (`wire [63:0] w = r;`).
-            if self.signal_real.is_some() {
-                if self.signal_is_real(dst_id) {
-                    self.emit_real_target_fit(val_reg, rhs);
-                } else {
-                    self.emit_real_to_int_fit(val_reg, rhs, width);
-                }
-            }
-            self.emit(Insn::Resize(val_reg, width));
-            if delay > 0 {
-                self.emit(Insn::BlockingAssignDelayed(
-                    as_sig_id(dst_id),
-                    val_reg,
-                    delay,
-                ));
-            } else {
-                self.emit(Insn::BlockingAssign(as_sig_id(dst_id), val_reg, width));
-            }
-            true
-        } else {
-            false
+        let val_reg = compiled?;
+        if self.register_overflow {
+            self.bail("bytecode_register_limit");
+            return None;
         }
+        // §10.3.2, §6.12.1: an integral net or variable driven by a real
+        // takes the real rounded (`wire [63:0] w = r;`).
+        if self.signal_real.is_some() {
+            if self.signal_is_real(dst_id) {
+                self.emit_real_target_fit(val_reg, rhs);
+            } else {
+                self.emit_real_to_int_fit(val_reg, rhs, width);
+            }
+        }
+        self.emit(Insn::Resize(val_reg, width));
+        Some(val_reg)
     }
 
     /// Compile a continuous assign with bit-select, part-select, or concat LHS:

@@ -944,6 +944,8 @@ impl Simulator {
                 | Insn::StoreDynElem(..)
                 | Insn::BlockingAssign(..)
                 | Insn::BlockingAssignDelayed(..)
+                | Insn::BlockingAssignDelayedReg(..)
+                | Insn::BlockingAssignDelayedSliceReg(..)
                 | Insn::BlockingAssignString(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
@@ -1544,6 +1546,8 @@ impl Simulator {
                 // new instruction representation, so it must not have a hole.
                 Insn::NbaAssignRangeDyn(..)
                 | Insn::BlockingAssignDelayed(..)
+                | Insn::BlockingAssignDelayedReg(..)
+                | Insn::BlockingAssignDelayedSliceReg(..)
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
@@ -4576,6 +4580,57 @@ impl Simulator {
                     } else {
                         self.cancel_delayed(id);
                     }
+                }
+                Insn::BlockingAssignDelayedReg(sig_id, val_reg, delay_reg, precision_diff) => {
+                    // §10.3.3: as `BlockingAssignDelayed`, with the delay
+                    // evaluated on every execution, as the interpreter's
+                    // `eval_driver_delays` does. A zero delay still goes
+                    // through the scheduler, as it does there.
+                    let id = *sig_id as usize;
+                    let delay_val = self.vm_regs[*delay_reg as usize].clone();
+                    let delay = apply_delay_mode(self.compiled_delay_ticks(
+                        &delay_val,
+                        id,
+                        *precision_diff,
+                    ));
+                    let src = &self.vm_regs[*val_reg as usize];
+                    let val = if self.signal_real[id] {
+                        self.fit_value_to_signal(id, src)
+                    } else if src.is_real {
+                        Self::real_to_int(src.to_f64(), self.signal_widths[id])
+                    } else {
+                        src.clone()
+                    };
+                    if self.signal_table[id] != val {
+                        if !self.delayed_update_pending_is(id, &val) {
+                            self.schedule_delayed_transition(id, val, delay, None, None);
+                        }
+                    } else {
+                        self.cancel_delayed(id);
+                    }
+                }
+                Insn::BlockingAssignDelayedSliceReg(
+                    sig_id,
+                    val_reg,
+                    delay_reg,
+                    lo,
+                    width,
+                    precision_diff,
+                ) => {
+                    // §10.3.3: a constant select target with one run-time
+                    // delay, as the interpreter's `schedule_delayed_cont_lhs`
+                    // schedules it: one delay for every transition, merged
+                    // into the net's pending update by the slice scheduler.
+                    let id = *sig_id as usize;
+                    let delay_val = self.vm_regs[*delay_reg as usize].clone();
+                    let delay = apply_delay_mode(self.compiled_delay_ticks(
+                        &delay_val,
+                        id,
+                        *precision_diff,
+                    ));
+                    let (lo, width) = (u32::from(*lo), u32::from(*width));
+                    let value = self.vm_regs[*val_reg as usize].resize(width);
+                    self.schedule_delayed_slice(id, lo, width, &value, delay);
                 }
                 Insn::BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
                     let sig_id = &(*sig_id as usize);

@@ -1200,6 +1200,8 @@ impl Simulator {
                             }
                             Insn::BlockingAssign(s, _, _)
                             | Insn::BlockingAssignDelayed(s, _, _)
+                            | Insn::BlockingAssignDelayedReg(s, _, _, _)
+                            | Insn::BlockingAssignDelayedSliceReg(s, _, _, _, _, _)
                             | Insn::NbaAssign(s, _, _)
                             | Insn::NbaAssignConst(s, _, _)
                             | Insn::BlockingAssignString(s, _)
@@ -4807,6 +4809,8 @@ impl Simulator {
             Insn::NbaAssignBitDyn(..) => "NbaAssignBitDyn",
             Insn::BlockingAssign(..) => "BlockingAssign",
             Insn::BlockingAssignDelayed(..) => "BlockingAssignDelayed",
+            Insn::BlockingAssignDelayedReg(..) => "BlockingAssignDelayedReg",
+            Insn::BlockingAssignDelayedSliceReg(..) => "BlockingAssignDelayedSliceReg",
             Insn::BlockingAssignRange(..) => "BlockingAssignRange",
             Insn::BlockingAssignRangeDyn(..) => "BlockingAssignRangeDyn",
             Insn::BlockingAssignBitDyn(..) => "BlockingAssignBitDyn",

@@ -4708,8 +4708,14 @@ impl Simulator {
                         | Insn::NbaAssignRange(sg, hi, lo, _) => {
                             w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
                         }
+                        Insn::BlockingAssignDelayedSliceReg(sg, _, _, lo, wd, _) => w.push((
+                            *sg as usize,
+                            u32::from(*lo),
+                            u32::from(*lo) + u32::from(*wd) - 1,
+                        )),
                         Insn::BlockingAssign(sg, _, _)
                         | Insn::BlockingAssignDelayed(sg, _, _)
+                        | Insn::BlockingAssignDelayedReg(sg, _, _, _)
                         | Insn::NbaAssign(sg, _, _)
                         | Insn::NbaAssignConst(sg, _, _)
                         | Insn::BlockingAssignString(sg, _)
