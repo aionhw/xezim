@@ -171,7 +171,7 @@ fn concrete_typedef_kinds_keep_scopes_and_runtime_type_parameters() {
             dimensions: vec![crate::ast::types::PackedDimension::Range {
                 left: Box::new(ident_expr("W")),
                 right: Box::new(Expression::new(
-                    ExprKind::Number(NumberLiteral::UnbasedUnsized('0')),
+                    ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('0'))),
                     span,
                 )),
                 span,
@@ -227,18 +227,18 @@ fn constant_branch_fusion_preserves_kinds_and_constants() {
             Value::from_u128(1 << 80, 96),
         ] {
             let mut insns = vec![
-                Insn::BinOpConst(2, 0, Box::new(k.clone()), kind),
+                Insn::BinOpConst(BinOpConstData::boxed(2, 0, Box::new(k.clone()), kind)),
                 Insn::Nop,
                 Insn::BranchIfFalse(2, 4),
                 Insn::Move(5, 0),
             ];
             BytecodeCompiler::fuse_cmp_branch_move_resize(&mut insns);
-            let Insn::CmpBranchConst(fused_kind, src, fused_k, tmp, target) = &insns[0] else {
+            let Insn::CmpBranchConst(d) = &insns[0] else {
                 panic!("constant equality was not fused: {:?}", insns[0]);
             };
-            assert_eq!(*fused_kind, kind);
-            assert_eq!((*src, *tmp, *target), (0, 2, 4));
-            assert_eq!(**fused_k, k);
+            assert_eq!(d.kind, kind);
+            assert_eq!((d.src, d.tmp, d.target), (0, 2, 4));
+            assert_eq!(*d.val, k);
             assert!(matches!(insns[2], Insn::Nop));
         }
     }
@@ -247,7 +247,7 @@ fn constant_branch_fusion_preserves_kinds_and_constants() {
 #[test]
 fn constant_branch_fusion_preserves_live_results_and_branch_entries() {
     let compare =
-        || Insn::BinOpConst(2, 0, Box::new(Value::from_u64(3, 8)), BinOpConstKind::Eq);
+        || Insn::BinOpConst(BinOpConstData::boxed(2, 0, Box::new(Value::from_u64(3, 8)), BinOpConstKind::Eq));
     let streams = [
         // The true path replaces the result; the false path still reads it.
         vec![
@@ -276,39 +276,45 @@ fn constant_branch_fusion_preserves_live_results_and_branch_entries() {
 
 #[test]
 fn constant_branch_targets_and_read_operands_survive_rewrites() {
-    let mut branch = Insn::CmpBranchConst(
+    let mut branch = Insn::CmpBranchConst(CmpBranchConstData::boxed(
         BinOpConstKind::CaseEq,
         1,
         Box::new(Value::from_u64(3, 8)),
         2,
         4,
-    );
+    ));
     assert!(branch.offset_regs_and_targets(5, 7));
-    assert!(matches!(branch, Insn::CmpBranchConst(_, 6, _, 7, 11)));
+    assert!(matches!(&branch, Insn::CmpBranchConst(d) if (d.src, d.tmp, d.target) == (6, 7, 11)));
     assert!(BytecodeCompiler::insn_reads_reg(&branch, 6));
     assert!(!BytecodeCompiler::insn_reads_reg(&branch, 7));
     assert_eq!(BytecodeCompiler::dest_reg(&branch), None);
     assert!(BytecodeCompiler::replace_read_reg(&mut branch, 6, 9));
-    assert!(matches!(branch, Insn::CmpBranchConst(_, 9, _, 7, 11)));
+    assert!(matches!(&branch, Insn::CmpBranchConst(d) if (d.src, d.tmp, d.target) == (9, 7, 11)));
 
     let mut insns = vec![
-        Insn::CmpBranchConst(BinOpConstKind::Eq, 0, Box::new(Value::zero(8)), 1, 4),
+        Insn::CmpBranchConst(CmpBranchConstData::boxed(
+            BinOpConstKind::Eq,
+            0,
+            Box::new(Value::zero(8)),
+            1,
+            4,
+        )),
         Insn::Nop,
         Insn::Move(3, 0),
         Insn::Nop,
     ];
     assert!(BytecodeCompiler::branch_target_map(&insns)[4]);
     BytecodeCompiler::compact_nops(&mut insns);
-    assert!(matches!(insns[0], Insn::CmpBranchConst(_, _, _, _, 2)));
+    assert!(matches!(&insns[0], Insn::CmpBranchConst(d) if d.target == 2));
     let mut live = RegLiveness::new(insns.len());
     assert!(live.read_before_write(&insns, &[0], 0));
-    let back = [Insn::CmpBranchConst(
+    let back = [Insn::CmpBranchConst(CmpBranchConstData::boxed(
         BinOpConstKind::Eq,
         0,
         Box::new(Value::zero(8)),
         1,
         0,
-    )];
+    ))];
     assert!(BytecodeCompiler::has_backward_branch(&back));
 }
 
@@ -318,7 +324,13 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
         let cb = CompiledBlock {
             instructions: vec![
                 Insn::LoadSignal(0, 0),
-                Insn::CmpBranchConst(kind, 0, Box::new(Value::from_u64(3, 8)), 1, 3),
+                Insn::CmpBranchConst(CmpBranchConstData::boxed(
+                    kind,
+                    0,
+                    Box::new(Value::from_u64(3, 8)),
+                    1,
+                    3,
+                )),
                 Insn::NbaAssign(1, 0, 8),
             ],
             num_regs: 2,
@@ -360,7 +372,8 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
             let mut cb = cb.clone();
             let narrow_xz_case_eq =
                 kind == BinOpConstKind::CaseEq && k.has_xz() && k.width <= 64;
-            cb.instructions[1] = Insn::CmpBranchConst(kind, 0, Box::new(k), 1, 3);
+            cb.instructions[1] =
+                Insn::CmpBranchConst(CmpBranchConstData::boxed(kind, 0, Box::new(k), 1, 3));
             let res = lower_two_state(
                 &cb,
                 &[8, 8],
@@ -381,7 +394,7 @@ fn constant_branch_lowering_preserves_acceleration_and_case_equality_guard() {
         let mut cb = cb.clone();
         let mut k = Value::from_u64(3, 16);
         k.is_signed = true;
-        cb.instructions[1] = Insn::CmpBranchConst(kind, 0, Box::new(k), 1, 3);
+        cb.instructions[1] = Insn::CmpBranchConst(CmpBranchConstData::boxed(kind, 0, Box::new(k), 1, 3));
         assert!(
             lower_two_state(
                 &cb,
@@ -499,11 +512,15 @@ fn comparison_fusion_accepts_recycled_temporaries() {
     BytecodeCompiler::fuse_cmp_branch_move_resize(&mut insns);
     assert!(matches!(
         insns[0],
-        Insn::CmpBranch(CmpKind::CaseEq, 0, 1, 3, 4)
+        Insn::CmpBranch(ref cb)
+            if cb.kind == CmpKind::CaseEq
+                && cb.l == 0 && cb.r == 1 && cb.r#tmp == 3 && cb.target == 4
     ));
     assert!(matches!(
         insns[4],
-        Insn::CmpBranch(CmpKind::CaseEq, 0, 2, 3, 7)
+        Insn::CmpBranch(ref cb)
+            if cb.kind == CmpKind::CaseEq
+                && cb.l == 0 && cb.r == 2 && cb.r#tmp == 3 && cb.target == 7
     ));
     assert!(matches!(insns[1], Insn::Nop));
     assert!(matches!(insns[5], Insn::Nop));
@@ -541,11 +558,13 @@ fn constant_fusion_accepts_recycled_temporaries() {
     assert!(matches!(insns[4], Insn::Nop));
     assert!(matches!(
         insns[1],
-        Insn::BinOpConst(3, 0, _, BinOpConstKind::CaseEq)
+        Insn::BinOpConst(ref b)
+            if b.dest == 3 && b.src == 0 && b.kind == BinOpConstKind::CaseEq
     ));
     assert!(matches!(
         insns[5],
-        Insn::BinOpConst(3, 0, _, BinOpConstKind::CaseEq)
+        Insn::BinOpConst(ref b)
+            if b.dest == 3 && b.src == 0 && b.kind == BinOpConstKind::CaseEq
     ));
 }
 
@@ -626,7 +645,8 @@ fn constant_fusion_preserves_the_consumers_replacement_definition() {
     assert!(matches!(insns[0], Insn::Nop));
     assert!(matches!(
         insns[1],
-        Insn::BinOpConst(2, 0, _, BinOpConstKind::Add)
+        Insn::BinOpConst(ref b)
+            if b.dest == 2 && b.src == 0 && b.kind == BinOpConstKind::Add
     ));
     assert!(matches!(insns[2], Insn::Move(5, 2)));
 }
@@ -650,13 +670,13 @@ fn case_jump_admits_short_dense_tables() {
         let items: Vec<_> = (0..count)
             .map(|index| crate::ast::stmt::CaseItem {
                 patterns: vec![Expression::new(
-                    ExprKind::Number(NumberLiteral::Integer {
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
                         size: Some(16),
                         signed: false,
                         base: NumberBase::Decimal,
                         value: (index * stride).to_string(),
                         cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }),
+                    })),
                     span,
                 )],
                 is_default: false,
@@ -687,7 +707,7 @@ fn case_jump_admits_short_dense_tables() {
 fn reg_readers_match_a_full_scan() {
     let k = || Box::new(Value::from_u64(3, 8));
     let fallback = || {
-        Insn::EvalExprFallback(
+        Insn::EvalExprFallback(EvalExprFallbackData::boxed(
             Box::new((
                 Arc::new(ident_expr("x")),
                 Arc::from(""),
@@ -695,12 +715,12 @@ fn reg_readers_match_a_full_scan() {
             )),
             9,
             8,
-        )
+        ))
     };
     let mut insns = vec![
         Insn::LoadConst(1, k()),
         Insn::Add(2, 1, 1),
-        Insn::Select(3, 2, 1, 4),
+        Insn::Select(SelectData::boxed(3, 2, 1, 4)),
         Insn::Concat(5, Box::new(vec![1, 3, 3])),
         Insn::BranchIfFalse(5, 0),
         Insn::Move(6, 2),
@@ -728,7 +748,7 @@ fn reg_readers_match_a_full_scan() {
     check(&insns, &rr);
     // Edit the way the passes do: remove the old form, add the new one.
     rr.remove(&insns[1]);
-    insns[1] = Insn::BinOpConst(2, 4, k(), BinOpConstKind::Add);
+    insns[1] = Insn::BinOpConst(BinOpConstData::boxed(2, 4, k(), BinOpConstKind::Add));
     rr.add(&insns[1]);
     check(&insns, &rr);
     // A fallback reads every register.
@@ -744,7 +764,7 @@ fn reg_readers_match_a_full_scan() {
 fn ident_expr(name: &str) -> Expression {
     let span = crate::ast::Span::dummy();
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -758,7 +778,7 @@ fn ident_expr(name: &str) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         span,
     )
 }
@@ -769,7 +789,7 @@ fn indexed_expr(name: &str, index: char) -> Expression {
         ExprKind::Index {
             expr: Box::new(ident_expr(name)),
             index: Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized(index)),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized(index))),
                 span,
             )),
         },
@@ -783,7 +803,7 @@ fn nested_indexed_expr(name: &str, outer: char, inner: char) -> Expression {
         ExprKind::Index {
             expr: Box::new(indexed_expr(name, outer)),
             index: Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized(inner)),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized(inner))),
                 span,
             )),
         },
@@ -875,16 +895,16 @@ fn root_expr_result_survives_constant_folding() {
     let widths: HashMap<String, u32> = HashMap::default();
     let sp = crate::ast::Span::dummy();
     let one = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: true,
             base: crate::ast::expr::NumberBase::Decimal,
             value: "1".into(),
             cached_val: crate::ast::cache::LiteralCache::new(None),
-        }),
+        })),
         sp,
     );
-    let two = Expression::new(ExprKind::Number(NumberLiteral::Real(2.0)), sp);
+    let two = Expression::new(ExprKind::Number(Box::new(NumberLiteral::Real(2.0))), sp);
     let expr = Expression::new(
         ExprKind::Binary {
             op: crate::ast::expr::BinaryOp::Mul,
@@ -935,7 +955,7 @@ fn register_ids_do_not_wrap_at_u16_limit() {
         compiler.alloc_reg();
     }
     let expr = Expression::new(
-        ExprKind::Number(NumberLiteral::UnbasedUnsized('0')),
+        ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('0'))),
         crate::ast::Span::dummy(),
     );
     assert_eq!(compiler.compile_root_expr(&expr), None);
@@ -1056,6 +1076,91 @@ fn two_state_lowering_refuses_a_fallback_that_carries_locals() {
 }
 
 #[test]
+fn wide_ashr_lowers_to_washr_in_the_wide_bank() {
+    // A signed wide (128-bit) source loaded via `LoadSignalSigned`, an
+    // arithmetic shift right by a narrow register amount, and a same-width
+    // blocking store back to the signed signal. Previously the `wide signed
+    // signal` load gate bailed the whole block; now the signed wide load is
+    // admitted into the wide bank and the AShr lowers to `WAShr`.
+    let cb = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+            Insn::AShr(2, 0, 1),
+            Insn::BlockingAssign(0, 2, 128),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    let ts = lower_two_state(
+        &cb,
+        &[128],
+        &[true],
+        &[false],
+        &HashMap::default(),
+    )
+    .expect("signed wide AShr lowers into the wide bank");
+    assert!(ts.has_wide);
+    assert!(ts
+        .insns
+        .iter()
+        .any(|i| matches!(i, TsInsn::WAShr { w: 128, .. })));
+    // A narrow AShr still lowers to the narrow `AShr` (not `WAShr`).
+    let narrow = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(2, 8))),
+            Insn::AShr(2, 0, 1),
+            Insn::BlockingAssign(0, 2, 8),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    let ts = lower_two_state(
+        &narrow,
+        &[8],
+        &[true],
+        &[false],
+        &HashMap::default(),
+    )
+    .expect("narrow AShr lowers");
+    assert!(ts
+        .insns
+        .iter()
+        .any(|i| matches!(i, TsInsn::AShr { w: 8, .. }) && !matches!(i, TsInsn::WAShr { .. })));
+    // An amount >= the bank's max (513 bits) still bails to 4-state.
+    let too_wide = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(2, 8))),
+            Insn::AShr(2, 0, 1),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    assert!(
+        lower_two_state(
+            &too_wide,
+            &[513],
+            &[true],
+            &[false],
+            &HashMap::default()
+        )
+        .is_none(),
+        ">512-bit signed wide AShr must stay on the 4-state path"
+    );
+}
+
+#[test]
 fn arithmetic_on_a_possibly_real_operand_keeps_its_resize() {
     // A signal's declared type may be `real`, and `Value::add` then returns
     // a 64-bit `from_f64` instead of `max(width)` — so the result width is
@@ -1074,6 +1179,281 @@ fn arithmetic_on_a_possibly_real_operand_keeps_its_resize() {
     assert!(matches!(insns[5], Insn::Nop));
 }
 
+// Phase 4 deferred-item-2: dead-constant branch folding in
+// `fold_const_regs_masked`. `BranchIfFalse` on a known true condition
+// becomes a Nop (never taken); on a known false/x condition it becomes an
+// unconditional Jump to the same target (always taken).
+#[test]
+fn dead_constant_branch_folding() {
+    let fold = |insns: &mut Vec<Insn>| {
+        BytecodeCompiler::fold_const_regs(insns, &[]);
+    };
+    let truev = Value::from_u64(3, 8); // nonzero
+    let falsev = Value::from_u64(0, 8);
+    // cond = known true -> BranchIfFalse never fires -> Nop.
+    let mut t = vec![
+        Insn::LoadConst(0, Box::new(truev.clone())),
+        Insn::BranchIfFalse(0, 7),
+    ];
+    fold(&mut t);
+    assert!(matches!(t[1], Insn::Nop), "{:?}", t[1]);
+    // cond = known false -> BranchIfFalse always fires -> Jump(target).
+    let mut f = vec![
+        Insn::LoadConst(0, Box::new(falsev.clone())),
+        Insn::BranchIfFalse(0, 9),
+    ];
+    fold(&mut f);
+    assert!(matches!(f[1], Insn::Jump(9)), "{:?}", f[1]);
+    // BranchUnlessZero: known false -> never fires -> Nop; known true -> Jump.
+    let mut uf = vec![
+        Insn::LoadConst(0, Box::new(falsev.clone())),
+        Insn::BranchUnlessZero(0, 3),
+    ];
+    fold(&mut uf);
+    assert!(matches!(uf[1], Insn::Nop), "{:?}", uf[1]);
+    let mut ut = vec![
+        Insn::LoadConst(0, Box::new(truev.clone())),
+        Insn::BranchUnlessZero(0, 4),
+    ];
+    fold(&mut ut);
+    assert!(matches!(ut[1], Insn::Jump(4)), "{:?}", ut[1]);
+    // CmpBranchConst Eq: known src == K -> comparison true -> Nop.
+    let mut e2 = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(5, 8))),
+        Insn::CmpBranchConst(CmpBranchConstData::boxed(
+            BinOpConstKind::Eq,
+            0,
+            Box::new(Value::from_u64(5, 8)),
+            2,
+            11,
+        )),
+    ];
+    fold(&mut e2);
+    assert!(matches!(e2[1], Insn::Nop), "{:?}", e2[1]);
+    // CmpBranch (two-register): both comparison operands known -> fold.
+    // 7 < 3 is false -> branch fires -> Jump.
+    let mut cb = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(7, 8))),
+        Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
+        Insn::CmpBranch(CmpBranchData::boxed(CmpKind::Lt, 0, 1, 2, 13)),
+    ];
+    fold(&mut cb);
+    assert!(matches!(cb[2], Insn::Jump(13)), "{:?}", cb[2]);
+    // 3 == 3 is true -> branch never fires -> Nop.
+    let mut ce = vec![
+        Insn::LoadConst(0, Box::new(Value::from_u64(3, 8))),
+        Insn::LoadConst(1, Box::new(Value::from_u64(3, 8))),
+        Insn::CmpBranch(CmpBranchData::boxed(CmpKind::Eq, 0, 1, 2, 5)),
+    ];
+    fold(&mut ce);
+    assert!(matches!(ce[2], Insn::Nop), "{:?}", ce[2]);
+}
+
+// Phase 4 deferred-item-2: width-gated identity / zero strength reductions in
+/// §11.4.3: a zero divisor can produce X from two-state operands, so
+/// folding a later multiply by zero would change the result.
+#[test]
+fn const_folder_preserves_unknown_arithmetic_results() {
+    for op in [Insn::Div(2, 0, 1), Insn::Mod(2, 0, 1), Insn::Pow(2, 0, 1)] {
+        let zero = Box::new(Value::zero(8));
+        let mut insns = vec![
+            Insn::LoadSignal(0, 0),
+            Insn::DropXz(0),
+            Insn::LoadSignal(1, 1),
+            Insn::DropXz(1),
+            op,
+            Insn::BinOpConst(BinOpConstData::boxed(3, 2, zero, BinOpConstKind::Mul)),
+        ];
+        BytecodeCompiler::fold_const_regs(&mut insns, &[8, 8]);
+        assert!(matches!(insns[5], Insn::BinOpConst(_)), "{insns:?}");
+    }
+}
+
+// `fold_const_regs_masked`: x+0 -> Move(x), x-0 -> Move(x), x*1 -> Move(x),
+// x*0 -> LoadConst(0). These fire only when the magnitude operand's width is
+// tracked AND it is PROVABLY 2-STATE (an x/z-capable live signal must not be
+// folded per §11.4.3) AND the constant is an unsigned non-real x/z-free
+// integer no wider than the operand (so max(x.w, k.w) == x.w and the result
+// is bit-, width- and sign-identical).
+#[test]
+fn identity_strength_reductions() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    // x = LoadSignal 8-bit unsigned; then x + 0 -> Move(d, x).
+    let zero = Value::from_u64(0, 8);
+    let one = Value::from_u64(1, 8);
+    // A live 8-bit signal is NOT provably 2-state, so the identity/zero
+    // folds must NOT fire: `x + 0 -> x` would copy x's raw x/z bits instead
+    // of the all-x result IEEE requires (Add, Sub, Mul each stay in place).
+    let mut a0 = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a0);
+    assert!(matches!(a0[2], Insn::Add(2, 0, 1)), "{:?}", a0[2]);
+    let mut s0 = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s0);
+    assert!(matches!(s0[2], Insn::Sub(2, 0, 1)), "{:?}", s0[2]);
+    let mut m0 = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(one.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut m0);
+    assert!(matches!(m0[2], Insn::Mul(2, 0, 1)), "{:?}", m0[2]);
+    let mut z0 = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut z0);
+    assert!(matches!(z0[2], Insn::Mul(2, 0, 1)), "{:?}", z0[2]);
+    // The same folds fire once the magnitude is PROVABLY 2-state (DropXz
+    // discards x/z, so reg 0 is known 2-state but not a known constant).
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a);
+    assert!(matches!(a[3], Insn::Move(2, 0)), "{:?}", a[3]);
+    // x - 0
+    let mut s = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s);
+    assert!(matches!(s[3], Insn::Move(2, 0)), "{:?}", s[3]);
+    // x * 1
+    let mut m = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(one.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut m);
+    assert!(matches!(m[3], Insn::Move(2, 0)), "{:?}", m[3]);
+    // x * 0 -> LoadConst(2, 0) at width max(8, 8) = 8.
+    let mut z = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut z);
+    assert!(
+        matches!(z[3], Insn::LoadConst(2, ref k) if k.width == 8 && k.is_nonzero() == Some(false)),
+        "{:?}",
+        z[3]
+    );
+    // A WIDER constant must NOT fold the Move identity (would narrow the
+    // result): x + 16'd0 on an 8-bit x keeps the Add.
+    let wide = Value::from_u64(0, 16);
+    let mut w = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(wide)),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut w);
+    assert!(matches!(w[3], Insn::Add(2, 0, 1)), "{:?}", w[3]);
+}
+
+// Strength reduction of a variable against a constant power-of-two, on the
+// two-register Mul/Div/Mod forms BEFORE fuse_binop_const absorbs them
+// (`issue-2025` item-2 register-width work). `x/a/b` are 8-bit unsigned
+// signals (signal 0); signal 1 is signed and must NOT be reduced (its Div
+// rounds toward zero, a `>>` would floor). A bare live signal is not provably
+// 2-state, so the magnitude is wrapped in `DropXz` (making it provably 2-state
+// while staying a runtime variable) for the reductions that must fire — an
+// x/z-capable live magnitude must NOT reduce (§11.4.3).
+#[test]
+fn strength_reduce_shift_unsigned() {
+    let sw: &[u32] = &[8, 8]; // signals 0,1 both 8-bit
+    let red = |insns: &mut Vec<Insn>| BytecodeCompiler::strength_reduce_shift(insns, sw);
+    // A live signal magnitude is NOT provably 2-state: no reduction.
+    let mut live = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(8, 8))),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut live);
+    assert!(matches!(live[2], Insn::Mul(2, 0, 1)), "{:?}", live[2]);
+    // x * 8 -> x << 3  (magnitude provably 2-state via DropXz).
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(8, 8))),
+        Insn::Mul(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut a);
+    assert!(matches!(a[3], Insn::Shl(2, 0, 1)), "{:?}", a[3]);
+    assert!(matches!(&a[2], Insn::LoadConst(_, k) if k.to_u64() == Some(3)), "{:?}", a[2]);
+    // unsigned a / 4 -> a >> 2
+    let mut d = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut d);
+    assert!(matches!(d[3], Insn::Shr(2, 0, 1)), "{:?}", d[3]);
+    assert!(matches!(&d[2], Insn::LoadConst(_, k) if k.to_u64() == Some(2)), "{:?}", d[2]);
+    // unsigned y % 16 -> y & 15
+    let mut m = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(16, 8))),
+        Insn::Mod(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut m);
+    assert!(matches!(m[3], Insn::BitAnd(2, 0, 1)), "{:?}", m[3]);
+    assert!(matches!(&m[2], Insn::LoadConst(_, k) if k.to_u64() == Some(15)), "{:?}", m[2]);
+    // Signed DIV must NOT reduce: x is LoadSignalSigned (signal 1).
+    let mut s = vec![
+        Insn::LoadSignalSigned(0, 1),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut s);
+    assert!(matches!(s[2], Insn::Div(2, 0, 1)), "{:?}", s[2]);
+    assert!(matches!(&s[1], Insn::LoadConst(_, k) if k.to_u64() == Some(4)), "{:?}", s[1]);
+    // `signed_t x; x = unsigned_signal; x / 4` (a Move then Div): the copy
+    // severs sign provenance, so the SIGNED magnitude must not reduce even
+    // though the source signal is unsigned.
+    let mut mv = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::Move(3, 0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(4, 8))),
+        Insn::Div(2, 3, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    red(&mut mv);
+    assert!(matches!(mv[3], Insn::Div(2, 3, 1)), "{:?}", mv[3]);
+    assert!(matches!(&mv[2], Insn::LoadConst(_, k) if k.to_u64() == Some(4)), "{:?}", mv[2]);
+}
+
 // class-perf: an all-or-nothing method-body compile lowers `this.<member>`
 // reads and writes to LoadClassMember/StoreClassMember, never an AST
 // fallback, for a body the compiler fully understands.
@@ -1084,25 +1464,25 @@ fn method_body_this_member_lowers() {
     }
     fn this_member(member: &str) -> Expression {
         Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(Expression::new(ExprKind::This, span())),
                 member: crate::ast::Identifier {
                     name: member.to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         )
     }
     fn num(n: u64) -> Expression {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: None,
                 signed: false,
                 base: NumberBase::Decimal,
                 value: n.to_string(),
                 cached_val: Default::default(),
-            }),
+            })),
             span(),
         )
     }
@@ -1200,25 +1580,25 @@ fn method_body_with_call_lowers_to_callmethod() {
     }
     fn this_member(member: &str) -> Expression {
         Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(Expression::new(ExprKind::This, span())),
                 member: crate::ast::Identifier {
                     name: member.to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         )
     }
     // return this.compute(1);   (a virtual method call)
     let call = Expression::new(
-        ExprKind::Call {
+        ExprKind::Call(Box::new(CallData {
             func: Box::new(this_member("compute")),
             args: vec![Expression::new(
-                ExprKind::Number(NumberLiteral::UnbasedUnsized('1')),
+                ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('1'))),
                 span(),
             )],
-        },
+        })),
         span(),
     );
     let stmt_ret = Statement::new(StatementKind::Return(Some(call)), span());
@@ -1368,13 +1748,13 @@ fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
     );
     let stmt_ret = Statement::new(
         StatementKind::Return(Some(Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(ident_expr("p2")),
                 member: crate::ast::Identifier {
                     name: "x".to_string(),
                     span: span(),
                 },
-            },
+            })),
             span(),
         ))),
         span(),
@@ -1443,4 +1823,118 @@ fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
         .count();
     assert_eq!(shallow_ops, 1, "expected one Insn::ShallowCopy");
     assert!(!compiled.0.has_fallback, "expected no AST fallback");
+}
+
+// `0 - x` must NOT fold to `Move(x)` in the peephole: `x - 0 == x` but
+// `0 - x == -x`, and the one-constant-one-variable fold is only valid when the
+// constant zero is the RIGHT operand of `Sub` (`Add`/`Mul` are commutative).
+#[test]
+fn zero_minus_x_is_not_identity() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    let zero = Value::from_u64(0, 8);
+    // 0 - x: register 0 = LoadConst(0) [known], register 1 = LoadSignal x.
+    let mut s = vec![
+        Insn::LoadConst(0, Box::new(zero.clone())),
+        Insn::LoadSignal(1, 0),
+        Insn::Sub(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut s);
+    // Must remain a Sub (or some negation), NOT Move(d, x).
+    assert!(
+        matches!(s[2], Insn::Sub(2, 0, 1)),
+        "0 - x was miscompiled: got {:?}",
+        s[2]
+    );
+}
+
+// §11.8.1 sign-preservation: `signed_x + unsigned_0` has an UNSIGNED result,
+// so the peephole must NOT fold it to `Move(d, signed_x)` (which would retain
+// signedness and make `(-8'sd5 + 8'd0) < 0` evaluate to 1 instead of 0).
+#[test]
+fn signed_plus_unsigned_zero_is_not_identity() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8, 8]);
+    let zero = Value::from_u64(0, 8);
+    // x = LoadSignalSigned (signed), then x + 0 (const unsigned).
+    let mut a = vec![
+        Insn::LoadSignalSigned(0, 0),
+        Insn::LoadConst(1, Box::new(zero.clone())),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 8),
+    ];
+    fold(&mut a);
+    // Must stay an Add (unsigned result, not `Move(d, signed_x)`).
+    assert!(
+        matches!(a[2], Insn::Add(2, 0, 1)),
+        "signed_x + unsigned_0 miscompiled: got {:?}",
+        a[2]
+    );
+}
+
+// `x ** e` must only fold to `x`/`x*x` when the exponent is EXACTLY 1/2. An
+// x/z exponent (`4'b0x01`), a signed negative (-1 via `1'sb1`, -2 via `2'sb10`),
+// or a >64-bit value whose low word looks like 1/2 (`128'h...0001`) must NOT
+// fold (each demands an all-`x` result / non-idempotent multiply).
+#[test]
+fn pow_to_u64_rejects_xz_big_and_negative_exponent() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[8]);
+    let x = Insn::LoadSignal(0, 0);
+    // x ** 4'b0x01 (x/z exponent) must not fold to Move / x*x.
+    let xz = Value::from_inline(0b0001, 0b0010, 4); // 4'b0x01
+    let mut a = vec![x.clone(), Insn::LoadConst(1, Box::new(xz)), Insn::Pow(2, 0, 1)];
+    fold(&mut a);
+    assert!(
+        matches!(a[2], Insn::Pow(2, 0, 1)),
+        "x/z exponent folded: {:?}",
+        a[2]
+    );
+    // x ** (128'h1_0000_0000_0000_0001): low word is 1 but the exponent value
+    // is NOT 1 (>64-bit truncation): must not fold.
+    let big = Value::from_u128((1u128 << 64) | 1, 128);
+    let mut b = vec![x.clone(), Insn::LoadConst(1, Box::new(big)), Insn::Pow(2, 0, 1)];
+    fold(&mut b);
+    assert!(
+        matches!(b[2], Insn::Pow(2, 0, 1)),
+        ">64-bit exponent folded: {:?}",
+        b[2]
+    );
+    // x ** 1'sb1 (= -1, signed): must not fold to Move (x ** -1 is all-x).
+    let mut neg1 = Value::from_inline(1, 0, 1);
+    neg1.is_signed = true;
+    let mut c = vec![x.clone(), Insn::LoadConst(1, Box::new(neg1)), Insn::Pow(2, 0, 1)];
+    fold(&mut c);
+    assert!(
+        matches!(c[2], Insn::Pow(2, 0, 1)),
+        "signed-negative exponent folded: {:?}",
+        c[2]
+    );
+}
+
+// §11.4.3: `x + 0 -> x` (and the sibling identity/zero folds) must NOT fire
+// on a live-signal magnitude: `x` may hold x/z at runtime, and a `Move` fold
+// would copy x's raw x-bits instead of the all-x result IEEE requires.
+#[test]
+fn xplus_zero_guarded_on_live_signal() {
+    let fold = |insns: &mut Vec<Insn>| BytecodeCompiler::fold_const_regs(insns, &[4]);
+    let zero = Value::from_u64(0, 4);
+    // A live 4-bit signal (potentially x/z): the Add must survive the fold.
+    let mut a = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::LoadConst(1, Box::new(zero)),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 4),
+    ];
+    fold(&mut a);
+    assert!(matches!(a[2], Insn::Add(2, 0, 1)), "{:?}", a[2]);
+    // Once the magnitude is provably 2-state (DropXz discards x/z), the fold
+    // is sound and fires: x + 0 -> Move(d, x).
+    let mut b = vec![
+        Insn::LoadSignal(0, 0),
+        Insn::DropXz(0),
+        Insn::LoadConst(1, Box::new(Value::from_u64(0, 4))),
+        Insn::Add(2, 0, 1),
+        Insn::BlockingAssign(0, 2, 4),
+    ];
+    fold(&mut b);
+    assert!(matches!(b[3], Insn::Move(2, 0)), "{:?}", b[3]);
 }
