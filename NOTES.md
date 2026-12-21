@@ -17,6 +17,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- Resolve a conflicting inherited interface-class type name redeclared with
+  a typedef in the subclass (§8.26.6.2): the subclass's `typedef TYPE T;`
+  no longer makes the base classes' own type parameter `T` look undeclared,
+  and a concrete class implementing the resolved interface gets both
+  methods with the type substituted. An interface class also inherits
+  typedefs from its second and later extended bases (§8.26.2), conflicting
+  inherited typedef, parameter and method-return names are rejected
+  (§8.26.6.1, §8.26.6.2), and the redeclaration does not shadow an unrelated
+  global or method-local typedef of the same name.
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

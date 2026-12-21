@@ -9968,10 +9968,38 @@ struct UndeclaredTypeFinder<'a> {
     /// members — the reference simulator rejects `class C implements I; t1 x;` where `t1` is a
     /// typedef member of interface `I` (`Invalid type 't1'`).
     class_member_types: HashSet<String>,
-    /// Own typedef names per class (keyed by bare class name).
+    /// Typedef/type-parameter names declared OUTSIDE any class body at
+    /// $unit or package scope. When such a declaration shares its name
+    /// with a class-member typedef — the §8.26.6.2 `typedef TYPE T;`
+    /// redeclaration in an interface subclass is the usual source — the
+    /// name is not exclusively class-scoped, and an unrelated class naming
+    /// it refers to the non-class declaration, so the class-member
+    /// restriction must not reject it. Package names stay design-wide
+    /// here (import visibility is not tracked); a module/interface/program
+    /// declaration is scoped to its own unit below, so an unrelated
+    /// module's `typedef int t1;` no longer disables the restriction for
+    /// every class in the design.
+    non_class_types: HashSet<String>,
+    /// The same, per module/interface/program unit (header type parameters
+    /// included), keyed by unit name.
+    unit_non_class_types: HashMap<String, HashSet<String>>,
+    /// The unit whose items are being walked, if any.
+    cur_unit: Option<String>,
+    /// Own typedef and type-parameter names per class (keyed by bare class
+    /// name). A type parameter is visible unqualified throughout its own
+    /// class (§8.25) even when another class declares a typedef of the same
+    /// name — §8.26.6.2 requires exactly that redeclaration in a subclass
+    /// that inherits one name from two interface-class bases, and it must
+    /// not make the bases' own parameter look undeclared.
     class_own_types: HashMap<String, HashSet<String>>,
     /// Per-class base class short name (last `::` segment of `extends`).
     extends_map: HashMap<String, Option<String>>,
+    /// Per-interface-class additional `extends` bases beyond the first
+    /// (§8.26.2). The parser folds these into `implements`, but for an
+    /// interface class they are extended bases, so their typedefs and type
+    /// parameters are inherited like the first base's — unlike a concrete
+    /// class's `implements` interfaces, whose typedefs stay out of scope.
+    interface_extends_map: HashMap<String, Vec<String>>,
     /// Per-class immediate *enclosing* (lexically containing) class name.
     /// A nested class sees its enclosing classes' typedefs unqualified
     /// (§8.13 class scoping), so `visible_types` must also follow these edges.
@@ -9985,7 +10013,15 @@ struct UndeclaredTypeFinder<'a> {
 
 impl<'a> UndeclaredTypeFinder<'a> {
     fn known(&self, n: &str) -> bool {
-        if self.cur_class.is_some() && self.class_member_types.contains(n) {
+        if self.cur_class.is_some()
+            && self.class_member_types.contains(n)
+            && !self.non_class_types.contains(n)
+            && !self
+                .cur_unit
+                .as_ref()
+                .and_then(|u| self.unit_non_class_types.get(u))
+                .is_some_and(|s| s.contains(n))
+        {
             // A class-member typedef is only visible unqualified from a class
             // that can see it: its own body or an `extends` ancestor (§8.13).
             // In particular `implements` does not open a *typedef* into scope
@@ -10014,11 +10050,12 @@ impl<'a> UndeclaredTypeFinder<'a> {
             || self.elab.forward_typedef_names.contains(n)
     }
 
-    /// After collecting all classes' own typedefs, `extends` edges and
-    /// enclosing-class edges, compute the transitive closure of typedefs
-    /// visible unqualified in each class: its own typedefs, its `extends`
-    /// ancestors' typedefs, and — for a nested class — the typedefs visible
-    /// in each enclosing class (own + `extends` closure, recursively).
+    /// After collecting all classes' own typedefs/type parameters, `extends`
+    /// edges and enclosing-class edges, compute the transitive closure of
+    /// type names visible unqualified in each class: its own names, its
+    /// `extends` ancestors' names (for an interface class, every extended
+    /// base, §8.26.2), and — for a nested class — the names visible in each
+    /// enclosing class, recursively.
     fn compute_visible_types(&mut self) {
         use std::collections::HashSet;
         // Include classes that declare no typedefs of their own but can be
@@ -10029,32 +10066,29 @@ impl<'a> UndeclaredTypeFinder<'a> {
             .keys()
             .chain(self.class_own_types.keys())
             .chain(self.enclosing_map.keys())
+            .chain(self.interface_extends_map.keys())
             .cloned()
             .collect();
         for c in &all {
             let mut acc = HashSet::new();
             let mut seen = HashSet::new();
-            // Walk the enclosing-class chain; at each level, also walk that
-            // class's `extends` ancestor chain.
-            let mut cur = Some(c.clone());
-            while let Some(k) = cur {
+            let mut stack = vec![c.clone()];
+            while let Some(k) = stack.pop() {
                 if !seen.insert(k.clone()) {
-                    break;
+                    continue;
                 }
                 if let Some(own) = self.class_own_types.get(&k) {
                     acc.extend(own.iter().cloned());
                 }
-                let mut ex = self.extends_map.get(&k).and_then(|b| b.clone());
-                while let Some(e) = ex {
-                    if let Some(own) = self.class_own_types.get(&e) {
-                        acc.extend(own.iter().cloned());
-                    }
-                    if !seen.insert(e.clone()) {
-                        break;
-                    }
-                    ex = self.extends_map.get(&e).and_then(|b| b.clone());
+                if let Some(base) = self.extends_map.get(&k).and_then(|b| b.clone()) {
+                    stack.push(base);
                 }
-                cur = self.enclosing_map.get(&k).and_then(|p| p.clone());
+                if let Some(bases) = self.interface_extends_map.get(&k) {
+                    stack.extend(bases.iter().cloned());
+                }
+                if let Some(parent) = self.enclosing_map.get(&k).and_then(|p| p.clone()) {
+                    stack.push(parent);
+                }
             }
             self.visible_types.insert(c.clone(), acc);
         }
@@ -10103,9 +10137,36 @@ impl<'a> UndeclaredTypeFinder<'a> {
         self.data_type(dt, &first);
     }
 
+    fn note_non_class_type(&mut self, n: &str) {
+        self.declared.insert(n.to_string());
+        match &self.cur_unit {
+            Some(u) => {
+                self.unit_non_class_types
+                    .entry(u.clone())
+                    .or_default()
+                    .insert(n.to_string());
+            }
+            None => {
+                self.non_class_types.insert(n.to_string());
+            }
+        }
+    }
+
     fn typedef_name(&mut self, td: &TypedefDeclaration) {
         if self.collecting {
-            self.declared.insert(td.name.name.clone());
+            self.note_non_class_type(&td.name.name.clone());
+        }
+    }
+
+    /// Record a non-class type parameter name (`module m #(type T = int)`,
+    /// a package or body `parameter type T = int;`).
+    fn type_params(&mut self, pd: &ParameterDeclaration) {
+        if self.collecting
+            && let ParameterKind::Type { assignments } = &pd.kind
+        {
+            for a in assignments {
+                self.note_non_class_type(&a.name.name.clone());
+            }
         }
     }
 
@@ -10203,6 +10264,27 @@ impl<'a> UndeclaredTypeFinder<'a> {
     fn class(&mut self, c: &ClassDeclaration) {
         if self.collecting {
             self.declared.insert(c.name.name.clone());
+            // §8.25: the class's own type parameters are visible throughout
+            // its body, whatever same-named typedef another class declares
+            // (§8.26.6.2). Record them with its own typedefs.
+            for p in &c.params {
+                if let ParameterKind::Type { assignments } = &p.kind {
+                    for a in assignments {
+                        self.class_own_types
+                            .entry(c.name.name.clone())
+                            .or_default()
+                            .insert(a.name.name.clone());
+                    }
+                }
+            }
+            if c.is_interface && !c.implements.is_empty() {
+                // §8.26.2: an interface class's `implements` list holds the
+                // additional `extends` bases the parser folded into it.
+                self.interface_extends_map.insert(
+                    c.name.name.clone(),
+                    c.implements.iter().map(|i| i.name.clone()).collect(),
+                );
+            }
         }
         if let Some(x) = &c.extends {
             if x.scopes.is_empty() {
@@ -10233,11 +10315,22 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 },
                 ClassItem::Typedef(td) => {
                     if self.collecting {
+                        // Elaboration may have qualified the name (`I::t1`)
+                        // to disambiguate it from a same-named declaration
+                        // elsewhere; the class-scoped spelling a reference
+                        // uses is the leaf, so record both.
+                        let leaf = td
+                            .name
+                            .name
+                            .rsplit("::")
+                            .next()
+                            .unwrap_or(&td.name.name)
+                            .to_string();
                         self.class_member_types.insert(td.name.name.clone());
-                        self.class_own_types
-                            .entry(c.name.name.clone())
-                            .or_default()
-                            .insert(td.name.name.clone());
+                        self.class_member_types.insert(leaf.clone());
+                        let own = self.class_own_types.entry(c.name.name.clone()).or_default();
+                        own.insert(td.name.name.clone());
+                        own.insert(leaf);
                     } else {
                         self.data_type(&td.data_type, &td.name.name);
                     }
@@ -10257,6 +10350,18 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     self.class(inner);
                 }
                 ClassItem::Covergroup(cg) => self.covergroup(cg),
+                ClassItem::Parameter(p) => {
+                    if self.collecting
+                        && let ParameterKind::Type { assignments } = &p.kind
+                    {
+                        for a in assignments {
+                            self.class_own_types
+                                .entry(c.name.name.clone())
+                                .or_default()
+                                .insert(a.name.name.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
         }
@@ -10268,6 +10373,9 @@ impl<'a> UndeclaredTypeFinder<'a> {
             match it {
                 ModuleItem::DataDeclaration(d) => self.declarators(&d.data_type, &d.declarators),
                 ModuleItem::TypedefDeclaration(td) => self.typedef_name(td),
+                ModuleItem::ParameterDeclaration(pd) | ModuleItem::LocalparamDeclaration(pd) => {
+                    self.type_params(pd)
+                }
                 ModuleItem::FunctionDeclaration(f) => self.function(f),
                 ModuleItem::TaskDeclaration(t) => self.task(t),
                 ModuleItem::ClassDeclaration(c) => self.class(c),
@@ -10314,9 +10422,33 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 self.declared.insert(d.name());
             }
             match d {
-                SourceDefinition::Module(m) => self.items(&m.items),
-                SourceDefinition::Interface(m) => self.items(&m.items),
-                SourceDefinition::Program(m) => self.items(&m.items),
+                SourceDefinition::Module(m) => {
+                    self.cur_unit = Some(m.name.name.clone());
+                    // §6.20.1: header type parameters are declared types
+                    // of this unit (`module m #(type T = int)`), visible
+                    // to a class in its body like a body typedef.
+                    for pd in &m.params {
+                        self.type_params(pd);
+                    }
+                    self.items(&m.items);
+                    self.cur_unit = None;
+                }
+                SourceDefinition::Interface(m) => {
+                    self.cur_unit = Some(m.name.name.clone());
+                    for pd in &m.params {
+                        self.type_params(pd);
+                    }
+                    self.items(&m.items);
+                    self.cur_unit = None;
+                }
+                SourceDefinition::Program(m) => {
+                    self.cur_unit = Some(m.name.name.clone());
+                    for pd in &m.params {
+                        self.type_params(pd);
+                    }
+                    self.items(&m.items);
+                    self.cur_unit = None;
+                }
                 SourceDefinition::Package(p) => {
                     for it in &p.items {
                         match it {
@@ -10324,6 +10456,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                                 self.declarators(&dd.data_type, &dd.declarators)
                             }
                             PackageItem::Typedef(td) => self.typedef_name(td),
+                            PackageItem::Parameter(pd) => self.type_params(pd),
                             PackageItem::Function(f) => self.function(f),
                             PackageItem::Task(t) => self.task(t),
                             PackageItem::Class(c) => self.class(c),
@@ -10338,7 +10471,8 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     }
                 }
                 SourceDefinition::Class(c) => self.class(c),
-                SourceDefinition::Typedef(_) | SourceDefinition::Udp(_) => {}
+                SourceDefinition::Typedef(td) => self.typedef_name(td),
+                SourceDefinition::Udp(_) => {}
             }
         }
     }
@@ -10363,8 +10497,12 @@ fn check_undeclared_type_names(
         seen: HashSet::new(),
         errs: Vec::new(),
         class_member_types: HashSet::new(),
+        non_class_types: HashSet::new(),
+        unit_non_class_types: HashMap::new(),
+        cur_unit: None,
         class_own_types: HashMap::new(),
         extends_map: HashMap::new(),
+        interface_extends_map: HashMap::new(),
         enclosing_map: HashMap::new(),
         visible_types: HashMap::new(),
         cur_class: None,
