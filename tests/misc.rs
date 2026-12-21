@@ -777,3 +777,5 @@ mod percent_t_default_units;
 mod sdf_receiver_bits_hdl_delay;
 #[path = "misc/continuous_assign_time_scope.rs"]
 mod continuous_assign_time_scope;
+#[path = "misc/lifetime_virtual_interface.rs"]
+mod lifetime_virtual_interface;

@@ -59,6 +59,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Accept a lifetime-qualified virtual interface local
+  (`automatic virtual iface v = vif;`) in a task or function, and keep
+  a `static virtual` local's binding across calls, its initializer
+  running once (§6.21, §25.9).
 
 **Performance**
 
