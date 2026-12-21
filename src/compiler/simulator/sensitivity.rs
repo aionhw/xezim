@@ -2939,6 +2939,108 @@ impl Simulator {
         }
     }
 
+    /// Fold a u64 binary expression over two already-constant operands
+    /// (checked arithmetic keeps overflow/div-by-zero/out-of-range out).
+    fn fold_const_bin_u64(op: BinaryOp, l: u64, r: u64) -> Option<u64> {
+        match op {
+            BinaryOp::Add => l.checked_add(r),
+            BinaryOp::Sub => l.checked_sub(r),
+            BinaryOp::Mul => l.checked_mul(r),
+            BinaryOp::Div => l.checked_div(r),
+            BinaryOp::Mod => l.checked_rem(r),
+            BinaryOp::Power => l.checked_pow(r as u32),
+            BinaryOp::BitAnd => Some(l & r),
+            BinaryOp::BitOr => Some(l | r),
+            BinaryOp::BitXor => Some(l ^ r),
+            BinaryOp::BitXnor => Some(!(l ^ r)),
+            BinaryOp::ShiftLeft => l.checked_shl(r as u32),
+            BinaryOp::ShiftRight => l.checked_shr(r as u32),
+            BinaryOp::ArithShiftLeft => l.checked_shl(r as u32),
+            BinaryOp::ArithShiftRight => l.checked_shr(r as u32),
+            BinaryOp::Eq | BinaryOp::CaseEq => Some((l == r) as u64),
+            BinaryOp::Neq | BinaryOp::CaseNeq => Some((l != r) as u64),
+            BinaryOp::Lt => Some((l < r) as u64),
+            BinaryOp::Leq => Some((l <= r) as u64),
+            BinaryOp::Gt => Some((l > r) as u64),
+            BinaryOp::Geq => Some((l >= r) as u64),
+            BinaryOp::LogAnd => Some(((l != 0) && (r != 0)) as u64),
+            BinaryOp::LogOr => Some(((l != 0) || (r != 0)) as u64),
+            _ => None,
+        }
+    }
+
+    /// Fold a u64 unary expression over an already-constant operand.
+    fn fold_const_un_u64(op: UnaryOp, v: u64) -> Option<u64> {
+        match op {
+            UnaryOp::Plus => Some(v),
+            UnaryOp::Minus => v.checked_neg(),
+            UnaryOp::BitNot => Some(!v),
+            UnaryOp::LogNot => Some((v == 0) as u64),
+            _ => None,
+        }
+    }
+
+    /// Constant value of a bit/array select INDEX expression: literal
+    /// arithmetic (fast path); falling back, an elaboration-time parameter,
+    /// localparam or genvar-substituted constant named in `scope` (so
+    /// `v[W-1]` or `v[(G+5)%32]` fold even when the user wrote a named
+    /// constant, not a bare literal). Used ONLY for UDP terminal bit-select
+    /// resolution: the general bit-gate fusion path (`try_resolve_bit_ref`)
+    /// deliberately leaves arithmetic indices unresolved so the JIT lane
+    /// coalescer still sees them as irregular/strided.
+    fn const_index_u64(&self, e: &Expression, scope: &str) -> Option<u64> {
+        match &e.kind {
+            ExprKind::Paren(x) => self.const_index_u64(x, scope),
+            ExprKind::Number(_) => Self::try_const_u64(e),
+            ExprKind::Ident(h) => self
+                .event_param_value(h, scope)
+                .and_then(|v| if v.has_xz() { None } else { v.to_u64() }),
+            ExprKind::Binary { op, left, right } => {
+                let l = self.const_index_u64(left, scope)?;
+                let r = self.const_index_u64(right, scope)?;
+                Self::fold_const_bin_u64(*op, l, r)
+            }
+            ExprKind::Unary { op, operand } => {
+                let v = self.const_index_u64(operand, scope)?;
+                Self::fold_const_un_u64(*op, v)
+            }
+            _ => None,
+        }
+    }
+
+    /// Fold the select index of a `base[i]`-style expression to a literal
+    /// when it is a compile-time constant that the general resolver would
+    /// otherwise leave unresolved (UDP terminal path only). Returns `None`
+    /// when `expr` is not a constant arithmetic index.
+    pub(super) fn fold_const_select_index(&self, expr: &Expression, scope: &str) -> Option<Expression> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.fold_const_select_index(inner, scope),
+            ExprKind::Index { expr: base, index } => {
+                let v = self.const_index_u64(index, scope)?;
+                let lit = Expression::new(
+                    ExprKind::Number(NumberLiteral::Integer {
+                        size: Some(if v <= i64::MAX as u64 { 32 } else { 64 }),
+                        signed: false,
+                        base: NumberBase::Decimal,
+                        value: v.to_string(),
+                        cached_val: crate::ast::cache::LiteralCache::new(
+                            Some((v, 0u64, 32u32)),
+                        ),
+                    }),
+                    index.span,
+                );
+                Some(Expression::new(
+                    ExprKind::Index {
+                        expr: base.clone(),
+                        index: Box::new(lit),
+                    },
+                    expr.span,
+                ))
+            }
+            _ => None,
+        }
+    }
+
     /// Try to resolve `expr` to a single-bit reference (sig_id, bit_index).
     /// Handles bare identifiers (1-bit signals) and constant-index bit-selects.
     pub(super) fn try_resolve_bit_ref(

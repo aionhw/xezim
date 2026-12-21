@@ -147,8 +147,16 @@ impl Simulator {
                     }
                 );
             }
-            // Resolve output + input terminals to single bit refs.
-            let out_ref = match self.try_resolve_bit_ref(&inst.output, None) {
+            // Resolve output + input terminals to single bit refs. A constant
+            // arithmetic bit-select (`z[(g+5)%32]`, `v[W-1]`) is pre-folded to
+            // a literal index first: `try_resolve_bit_ref` resolves a plain
+            // literal index but deliberately leaves arithmetic indices
+            // unresolved (the JIT lane coalescer relies on that, so the fold
+            // must stay scoped to UDP terminals).
+            let out_folded = self
+                .fold_const_select_index(&inst.output, "")
+                .unwrap_or_else(|| inst.output.clone());
+            let out_ref = match self.try_resolve_bit_ref(&out_folded, None) {
                 Some(b) => {
                     if pv {
                         eprintln!(
@@ -176,7 +184,12 @@ impl Simulator {
             let mut in_refs = Vec::with_capacity(inst.inputs.len());
             let mut bad: Option<(usize, String)> = None;
             for (ti, e) in inst.inputs.iter().enumerate() {
-                if let Some(b) = self.try_resolve_bit_ref(e, None) {
+                // Pre-fold a constant arithmetic bit-select index to a literal
+                // so `x[(g+5)%32]` resolves to a single 1-bit net.
+                let folded = self
+                    .fold_const_select_index(e, "")
+                    .unwrap_or_else(|| e.clone());
+                if let Some(b) = self.try_resolve_bit_ref(&folded, None) {
                     if self
                         .module
                         .implicit_nets
