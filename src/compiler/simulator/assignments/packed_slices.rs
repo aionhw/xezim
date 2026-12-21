@@ -72,13 +72,13 @@ impl Simulator {
                         return None;
                     }
                     let handle = self
-                        .eval_expr(&Expression::new(ExprKind::Ident(head), lvalue.span))
+                        .eval_expr(&Expression::new(ExprKind::Ident(Box::new(head)), lvalue.span))
                         .to_u64()? as usize;
                     Some((handle, hier.path[1].name.name.clone()))
                 }
             }
             // `recv.prop` where `recv` is a bare handle name or `this`/`super`.
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); match &expr.kind {
                 // `this.prop` with the keyword as its own expression form.
                 ExprKind::This => self
                     .this_stack
@@ -104,7 +104,7 @@ impl Simulator {
                     }
                 }
                 _ => None,
-            },
+            } },
             // Bare `prop` inside a method: the current `this` object. A
             // shadowing local/argument was already served by the
             // registered-signal path above; only a real property remains.
@@ -156,7 +156,7 @@ impl Simulator {
         let mut cur: &'e Expression = e;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                     steps.push((Some(member.name.as_str()), 0));
                     cur = expr.as_ref();
                 }
@@ -410,7 +410,7 @@ impl Simulator {
         while let ExprKind::Index { expr, .. } = &field.kind {
             field = expr;
         }
-        if !matches!(field.kind, ExprKind::MemberAccess { .. }) {
+        if !matches!(field.kind, ExprKind::MemberAccess(_)) {
             return None;
         }
         let (root, mut steps) = self.packed_path_steps(base)?;
