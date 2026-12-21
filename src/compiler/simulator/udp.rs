@@ -461,10 +461,24 @@ impl Simulator {
                 programs.len()
             );
         }
-        // A UDP output initializes to x (a reference simulator), not the undriven-wire z — a
-        // sequential UDP to its `initial` start state (default x), a
-        // combinational UDP to x until its first evaluation drives it. This is
-        // visible when an instance `#delay` postpones the first real drive.
+        // A UDP output initializes to x (a reference simulator), not the
+        // undriven-wire z — a sequential UDP to its `initial` start state
+        // (default x), a combinational UDP to x until its first evaluation
+        // drives it. This is visible when an instance `#delay` postpones the
+        // first real drive.
+        //
+        // §29.7 reconciliation (clause 29 audit PR 4): a delay specification on
+        // the UDP *instance* does NOT delay the assignment of the sequential
+        // UDP's `initial` value — the LRM states this explicitly, so xezim
+        // writes the initial state to the output immediately at time 0. The
+        // reference simulator instead postpones (or drops) the initial value
+        // through a UDP instance delay; xezim deliberately prefers the LRM
+        // literal behavior here. (The `#delay`s in LRM §29.7 Example 2 are on
+        // downstream gates `buf #3`/`not #5`, not on the UDP instance, so the
+        // example's q-at-t=3 / qb-at-t=5 propagation still applies unchanged.)
+        // The PR 4 t=0 rule above ensures the initial state survives while all
+        // inputs stay x; a real input value/edge still routes through the
+        // instance delay normally.
         let udp_inits: Vec<(usize, usize, u8)> = self
             .udp_runtime
             .iter()
@@ -719,14 +733,21 @@ impl Simulator {
 
         // A UDP is event-driven: it evaluates only when an input actually
         // changes. A spurious re-trigger with no input change must NOT alter the
-        // output (a reference simulator never re-evaluates without an event). The very first
-        // evaluation always runs so combinational level rows establish t=0.
-        let any_change = first
-            || if has_lut {
-                cur_idx != rt.input_state_idx
-            } else {
-                (0..n).any(|i| cur[i] != prev[i])
-            };
+        // output (a reference simulator never re-evaluates without an event). The
+        // very first evaluation always runs so combinational level rows establish
+        // t=0. §29.7: a *sequential* UDP must not clobber its `initial q=...`
+        // state via a no-match→x evaluation while every input still sits at x;
+        // the initial state survives until some input takes a real (0/1) value
+        // or a real x→0/x→1 edge occurs (which gates this through `first`).
+        let any_change = if first {
+            // Combinational: always establish t=0 output. Sequential: only when
+            // a real (non-x) input value is present — otherwise keep `initial`.
+            !rt.is_sequential || (0..n).any(|i| cur[i] != 2)
+        } else if has_lut {
+            cur_idx != rt.input_state_idx
+        } else {
+            (0..n).any(|i| cur[i] != prev[i])
+        };
         if !any_change {
             return;
         }
