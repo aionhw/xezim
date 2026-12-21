@@ -595,10 +595,10 @@ impl Simulator {
         for m in &su.members {
             for decl in &m.declarators {
                 let member_expr = Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(expr.clone()),
                         member: decl.name.clone(),
-                    },
+                    })),
                     expr.span,
                 );
                 let fk = if matches!(
@@ -642,42 +642,42 @@ impl Simulator {
             AssocKey::Str(s) => ExprKind::StringLiteral(s.clone()),
             AssocKey::Int64(v) => {
                 let raw = *v as u64;
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: Some(64),
                     signed: true,
                     base: NumberBase::Binary,
                     value: Value::from_u64(raw, 64).to_bin(),
                     cached_val: crate::ast::cache::LiteralCache::new(Some((raw, 0u64, 64u32))),
-                })
+                }))
             }
-            AssocKey::UInt64(v) => ExprKind::Number(NumberLiteral::Integer {
+            AssocKey::UInt64(v) => ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(64),
                 signed: false,
                 base: NumberBase::Binary,
                 value: Value::from_u64(*v, 64).to_bin(),
                 cached_val: crate::ast::cache::LiteralCache::new(Some((*v, 0u64, 64u32))),
-            }),
+            })),
             AssocKey::WideUnsigned(words) => {
                 let w = (words.len() as u32 * 64).max(65);
                 let val = key.to_value(w, false);
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: Some(w),
                     signed: false,
                     base: NumberBase::Binary,
                     value: val.to_bin(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                })
+                }))
             }
             AssocKey::WideSigned { width, .. } => {
                 let w = (*width).max(1);
                 let val = key.to_value(w, true);
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: Some(w),
                     signed: true,
                     base: NumberBase::Binary,
                     value: val.to_bin(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                })
+                }))
             }
         };
         Expression::new(kind, span)
@@ -1554,6 +1554,16 @@ impl Simulator {
             || self.extra_array_bounds(name).is_some()
     }
 
+    /// Whether `name` is a FIXED-size 1-D unpacked array (compile-time known
+    /// bounds), as opposed to a resizable queue / dynamic array (separately
+    /// `has_dynamic_array`) or a 2-D/ND collection. A fixed array cannot grow
+    /// or absorb a streaming remainder, so it is never a "flexible" stream
+    /// target — its width must count toward the fixed-target total.
+    #[inline]
+    pub(super) fn is_fixed_1d_array(&self, name: &str) -> bool {
+        self.module.arrays.contains_key(name) && !self.has_dynamic_array(name)
+    }
+
     /// Drop-in replacement for `self.module.arrays.get(name).copied()`.
     #[inline]
     pub(super) fn array_bounds_opt(&self, name: &str) -> Option<(i64, i64, u32)> {
@@ -2406,10 +2416,10 @@ impl Simulator {
                     for decl in &m.declarators {
                         if let Some(fk) = fields.get(fidx) {
                             let member_lval = Expression::new(
-                                ExprKind::MemberAccess {
+                                ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(var.clone()),
                                     member: decl.name.clone(),
-                                },
+                                })),
                                 var.span,
                             );
                             let fw = super::elaborate::resolve_type_width(

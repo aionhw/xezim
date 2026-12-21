@@ -755,13 +755,13 @@ fn associative_delete_releases_owned_rows_without_touching_siblings() {
             .insert(format!("{row}[0]"), super::Value::from_u64(11, 32));
     }
     let index = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: Some(32),
             signed: false,
             base: NumberBase::Decimal,
             value: "1".into(),
             cached_val: Default::default(),
-        }),
+        })),
         Span::dummy(),
     );
     assert!(sim.eval_builtin_method(array, "delete", &[index]).is_some());
