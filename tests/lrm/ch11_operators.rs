@@ -299,6 +299,36 @@ endmodule
     );
 }
 
+// §11.4.11 + §20.6.2 / issue #2028 #8: a conditional's CHOSEN arm is computed
+// at the ternary's result width (the max of the two arm widths), and `$bits`
+// of a conditional reports that static max-arm width — NOT the folded taken
+// arm's width. With signed 4-bit `a + b` and 8-bit `d`, the reference computes
+// the ternary at 8 bits (10, not the 4-bit wrap −6) and sizes `$bits(c ?
+// 4'hF : (d + 8'd0))` at 8.
+#[test]
+fn c11_4_11_conditional_max_width_signed_arms() {
+    check(
+        "conditional_max_width_signed_arms",
+        r#"
+module top;
+    logic signed [3:0] a = 4'sd5, b = 4'sd5;
+    logic signed [7:0] d = 8'sd0;
+    logic c = 1'b1;
+    logic [15:0] r;
+    assign r = {8'hAA, (c ? 4'hF : 8'h00)};
+    initial begin
+        #1;
+        $display("T|signed_tern=%0d r=%h w=%0d", c ? (a + b) : d, r, $bits(c ? 4'hF : (d + 8'd0)));
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|signed_tern=10 r=aa0f w=8"],
+        &[],
+    );
+}
+
 // §11.6.1 / issue #2028 #9: arithmetic operands are context-resized only to
 // WIDEN — an operand already as wide as the target context must keep its full
 // width or its high unknowns are truncated before the operation. With 8-bit
@@ -647,7 +677,7 @@ module top;
     // -> looser than ?: -> a -> (b ? c : d)
     w = 1'b0 -> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 0->A=1 -> 0001
     // ternary else nests <-> -> a ? b : (c <-> d)
-    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // 1?3:(1)=3 -> 0011
+    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // (1?3:A)<->A = 3<->A=1 -> 0001
     // -> right-assoc -> a -> (b -> c)
     w = 1'b1 -> 1'b0 -> 1'b1; $display("T|%b", w);        // 1->(0->1)=1 -> 0001
     // <-> right-assoc -> a <-> (b <-> c)
@@ -659,7 +689,37 @@ endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|0001", "T|0001", "T|0011", "T|0001", "T|0001", "T|0010"],
+        &["T|0001", "T|0001", "T|0001", "T|0001", "T|0001", "T|0010"],
+        &[],
+    );
+}
+
+// §11.4.7 / Table 11-2: `?:` binds TIGHTER than `->`/`<->`, so their
+// operand grabs the ternary as a whole: `a ? b : c -> d` is
+// `(a ? b : c) -> d` and `a ? b : c <-> d` is `(a ? b : c) <-> d`, not
+// `a ? b : (c -> d)`. The ternary's condition/LHS side nests the reverse
+// way: `a -> b ? c : d` is `a -> (b ? c : d)`. The first two cases are the
+// exact disambiguators that distinguished the correct precedence from the
+// buggy tighter `->` build (issue #2026 #1); all verified byte-for-byte
+// against the reference simulator.
+#[test]
+fn c11_4_8_ternary_implies_precedence() {
+    check(
+        "ternary_implies_precedence",
+        r#"
+module top;
+  logic ra, rb, rc, rd, re;
+  assign ra = (1'b1 ? 1'b0 : 1'b0 -> 1'b0);  // (1?0:0)->0 = 0->0 = 1
+  assign rb = (1'b1 ? 1'b1 : 1'b0 -> 1'b0);  // (1?1:0)->0 = 1->0 = 0
+  assign rc = (1'b1 ? 1'b1 <-> 1'b0 : 1'b0); // 1 ? (1<->0) : 0 = 1 ? 0 : 0 = 0
+  assign rd = (1'b0 -> 1'b1 ? 1'b0 : 1'b1);  // 0 -> (1?0:1=0) = 0->0 = 1
+  assign re = (1'b1 <-> 1'b1 ? 1'b1 : 1'b0); // 1 <-> (1?1:0=1) = 0
+  initial $display("T|ra=%0d rb=%0d rc=%0d rd=%0d re=%0d", ra, rb, rc, rd, re);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|ra=1 rb=0 rc=0 rd=1 re=1"],
         &[],
     );
 }
@@ -1098,6 +1158,86 @@ endmodule
     assert!(
         e4.contains("Parameter value must be constant"),
         "package class tagged localparam: missing expected message in {e4:?}"
+    );
+}
+
+// §11.9 (issue #2029 #1): a `tagged` union expression used where its type
+// cannot be determined from context is rejected. The reference rejects, e.g.,
+// `A == (tagged Valid 8'hA5)` (an untyped `tagged` operand of `==`) with
+// "The type of a tagged union expression must be determined from context.",
+// while still accepting `tagged` as an assignment RHS, a declaration
+// initializer, a conditional-assignment arm, and a cast `maybe_b'(tagged ...)`.
+#[test]
+fn c11_9_tagged_union_needs_context() {
+    // Contextless: `tagged` is the direct RHS operand of `==`.
+    let e1 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b A = tagged Valid 8'hA5;
+  initial $display("T|res=%0d", (A == (tagged Valid 8'hA5)));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless `==` tagged: expected elaboration error"));
+    assert!(
+        e1.contains("The type of a tagged union expression must be determined from context."),
+        "contextless `==` tagged: missing expected message in {e1:?}"
+    );
+
+    // Same for a unary operand.
+    let e2 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  initial $display("T|res=%0d", (!tagged Invalid));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless unary tagged: expected elaboration error"));
+    assert!(
+        e2.contains("The type of a tagged union expression must be determined from context."),
+        "contextless unary tagged: missing expected message in {e2:?}"
+    );
+
+    // Legal contexts: assignment RHS, declaration initializer,
+    // conditional-assignment arm, and cast pattern all stay accepted.
+    check(
+        "11.9_tagged_union_legal_contexts",
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b D = tagged Valid 8'hC3;
+  maybe_b x;
+  maybe_b y;
+  bit c = 1;
+  initial begin
+    x = tagged Valid 8'hA5;
+    y = c ? tagged Valid 8'h11 : tagged Invalid;
+    y = maybe_b'(tagged Valid 8'h22);
+    $display("T|x=%b", x);
+    $display("T|y=%b", y);
+    $display("T|d=%b", D);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|x=110100101", "T|y=100100010", "T|d=111000011"],
+        &[],
     );
 }
 

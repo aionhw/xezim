@@ -3983,8 +3983,8 @@ impl Simulator {
                 let uses_this = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
                     match i {
-                        I::CallScopedMethod(__bx0) => { let (_, t, _, _, _) = (&__bx0.dest, &__bx0.this_reg, &__bx0.target, &__bx0.arg_start, &__bx0.n_args); *t as usize == this_reg as usize},
-                        I::CallMethod(__bx0) => { let (_, h, _, _, _) = (&__bx0.dest, &__bx0.handle_reg, &__bx0.target, &__bx0.arg_start, &__bx0.n_args); *h as usize == this_reg as usize }, I::CallCollMethod(__bx1) => { let (_, h, _, _, _, _) = (&__bx1.dest, &__bx1.handle_reg, &__bx1.target, &__bx1.arg_start, &__bx1.n_args, &__bx1.bare); *h as usize == this_reg as usize }, I::LoadClassMember(__bx2) => { let (_, h, _) = (&__bx2.reg0, &__bx2.reg1, &__bx2.r#ref); *h as usize == this_reg as usize }, I::StoreClassMember(__bx3) => { let (h, _, _) = (&__bx3.reg0, &__bx3.reg1, &__bx3.r#ref); *h as usize == this_reg as usize }, I::LoadCollElem(__bx4) => { let (_, h, _, _) = (&__bx4.dest, &__bx4.handle_reg, &__bx4.member, &__bx4.index_reg); *h as usize == this_reg as usize }, I::StoreCollElem(__bx5) => { let (h, _, _, _) = (&__bx5.handle_reg, &__bx5.member, &__bx5.index_reg, &__bx5.value_reg); *h as usize == this_reg as usize },
+                        I::CallScopedMethod(b_call_scoped_method) => { let (_, t, _, _, _) = (&b_call_scoped_method.dest, &b_call_scoped_method.this_reg, &b_call_scoped_method.target, &b_call_scoped_method.arg_start, &b_call_scoped_method.n_args); *t as usize == this_reg as usize},
+                        I::CallMethod(b_call_method) => { let (_, h, _, _, _) = (&b_call_method.dest, &b_call_method.handle_reg, &b_call_method.target, &b_call_method.arg_start, &b_call_method.n_args); *h as usize == this_reg as usize }, I::CallCollMethod(b_call_coll_method) => { let (_, h, _, _, _, _) = (&b_call_coll_method.dest, &b_call_coll_method.handle_reg, &b_call_coll_method.target, &b_call_coll_method.arg_start, &b_call_coll_method.n_args, &b_call_coll_method.bare); *h as usize == this_reg as usize }, I::LoadClassMember(b_load_class_member) => { let (_, h, _) = (&b_load_class_member.reg0, &b_load_class_member.reg1, &b_load_class_member.r#ref); *h as usize == this_reg as usize }, I::StoreClassMember(b_store_class_member) => { let (h, _, _) = (&b_store_class_member.reg0, &b_store_class_member.reg1, &b_store_class_member.r#ref); *h as usize == this_reg as usize }, I::LoadCollElem(b_load_coll_elem) => { let (_, h, _, _) = (&b_load_coll_elem.dest, &b_load_coll_elem.handle_reg, &b_load_coll_elem.member, &b_load_coll_elem.index_reg); *h as usize == this_reg as usize }, I::StoreCollElem(b_store_coll_elem) => { let (h, _, _, _) = (&b_store_coll_elem.handle_reg, &b_store_coll_elem.member, &b_store_coll_elem.index_reg, &b_store_coll_elem.value_reg); *h as usize == this_reg as usize },
                         _ => false,
                     }
                 };
@@ -5967,7 +5967,7 @@ impl Simulator {
         use crate::ast::expr::NumberLiteral;
         if v.is_real {
             return Expression::new(
-                ExprKind::Number(NumberLiteral::Real(v.to_f64())),
+                ExprKind::Number(Box::new(NumberLiteral::Real(v.to_f64()))),
                 crate::ast::Span::dummy(),
             );
         }
@@ -5986,13 +5986,13 @@ impl Simulator {
             .filter(|_| v.width <= 64)
             .map(|(vb, xz)| (vb, xz, v.width));
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(v.width.max(1)),
                 signed: v.is_signed,
                 base: NumberBase::Hex,
                 value: v.to_hex(),
                 cached_val: crate::ast::cache::LiteralCache::new(inline),
-            }),
+            })),
             crate::ast::Span::dummy(),
         )
     }
@@ -6156,7 +6156,7 @@ impl Simulator {
                 };
                 let span = crate::ast::Span::dummy();
                 let expr = Expression::new(
-                    ExprKind::Ident(HierarchicalIdentifier {
+                    ExprKind::Ident(Box::new(HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path: vec![HierPathSegment {
@@ -6170,7 +6170,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     span,
                 );
                 if let Some(fr) = self.local_stack.last_mut() {
@@ -6392,7 +6392,7 @@ impl Simulator {
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
                 };
-                let e = Expression::new(ExprKind::Ident(bare), lvalue.span);
+                let e = Expression::new(ExprKind::Ident(Box::new(bare)), lvalue.span);
                 if let Some(k) = self.lvalue_container_kind(&e) {
                     return Some(k);
                 }
@@ -6403,7 +6403,7 @@ impl Simulator {
             // Read the declared type off the receiver's runtime class.
             // Both spellings occur: a MemberAccess node, and the FLATTENED
             // multi-segment Ident the parser produces for `u.h.mb`.
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (recv, member) = (&bx_member_access.expr, &bx_member_access.member); 
                 if let ExprKind::Ident(rh) = &recv.kind
                     && let Some(hnd) = self.eval_ident_handle(&self.resolve_hier_name(rh))
                     && let Some(k) = self.handle_prop_container_kind(hnd, &member.name)
@@ -6435,7 +6435,7 @@ impl Simulator {
                 }
                 // A chain of handles (`o.in.mb`) is walked, not read by name.
                 let hnd = self.eval_ident_handle(&head).or_else(|| {
-                    let recv = Expression::new(ExprKind::Ident(hier_prefix(h)), lvalue.span);
+                    let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), lvalue.span);
                     self.eval_handle_expr(&recv)
                 });
                 if let Some(hnd) = hnd
@@ -6448,7 +6448,7 @@ impl Simulator {
         }
         let prop: Option<String> = match &lvalue.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => Some(h.path[0].name.name.clone()),
-            ExprKind::MemberAccess { expr, member } if matches!(expr.kind, ExprKind::This) => {
+            ExprKind::MemberAccess(bx_member_access1) if matches!(bx_member_access1.expr.kind, ExprKind::This) => {let (_expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); 
                 Some(member.name.clone())
             }
             _ => None,
@@ -6518,7 +6518,7 @@ impl Simulator {
                     out.extend(h.path.iter().map(|s| s.name.name.as_str()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); 
                     collect(expr, out) && {
                         out.push(member.name.as_str());
                         true
@@ -6718,7 +6718,7 @@ impl Simulator {
         match &expr.kind {
             ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
             ExprKind::Index { expr: base, .. } => Self::foreach_array_root_name(base),
-            ExprKind::MemberAccess { member, .. } => Some(member.name.clone()),
+            ExprKind::MemberAccess(bx_member_access3) => { let member = &bx_member_access3.member; Some(member.name.clone()) },
             _ => None,
         }
     }

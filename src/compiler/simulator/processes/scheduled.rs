@@ -10,12 +10,12 @@ impl Simulator {
     pub(in crate::compiler::simulator) fn fallback_system_task(stmt: &Statement) -> Option<&str> {
         match &stmt.kind {
             StatementKind::Expr(e) => match &e.kind {
-                ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                ExprKind::SystemCall(bx_system_call) => { let name = &bx_system_call.name; Some(name.as_str()) },
                 // `void'($value$plusargs(...))` parses with a Paren around
                 // the call; the wrapper is semantically transparent, and the
                 // fallback runs the same statement the AST path would.
                 ExprKind::Paren(inner) => match &inner.kind {
-                    ExprKind::SystemCall { name, .. } => Some(name.as_str()),
+                    ExprKind::SystemCall(bx_system_call1) => { let name = &bx_system_call1.name; Some(name.as_str()) },
                     _ => None,
                 },
                 _ => None,
@@ -47,7 +47,7 @@ impl Simulator {
         let mut v: Vec<u32> = Vec::new();
         for i in &cb.instructions {
             match i {
-                Insn::BlockingAssign(id, ..) => v.push(*id as u32), Insn::BlockingAssignString(id, _) => v.push(*id as u32), Insn::BlockingAssignRange(__bx0) => { let (id, _, _, _) = (&__bx0.signal_id, &__bx0.hi, &__bx0.lo, &__bx0.value_reg); v.push(*id as u32) }, Insn::BlockingAssignRangeDyn(__bx1) => { let (id, _, _, _) = (&__bx1.signal_id, &__bx1.hi_reg, &__bx1.lo_reg, &__bx1.value_reg); v.push(*id as u32) }, Insn::BlockingAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssign(id, ..) => v.push(*id as u32), Insn::NbaAssignConst(__bx2) => { let (id, _, _) = (&__bx2.signal_id, &__bx2.val, &__bx2.width); v.push(*id as u32) }, Insn::NbaAssignRange(__bx3) => { let (id, _, _, _) = (&__bx3.signal_id, &__bx3.hi, &__bx3.lo, &__bx3.value_reg); v.push(*id as u32) }, Insn::NbaAssignRangeDyn(__bx4) => { let (id, _, _, _) = (&__bx4.signal_id, &__bx4.hi_reg, &__bx4.lo_reg, &__bx4.value_reg); v.push(*id as u32) }, Insn::NbaAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssignArrayRead(__bx5) => { let (id, _, _, _) = (&__bx5.dst_sig, &__bx5.array, &__bx5.idx_sig, &__bx5.width); v.push(*id as u32) },
+                Insn::BlockingAssign(id, ..) => v.push(*id as u32), Insn::BlockingAssignString(id, _) => v.push(*id as u32), Insn::BlockingAssignRange(b_blocking_assign_range) => { let (id, _, _, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); v.push(*id as u32) }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (id, _, _, _) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); v.push(*id as u32) }, Insn::BlockingAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssign(id, ..) => v.push(*id as u32), Insn::NbaAssignConst(b_nba_assign_const) => { let (id, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); v.push(*id as u32) }, Insn::NbaAssignRange(b_nba_assign_range) => { let (id, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); v.push(*id as u32) }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (id, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); v.push(*id as u32) }, Insn::NbaAssignBitDyn(id, ..) => v.push(*id as u32), Insn::NbaAssignArrayRead(b_nba_assign_array_read) => { let (id, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); v.push(*id as u32) },
                 Insn::StmtFallback(payload) => {
                     // Output-only system tasks (the fallbacks the FSM gate
                     // admits) write no signal; anything else is opaque.

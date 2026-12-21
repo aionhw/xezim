@@ -677,7 +677,7 @@ impl RegLiveness {
                         self.pending.push(*target as usize);
                     }, Insn::BranchIfSignalFalse(_, target, _) => {
                         self.pending.push(*target as usize);
-                    }, Insn::CmpBranch(__bx0) => { let (_, _, _, _, target) = (&__bx0.kind, &__bx0.l, &__bx0.r, &__bx0.r#tmp, &__bx0.target); {
+                    }, Insn::CmpBranch(b_cmp_branch) => { let (_, _, _, _, target) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); {
                         self.pending.push(*target as usize);
                     } }
                     Insn::CmpBranchConst(d) => {
@@ -747,9 +747,6 @@ pub struct BytecodeCompiler<'a> {
     /// failing compilation. Safe for edge blocks where the AST interpreter's
     /// statement path is the same one used by the non-compiled fallback.
     pub allow_ast_fallback: bool,
-    /// Expression bytecode that is audited against the AST cannot call
-    /// functions that write back to their actual arguments (§13.5).
-    require_read_only_calls: bool,
     /// Named blocks enclosing the statement being compiled, outermost first.
     /// A fallback that can print its scope runs inside them (`emit_fallback`).
     m_labels: Vec<crate::ast::Identifier>,
@@ -1394,7 +1391,6 @@ impl<'a> BytecodeCompiler<'a> {
             widths,
             bail_reason: None,
             allow_ast_fallback: false,
-            require_read_only_calls: false,
             m_labels: Vec::new(),
             assert_wrap_label: None,
             scope_hint: None,
@@ -1801,10 +1797,6 @@ impl<'a> BytecodeCompiler<'a> {
         self.allow_ast_fallback = allow;
     }
 
-    pub fn require_read_only_calls(&mut self) {
-        self.require_read_only_calls = true;
-    }
-
     pub fn set_expr_fallback(&mut self, allow: bool) {
         self.allow_expr_fallback = allow;
     }
@@ -2070,7 +2062,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut nba_targets: Vec<u32> = Vec::new();
         for i in &self.insns {
             let id = match i {
-                Insn::NbaAssign(id, _, _) => Some(*id as u32), Insn::NbaAssignRange(__bx1) => { let (id, _, _, _) = (&__bx1.signal_id, &__bx1.hi, &__bx1.lo, &__bx1.value_reg); Some(*id as u32) }, Insn::NbaAssignRangeDyn(__bx2) => { let (id, _, _, _) = (&__bx2.signal_id, &__bx2.hi_reg, &__bx2.lo_reg, &__bx2.value_reg); Some(*id as u32) }, Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
+                Insn::NbaAssign(id, _, _) => Some(*id as u32), Insn::NbaAssignRange(b_nba_assign_range) => { let (id, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); Some(*id as u32) }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (id, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); Some(*id as u32) }, Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
                 Insn::NbaAssignConst(d) => Some(d.signal_id as u32),
                 Insn::NbaAssignArrayRead(d) => Some(d.dst_sig as u32),
                 _ => None,
@@ -2157,9 +2149,12 @@ fn real_math_function(name: &str) -> bool {
 /// Whether a member/select chain is rooted at a call (`mk().f0[1]`).
 fn chain_has_call_base(e: &Expression) -> bool {
     match &e.kind {
-        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
-            matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
-        }
+        ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr; 
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
+         },
+            ExprKind::Index { expr, .. } => {
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
+         }
         _ => false,
     }
 }

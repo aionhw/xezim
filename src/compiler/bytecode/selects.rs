@@ -746,7 +746,7 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn sel_base_is_interpreted(&self, from: usize, base: &Expression) -> bool {
         matches!(
             base.kind,
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. }
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_)
         ) && self.insns[from..]
             .iter()
             .any(|i| matches!(i, Insn::EvalExprFallback(..)))
