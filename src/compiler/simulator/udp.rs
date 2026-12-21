@@ -428,6 +428,11 @@ impl Simulator {
                 input_state_idx: (lut_input_states as u32).saturating_sub(1),
                 event_input,
                 event_transition_mask,
+                event_place: event_input.map_or(0, |ei| 3u32.pow(ei as u32)),
+                // Initial `input_state_idx` = 3^n - 1 (all trits x), so the
+                // initial cached event trit is x (2); it is not read until the
+                // first event evaluation commits a real value.
+                prev_event_code: 2,
                 state: init_state,
                 // The row-matching fallback (no transition LUT) is the only
                 // consumer of the previous-input vector; the LUT tracks it via
@@ -777,42 +782,29 @@ impl Simulator {
                         .get_bit_code(input.bit as usize)
                         .min(2)
                 };
-                let place = 3usize.pow(event_input as u32);
-                let prev = (self.udp_runtime[idx].input_state_idx as usize / place) % 3;
+                let place = self.udp_runtime[idx].event_place as usize;
+                let prev = self.udp_runtime[idx].prev_event_code as usize;
                 let transition = prev * 3 + code as usize;
                 if prev == code as usize {
-                    // This entry was triggered by a data-terminal change.
-                    // Such changes were proven state-holding by the compiled
-                    // filter; refresh their cached trits without a LUT lookup.
-                    let mut encoded = self.udp_runtime[idx].input_state_idx as usize;
-                    let mut data_place = 1usize;
-                    for i in 0..n {
-                        if i != event_input {
-                            let input = self.udp_runtime[idx].in_refs[i];
-                            let input_code = if input.sig_id == u32::MAX {
-                                input.bit as u8
-                            } else {
-                                self.signal_table[input.sig_id as usize]
-                                    .get_bit_code(input.bit as usize)
-                                    .min(2)
-                            };
-                            let old = (encoded / data_place) % 3;
-                            encoded = encoded - old * data_place + input_code as usize * data_place;
-                        }
-                        data_place *= 3;
-                    }
-                    self.udp_runtime[idx].input_state_idx = encoded as u32;
+                    // This entry was triggered by a data-terminal change. Such
+                    // changes were proven state-holding by the compiled filter,
+                    // so the event trit (and hence `prev_event_code`) is
+                    // already current. The data trits cached in
+                    // `input_state_idx` are never read here — an active edge
+                    // rebuilds the previous vector from the fresh `cur_idx`
+                    // below — so they are recomputed from scratch there (P6)
+                    // instead of being refreshed on every data-terminal change.
                     return;
                 }
-                if prev != code as usize
-                    && self.udp_runtime[idx].event_transition_mask & (1u16 << transition) == 0
-                {
+                if self.udp_runtime[idx].event_transition_mask & (1u16 << transition) == 0 {
+                    // Inactive event edge: just advance the cached event trit.
                     let rt = &mut self.udp_runtime[idx];
                     rt.input_state_idx = (rt.input_state_idx as usize - prev * place
                         + code as usize * place) as u32;
+                    rt.prev_event_code = code;
                     return;
                 }
-                if prev != code as usize {
+                {
                     let mut cur_idx = 0usize;
                     let mut input_place = 1usize;
                     for input in &self.udp_runtime[idx].in_refs {
@@ -837,6 +829,7 @@ impl Simulator {
                         let rt = &mut self.udp_runtime[idx];
                         rt.state = new_code;
                         rt.input_state_idx = cur_idx as u32;
+                        rt.prev_event_code = code;
                     }
                     self.drive_udp_output(idx, new_code);
                     return;
@@ -945,6 +938,14 @@ impl Simulator {
             let rt = &mut self.udp_runtime[idx];
             rt.state = new_code;
             rt.input_state_idx = cur_idx as u32;
+            // Keep the cached event trit in step: the general path is reached
+            // by an event-filtered UDP only on its first evaluation (later
+            // evals take the event branch), and `input_state_idx` is rebuilt
+            // from the fresh `cur_idx` below.
+            if rt.event_input.is_some() {
+                let eplace = rt.event_place as usize;
+                rt.prev_event_code = ((cur_idx / eplace) % 3) as u8;
+            }
             for i in 0..n {
                 if let Some(pv) = &mut rt.prev_inputs {
                     pv[i] = cur[i];
@@ -1072,8 +1073,8 @@ impl Simulator {
             } else {
                 event_code
             };
-            let event_place = 3usize.pow(event_input as u32);
-            let prev_event = (self.udp_runtime[idx].input_state_idx as usize / event_place) % 3;
+            let event_place = self.udp_runtime[idx].event_place as usize;
+            let prev_event = self.udp_runtime[idx].prev_event_code as usize;
             if prev_event == event_code as usize {
                 continue;
             }
@@ -1082,6 +1083,7 @@ impl Simulator {
                 let rt = &mut self.udp_runtime[idx];
                 rt.input_state_idx = (rt.input_state_idx as usize - prev_event * event_place
                     + event_code as usize * event_place) as u32;
+                rt.prev_event_code = event_code;
                 continue;
             }
 
@@ -1111,6 +1113,7 @@ impl Simulator {
                 let rt = &mut self.udp_runtime[idx];
                 rt.state = new_code;
                 rt.input_state_idx = cur_idx as u32;
+                rt.prev_event_code = event_code;
             }
             self.drive_udp_output(idx, new_code);
         }

@@ -310,6 +310,13 @@ pub(super) struct UdpRuntime {
     /// update the cached trit and return without reading the remaining ports.
     pub(super) event_input: Option<u8>,
     pub(super) event_transition_mask: u16,
+    /// Cached `3 ^ event_input`, so the event path skips the per-eval `pow`
+    /// (P6). Only meaningful when `event_input` is `Some`.
+    pub(super) event_place: u32,
+    /// Cached value of the `event_input` trit as encoded in `input_state_idx`,
+    /// so an inactive edge skips the per-eval `/` + `%` to read it back (P6).
+    /// Kept in step with every `input_state_idx` write.
+    pub(super) prev_event_code: u8,
     /// Current output/state level: 0,1,2(=x).
     pub(super) state: u8,
     /// Previous input levels (0,1,2); 255 = uninitialised (first eval). Only
