@@ -59,6 +59,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Accept a bare call to an `extern` method from its class or a subclass
+  in a file with no module top (§8.24), link and check compilation-unit
+  out-of-block method definitions in such a file, and report an
+  `extern` prototype that no definition completes.
 
 **Performance**
 
