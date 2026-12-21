@@ -1,4 +1,4 @@
-// §6.5: reads of module data must follow their declarations.
+// Reads of module data bind declarations that appear later in the module.
 module t;
   logic y1, y2;
 
@@ -10,7 +10,7 @@ module t;
 
   initial begin
     #1;
-    $display("FAIL read before declaration accepted, y1 = %b y2 = %b", y1, y2);
+    $display("T|read before declaration accepted, y1 = %b y2 = %b", y1, y2);
     $finish;
   end
 endmodule

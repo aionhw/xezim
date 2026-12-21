@@ -894,7 +894,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_RELAX_USE_BEFORE_DECL",
-        "Elab: accept module data references before their declarations with a warning (§6.5; 1 enables)",
+        "Elab: accepted for compatibility; module data references before their declarations are accepted by default (1 enables)",
     ),
     (
         "XEZIM_REPORT_STATS",

@@ -17,6 +17,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- Accept a reference to module data declared later in the same scope by
+  default, binding it to that declaration as the reference simulator does
+  instead of rejecting it or creating an implicit net (§6.10).
+  `--relax-use-before-decl` (and `XEZIM_RELAX_USE_BEFORE_DECL=1`) is now a
+  no-op kept for compatibility. A forward reference to a `let` construct
+  remains an error (§23.11.1), as does a genuinely undeclared identifier.
+  Declaration initializers run before initial processes (§6.8) and a
+  continuous assign binds to declarations that follow it (§10.3), while a
+  class constraint still names only its enclosing scope's declarations
+  (§18.3) — including an outer generate block's, its genvar's and a
+  checker's formals, and never a sibling instance's or parent module's,
+  whatever order instances elaborate in. A drive strength on a variable
+  is rejected through a concatenation or bit-select target too (§10.3.4).
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

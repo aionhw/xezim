@@ -1,6 +1,6 @@
-//! IEEE 1800-2023 §6.5 and §6.20: declare parameter dependencies before
-//! using them to size a packed range. The relaxed CLI fixture separately
-//! covers the parameter fixpoint used for legacy forward references.
+//! IEEE 1800-2023 §6.20: parameter dependencies size packed ranges; a
+//! forward reference resolves through the parameter fixpoint before its
+//! users are sized.
 
 use xezim::simulate;
 
@@ -67,10 +67,10 @@ fn parameter_values_and_dependent_widths() {
     }
 }
 
-/// In relaxed mode, resolve a forward chain before sizing its users. The
-/// subtraction used to underflow when the size was provisionally zero.
+/// Resolve a forward chain before sizing its users. The subtraction used
+/// to underflow when the size was provisionally zero.
 #[test]
-fn relaxed_forward_references_resolve_before_sizing() {
+fn forward_references_resolve_before_sizing() {
     const CHAIN: &str = r#"
 module tb;
   localparam int W = $clog2(SIZE) - 6;
@@ -85,7 +85,7 @@ module tb;
                    D, C, B, A, SIZE, W, $bits(bus), $bits(chain_bus));
 endmodule
 "#;
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("relaxed_forward_params");
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("forward_params");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("forward_params.sv");
     std::fs::write(&path, CHAIN).unwrap();
@@ -93,7 +93,6 @@ endmodule
         .args([
             "--simulate",
             "--no-cache",
-            "--relax-use-before-decl",
             "-s",
             "tb",
         ])

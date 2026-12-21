@@ -1,5 +1,6 @@
-//! IEEE 1800-2023 §6.5, §6.21, §13.5: declaration-order snapshots
-//! preserve defaults, procedural shadows, blocks and generated scopes.
+//! IEEE 1800-2023 §6.21, §13.5: declaration-order snapshots preserve
+//! defaults, procedural shadows, blocks and generated scopes, while a
+//! reference to later-declared module data binds that declaration.
 
 fn passes(source: &str, expected: &str) {
     let run = xezim::simulate(source, 20).expect("legal lexical scopes must run");
@@ -7,17 +8,6 @@ fn passes(source: &str, expected: &str) {
         run.output.iter().any(|line| line.message == expected),
         "{:?}",
         run.output
-    );
-}
-
-fn rejects(source: &str) {
-    let error = match xezim::simulate(source, 20) {
-        Ok(run) => panic!("accepted a premature module-data use: {:?}", run.output),
-        Err(error) => error,
-    };
-    assert!(
-        error.contains("'later'") && error.contains("before its declaration"),
-        "{error}"
     );
 }
 
@@ -83,20 +73,27 @@ fn nested_blocks_and_generate_scopes_keep_separate_values() {
 }
 
 #[test]
-fn function_body_and_default_keep_their_source_order_snapshot() {
+fn function_body_and_default_bind_the_later_declaration() {
     for declaration in [
         "function automatic int f(); return later; endfunction",
         "function automatic int f(input int value = later); return value; endfunction",
     ] {
-        rejects(&format!(
-            "module top; {declaration} int later = 4; initial $display(f()); endmodule"
-        ));
+        passes(
+            &format!(
+                "module top; {declaration} int later = 4; \
+                 initial begin \
+                   if (f() == 4) $display(\"PASS later binding\"); \
+                   else $display(\"FAIL later binding %0d\", f()); \
+                 end endmodule"
+            ),
+            "PASS later binding",
+        );
     }
 }
 
 #[test]
 fn a_nested_block_shadow_does_not_hide_a_later_free_use() {
-    rejects(
+    passes(
         r#"
         module top;
           function automatic int f();
@@ -107,15 +104,19 @@ fn a_nested_block_shadow_does_not_hide_a_later_free_use() {
             return later;
           endfunction
           int later = 4;
-          initial $display(f());
+          initial begin
+            if (f() == 4) $display("PASS nested shadow");
+            else $display("FAIL nested shadow %0d", f());
+          end
         endmodule
     "#,
+        "PASS nested shadow",
     );
 }
 
 #[test]
-fn a_generate_declaration_does_not_satisfy_a_premature_module_use() {
-    rejects(
+fn a_generate_declaration_does_not_capture_a_module_use() {
+    passes(
         r#"
         module top;
           int earlier = 7;
@@ -123,9 +124,16 @@ fn a_generate_declaration_does_not_satisfy_a_premature_module_use() {
             int later;
             initial later = earlier;
           end
-          initial later = 1;
+          initial begin
+            later = 1;
+            #1;
+            if (later == 1) $display("PASS generate scope");
+            else $display("FAIL generate scope %0d", later);
+            $finish;
+          end
           int later;
         endmodule
     "#,
+        "PASS generate scope",
     );
 }

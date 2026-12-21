@@ -1,5 +1,5 @@
-// §6.5: strict mode rejects forward module-data reads in calls, events and
-// assertions. Relaxed mode preserves this reference simulator trace.
+// Forward module-data reads in calls, events and assertions bind the later
+// declarations; this is the reference simulator trace.
 module t;
   logic y_f, y_or;
   int n_ev;
