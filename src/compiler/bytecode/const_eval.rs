@@ -121,7 +121,7 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.const_param_member(expr, &member.name)?
             }
             // §20.8.1: as the interpreter computes it, a 32-bit result, signed
@@ -375,7 +375,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .to_u64()
                     .map(|u| u as u32)
             }
-            ExprKind::MemberAccess { expr, member } => self
+            ExprKind::MemberAccess { expr, member, .. } => self
                 .const_param_member(expr, &member.name)?
                 .to_u64()
                 .map(|u| u as u32),

@@ -271,6 +271,50 @@ impl Simulator {
                         return Some(k);
                     }
                 }
+                // §8.25.1: `pkg::Class::static_coll` names that class's
+                // collection in the default specialization, not a package
+                // variable `Class.coll` — the flat spelling below keyed a
+                // parameterized class's queue to a bare, separate store.
+                if h.path.len() == 3
+                    && let Some(key) = self.pkg_class_static_coll_key(
+                        &h.path[0].name.name.clone(),
+                        &h.path[1].name.name.clone(),
+                        &h.path[2].name.name.clone(),
+                    )
+                {
+                    return Some(key);
+                }
+                // §8.9, §8.25.1: the flattened 2-segment class scope
+                // (`Ident(["p1::lib", "pts"])` for a colliding package
+                // class, `Ident(["Cls", "pts"])` generally) names the
+                // class's static store — the default specialization
+                // outside the class, the current one inside it — not
+                // the dotted `p1::lib.pts` / `Cls.pts` the join below
+                // spells. A local/signal shadowing a plain class name
+                // keeps the object spelling.
+                if h.path.len() == 2
+                    && self.module.classes.contains_key(&h.path[0].name.name)
+                    && (self.is_mangled_pkg_class(&h.path[0].name.name)
+                        || h.path[1].scoped
+                        || (!self.enclosing_class_property_shadows(&h.path[0].name.name)
+                            && !self.signal_name_to_id.contains_key(&h.path[0].name.name)
+                            && !self
+                                .local_stack
+                                .last()
+                                .is_some_and(|m| m.contains_key(&h.path[0].name.name))))
+                {
+                    if let Some(k) =
+                        self.static_fixed_key_in(&h.path[0].name.name, &h.path[1].name.name)
+                    {
+                        self.ensure_bare_class_scope_statics(&h.path[0].name.name.clone());
+                        return Some(k);
+                    }
+                    if let Some(k) =
+                        self.class_scoped_static_coll(&h.path[0].name.name, &h.path[1].name.name)
+                    {
+                        return Some(k);
+                    }
+                }
                 // §26.3: strip a PACKAGE prefix — `P::s` flattens to the bare
                 // storage name `s` (see resolve_hier_name), so member paths
                 // like `P::s.x` become `s.x`.
@@ -291,8 +335,11 @@ impl Simulator {
                 };
                 if skip == 1
                     && h.path.len() >= 2
-                    && let Some(mut key) =
-                        self.pkg_qual_collection_key(&h.path[0].name.name, &h.path[1].name.name)
+                    && let Some(mut key) = self
+                        .pkg_qual_collection_key(&h.path[0].name.name, &h.path[1].name.name)
+                        .or_else(|| {
+                            self.pkg_var_storage(&h.path[0].name.name, &h.path[1].name.name)
+                        })
                 {
                     for seg in &h.path[2..] {
                         key.push('.');
@@ -319,7 +366,7 @@ impl Simulator {
                 let base = match &expr.kind {
                     // `this.q[i]`: name the receiver like `obj.q[i]`; the
                     // storage resolvers map `this.q` through the handle.
-                    ExprKind::MemberAccess { expr: recv, member }
+                    ExprKind::MemberAccess { expr: recv, member, .. }
                         if matches!(recv.kind, ExprKind::This)
                             && self.this_stack.last().copied().flatten().is_some() =>
                     {
@@ -396,7 +443,7 @@ impl Simulator {
             // `C#(int)::q[0].f` reaches the element members the class wrote.
             // A static FIXED array keeps one store per declaring class
             // (`C::m`), the one its methods use.
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if matches!(expr.kind, ExprKind::Specialization { .. }) =>
             {
                 let spec = self
@@ -411,7 +458,91 @@ impl Simulator {
                 self.current_spec = saved;
                 key
             }
-            ExprKind::MemberAccess { expr, member } => {
+            // §8.25.1: `pkg::Class::static_coll` in MemberAccess form —
+            // the same default-specialization store as the flattened
+            // Ident above, not the dotted `pkg.Class.static_coll`.
+            ExprKind::MemberAccess { expr, member, .. }
+                if matches!(
+                    &expr.kind,
+                    ExprKind::MemberAccess { expr: inner, .. }
+                        if matches!(
+                            &inner.kind,
+                            ExprKind::Ident(h)
+                                if h.path.len() == 1 && h.path[0].selects.is_empty()
+                        )
+                ) =>
+            {
+                let ExprKind::MemberAccess {
+                    expr: inner,
+                    member: cls_id,
+                    ..
+                } = &expr.kind
+                else {
+                    unreachable!()
+                };
+                let ExprKind::Ident(h) = &inner.kind else {
+                    unreachable!()
+                };
+                if let Some(key) = self.pkg_class_static_coll_key(
+                    &h.path[0].name.name.clone(),
+                    &cls_id.name.clone(),
+                    &member.name.clone(),
+                ) {
+                    return Some(key);
+                }
+                let mut base = self.flat_member_name(expr)?;
+                base.push('.');
+                base.push_str(&member.name);
+                Some(base)
+            }
+            // §8.9, §8.25.1: the unflattened class scope a module
+            // function/task or class method carries
+            // (`MemberAccess(Ident(["p1::lib"]), pts)`, so
+            // `p1::lib::pts[0].f` reaches here as the element base):
+            // the class's static store, as the flattened Ident above
+            // resolves — not the dotted `p1::lib.pts`, whose writes
+            // were lost and reads returned 0/x. Inside the class's own
+            // method it names the current specialization.
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } if matches!(
+                &expr.kind,
+                ExprKind::Ident(h)
+                    if h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && self.module.classes.contains_key(&h.path[0].name.name)
+                        && (self.is_mangled_pkg_class(&h.path[0].name.name)
+                            || *scoped
+                            || (!self
+                                .enclosing_class_property_shadows(&h.path[0].name.name)
+                                    && !self
+                                        .signal_name_to_id
+                                        .contains_key(&h.path[0].name.name)
+                                    && !self.local_stack.last().is_some_and(|m| {
+                                        m.contains_key(&h.path[0].name.name)
+                                    })))
+                ) =>
+            {
+                let ExprKind::Ident(h) = &expr.kind else {
+                    unreachable!()
+                };
+                if let Some(k) = self.static_fixed_key_in(&h.path[0].name.name, &member.name) {
+                    self.ensure_bare_class_scope_statics(&h.path[0].name.name.clone());
+                    return Some(k);
+                }
+                if let Some(k) =
+                    self.class_scoped_static_coll(&h.path[0].name.name, &member.name)
+                {
+                    return Some(k);
+                }
+                let mut base = self.flat_member_name(expr)?;
+                base.push('.');
+                base.push_str(&member.name);
+                Some(base)
+            }
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let mut base = self.flat_member_name(expr)?;
                 base.reserve(member.name.len() + 1);
                 base.push('.');

@@ -96,6 +96,7 @@ impl Simulator {
         if let ExprKind::MemberAccess {
             expr: receiver,
             member,
+            ..
         } = &callee.kind
         {
             if member.name.as_str() == "await" {

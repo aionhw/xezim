@@ -372,7 +372,7 @@ impl Simulator {
                 let start = usize::from(h.path.first().is_some_and(|s| s.name.name == "this"));
                 h.path.get(start).map(|s| s.name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if matches!(Self::unparen(expr).kind, ExprKind::This) {
                     Some(member.name.as_str())
                 } else {
@@ -391,12 +391,12 @@ impl Simulator {
         Self::walk_operands(e, &mut |x| {
             let recv = match &x.kind {
                 ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                    ExprKind::MemberAccess { expr, member } if member.name == "size" => {
+                    ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => {
                         Some(expr.as_ref())
                     }
                     _ => None,
                 },
-                ExprKind::MemberAccess { expr, member } if member.name == "size" => {
+                ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => {
                     Some(expr.as_ref())
                 }
                 ExprKind::SystemCall { name, args } if name == "$size" => args.first(),

@@ -348,6 +348,7 @@ impl Simulator {
                         span: crate::ast::Span::dummy(),
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span: crate::ast::Span::dummy(),
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -784,6 +785,7 @@ impl Simulator {
                                     span: crate::ast::Span::dummy(),
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span: crate::ast::Span::dummy(),
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1227,7 +1229,7 @@ impl Simulator {
         use crate::ast::decl::ClassMethodKind;
 
         let method = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.get_expr_type_name(expr).map(|class| (class, member.name.as_str()))
             }
             // At module scope an instance method can be a flattened identifier.

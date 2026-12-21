@@ -1394,13 +1394,18 @@ impl Simulator {
                     out.extend(h.path.iter().cloned());
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess {
+                    expr,
+                    member,
+                    scoped,
+                } => {
                     if !collect(expr, out) {
                         return false;
                     }
                     out.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: *scoped,
                     });
                     true
                 }

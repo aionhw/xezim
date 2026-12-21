@@ -1898,7 +1898,7 @@ impl Simulator {
         let mut cur = Self::unparen(expr);
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess { expr: base, member, .. } => {
                     chain.push(member.name.clone());
                     let b = Self::unparen(base);
                     if let Some((name_opt, dt, su)) = self.tagged_union_dt_of_expr(b) {
@@ -2010,7 +2010,7 @@ impl Simulator {
         let mut cur = Self::unparen(arg);
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess { expr: base, member, .. } => {
                     chain.push(member.name.clone());
                     let b = Self::unparen(base);
                     if let Some((_, dt, _)) = self.tagged_union_dt_of_expr(b) {
@@ -2408,7 +2408,7 @@ impl Simulator {
                 }
                 (&receiver.name.name, &method.name.name)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -2473,7 +2473,7 @@ impl Simulator {
                 }
                 (&receiver.name.name, &method.name.name)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -2573,14 +2573,14 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                     Some(sim.resolve_hier_name(h).into_owned())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     Some(format!("{}.{}", flatten_dotted(sim, expr)?, member.name))
                 }
                 _ => None,
             }
         }
         let (arr, mname) = match &target.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let arr = match flatten_dotted(self, expr) {
                     Some(a) => a,
                     // Chained locator receiver: `a.find(x) with (...).unique()`
@@ -3130,14 +3130,14 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                     Some(sim.resolve_hier_name(h).into_owned())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     Some(format!("{}.{}", flatten_dotted(sim, expr)?, member.name))
                 }
                 _ => None,
             }
         }
         let arr_raw = match &target.kind {
-            ExprKind::MemberAccess { expr, member } if member.name == "map" => {
+            ExprKind::MemberAccess { expr, member, .. } if member.name == "map" => {
                 match flatten_dotted(self, expr) {
                     Some(a) => a,
                     None if Self::ends_in_locator(expr) => {
@@ -3491,7 +3491,7 @@ impl Simulator {
                 (nm == "item" || iter.is_some_and(|it| nm == it)) && elem_is_string
             }
             // `item.<field>` — a string-typed property of the element class.
-            ExprKind::MemberAccess { expr: base, member }
+            ExprKind::MemberAccess { expr: base, member, .. }
                 if is_loopvar(base) && !elem_is_string =>
             {
                 if let Some(cls) = self.elem_class_of_arr(arr) {
@@ -3554,7 +3554,7 @@ impl Simulator {
         use crate::ast::decl::ClassMethodKind;
         use crate::ast::expr::ExprKind;
         use crate::ast::types::{DataType, SimpleType};
-        let ExprKind::MemberAccess { expr: base, member } = &func.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &func.kind else {
             return false;
         };
         // Only a method on the LOOP VARIABLE is element-typed here; a method
@@ -4413,7 +4413,7 @@ impl Simulator {
     pub(super) fn recv_chain_handle(&self, call_handle: usize, expr: &Expression) -> usize {
         match &expr.kind {
             ExprKind::Call { .. } => call_handle,
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let h = self.recv_chain_handle(call_handle, expr);
                 if h == 0 {
                     return 0;
@@ -4988,6 +4988,8 @@ impl Simulator {
                 if h.path.len() == 2
                     && h.path.iter().all(|s| s.selects.is_empty())
                     && self.module.classes.contains_key(&h.path[0].name.name)
+                    && (h.path[1].scoped
+                        || !self.enclosing_class_property_shadows(&h.path[0].name.name))
                     && self.member_is_static_coll(&h.path[0].name.name, &h.path[1].name.name) =>
             {
                 self.class_scoped_static_coll(&h.path[0].name.name, &h.path[1].name.name)?
@@ -5012,7 +5014,22 @@ impl Simulator {
                 }
                 self.handle_collection_name(handle, &leaf)?
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => {
+                // §8.23: explicit `Cls::q` actual names the static store
+                // even under a shadowing property; dotted resolves through
+                // the property object below.
+                if *scoped
+                    && let ExprKind::Ident(h) = &expr.kind
+                    && h.path.len() == 1
+                    && self.module.classes.contains_key(&h.path[0].name.name)
+                    && self.member_is_static_coll(&h.path[0].name.name, &member.name)
+                {
+                    self.class_scoped_static_coll(&h.path[0].name.name, &member.name)?
+                } else {
                 // Only a name some class declares as a collection can name
                 // one here; anything else is answered before the receiver is
                 // evaluated, which for a struct receiver (`s.m0`, a
@@ -5025,6 +5042,7 @@ impl Simulator {
                 // handles in local/formal collections (`q[i].data`).
                 let handle = self.eval_live_object_receiver(expr)?;
                 self.handle_collection_name(handle, &member.name)?
+                }
             }
             _ => return None,
         };

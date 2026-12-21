@@ -506,6 +506,7 @@ impl<'a> BytecodeCompiler<'a> {
                             span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),

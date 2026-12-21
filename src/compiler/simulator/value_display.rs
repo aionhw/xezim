@@ -508,7 +508,7 @@ impl Simulator {
                     out.push(("this", Vec::new()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     links(expr, out) && {
                         out.push((member.name.as_str(), Vec::new()));
                         true
@@ -568,6 +568,7 @@ impl Simulator {
                                     name: n.to_string(),
                                     span: arg.span,
                                 },
+                                scoped: false,
                             },
                             arg.span,
                         );
@@ -710,7 +711,7 @@ impl Simulator {
                 && !sim.signal_name_to_id.contains_key(n)
         };
         let (recv, method): (Expression, String) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => ((**expr).clone(), member.name.clone()),
+            ExprKind::MemberAccess { expr, member, .. } => ((**expr).clone(), member.name.clone()),
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
@@ -1123,6 +1124,7 @@ impl Simulator {
                                     span: arg.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span: arg.span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1146,6 +1148,7 @@ impl Simulator {
                             span: arg.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: arg.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1215,7 +1218,7 @@ impl Simulator {
             {
                 Some((h.path[0].name.name.clone(), h.path[1].name.name.clone()))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = match &expr.kind {
                     ExprKind::Specialization { base, .. } => base.as_ref(),
                     _ => expr.as_ref(),
@@ -1346,6 +1349,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: scope,
                 member,
+                ..
             } => match &scope.kind {
                 ExprKind::Ident(h)
                     if h.path.len() == 1
@@ -1992,6 +1996,7 @@ impl Simulator {
                     span: h.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
             fh.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -2105,6 +2110,7 @@ impl Simulator {
                     span: h.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
             fh.cached_resolved_name = crate::ast::cache::NameCache::new();

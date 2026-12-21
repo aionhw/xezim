@@ -172,7 +172,7 @@ impl Simulator {
             ExprKind::Ident(_) => e,
             _ => return None,
         };
-        if let ExprKind::MemberAccess { expr, member } = &func.kind
+        if let ExprKind::MemberAccess { expr, member, .. } = &func.kind
             && let ExprKind::Ident(h) = &expr.kind
             && h.path.len() == 1 && h.path[0].selects.is_empty()
             && self.module.packages.contains(&h.path[0].name.name)

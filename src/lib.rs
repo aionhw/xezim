@@ -267,6 +267,8 @@ fn design_cache_key_for(
     hash.text("omitted-port-warning-constant-inside-v1");
     // Discard entries that may have been built with unkeyed power intent.
     hash.text("upf-cache-exclusion-v1");
+    // §8.3, §8.23: cached ASTs retain scope resolution on member accesses.
+    hash.text("class-scope-member-marker-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());
@@ -733,7 +735,7 @@ fn elab_classifies_const(
             parts.iter().all(|p| elab_classifies_const(p, elab, scope))
         }
         ExprKind::Paren(inner) => elab_classifies_const(inner, elab, scope),
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess { expr, member, .. } => {
             elab_classifies_const(expr, elab, scope) || has_param(&member.name)
         }
         ExprKind::Index { expr, index } => {
@@ -758,6 +760,7 @@ fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1032,6 +1035,7 @@ pub fn defer_static_syscall_inits(
                 ast::expr::ExprKind::MemberAccess {
                     expr: Box::new(make_bare_ident(&p.name.name, name.span)),
                     member: name.clone(),
+                    scoped: false,
                 },
                 name.span,
             )

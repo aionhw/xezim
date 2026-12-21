@@ -582,7 +582,7 @@ impl Simulator {
             // MemberAccess, not a multi-segment Ident. A class-specialization
             // scoped type (`box#(PX)::item_t`, #1771) must retain its canonical
             // specialization prefix rather than collapsing to `item_t`.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if matches!(&expr.kind, ExprKind::Specialization { .. })
                     && let Some(scope_frag) = Self::leaf_ident_name(expr)
                 {
@@ -654,7 +654,7 @@ impl Simulator {
         // `pk::pkt_t` parses as a MemberAccess over the package name, so the
         // multi-segment Ident arm above never sees it. `box#(PX)::item_t`
         // (#1771) parses as a MemberAccess over a Specialization.
-        if let ExprKind::MemberAccess { expr, member } = &e.kind {
+        if let ExprKind::MemberAccess { expr, member, .. } = &e.kind {
             if matches!(&expr.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].selects.is_empty())
             {
@@ -1535,6 +1535,7 @@ impl Simulator {
                         span: crate::ast::Span::dummy(),
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span: crate::ast::Span::dummy(),
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2964,7 +2965,7 @@ impl Simulator {
     /// the element path of `exec_stmt_blocking_assign_body`).
     fn member_target_decl(&self, lvalue: &Expression) -> Option<(usize, String, String)> {
         let (owner, prop) = match &lvalue.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 (self.eval_handle_expr(expr)?, member.name.as_str())
             }
             ExprKind::Ident(h)
@@ -3281,6 +3282,7 @@ impl Simulator {
                                     span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -5500,7 +5502,7 @@ impl Simulator {
                 let cls = self.receiver_class_of(&recv)?;
                 self.class_method_return_type(&cls, method)
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let cls = match &recv.kind {
                     ExprKind::Ident(rh)
                         if rh.path.len() == 1

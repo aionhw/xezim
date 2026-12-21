@@ -334,7 +334,7 @@ impl Simulator {
             // union is a fixed bit range of it (`r[1].data.id`), so it is a
             // longest static prefix of its own. Below a non-constant index
             // the prefix stays the indexed variable, as above.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let mut selection = Self::packed_sensitivity_selection(base, module)?;
                 if selection.dynamic {
                     return Some(selection);
@@ -1102,7 +1102,7 @@ impl Simulator {
             ExprKind::Ident(h) if plain(h) && h.path.len() == 2 => {
                 (h.path[0].name.name.as_str(), h.path[1].name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if plain(h) && h.path.len() == 1 => {
                     (h.path[0].name.name.as_str(), member.name.as_str())
                 }
@@ -2234,7 +2234,7 @@ impl Simulator {
             // Per the engineering notes: do NOT guard on `module.signals`
             // containment — interface members are not yet there at the time
             // this is called.
-            ExprKind::MemberAccess { expr: e, member } => {
+            ExprKind::MemberAccess { expr: e, member, .. } => {
                 // §9.2.2.2, §27.6: the storage key of a nested generate
                 // member includes the index on every enclosing scope.
                 if Self::select_entered_member_shape(expr) {
@@ -2262,7 +2262,7 @@ impl Simulator {
                 let mut flattened = false;
                 loop {
                     match &cur.kind {
-                        ExprKind::MemberAccess { expr: b, member: m } => {
+                        ExprKind::MemberAccess { expr: b, member: m, .. } => {
                             parts.push(m.name.clone());
                             cur = b.as_ref();
                         }
@@ -2454,7 +2454,7 @@ impl Simulator {
                             writes.insert(name);
                         }
                     }
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         if let ExprKind::Ident(hier) = &expr.kind {
                             let mut name = Self::resolve_hier_name_static(hier, module);
                             if !name.is_empty() {
@@ -2470,7 +2470,7 @@ impl Simulator {
                     _ => Self::collect_lhs_writes_ex(base, module, writes, arrays.as_deref_mut()),
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(hier) = &expr.kind {
                     let mut name = Self::resolve_hier_name_static(hier, module);
                     if !name.is_empty() {
@@ -3473,6 +3473,7 @@ impl Simulator {
                             span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4040,7 +4041,7 @@ impl Simulator {
                     }
                 }
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     let base = &h.path[0].name.name;
                     self.frame_bound_bare_name(h).is_none()
@@ -4693,7 +4694,7 @@ impl Simulator {
                         }
                     }
                     if idents.is_empty() {
-                        if let ExprKind::MemberAccess { expr: base, member } = &ee.expr.kind {
+                        if let ExprKind::MemberAccess { expr: base, member, .. } = &ee.expr.kind {
                             if let ExprKind::Ident(bh) = &base.kind {
                                 if bh.path.len() == 1 {
                                     let vifname = bh.path[0].name.name.clone();
@@ -5859,7 +5860,7 @@ impl Simulator {
                     }
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 out.insert(member.name.clone());
                 Self::collect_condition_read_names(expr, out);
             }
@@ -5922,7 +5923,7 @@ impl Simulator {
                     out.push(seg.name.name.clone());
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 out.push(member.name.clone());
                 Self::collect_lvalue_target_names(expr, out);
             }
@@ -6207,7 +6208,7 @@ impl Simulator {
                     }
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     extra_names.insert(member.name.clone());
                     walk_recv(sim, expr, sig_ids, extra_names, cls_ctx, budget)
                 }
@@ -6547,7 +6548,7 @@ impl Simulator {
                         self.collect_cond_signal_ids(idx, sig_ids, extra_names, cls_ctx, budget)
                     })
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if Self::cond_triggered_event(e).is_some()
                     || Self::is_parenless_zero_arg_builtin(&member.name)
                 {
@@ -7005,7 +7006,7 @@ impl Simulator {
             {
                 Some(Expression::new(ExprKind::Ident(hier_prefix(h)), e.span))
             }
-            ExprKind::MemberAccess { expr, member } if member.name == "triggered" => {
+            ExprKind::MemberAccess { expr, member, .. } if member.name == "triggered" => {
                 Some((**expr).clone())
             }
             _ => None,
@@ -7137,7 +7138,7 @@ impl Simulator {
                 }
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 // `Cls::LIT` / `pkg::LIT` inside a subroutine body, which the
                 // elaborator leaves as a member access of the scope name.
                 if let ExprKind::Ident(h) = &expr.kind
@@ -7158,7 +7159,7 @@ impl Simulator {
             // gating only on its receiver misses those dependencies and can
             // repeatedly resume a false wait when call setup notes writes.
             ExprKind::Call { func, args } => {
-                let ExprKind::MemberAccess { expr, member } = &func.kind else {
+                let ExprKind::MemberAccess { expr, member, .. } = &func.kind else {
                     return false;
                 };
                 // A mailbox's `num()` changes on put and get, which note no
@@ -7248,6 +7249,7 @@ mod tests {
                     name: name.to_string(),
                     span,
                 },
+                scoped: false,
             },
             span,
         )

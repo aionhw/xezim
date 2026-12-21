@@ -128,7 +128,7 @@ impl Simulator {
         // every arithmetic/bitwise operand each evaluation, so keep this free
         // of allocations.
         let (recv_expr, mname): (&Expression, &str) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str()),
+            ExprKind::MemberAccess { expr, member, .. } => (expr, member.name.as_str()),
             // A BARE `f(...)` call inside a class-method frame is
             // this-bounded: its width is the return type of the method
             // resolved from the CURRENT lexical class. Without this arm the

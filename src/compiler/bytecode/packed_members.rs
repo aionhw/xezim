@@ -79,7 +79,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut cur = lhs;
         let hier = loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     tail.push(format!(".{}", member.name));
                     cur = expr;
                 }
@@ -427,7 +427,7 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 Some(Self::hier_raw_name(hier))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 Some(cat_dot(&Self::member_chain_name(expr)?, &member.name))
             }
             _ => None,
@@ -657,7 +657,7 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         idx_exprs.reverse();
-        let ExprKind::MemberAccess { expr: root, member } = &cur.kind else {
+        let ExprKind::MemberAccess { expr: root, member, .. } = &cur.kind else {
             return None;
         };
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
@@ -769,7 +769,7 @@ impl<'a> BytecodeCompiler<'a> {
         base: &Expression,
         index: &Expression,
     ) -> Option<RegId> {
-        let ExprKind::MemberAccess { expr: root, member } = &base.kind else {
+        let ExprKind::MemberAccess { expr: root, member, .. } = &base.kind else {
             return None;
         };
         // `a.m1[i].m2[j]`: the container is itself an element of an
@@ -784,6 +784,7 @@ impl<'a> BytecodeCompiler<'a> {
             && let ExprKind::MemberAccess {
                 expr: r2,
                 member: m1,
+                ..
             } = &mid.kind
         {
             let (v, key, hier, layout) = self.compile_packed_struct_value(r2)?;
@@ -827,7 +828,7 @@ impl<'a> BytecodeCompiler<'a> {
             let member = root_hier.path.pop()?.name.name;
             return self.compile_indexed_folded_member(&root_hier, &member, index, leaf);
         }
-        let ExprKind::MemberAccess { expr: root, member } = &base.kind else {
+        let ExprKind::MemberAccess { expr: root, member, .. } = &base.kind else {
             return None;
         };
         let (root_value, root_key, hier, layout) = self.compile_packed_struct_value(root)?;
@@ -1353,7 +1354,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         // A member of an indexed packed struct keeps the member declaration.
         // Its container index does not consume a dimension of the member.
-        if let ExprKind::MemberAccess { expr: container, member } = &root.kind
+        if let ExprKind::MemberAccess { expr: container, member, .. } = &root.kind
             && let ExprKind::Index { expr: base, .. } = &container.kind
             && let ExprKind::Ident(h) = &base.kind
             && self.local_var_reg_of(h).is_none()

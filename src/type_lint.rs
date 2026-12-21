@@ -2335,7 +2335,23 @@ impl<'a> Ck<'a> {
                 t if t.is_packed_value() => Ty::int(None, false, four_state(&t)),
                 _ => Ty::Unknown,
             },
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => {
+                // §8.23: `C::member` types in class C's scope, not through
+                // a shadowing property named C.
+                if *scoped
+                    && let ExprKind::Ident(h) = &expr.kind
+                    && h.path.len() == 1
+                    && self.env.classes.contains_key(&h.path[0].name.name)
+                {
+                    return self.member_ty(
+                        Ty::Class(h.path[0].name.name.as_str().into()),
+                        &member.name,
+                    );
+                }
                 let t = self.ty_of(expr);
                 self.member_ty(t, &member.name)
             }
@@ -2499,7 +2515,7 @@ impl<'a> Ck<'a> {
                     out.extend(h.path.iter().map(|s| s.name.name.clone()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     if !path(expr, out) {
                         return false;
                     }
@@ -2645,7 +2661,7 @@ impl<'a> Ck<'a> {
                                 && h.path[0].name.name == "std"
                                 && h.path[1].name.name == "weak_reference")
                     }
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         member.name == "weak_reference"
                             && matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "std")
                     }
@@ -2664,13 +2680,35 @@ impl<'a> Ck<'a> {
                 {
                     return;
                 }
-                ExprKind::MemberAccess { expr, member } => (self.ty_of(expr), vec![member]),
+                // §8.23: explicit `C::member` resolves in class C's scope,
+                // even when a property named C shadows the class name.
+                ExprKind::MemberAccess {
+                    expr,
+                    member,
+                    scoped: true,
+                } if matches!(&expr.kind, ExprKind::Ident(h)
+                    if h.path.len() == 1
+                        && self.env.classes.contains_key(&h.path[0].name.name)) =>
+                {
+                    let ExprKind::Ident(h) = &expr.kind else {
+                        unreachable!()
+                    };
+                    (
+                        Ty::Class(h.path[0].name.name.as_str().into()),
+                        vec![member],
+                    )
+                }
+                ExprKind::MemberAccess { expr, member, .. } => (self.ty_of(expr), vec![member]),
                 ExprKind::Ident(h) if h.root.is_none() && h.path.len() > 1 => {
                     let mut base = if h.path[0].name.name == "this" {
                         match &self.cur_class {
                             Some(c) if !self.scoped_body => Ty::Class(c.as_str().into()),
                             _ => return,
                         }
+                    } else if h.path[1].scoped
+                        && self.env.classes.contains_key(&h.path[0].name.name)
+                    {
+                        Ty::Class(h.path[0].name.name.as_str().into())
                     } else {
                         match self.lookup_var(&h.path[0].name.name) {
                             Some(t) => t,
@@ -2782,7 +2820,7 @@ impl<'a> Ck<'a> {
     /// If `e` is `<handle>.<member>`, return `(class_name, member_name, member_span)`.
     fn handle_member_of<'b>(&self, e: &'b Expression) -> Option<(String, &'b str, Span)> {
         match &peel_parens(e).kind {
-            ExprKind::MemberAccess { expr, member } => match self.ty_of(expr) {
+            ExprKind::MemberAccess { expr, member, .. } => match self.ty_of(expr) {
                 Ty::Class(cn) => Some((cn.to_string(), member.name.as_str(), member.span)),
                 _ => None,
             },
@@ -3555,7 +3593,7 @@ impl<'a> Ck<'a> {
                             self.check_call_kind(n, &sig, value, e.span);
                         }
                     }
-                    ExprKind::MemberAccess { expr, member } if self.package_of(expr).is_some() => {
+                    ExprKind::MemberAccess { expr, member, .. } if self.package_of(expr).is_some() => {
                         let pkg = self.package_of(expr).unwrap_or_default();
                         let n = format!("{pkg}::{}", member.name);
                         if !self.check_package_member(pkg, &member.name, member.span) {
@@ -3582,7 +3620,7 @@ impl<'a> Ck<'a> {
                             None => {}
                         }
                     }
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         self.walk_value(expr, true);
                         if let Ty::Class(c) = self.ty_of(expr)
                             && let Some(sig) = self.class_method(&c, &member.name)
@@ -3635,7 +3673,7 @@ impl<'a> Ck<'a> {
                 self.walk_value(expr, true);
                 self.walk_value(index, true);
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.check_parenthesized_field(e);
                 if self.with_head != Some(self_ptr) && self.call_func != Some(self_ptr) {
                     self.check_array_manip_call(e, value, None, e.span);
@@ -3680,7 +3718,7 @@ impl<'a> Ck<'a> {
             },
         };
         match &target.kind {
-            ExprKind::MemberAccess { expr, member } => Some((self.ty_of(expr), member.name.as_str())),
+            ExprKind::MemberAccess { expr, member, .. } => Some((self.ty_of(expr), member.name.as_str())),
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let mut base = h.clone();
                 let method = &h.path.last()?.name.name;
@@ -3738,7 +3776,7 @@ impl<'a> Ck<'a> {
                 return;
             }
             match &x.kind {
-                ExprKind::MemberAccess { expr: base, member }
+                ExprKind::MemberAccess { expr: base, member, .. }
                     if member.name == "index"
                         && matches!(&base.kind, ExprKind::Ident(h)
                             if h.root.is_none() && h.path.len() == 1 && h.path[0].name.name == iter_name) =>
@@ -3858,7 +3896,7 @@ impl<'a> Ck<'a> {
             _ => return,
         };
         let (receiver_ty, method) = match &target.kind {
-            ExprKind::MemberAccess { expr, member } => (self.ty_of(expr), member.name.as_str()),
+            ExprKind::MemberAccess { expr, member, .. } => (self.ty_of(expr), member.name.as_str()),
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
@@ -5354,7 +5392,7 @@ impl<'a> Ck<'a> {
             | ExprKind::Paren(expr) => {
                 self.check_tagged_union_member_write(expr);
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let Ty::Struct(st) = self.ty_of(expr)
                     && st.tagged
                     && self.seen.insert(member.span.start as usize)
@@ -6071,7 +6109,7 @@ impl Ck<'_> {
         while let ExprKind::Specialization { base, .. } = &m.kind {
             m = base.as_ref();
         }
-        let ExprKind::MemberAccess { expr, member } = &m.kind else {
+        let ExprKind::MemberAccess { expr, member, .. } = &m.kind else {
             return None;
         };
         if member.name != "new" {
@@ -6096,6 +6134,7 @@ impl Ck<'_> {
             ExprKind::MemberAccess {
                 expr: pkg,
                 member: cls,
+                ..
             } => match &pkg.kind {
                 ExprKind::Ident(ph)
                     if ph.root.is_none()
@@ -6170,7 +6209,7 @@ fn expr_name(e: &Expression) -> String {
         ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
             format!("{}[..]", expr_name(expr))
         }
-        ExprKind::MemberAccess { expr, member } => format!("{}.{}", expr_name(expr), member.name),
+        ExprKind::MemberAccess { expr, member, .. } => format!("{}.{}", expr_name(expr), member.name),
         ExprKind::Paren(x) => expr_name(x),
         _ => "target".into(),
     }

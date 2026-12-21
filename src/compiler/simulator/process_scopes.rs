@@ -1557,6 +1557,7 @@ impl Simulator {
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: d.name.clone(),
                                         selects: vec![],
+                                        scoped: false,
                                     }],
                                     span: d.span,
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1936,7 +1937,7 @@ impl Simulator {
                         .iter()
                         .any(|seg| seg.selects.iter().any(Self::expr_uses_process_self))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 (member.name == "self" && ends_with_process(expr))
                     || Self::expr_uses_process_self(expr)
             }
@@ -4104,10 +4105,15 @@ impl Simulator {
             // a property write (`list.contents[$].flags = v`). The scan
             // above detects it; descend here too so the bound is installed
             // before the assignment paths evaluate the object handle.
-            ExprKind::MemberAccess { expr, member } => Expression::new(
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => Expression::new(
                 ExprKind::MemberAccess {
                     expr: Box::new(self.resolve_dollar_in_lvalue(expr)),
                     member: member.clone(),
+                    scoped: *scoped,
                 },
                 e.span,
             ),
@@ -4435,10 +4441,15 @@ impl Simulator {
             // its element index captured NOW too — the catch-all cloned the
             // lvalue unfrozen, so a loop-variable index was stale (or gone) by
             // the NBA region and every such write was silently dropped.
-            ExprKind::MemberAccess { expr, member } => Expression::new(
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => Expression::new(
                 ExprKind::MemberAccess {
                     expr: Box::new(self.freeze_lvalue_indices(expr)),
                     member: member.clone(),
+                    scoped: *scoped,
                 },
                 e.span,
             ),
@@ -4481,7 +4492,7 @@ impl Simulator {
     /// `virtual_iface_bindings` keyed by the current `this`; both lookups are
     /// the ones that arm already does.
     pub(super) fn vif_member_flat_name(&self, expr: &Expression) -> Option<String> {
-        let ExprKind::MemberAccess { expr: base, member } = &expr.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &expr.kind else {
             return None;
         };
         let prop = match &base.kind {
@@ -4489,6 +4500,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: inner,
                 member: vprop,
+                ..
             } if matches!(&inner.kind, ExprKind::This) => vprop.name.as_str(),
             _ => return None,
         };
@@ -4691,7 +4703,7 @@ impl Simulator {
             // (we are inside the process that owns the vif property). Convert
             // to a fast-path signal ID so the NBA commits to the right signal
             // without needing `this_stack` at apply time.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 // `vif.member` and `this.vif.member` name the same property;
                 // the latter parses as MemberAccess(This, vif) and must resolve
                 // identically. Without the `this.` form a NONBLOCKING write
@@ -4705,6 +4717,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: inner,
                         member: vprop,
+                        ..
                     } if matches!(&inner.kind, ExprKind::This) => Some(vprop.name.as_str()),
                     _ => None,
                 };

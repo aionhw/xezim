@@ -1022,6 +1022,12 @@ impl Simulator {
                     // A package first hoisted after the local declaration
                     // never needed to displace its signal during elaboration.
                     || module.foreign_package_names.contains(*base)
+                    // §26.3: a package variable named like a class another
+                    // package declares (`p1::lib.seqs` beside `p2`'s
+                    // `class lib` with a static `seqs`): stripped to the
+                    // bare name, its member accesses resolve as that
+                    // class's static collection and split across stores.
+                    || module.classes.contains_key(*base)
             })
             .map(|(b, _)| b.to_string())
             .collect();
@@ -1105,6 +1111,7 @@ impl Simulator {
                                     span: lvalue.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span: lvalue.span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1756,6 +1763,7 @@ impl Simulator {
                             span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3098,6 +3106,7 @@ impl Simulator {
                                 span,
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),

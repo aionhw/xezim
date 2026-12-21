@@ -3508,7 +3508,7 @@ impl Simulator {
         fn walk(e: &Expression, colls: &[RandColl], found: &mut bool) -> bool {
             match &e.kind {
                 ExprKind::Call { func, args } => {
-                    if let ExprKind::MemberAccess { expr, member } = &func.kind
+                    if let ExprKind::MemberAccess { expr, member, .. } = &func.kind
                         && matches!(member.name.as_str(), "size" | "num" | "exists")
                     {
                         let assoc = Simulator::plain_ident_name(expr).is_some_and(|n| {
@@ -3594,19 +3594,20 @@ impl Simulator {
             // `obj.m.size` / `obj.m.size()` and other members or methods
             // of a receiver-prefixed property: the sizing pass resizes
             // the object's own `m`, so the acceptance check must read it.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 self.strip_rand_receiver_prefix(base).map(|b| {
                     Expression::new(
                         ExprKind::MemberAccess {
                             expr: Box::new(b),
                             member: member.clone(),
+                            scoped: false,
                         },
                         expr.span,
                     )
                 })
             }
             ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess { expr: base, member, .. } => {
                     self.strip_rand_receiver_prefix(base).map(|b| {
                         Expression::new(
                             ExprKind::Call {
@@ -3614,6 +3615,7 @@ impl Simulator {
                                     ExprKind::MemberAccess {
                                         expr: Box::new(b),
                                         member: member.clone(),
+                                        scoped: false,
                                     },
                                     func.span,
                                 )),
@@ -3658,7 +3660,7 @@ impl Simulator {
     pub(super) fn strip_rand_receiver_prefix(&self, expr: &Expression) -> Option<Expression> {
         let recv = self.active_rand_receiver()?;
         let member: crate::ast::Identifier = match &expr.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 if Self::plain_ident_name(base).as_deref() != Some(recv) {
                     return None;
                 }
@@ -3678,6 +3680,7 @@ impl Simulator {
             path: vec![crate::ast::expr::HierPathSegment {
                 name: member.clone(),
                 selects: Vec::new(),
+                scoped: false,
             }],
             span: expr.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3699,7 +3702,7 @@ impl Simulator {
         handle: usize,
         rand_set: &HashSet<String>,
     ) -> Option<String> {
-        let ExprKind::MemberAccess { expr: recv, member } = &expr.kind else {
+        let ExprKind::MemberAccess { expr: recv, member, .. } = &expr.kind else {
             return None;
         };
         let prop = member.name.clone();

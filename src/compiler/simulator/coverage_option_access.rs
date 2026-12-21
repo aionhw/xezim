@@ -30,6 +30,7 @@ impl Simulator {
         let ExprKind::MemberAccess {
             expr: recv,
             member: opt,
+            ..
         } = &base.kind
         else {
             return None;

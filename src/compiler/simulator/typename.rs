@@ -208,7 +208,7 @@ impl Simulator {
             {
                 (h.path[0].name.name.as_str(), h.path[1].name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.as_str(), member.name.as_str())
                 }
@@ -894,6 +894,7 @@ impl Simulator {
                         bare.path = vec![crate::ast::expr::HierPathSegment {
                             name: last.name.clone(),
                             selects: Vec::new(),
+                            scoped: false,
                         }];
                         bare.cached_resolved_name = crate::ast::cache::NameCache::new();
                         bare.cached_signal_id = crate::ast::cache::SignalCache::new(None);
@@ -927,7 +928,7 @@ impl Simulator {
                 }
                 Some(op)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let op = self.tn_operand(expr)?;
                 self.tn_member(op, &member.name)
             }

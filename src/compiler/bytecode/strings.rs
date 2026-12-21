@@ -51,7 +51,7 @@ impl<'a> BytecodeCompiler<'a> {
                 "$__xz_type_cast" | "$__xz_named_cast" => self.cast_arg_targets_string(args),
                 _ => false,
             },
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            ExprKind::MemberAccess { expr: base, member, .. } if self.method_mode => {
                 self.dotted_string_member(base, &member.name)
             }
             ExprKind::Ident(h) => {
@@ -111,7 +111,7 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 }
                 // `recv.substr(..)` on a member-access receiver.
-                if let ExprKind::MemberAccess { expr: recv, member } = &func.kind {
+                if let ExprKind::MemberAccess { expr: recv, member, .. } = &func.kind {
                     return matches!(member.name.as_str(), "substr" | "toupper" | "tolower")
                         && self.expr_is_string_static(recv);
                 }
@@ -200,7 +200,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// member: q }` and the dotted two-segment Ident `a1.q`.
     fn foreign_string_coll_member(&self, expr: &Expression) -> Option<String> {
         match &expr.kind {
-            ExprKind::MemberAccess { expr: base, member } => self
+            ExprKind::MemberAccess { expr: base, member, .. } => self
                 .dotted_string_coll(base, member.name.as_str())
                 .then(|| member.name.clone()),
             ExprKind::Ident(h)
@@ -249,13 +249,14 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 Some((recv_expr, method))
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let recv_expr = (**recv).clone();
                 // A string field read through a handle (`d.name`,
                 // `p.q[i].name`) is a string receiver too.
                 if let ExprKind::MemberAccess {
                     expr: base,
                     member: field,
+                    ..
                 } = &recv_expr.kind
                 {
                     if !self.dotted_string_member(base, &field.name) {
@@ -481,7 +482,7 @@ impl<'a> BytecodeCompiler<'a> {
         use crate::ast::expr::ExprKind;
         match &e.kind {
             ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                ExprKind::MemberAccess { expr, member } if member.name == "len" => {
+                ExprKind::MemberAccess { expr, member, .. } if member.name == "len" => {
                     matches!(&expr.kind, ExprKind::Ident(h)
                         if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty())
                         || !self.touches_string_formal(e)
@@ -805,7 +806,7 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path.last().is_some_and(|s| s.selects.is_empty())
                     && self.lookup_array_name(h).is_none()
             }
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            ExprKind::MemberAccess { expr: base, member, .. } if self.method_mode => {
                 self.dotted_string_member(base, &member.name)
             }
             _ => false,
@@ -834,7 +835,7 @@ impl<'a> BytecodeCompiler<'a> {
         // excludes `method_class`, so check `member_coll_strings` and
         // `instance_string_colls` directly for any admitted handle chain.
         let (recv, member) = match &coll.kind {
-            ExprKind::MemberAccess { expr: b, member } => {
+            ExprKind::MemberAccess { expr: b, member, .. } => {
                 (std::borrow::Cow::Borrowed(b.as_ref()), member.name.as_str())
             }
             ExprKind::Ident(h)

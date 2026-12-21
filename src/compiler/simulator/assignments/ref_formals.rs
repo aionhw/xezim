@@ -179,6 +179,7 @@ impl Simulator {
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: id.clone(),
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         span: id.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -265,7 +266,7 @@ impl Simulator {
             // copy-back delivers the frame copy to the caller's actual —
             // redirecting here would bypass that copy and let the stale
             // call-time value clobber the write at return.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(rh) = &expr.kind {
                     if rh.path.len() == 1 && rh.path[0].selects.is_empty() {
                         let key = format!("{}.{}", rh.path[0].name.name, member.name);
@@ -293,6 +294,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: Box::new(ne),
                             member: member.clone(),
+                            scoped: false,
                         },
                         e.span,
                     )

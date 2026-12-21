@@ -1712,6 +1712,7 @@ impl Simulator {
                                         path: vec![HierPathSegment {
                                             name: var.clone(),
                                             selects: Vec::new(),
+                                            scoped: false,
                                         }],
                                         span: var.span,
                                         cached_signal_id: Default::default(),
@@ -2011,6 +2012,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: Box::new(cur),
                             member: seg.name.clone(),
+                            scoped: false,
                         },
                         span,
                     );
@@ -2026,10 +2028,15 @@ impl Simulator {
                 }
                 cur
             }
-            ExprKind::MemberAccess { expr, member } => Expression::new(
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => Expression::new(
                 ExprKind::MemberAccess {
                     expr: Box::new(self.foreach_array_value_expr(expr)),
                     member: member.clone(),
+                    scoped: *scoped,
                 },
                 array.span,
             ),
@@ -2178,7 +2185,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     steps.push(Step::Field(member.name.clone()));
                     cur = expr;
                 }

@@ -1289,6 +1289,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: inner,
                 member,
+                ..
             } => {
                 if let ExprKind::Ident(h) = &inner.kind {
                     if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
@@ -1307,11 +1308,13 @@ impl Simulator {
                             name: key,
                             span: member.span,
                         },
+                        scoped: false,
                     }
                 } else {
                     ExprKind::MemberAccess {
                         expr: Box::new(self.class_qualified_canon(inner)?),
                         member: member.clone(),
+                        scoped: false,
                     }
                 }
             }

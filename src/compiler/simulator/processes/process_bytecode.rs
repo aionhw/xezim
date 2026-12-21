@@ -609,7 +609,7 @@ impl Simulator {
                 // `aa.num()`, `aa.exists(k)`, `s.len()`) only reads, so it
                 // stays probe-safe. `slices[slices.size()-1] = s` must keep
                 // its aggregate-shape probes or the struct copy is lost.
-                if let ExprKind::MemberAccess { expr, member } = &func.kind {
+                if let ExprKind::MemberAccess { expr, member, .. } = &func.kind {
                     if matches!(member.name.as_str(), "size" | "num" | "len" | "exists")
                         && pure(expr)
                         && args.iter().all(pure)

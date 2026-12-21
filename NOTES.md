@@ -59,6 +59,27 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Keep explicit scope resolution distinct from member access: `C::seqs`
+  names the class-scope static even when a property named `C` shadows the
+  class name, while `C.seqs` is that property's member (§8.3, §8.23).
+- Parse and iterate a `foreach` over a parameterized class scope
+  (`foreach (pkg::cls#(W)::seqs[i])`), keyed per specialization, and
+  resolve `pkg::cls::static_coll` accesses — element and whole
+  reads/writes, fixed and multi-dimensional arrays, field paths — to
+  that collection; an `x`/`z` index reads the default value, not
+  element 0 (§7.4.6, §8.25, §12.7.3). Same-named classes in two
+  packages keep distinct stores under every spelling, and a
+  `$unit`/module class never claims a same-named package variable
+  (§26.3). A collection member reached
+  through a class-scope static handle (`cls::m_inst.member`, the
+  singleton spelling) resolves to the same store as through the
+  object, and a selected row (`obj.inner.rows[i]`) names that row,
+  not the outer collection (§8.9, §12.7.3). The same holds from a
+  module function/task and from another class's method — pattern
+  assignment, associative access, and `size()` included — and a
+  same-named `$unit` class's specialization never captures the
+  package class's default-specialization store. A static associative
+  element key containing `::` keeps its element type (§7.8).
 
 **Performance**
 

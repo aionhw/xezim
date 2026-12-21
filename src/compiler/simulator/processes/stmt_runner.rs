@@ -453,7 +453,7 @@ impl Simulator {
                                 .is_some_and(|cls| self.class_has_method(&cls, nm))
                     }
                     // `obj.method;` via member-access dot syntax.
-                    ExprKind::MemberAccess { expr: recv, member } => self
+                    ExprKind::MemberAccess { expr: recv, member, .. } => self
                         .eval_handle_expr(recv)
                         .and_then(|hh| {
                             self.heap
@@ -704,7 +704,7 @@ impl Simulator {
                             };
                             handle.map(|hh| (hh, last.name.name))
                         }
-                        ExprKind::MemberAccess { expr: recv, member } => {
+                        ExprKind::MemberAccess { expr: recv, member, .. } => {
                             match self.eval_handle_expr(recv) {
                                 None if !matches!(&recv.kind, ExprKind::Call { .. })
                                     && self
@@ -916,7 +916,7 @@ impl Simulator {
                                             .map(|c| (c, h.path[1].name.name.clone(), None))
                                     })
                             }
-                            ExprKind::MemberAccess { expr: recv, member } => match &recv.kind {
+                            ExprKind::MemberAccess { expr: recv, member, .. } => match &recv.kind {
                                 // `C#(T)::method(...)` — the receiver is a
                                 // parameterized static class. Stage 1b's receiver
                                 // is a HANDLE; a `Specialization` receiver is a
@@ -1066,7 +1066,7 @@ impl Simulator {
                     // Recognise both forms; the receiver in the hier-Ident
                     // case is the path with the last segment stripped.
                     let (recv_expr_opt, method): (Option<Expression>, String) = match &func.kind {
-                        ExprKind::MemberAccess { expr: recv, member } => {
+                        ExprKind::MemberAccess { expr: recv, member, .. } => {
                             (Some((**recv).clone()), member.name.clone())
                         }
                         ExprKind::Ident(hier) if hier.path.len() >= 2 => {
@@ -1377,6 +1377,7 @@ impl Simulator {
                                         path: vec![crate::ast::expr::HierPathSegment {
                                             name: id.clone(),
                                             selects: Vec::new(),
+                                            scoped: false,
                                         }],
                                         span: *span,
                                         cached_signal_id: crate::ast::cache::SignalCache::new(None),

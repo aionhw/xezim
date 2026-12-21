@@ -90,6 +90,7 @@ fn ident(name: &str, span: Span) -> Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -184,6 +185,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
                     span: base.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
         }
         return Expression::new(
@@ -208,6 +210,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
                     name: seg.to_string(),
                     span: base.span,
                 },
+                scoped: false,
             },
             base.span,
         );
@@ -372,7 +375,7 @@ impl Ctx<'_> {
     /// into `(root_expr, "m1.m2....")`.
     fn peel_member_chain<'e>(mut e: &'e Expression) -> (&'e Expression, Vec<&'e str>) {
         let mut chain = Vec::new();
-        while let ExprKind::MemberAccess { expr, member } = &e.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &e.kind {
             chain.push(member.name.as_str());
             e = expr;
         }
@@ -419,6 +422,7 @@ impl Ctx<'_> {
             ExprKind::MemberAccess {
                 expr: direct_base,
                 member,
+                ..
             } => {
                 let outer_member = member.name.as_str();
                 let (root, chain) = Self::peel_member_chain(direct_base);
@@ -472,7 +476,7 @@ impl Ctx<'_> {
             // `d.size()` / `d.num()`: the call site fixes the element count
             // (§7.5.2), so it folds to a constant.
             ExprKind::Call { func, args } => {
-                if let ExprKind::MemberAccess { expr: base, member } = &func.kind
+                if let ExprKind::MemberAccess { expr: base, member, .. } = &func.kind
                     && let Some(n) = bare_name(base)
                     && let Some(Kind::Array(_, len)) = self.names.get(n)
                 {

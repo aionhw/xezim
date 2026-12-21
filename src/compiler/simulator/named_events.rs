@@ -283,7 +283,7 @@ impl Simulator {
                 }
                 Some(Cow::Owned(out))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 && h.path[0].name.name == "this" {
                         if let Some(Some(this_h)) = self.this_stack.last() {
@@ -805,7 +805,7 @@ impl Simulator {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.clone(), member.name.as_str())
                 }
@@ -957,7 +957,7 @@ impl Simulator {
     // A fixed array can contain null handles when an always block first arms.
     // The declared element class still identifies the property to sample.
     fn selected_receiver_value_property(&self, e: &Expression) -> bool {
-        let ExprKind::MemberAccess { expr, member } = &e.kind else {
+        let ExprKind::MemberAccess { expr, member, .. } = &e.kind else {
             return false;
         };
         if !matches!(expr.kind, ExprKind::Index { .. }) {
@@ -1323,7 +1323,7 @@ impl Simulator {
         // lives in the class's shared cell, not in the instance's property
         // map, so the instance branch above misses it.
         let dotted = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     Some((h.path[0].name.name.clone(), member.name.clone()))
                 }
@@ -1896,7 +1896,7 @@ impl Simulator {
     /// As `expr_handle_event_field`, for a property of any type.
     pub(super) fn expr_handle_prop_any(&mut self, e: &Expression) -> Option<(usize, String)> {
         let dotted = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let recv = match &expr.kind {
                     ExprKind::This => "this".to_string(),
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
@@ -2034,7 +2034,7 @@ impl Simulator {
         // Split <receiver-expr>.<field>: a MemberAccess head, or a
         // multi-segment hierarchical ident whose LAST segment is select-free.
         let (recv_expr, field): (Expression, String) = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => ((**expr).clone(), member.name.clone()),
+            ExprKind::MemberAccess { expr, member, .. } => ((**expr).clone(), member.name.clone()),
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
             {

@@ -1822,7 +1822,7 @@ impl Simulator {
                 || self.class_member_is_string(base)
                 || self.member_chain_is_string(expr)
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 // A `this.<prop>` / `obj.<prop>` access where the property is
                 // declared `string` in the class definition, a 0-arg method,
                 // or a member of a local/module unpacked-struct variable.
@@ -1993,7 +1993,7 @@ impl Simulator {
         let mut spec_root: Option<String> = None;
         let root: Option<&str> = loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     steps.push(Some(member.name.as_str()));
                     cur = expr;
                 }
@@ -2263,7 +2263,7 @@ impl Simulator {
         // already-stored handle value out of `signals`/`local_stack`.
         let (handle_opt, prop): (Option<usize>, String) = match &expr.kind {
             // `this.prop` / `obj.prop` via MemberAccess.
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let h = match &recv.kind {
                     ExprKind::This => self.this_stack.last().copied().flatten(),
                     ExprKind::Ident(hier) if hier.path.len() == 1 => {
@@ -2461,7 +2461,7 @@ impl Simulator {
                 let dt = self.call_return_datatype(expr)?;
                 self.chain_ty_of(&dt, 0)
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let (base_ty, dims) = self.string_chain_ty(recv)?;
                 if dims != 0 {
                     return None;
@@ -2806,7 +2806,7 @@ impl Simulator {
     ) -> Option<(bool, usize, bool)> {
         match &root.kind {
             // `this.s`, `c.b.s`, `h[0].s`, `C::s` reached as a member.
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if let Some((s, d)) = self.member_string_shape(recv, &member.name) {
                     return Some((s, d, false));
                 }
@@ -2907,6 +2907,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: Box::new(e),
                     member: seg.name.clone(),
+                    scoped: false,
                 },
                 span,
             );
@@ -3166,7 +3167,7 @@ impl Simulator {
         }
         // Extract (class_name, method_name).
         let (class_name, method_name): (Option<String>, Option<String>) = match &func.kind {
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 // Runtime resolution first (reads the actual class_name
                 // from the heap handle — reliable for class-typed
                 // procedural locals). Fall back to static analysis
@@ -3927,6 +3928,7 @@ impl Simulator {
                                                     span: arg.span,
                                                 },
                                                 selects: Vec::new(),
+                                                scoped: false,
                                             }],
                                             span: arg.span,
                                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4050,7 +4052,7 @@ impl Simulator {
                                 // (`c.arr`) renders as an element list — the
                                 // scalar fallback below printed 0.
                                 let obj_prop: Option<(usize, String)> = match &arg.kind {
-                                    ExprKind::MemberAccess { expr: b, member } => {
+                                    ExprKind::MemberAccess { expr: b, member, .. } => {
                                         let hh = self.eval_expr(b).to_u64().unwrap_or(0) as usize;
                                         Some((hh, member.name.clone()))
                                     }

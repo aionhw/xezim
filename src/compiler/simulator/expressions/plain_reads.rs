@@ -113,6 +113,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: Box::new(chain),
                     member: seg.name.clone(),
+                    scoped: false,
                 },
                 span,
             );
@@ -558,7 +559,7 @@ impl Simulator {
         func: &Expression,
         args: &[Expression],
     ) -> Option<Value> {
-        let ExprKind::MemberAccess { expr: recv, member } = &func.kind else {
+        let ExprKind::MemberAccess { expr: recv, member, .. } = &func.kind else {
             return None;
         };
         let ExprKind::Ident(h) = &recv.kind else {
@@ -744,7 +745,7 @@ impl Simulator {
             ExprKind::Call { .. } => {}
             // `h.p` / `this.p`: the virtual-interface probe keys on a
             // declared vif property, the struct one on a struct-capable one.
-            ExprKind::MemberAccess { expr: b, member } => {
+            ExprKind::MemberAccess { expr: b, member, .. } => {
                 let plain_base = match &b.kind {
                     ExprKind::This => true,
                     ExprKind::Ident(bh) => bh.path.len() == 1 && bh.path[0].selects.is_empty(),
@@ -1061,9 +1062,10 @@ impl Simulator {
                     kind: *kind,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => ExprKind::MemberAccess {
+            ExprKind::MemberAccess { expr, member, .. } => ExprKind::MemberAccess {
                 expr: Box::new(self.member_read_width_probe(expr)),
                 member: member.clone(),
+                scoped: false,
             },
             ExprKind::Paren(inner) => {
                 ExprKind::Paren(Box::new(self.member_read_width_probe(inner)))

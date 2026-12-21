@@ -1663,7 +1663,7 @@ impl Simulator {
                     mname,
                 )
             }
-            ExprKind::MemberAccess { expr, member } => (
+            ExprKind::MemberAccess { expr, member, .. } => (
                 Some(std::borrow::Cow::Borrowed(&**expr)),
                 member.name.as_str(),
             ),

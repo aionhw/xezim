@@ -24,7 +24,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 (rest, last.name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -366,7 +366,7 @@ impl<'a> BytecodeCompiler<'a> {
         args: &[Expression],
     ) -> bool {
         let (class, method): (Option<String>, &str) = match &func.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let class = match &base.kind {
                     ExprKind::This => self.method_class.clone(),
                     ExprKind::Ident(h)
@@ -730,6 +730,7 @@ impl<'a> BytecodeCompiler<'a> {
             crate::ast::expr::ExprKind::MemberAccess {
                 expr: inner,
                 member,
+                ..
             } => {
                 let m = member.name.as_str();
                 let loadable =
@@ -836,7 +837,7 @@ impl<'a> BytecodeCompiler<'a> {
             //   * a free function with a plain class return type
             //     (`uvm_get_report_object()`).
             crate::ast::expr::ExprKind::Call { func, .. } => {
-                if let crate::ast::expr::ExprKind::MemberAccess { expr: base, member } = &func.kind
+                if let crate::ast::expr::ExprKind::MemberAccess { expr: base, member, .. } = &func.kind
                 {
                     let cur = self.method_handle_chain_class(base)?;
                     if cur == UNTYPED {
@@ -873,6 +874,7 @@ impl<'a> BytecodeCompiler<'a> {
             crate::ast::expr::ExprKind::MemberAccess {
                 expr: inner,
                 member,
+                ..
             } => {
                 let cur = self.method_handle_chain_class(inner)?;
                 if cur == UNTYPED {
@@ -955,7 +957,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn coll_call_receiver(func: &Expression) -> Option<(std::borrow::Cow<'_, Expression>, &str)> {
         use std::borrow::Cow;
         match &func.kind {
-            ExprKind::MemberAccess { expr, member } => Some((Cow::Borrowed(expr), &member.name)),
+            ExprKind::MemberAccess { expr, member, .. } => Some((Cow::Borrowed(expr), &member.name)),
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
@@ -1030,14 +1032,24 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 match h.path.as_slice() {
                     [seg] => (seg.name.name.as_str(), None),
-                    [.., seg] if h.path.len() >= 2 => (
+                    [.., seg] if h.path.len() >= 2 && !seg.scoped => (
                         seg.name.name.as_str(),
                         Some(Cow::Owned(Self::dotted_head_expr(h))),
                     ),
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => {
+                // §8.23: explicit `Cls::coll.meth()` names the static
+                // store, not a shadowing property's collection; the AST
+                // path resolves it exactly.
+                if *scoped {
+                    return None;
+                }
                 (member.name.as_str(), Some(Cow::Borrowed(expr.as_ref())))
             }
             _ => return None,
@@ -1365,7 +1377,16 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 Some((name.to_string(), true, None))
             }
-            crate::ast::expr::ExprKind::MemberAccess { expr: base, member } => {
+            crate::ast::expr::ExprKind::MemberAccess {
+                expr: base,
+                member,
+                scoped,
+            } => {
+                // §8.23: explicit `Cls::coll` is the static store, not a
+                // shadowing property's collection; AST resolves exactly.
+                if *scoped {
+                    return None;
+                }
                 let m = member.name.as_str();
                 // A receiver of another declared class (`p.contents` with
                 // `pattern p`) is admitted by THAT class's collections. A
@@ -1380,7 +1401,8 @@ impl<'a> BytecodeCompiler<'a> {
             crate::ast::expr::ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
-                    && h.path.iter().all(|seg| seg.selects.is_empty()) =>
+                    && h.path.iter().all(|seg| seg.selects.is_empty())
+                    && !h.path.last().is_some_and(|seg| seg.scoped) =>
             {
                 let base = Self::dotted_head_expr(h);
                 let m = h.path.last()?.name.name.as_str();
@@ -1430,6 +1452,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::MemberAccess {
                     expr: Box::new(expr),
                     member: seg.name.clone(),
+                    scoped: false,
                 },
                 h.span,
             );

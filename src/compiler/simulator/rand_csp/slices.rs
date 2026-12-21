@@ -1229,7 +1229,7 @@ impl Simulator {
         // Member names peeled from the outside in; the element below them.
         let mut outer: Vec<&str> = Vec::new();
         let mut cur = Self::unparen(e);
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             outer.push(member.name.as_str());
             cur = Self::unparen(expr);
         }
@@ -1431,7 +1431,7 @@ impl Simulator {
                 let (lo, w) = field(csp, v, &names[start..].join("."))?;
                 Some((v, lo, w, false))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let (v, lo, _, whole) = self.csp_slice_base_k(csp, expr, konst)?;
                 if !whole {
                     let mut path = Self::csp_member_path(e)?;
@@ -1787,7 +1787,7 @@ impl Simulator {
             }
         };
         let (base, idx, member) = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Index { expr: b, index } => {
                     let ExprKind::Ident(h) = &b.kind else {
                         return None;

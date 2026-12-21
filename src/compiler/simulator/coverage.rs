@@ -825,7 +825,7 @@ impl Simulator {
                     Some(h.path[1].name.name.clone()),
                 )
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.as_str(), Some(member.name.clone()))
                 }

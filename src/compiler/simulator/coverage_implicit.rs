@@ -31,6 +31,7 @@ impl Simulator {
                             span: id.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect(),
                 span: id.span,

@@ -3104,6 +3104,7 @@ impl<'a> Builder<'a> {
                         span: Span::dummy(),
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span: Span::dummy(),
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4550,6 +4551,7 @@ pub(super) fn ident_expr(name: &str) -> Expression {
                     span: Span::dummy(),
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span: Span::dummy(),
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4863,6 +4865,7 @@ fn flatten_in_place(m: &VpiModel, scope: u32, e: &mut Expression) {
                             span: last.name.span,
                         },
                         selects: last.selects,
+                        scoped: false,
                     }];
                 }
             } else if let Some(flat) = flat_of(m.resolve_name(scope, &h.path[0].name.name)) {

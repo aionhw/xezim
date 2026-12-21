@@ -389,7 +389,7 @@ impl Simulator {
             indexed = true;
         }
         let (owner, prop) = match &lvalue.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 (self.eval_handle_expr(expr)?, member.name.as_str())
             }
             ExprKind::Ident(h)
@@ -814,7 +814,7 @@ impl Simulator {
         fn row_size_call(e: &Expression, prop: &str) -> bool {
             match &e.kind {
                 ExprKind::Call { func, .. } => match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         member.name == "size"
                             && matches!(&expr.kind, ExprKind::Index { expr: b, .. }
                                 if base_name(b).as_deref() == Some(prop))
@@ -1050,7 +1050,7 @@ impl Simulator {
                 }
                 (self.this_stack.last().copied().flatten()?, nm.clone())
             }
-            ExprKind::MemberAccess { expr: obj, member } => {
+            ExprKind::MemberAccess { expr: obj, member, .. } => {
                 let h = self.eval_expr(obj).to_u64()? as usize;
                 (h, member.name.clone())
             }
@@ -1189,7 +1189,7 @@ impl Simulator {
     /// for a field of at most 64 bits.
     pub(super) fn elem_field_of(&mut self, e: &Expression, elem_key: &str) -> Option<(u32, u32)> {
         let (base, field) = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => ((**expr).clone(), member.name.clone()),
+            ExprKind::MemberAccess { expr, member, .. } => ((**expr).clone(), member.name.clone()),
             // `p[i].mask` as one path: the element is its first segment.
             ExprKind::Ident(h)
                 if h.root.is_none()
@@ -1781,15 +1781,15 @@ impl Simulator {
         // accept both shapes.
         let arr = match &e.kind {
             ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                ExprKind::MemberAccess { expr, member } if member.name == "size" => expr,
+                ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => expr,
                 _ => return false,
             },
-            ExprKind::MemberAccess { expr, member } if member.name == "size" => expr,
+            ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => expr,
             _ => return false,
         };
         let names_prop = |b: &Expression| match &b.kind {
             ExprKind::Ident(h) => h.path.last().is_some_and(|s| s.name.name == prop),
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 member.name == prop
                     && recv.is_some()
                     && Self::plain_ident_name(expr).as_deref() == recv
@@ -2498,7 +2498,7 @@ impl Simulator {
             ExprKind::Call { func, args } if args.is_empty() => {
                 Self::plain_reduce_array(func, method)
             }
-            ExprKind::MemberAccess { expr, member } if member.name == method => {
+            ExprKind::MemberAccess { expr, member, .. } if member.name == method => {
                 if let ExprKind::Ident(h) = &expr.kind {
                     return h.path.last().map(|s| s.name.name.clone());
                 }
@@ -2842,7 +2842,7 @@ impl Simulator {
                         {
                             h.path[1].name.name.clone()
                         }
-                        ExprKind::MemberAccess { expr, member }
+                        ExprKind::MemberAccess { expr, member, .. }
                             if Self::plain_ident_name(expr).as_deref() == Some("item") =>
                         {
                             member.name.clone()
@@ -3208,7 +3208,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() == 2 => {
                 (h.path[0].name.name.clone(), h.path[1].name.name.clone())
             }
-            ExprKind::MemberAccess { expr: base, member } => match &base.kind {
+            ExprKind::MemberAccess { expr: base, member, .. } => match &base.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 => {
                     (h.path[0].name.name.clone(), member.name.clone())
                 }
@@ -3762,7 +3762,7 @@ impl Simulator {
         arr_name: &str,
         idx_var: &str,
     ) -> Option<&'a str> {
-        let ExprKind::MemberAccess { expr: base, member } = &e.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &e.kind else {
             return None;
         };
         let ExprKind::Index { expr: arr_e, index } = &base.kind else {
@@ -4383,7 +4383,7 @@ impl Simulator {
         loop {
             match &cur.kind {
                 ExprKind::Index { expr: b, .. } | ExprKind::RangeSelect { expr: b, .. } => cur = b,
-                ExprKind::MemberAccess { expr: b, member } => {
+                ExprKind::MemberAccess { expr: b, member, .. } => {
                     members.push(member.name.as_str());
                     cur = b;
                 }

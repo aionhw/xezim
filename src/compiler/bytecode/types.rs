@@ -191,7 +191,7 @@ impl<'a> BytecodeCompiler<'a> {
                 )
             }
             Some(ExprKind::Ident(h)) if h.path.len() == 1 => (None, h.path[0].name.name.as_str()),
-            Some(ExprKind::MemberAccess { expr, member }) => match &expr.kind {
+            Some(ExprKind::MemberAccess { expr, member, .. }) => match &expr.kind {
                 ExprKind::Ident(h) => (
                     h.path.last().map(|s| s.name.name.as_str()),
                     member.name.as_str(),
@@ -261,7 +261,7 @@ impl<'a> BytecodeCompiler<'a> {
                     out.extend(h.path.iter().map(|p| p.name.clone()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     if !names(expr, out) {
                         return false;
                     }
@@ -635,7 +635,7 @@ impl<'a> BytecodeCompiler<'a> {
                     CastDest::Scope
                 }
             }
-            ExprKind::MemberAccess { expr: base, member } if self.method_handle_chain_ok(base) => {
+            ExprKind::MemberAccess { expr: base, member, .. } if self.method_handle_chain_ok(base) => {
                 if !self.method_instance_field_ok(base, &member.name) {
                     self.bail("cast_receiver_field");
                     return None;

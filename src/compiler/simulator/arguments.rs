@@ -523,28 +523,41 @@ impl Simulator {
         if self.class_member_names().static_or_param.is_empty() {
             return None;
         }
-        let (head, member) = match &e.kind {
+        // §8.23: an explicit `Cls::member` names the class scope even
+        // when a property/local/signal shadows the class name; only the
+        // dotted form resolves through the shadowing declaration (§8.3).
+        let (head, member, scoped) = match &e.kind {
             ExprKind::Ident(h)
                 if h.path.len() == 2
                     && h.root.is_none()
                     && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                (h.path[0].name.name.as_str(), h.path[1].name.name.as_str())
+                (
+                    h.path[0].name.name.as_str(),
+                    h.path[1].name.name.as_str(),
+                    h.path[1].scoped,
+                )
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                    (h.path[0].name.name.as_str(), member.name.as_str())
+                    (h.path[0].name.name.as_str(), member.name.as_str(), *scoped)
                 }
                 _ => return None,
             },
             _ => return None,
         };
         if !self.class_member_names().static_or_param.contains(member)
-            || self
-                .local_stack
-                .last()
-                .is_some_and(|l| l.contains_key(head))
-            || self.signal_name_to_id.contains_key(head)
+            || (!scoped
+                && (self
+                    .local_stack
+                    .last()
+                    .is_some_and(|l| l.contains_key(head))
+                    || self.signal_name_to_id.contains_key(head)
+                    || self.enclosing_class_property_shadows(head)))
         {
             return None;
         }
@@ -596,7 +609,7 @@ impl Simulator {
         let mut cur = e;
         for _ in 0..16 {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     links.push(member.name.clone());
                     cur = expr;
                 }
@@ -690,7 +703,7 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     links.push(member.name.clone());
                     cur = expr;
                 }
@@ -1291,6 +1304,7 @@ impl Simulator {
                         name: name.to_string(),
                         span: b.span,
                     },
+                    scoped: false,
                 },
                 b.span,
             )
@@ -1481,6 +1495,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2323,6 +2338,7 @@ impl Simulator {
                                 name: fname.clone(),
                                 span: arg.span,
                             },
+                            scoped: false,
                         },
                         arg.span,
                     );
@@ -2382,6 +2398,7 @@ impl Simulator {
                     span: base.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             return Expression::new(
                 ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
@@ -2403,6 +2420,7 @@ impl Simulator {
                     name: member.to_string(),
                     span: base.span,
                 },
+                scoped: false,
             },
             base.span,
         )
@@ -2431,9 +2449,25 @@ impl Simulator {
             // An explicit member access `c.member` / `this.member` naming an
             // unpacked-array property: evaluate the receiver to its object
             // handle and resolve `<handle>#member`.
-            let ExprKind::MemberAccess { expr, member } = &arg.kind else {
+            let ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } = &arg.kind
+            else {
                 return None;
             };
+            // §8.23: explicit `Cls::arr` actual names the static store
+            // even under a shadowing property.
+            if *scoped
+                && let ExprKind::Ident(h) = &expr.kind
+                && h.path.len() == 1
+                && self.module.classes.contains_key(&h.path[0].name.name)
+                && let Some(key) =
+                    self.class_scoped_static_coll(&h.path[0].name.name, &member.name)
+            {
+                return Some(key);
+            }
             // Actuals are evaluated in the caller, including selected
             // handles in local/formal collections (`q[i].data`).
             let handle = self.eval_live_object_receiver(expr)?;
@@ -2456,6 +2490,8 @@ impl Simulator {
             // §8.9, §8.23: `Cls::member` names the class's static collection.
             if h.path.len() == 2
                 && self.module.classes.contains_key(&h.path[0].name.name)
+                && (h.path[1].scoped
+                    || !self.enclosing_class_property_shadows(&h.path[0].name.name))
                 && let Some(key) =
                     self.class_scoped_static_coll(&h.path[0].name.name, &h.path[1].name.name)
             {
@@ -3921,9 +3957,10 @@ impl Simulator {
                 left: index(self, left, bad),
                 right: index(self, right, bad),
             },
-            ExprKind::MemberAccess { expr, member } => ExprKind::MemberAccess {
+            ExprKind::MemberAccess { expr, member, .. } => ExprKind::MemberAccess {
                 expr: Box::new(self.freeze_select_indices(expr, bad)),
                 member: member.clone(),
+                scoped: false,
             },
             ExprKind::Paren(x) => return self.freeze_select_indices(x, bad),
             _ => return e.clone(),

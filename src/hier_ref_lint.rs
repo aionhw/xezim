@@ -538,7 +538,7 @@ fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
             }
             Some(out)
         }
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess { expr, member, .. } => {
             let mut out = segments(expr, port_actual)?;
             out.push(seg(&member.name));
             Some(out)

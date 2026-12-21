@@ -50,24 +50,27 @@ impl Simulator {
         storage: &str,
         span: crate::ast::Span,
     ) -> Option<crate::ast::expr::HierarchicalIdentifier> {
-        let (pin, prop) = match Self::ref_static_parts(storage) {
-            Some(parts) => parts,
+        let (pin, prop, scoped) = match Self::ref_static_parts(storage) {
+            // §8.23: `Class::prop` storage is explicit scope resolution,
+            // so a shadowing property named Class cannot divert it.
+            Some((pin, prop)) => (pin, prop, true),
             None => {
                 let (_, prop) = Self::ref_pin_parts(storage)?;
-                (&storage[..storage.len() - prop.len() - 1], prop)
+                (&storage[..storage.len() - prop.len() - 1], prop, false)
             }
         };
-        let seg = |name: &str| crate::ast::expr::HierPathSegment {
+        let seg = |name: &str, scoped: bool| crate::ast::expr::HierPathSegment {
             name: crate::ast::Identifier {
                 name: name.to_string(),
                 span,
             },
             selects: Vec::new(),
+            scoped,
         };
         Some(crate::ast::expr::HierarchicalIdentifier {
             root: None,
             module_scoped: false,
-            path: vec![seg(pin), seg(prop)],
+            path: vec![seg(pin, false), seg(prop, scoped)],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
@@ -102,7 +105,7 @@ impl Simulator {
     /// object is pinned through the object; a member of module-visible
     /// storage is named by its flattened name. None keeps the copy.
     pub(super) fn ref_leaf_alias_target(&mut self, caller_leaf: &Expression) -> Option<String> {
-        if let ExprKind::MemberAccess { expr, member } = &caller_leaf.kind
+        if let ExprKind::MemberAccess { expr, member, .. } = &caller_leaf.kind
             && let Some(ClassAggRef::Unpacked { handle, key, .. }) =
                 self.class_agg_member_parts(expr, &member.name)
         {
@@ -331,6 +334,12 @@ impl Simulator {
         if Self::ref_pin_parts(storage).is_some() {
             return self.ref_alias_peek(storage);
         }
+        // §8.23: a static-property alias reads the class-scope cell
+        // directly (seeding it), never a shadowing property's member.
+        if let Some((class, prop)) = Self::ref_static_parts(storage) {
+            let (class, prop) = (class.to_string(), prop.to_string());
+            return self.class_static_get(&class, &prop);
+        }
         match Self::ref_pin_hier(storage, crate::ast::Span::dummy()) {
             Some(h) => {
                 let e = Expression::new(ExprKind::Ident(h), crate::ast::Span::dummy());
@@ -392,6 +401,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: Box::new(pin),
                         member: hier.path[1].name.clone(),
+                        scoped: false,
                     },
                     crate::ast::Span::dummy(),
                 );
@@ -562,7 +572,22 @@ impl Simulator {
             return self.get_signal_value_by_name(&cell).map(|_| cell);
         }
         let (handle, prop): (usize, &str) = match &arg.kind {
-            ExprKind::MemberAccess { expr, member } => match self.eval_handle_expr(expr) {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } if *scoped
+                && matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1
+                    && self.module.classes.contains_key(&h.path[0].name.name)) =>
+            {
+                // §8.23: explicit `Cls::static_prop` ref actual aliases
+                // the class-scope cell, not a shadowing property's member.
+                let ExprKind::Ident(h) = &expr.kind else {
+                    unreachable!()
+                };
+                return self.ref_static_alias_target(&h.path[0].name.name, &member.name);
+            }
+            ExprKind::MemberAccess { expr, member, .. } => match self.eval_handle_expr(expr) {
                 Some(h) => (h, member.name.as_str()),
                 // A member of an element of an instance array
                 // (`u_ifa[1].iv`) parses as a member access too.
@@ -586,10 +611,11 @@ impl Simulator {
                 // `C::p`: a static property named through its class.
                 if h.path.len() == 2
                     && self.module.classes.contains_key(&h.path[0].name.name)
-                    && !self
-                        .local_stack
-                        .last()
-                        .is_some_and(|f| f.contains_key(&h.path[0].name.name))
+                    && (h.path[1].scoped
+                        || !self
+                            .local_stack
+                            .last()
+                            .is_some_and(|f| f.contains_key(&h.path[0].name.name)))
                 {
                     let class = h.path[0].name.name.clone();
                     return self.ref_static_alias_target(&class, &h.path[1].name.name);

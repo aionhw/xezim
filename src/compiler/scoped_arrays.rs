@@ -64,7 +64,7 @@ pub(crate) fn query_operands(dt: &DataType) -> Vec<(&str, &Expression)> {
 pub(crate) fn operand_name(expr: &Expression) -> Option<String> {
     match &expr.kind {
         ExprKind::Paren(e) => operand_name(e),
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess { expr, member, .. } => {
             Some(format!("{}.{}", operand_name(expr)?, member.name))
         }
         ExprKind::Ident(h) if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) => {

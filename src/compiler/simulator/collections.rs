@@ -926,7 +926,7 @@ impl Simulator {
     /// associative-array handling, so every paren-less `size` read 0.
     pub(super) fn assoc_size_member(&self, expr: &Expression) -> Option<Value> {
         let name = match &expr.kind {
-            ExprKind::MemberAccess { expr: b, member }
+            ExprKind::MemberAccess { expr: b, member, .. }
                 if matches!(member.name.as_str(), "size" | "num") =>
             {
                 let ExprKind::Ident(h) = &b.kind else {
@@ -2150,7 +2150,7 @@ impl Simulator {
             // §8.25.1 (#1771): a type named through a class specialization
             // (`box#(PX)::item_t`) folds its specialization arguments so
             // `box#(PX)::item_t` and `box#(5)::item_t` key one specialization.
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if matches!(&expr.kind, ExprKind::Specialization { .. }) =>
             {
                 let scope = self.expr_to_spec_fragment(expr)?;
@@ -3324,12 +3324,13 @@ impl Simulator {
                     lhs.span,
                 ))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = self.rewrite_lvalue_index_side_effects(expr)?;
                 Some(Expression::new(
                     ExprKind::MemberAccess {
                         expr: Box::new(base),
                         member: member.clone(),
+                        scoped: false,
                     },
                     lhs.span,
                 ))
@@ -3457,7 +3458,7 @@ impl Simulator {
                     n.into_owned()
                 }
             }
-            ExprKind::MemberAccess { expr: e, member } => {
+            ExprKind::MemberAccess { expr: e, member, .. } => {
                 if let ExprKind::Ident(h) = &e.kind {
                     format!("{}.{}", self.resolve_hier_name(h), member.name)
                 } else {
@@ -6019,6 +6020,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -6363,6 +6365,7 @@ impl Simulator {
                             ExprKind::MemberAccess {
                                 expr: Box::new(std_expr),
                                 member,
+                                scoped: false,
                             },
                             func.span,
                         )),
@@ -6372,7 +6375,7 @@ impl Simulator {
                 );
                 return self.eval_randomize_with(&std_call, constraints);
             }
-            if let ExprKind::MemberAccess { expr, member } = &func.kind {
+            if let ExprKind::MemberAccess { expr, member, .. } = &func.kind {
                 if member.name == "randomize" {
                     // std::randomize(vars) with {...}
                     if let ExprKind::Ident(h) = &expr.kind {

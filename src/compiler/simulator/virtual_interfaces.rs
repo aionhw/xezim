@@ -116,6 +116,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: owner,
                         member,
+                        ..
                     } => self
                         .vif_owner_of_expr(owner)
                         .map(|owner| (owner, member.name.as_str())),
@@ -276,7 +277,7 @@ impl Simulator {
                 }
                 self.nested_iface_operand(e)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 // §8.26/§25.10: `C#(T)::svif` — a static virtual interface of a
                 // SPECIALIZATION. The receiver is a `Specialization` node, so no
                 // Ident/This arm below can name it, and the operand classified as
@@ -593,7 +594,7 @@ impl Simulator {
                 }
                 Some(oh)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = self.chain_handle(expr)?;
                 self.heap
                     .get(base)?
@@ -769,6 +770,7 @@ impl Simulator {
                         span: crate::ast::Span::dummy(),
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span: crate::ast::Span::dummy(),
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -897,7 +899,7 @@ impl Simulator {
                     [seg] if seg.selects.is_empty() => (None, seg.name.name.as_str(), 1),
                     _ => return false,
                 },
-                ExprKind::MemberAccess { expr: o, member } => match &o.kind {
+                ExprKind::MemberAccess { expr: o, member, .. } => match &o.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                         (Some(h.path[0].name.name.as_str()), member.name.as_str(), 1)
                     }
@@ -1121,7 +1123,7 @@ impl Simulator {
                     _ => None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let p = member.name.as_str();
                 if !static_name(p) {
                     return None;
@@ -1189,7 +1191,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() == 2 => {
                 Some(format!("{}.{}", h.path[0].name.name, h.path[1].name.name))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(bh) = &expr.kind {
                     if bh.path.len() == 1 {
                         Some(format!("{}.{}", bh.path[0].name.name, member.name))
@@ -1753,7 +1755,7 @@ impl Simulator {
                 let handle = self.eval_handle_expr(&owner_expr).unwrap_or(0);
                 (handle, h.path[n - 1].name.name.clone())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let obj_handle = match &expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 => {
                         let obj = h.path[0].name.name.as_str();
@@ -1798,6 +1800,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: outer,
                         member,
+                        ..
                     } => {
                         let h = match &outer.kind {
                             ExprKind::Ident(h) if h.path.len() == 1 => {
@@ -2161,7 +2164,7 @@ impl Simulator {
                             .map(str::to_string)
                     })
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1 {
                         let head = &h.path[0].name.name;
@@ -2305,7 +2308,7 @@ impl Simulator {
                     }
                     break;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     multi = true;
                     names[n] = member.name.as_str();
                     n += 1;
@@ -2576,7 +2579,7 @@ impl Simulator {
                         out.push(s);
                     }
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     segs_of(sim, expr, out)?;
                     out.push(member.name.clone());
                 }
@@ -2730,26 +2733,33 @@ impl Simulator {
     ) -> Option<Expression> {
         fn collect(
             e: &Expression,
-            out: &mut Vec<crate::ast::Identifier>,
+            out: &mut Vec<(crate::ast::Identifier, bool)>,
             allow_this: bool,
         ) -> bool {
             match &e.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
-                    out.extend(h.path.iter().map(|s| s.name.clone()));
+                    out.extend(h.path.iter().map(|s| (s.name.clone(), s.scoped)));
                     true
                 }
                 ExprKind::This if allow_this => {
-                    out.push(crate::ast::Identifier {
-                        name: "this".to_string(),
-                        span: e.span,
-                    });
+                    out.push((
+                        crate::ast::Identifier {
+                            name: "this".to_string(),
+                            span: e.span,
+                        },
+                        false,
+                    ));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess {
+                    expr,
+                    member,
+                    scoped,
+                } => {
                     if !collect(expr, out, allow_this) {
                         return false;
                     }
-                    out.push(member.clone());
+                    out.push((member.clone(), *scoped));
                     true
                 }
                 _ => false,
@@ -2769,9 +2779,10 @@ impl Simulator {
                 module_scoped: false,
                 path: names
                     .into_iter()
-                    .map(|name| crate::ast::expr::HierPathSegment {
+                    .map(|(name, scoped)| crate::ast::expr::HierPathSegment {
                         name,
                         selects: Vec::new(),
+                        scoped,
                     })
                     .collect(),
                 span,
@@ -2908,7 +2919,7 @@ impl Simulator {
             }
         }
         let (last, prev) = match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 (Some(member.name.as_str()), tail_name(expr))
             }
             ExprKind::Ident(h) if h.path.len() > 1 => (
@@ -2937,6 +2948,7 @@ impl Simulator {
                     .map(|name| crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier { name, span: e.span },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect(),
                 span: e.span,
@@ -3076,7 +3088,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let mut v = Self::flatten_member_path(base)?;
                 v.push(member.name.clone());
                 Some(v)
@@ -3122,7 +3134,7 @@ impl Simulator {
                 }
                 Some(h.path.len())
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let n = Self::push_member_path(base, out)?;
                 if n > 0 {
                     out.push('.');
@@ -3152,7 +3164,7 @@ impl Simulator {
         let mut cur = recv;
         let first = loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess { expr: base, member, .. } => {
                     if names_block(&member.name) {
                         return true;
                     }
@@ -3331,7 +3343,7 @@ impl Simulator {
                 let segs = Self::clocking_segs(hier, &scoped);
                 self.try_clocking_signal_read_with_net(&segs)
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if self.clocking_read_possible(recv)
                     && let Some(mut segs) = Self::flatten_member_path(recv)
                 {
@@ -4204,6 +4216,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: owner,
                 member,
+                ..
             } => {
                 if self.vif_tokens_stored
                     && let Some((bound, modport)) = self.vif_member_operand(recv)
@@ -4261,6 +4274,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: owner,
                         member,
+                        ..
                     } => {
                         if !self.vif_prop_name_possible(&member.name) {
                             return None;
@@ -4297,6 +4311,7 @@ impl Simulator {
                             ExprKind::MemberAccess {
                                 expr: owner,
                                 member,
+                                ..
                             } => {
                                 if !self.vif_prop_name_possible(&member.name) {
                                     return None;
@@ -4368,6 +4383,7 @@ impl Simulator {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             })
             .collect()
     }
@@ -4402,7 +4418,7 @@ impl Simulator {
         }
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     if self.vif_prop_name_possible(&member.name) {
                         return true;
                     }
@@ -4461,7 +4477,7 @@ impl Simulator {
             ExprKind::MemberAccess { expr: inner, .. } => {
                 let mut cur: &Expression = inner;
                 let mut inner_modport = false;
-                while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+                while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
                     inner_modport |= self.modport_names.contains(member.name.as_str());
                     cur = expr;
                 }
@@ -4470,7 +4486,7 @@ impl Simulator {
                 }
                 let mut names: Vec<String> = Vec::new();
                 let mut cur = e;
-                while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+                while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
                     names.push(member.name.clone());
                     cur = expr;
                 }
@@ -4498,6 +4514,7 @@ impl Simulator {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             })
             .collect();
         Some(Expression::new(
@@ -4642,7 +4659,7 @@ impl Simulator {
         let mut possible = false;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     possible |= leaves.contains(member.name.as_str());
                     cur = expr;
                 }
@@ -4668,12 +4685,13 @@ impl Simulator {
             None
         } else {
             self.strip_package_lvalue(e).or_else(|| match &e.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     let recv = self.strip_package_lvalue(expr)?;
                     Some(Expression::new(
                         ExprKind::MemberAccess {
                             expr: Box::new(recv),
                             member: member.clone(),
+                            scoped: false,
                         },
                         e.span,
                     ))
@@ -4757,7 +4775,7 @@ impl Simulator {
     pub(super) fn vif_rebase_chain(&self, e: &Expression) -> Option<Expression> {
         match &e.kind {
             ExprKind::Ident(h) if h.path.len() >= 2 => self.vif_rebase_ident(h, e.span),
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if let Some((bound, _)) = self.vif_recv_target(recv) {
                     // Identity guard (see `vif_rebase_ident`): the receiver
                     // already names the bound instance.
@@ -4776,6 +4794,7 @@ impl Simulator {
                     segs.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     return Some(Self::resolved_iface_expr(segs, e.span));
                 }
@@ -4787,6 +4806,7 @@ impl Simulator {
                     path.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     return Some(Self::resolved_iface_expr(path, e.span));
                 }
@@ -4794,6 +4814,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: Box::new(nb),
                         member: member.clone(),
+                        scoped: false,
                     },
                     e.span,
                 ))
@@ -4912,7 +4933,7 @@ impl Simulator {
                             && self.viface_var_aliases.contains_key(last))))
                     || self.iface_path_parts().0.contains(last)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 matches!(&expr.kind, ExprKind::Ident(bh)
                     if bh.path.len() == 1 && self.is_interface_instance(&bh.path[0].name.name))
                     || self
@@ -5106,7 +5127,7 @@ impl Simulator {
             {
                 (h.path[0].name.name.clone(), h.path[1].name.name.clone())
             }
-            ExprKind::MemberAccess { expr: recv, member } => match &recv.kind {
+            ExprKind::MemberAccess { expr: recv, member, .. } => match &recv.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     (h.path[0].name.name.clone(), member.name.clone())
                 }
@@ -5170,7 +5191,7 @@ impl Simulator {
                 let mut cur = func;
                 loop {
                     match &cur.kind {
-                        ExprKind::MemberAccess { expr: recv, member } => {
+                        ExprKind::MemberAccess { expr: recv, member, .. } => {
                             members.push(member.name.clone());
                             cur = recv;
                         }
@@ -5229,10 +5250,11 @@ impl Simulator {
                     h.path[n - 1].name.name.clone(),
                 )
             }
-            ExprKind::MemberAccess { expr: recv, member } => match &recv.kind {
+            ExprKind::MemberAccess { expr: recv, member, .. } => match &recv.kind {
                 ExprKind::MemberAccess {
                     expr: r2,
                     member: p2,
+                    ..
                 } => ((**r2).clone(), p2.name.clone(), member.name.clone()),
                 ExprKind::Ident(h1)
                     if h1.path.len() >= 2 && h1.path.iter().all(|sg| sg.selects.is_empty()) =>

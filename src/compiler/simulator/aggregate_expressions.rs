@@ -518,7 +518,7 @@ impl Simulator {
                 }
                 (obj, h.path.last()?.name.name.clone())
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let obj = self.eval_handle_expr(base)?;
                 if obj == 0 || obj >= self.heap.len() {
                     return None;
@@ -989,7 +989,7 @@ impl Simulator {
                     });
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     steps.push(PendingSel::Member(member.name.as_str()));
                     cur = expr;
                 }
@@ -1859,7 +1859,7 @@ impl Simulator {
                     return None;
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if let ExprKind::Ident(h) = &recv.kind
                     && h.path.len() == 1
                     && self.module.classes.contains_key(&h.path[0].name.name)
@@ -2152,6 +2152,7 @@ impl Simulator {
                             ExprKind::MemberAccess {
                                 expr: Box::new(chain),
                                 member: seg.name.clone(),
+                                scoped: false,
                             },
                             expr.span,
                         );
@@ -2192,6 +2193,7 @@ impl Simulator {
                                 ExprKind::MemberAccess {
                                     expr: Box::new(chain),
                                     member: seg.name.clone(),
+                                    scoped: false,
                                 },
                                 expr.span,
                             );
@@ -2581,7 +2583,7 @@ impl Simulator {
                 }
                 Some(access)
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 // §23.6, §27.4: a declaration under an indexed generate
                 // scope has a stored hierarchical name. A flattened member
                 // of an unpacked struct may also match that spelling, but
@@ -2872,7 +2874,7 @@ impl Simulator {
                     base = expr;
                 }
                 ExprKind::Paren(expr) => base = expr,
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     if (had_select || in_member) && candidate(&member.name) {
                         return true;
                     }
@@ -3597,7 +3599,7 @@ impl Simulator {
     pub(super) fn spec_scoped_type_width(&mut self, e: &Expression) -> Option<u32> {
         let mut links: Vec<&str> = Vec::new();
         let mut root = e;
-        while let ExprKind::MemberAccess { expr, member } = &root.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &root.kind {
             links.push(member.name.as_str());
             root = expr;
         }
@@ -3818,7 +3820,7 @@ impl Simulator {
                     Self::walk_operands(e, &mut |x| {
                         if let ExprKind::Call { func, args } = &x.kind
                             && args.is_empty()
-                            && let ExprKind::MemberAccess { expr, member } = &func.kind
+                            && let ExprKind::MemberAccess { expr, member, .. } = &func.kind
                             && member.name == "size"
                             && let ExprKind::Index { expr: b, .. } = &expr.kind
                             && let ExprKind::Ident(h) = &b.kind

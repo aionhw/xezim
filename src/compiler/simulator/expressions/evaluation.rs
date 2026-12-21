@@ -46,6 +46,24 @@ impl Simulator {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Value {
+        // §8.25.1: an element (or element field) of a package-qualified
+        // class's static collection (`p::lib::seqs[i]`,
+        // `p::lib::grid[i][j]`, `p::lib::seqs[i].field`). Rebuild the
+        // chain the parameterized spelling carries and re-enter, so
+        // bounds, an x/z index (§7.4.6: the element default, never
+        // element 0) and associative keys resolve as they do there.
+        // A bare member access above the base is a method name, not a
+        // field, and keeps its dispatch shape.
+        if matches!(
+            expr.kind,
+            ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+        ) || matches!(&expr.kind, ExprKind::MemberAccess { expr: inner, .. }
+            if matches!(inner.kind, ExprKind::Index { .. } | ExprKind::RangeSelect { .. }))
+        {
+            if let Some(canon) = self.pkg_class_static_canon(expr, false) {
+                return self.eval_expr_ctx_inner(&canon, ctx_width, unsigned_context);
+            }
+        }
         // §18.7 receiver-prefixed reads inside `obj.randomize() with {…}`
         // (see `strip_rand_receiver_expr`).
         if self.rand_receiver.is_some() {
@@ -144,7 +162,7 @@ impl Simulator {
             ExprKind::SystemCall { name, .. } if name == VM_INDEX_MARKER => {
                 return self.vm_store_index.clone();
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 // §8.25: `p#(3)::SP[1][0].b`, a member of an element of that
                 // specialization's multi-dimensional static array.
                 if matches!(
@@ -511,7 +529,7 @@ impl Simulator {
             // §13.4.1: a nested class's bare static function uses exactly the
             // same dispatch as its parenthesized call, retaining the full scope
             // and specialization before the value-read path strips wrappers.
-            if let ExprKind::MemberAccess { expr: recv, member } = &expr.kind
+            if let ExprKind::MemberAccess { expr: recv, member, .. } = &expr.kind
                 && !matches!(&recv.kind, ExprKind::Ident(h) if h.path.len() == 1)
                 && self
                     .class_member_names()
@@ -659,6 +677,15 @@ impl Simulator {
                 if hier.path.len() >= 2
                     && hier.path[0].selects.is_empty()
                     && self.module.packages.contains(&hier.path[0].name.name)
+                    // §8.25.1: `pkg::Class::static_coll` (see
+                    // strip_package_lvalue) keeps its qualifier.
+                    && !(hier.path.len() >= 3
+                        && hier.path[1].selects.is_empty()
+                        && self.pkg_class_static_member(
+                            &hier.path[0].name.name,
+                            &hier.path[1].name.name,
+                            &hier.path[2].name.name,
+                        ))
                     && !self
                         .signal_name_to_id
                         .contains_key(hier.path[0].name.name.as_str())
@@ -1489,16 +1516,20 @@ impl Simulator {
                         if hier.path[0].selects.is_empty()
                             && hier.path[1].selects.is_empty()
                             && self.module.classes.contains_key(cls)
-                            && !self.signal_name_to_id.contains_key(&format!("{}.{}", cls, prop))
-                            && !self.signal_name_to_id.contains_key(cls)
+                            && (hier.path[1].scoped
+                                || (!self
+                                    .signal_name_to_id
+                                    .contains_key(&format!("{}.{}", cls, prop))
+                                    && !self.signal_name_to_id.contains_key(cls)))
                             && let Some(v) = self.class_scoped_enum_literal(cls, prop)
                         {
                             return v;
                         }
                         if self.module.classes.contains_key(cls)
-                            && !self
-                                .signal_name_to_id
-                                .contains_key(self.resolve_hier_name(hier).as_ref())
+                            && (hier.path[1].scoped
+                                || !self
+                                    .signal_name_to_id
+                                    .contains_key(self.resolve_hier_name(hier).as_ref()))
                         {
                             // `Class::method` with NO parens invokes a
                             // parameterless STATIC function (LRM §13.4.1: a
@@ -3384,7 +3415,7 @@ impl Simulator {
                         return v;
                     }
                 }
-                if let ExprKind::MemberAccess { expr: sb, member } = &expr.kind
+                if let ExprKind::MemberAccess { expr: sb, member, .. } = &expr.kind
                     && (matches!(sb.kind, ExprKind::MemberAccess { .. })
                         // §7.4.5 implicit-`this` receiver: `frame.lanes[0]`
                         // inside a method flattens to
@@ -3670,7 +3701,8 @@ impl Simulator {
                         filter.as_ref(),
                         iter_name.as_deref(),
                     );
-                    let k = self.eval_expr(index).to_i64().unwrap_or(0);
+                    // §11.5.1: an x/z index selects no element.
+                    let k = self.eval_expr(index).to_i64().unwrap_or(-1);
                     let res = if k < 0 || k as usize >= idxs.len() {
                         Value::new(32) // out-of-range read -> x
                     } else if mname.ends_with("_index") {
@@ -3709,7 +3741,9 @@ impl Simulator {
                 if let Some(qn) = self.indexed_queue_base(expr) {
                     // `$` is the last valid index of THIS queue.
                     self.dollar_bound.push(self.get_queue_size(&qn) as i64 - 1);
-                    let k = self.eval_expr(index).to_i64().unwrap_or(0);
+                    // §7.4.6: an x/z index reads the element default
+                    // (the out-of-range arm below), not element 0.
+                    let k = self.eval_expr(index).to_i64().unwrap_or(-1);
                     self.dollar_bound.pop();
                     // §7.10.1, §7.8.6: past the queue's size the element does
                     // not exist (a shrink leaves the old cells in the store)
@@ -3766,7 +3800,8 @@ impl Simulator {
                 let first_coll_row = self.coll_elem_expr_key(expr);
                 if let Some(row) = first_coll_row.as_deref() {
                     if self.has_dynamic_array(row) {
-                        let j = self.eval_expr(index).to_i64().unwrap_or(0);
+                        // §7.4.6: an x/z index reads the element default.
+                        let j = self.eval_expr(index).to_i64().unwrap_or(-1);
                         // §7.10.1: past the row's size the element does not
                         // exist; a shrink leaves the old cells in the store.
                         if self
@@ -4191,7 +4226,19 @@ impl Simulator {
                                 .map(|(b, _)| b)
                                 .filter(|b| self.module.classes.contains_key(b))
                         };
+                        // §8.23: a dotted `Cls.coll[i]` under a shadowing
+                        // property is the property's element; only the
+                        // explicit `Cls::coll[i]` (or an unshadowed name)
+                        // claims the static store.
+                        let idx_scoped = match &expr.kind {
+                            ExprKind::Ident(h) => {
+                                h.path.get(1).is_some_and(|s| s.scoped)
+                            }
+                            ExprKind::MemberAccess { scoped, .. } => *scoped,
+                            _ => false,
+                        };
                         if let Some(real_cls) = real_cls
+                            && (idx_scoped || !self.enclosing_class_property_shadows(cls))
                             && self.member_is_static_coll(&real_cls, coll)
                         {
                             // Sibling-collision storage is per-DECLARING class
@@ -4449,7 +4496,7 @@ impl Simulator {
                                 candidates.push(dotted);
                             }
                         }
-                        ExprKind::MemberAccess { expr: e, member } => {
+                        ExprKind::MemberAccess { expr: e, member, .. } => {
                             if let ExprKind::Ident(h) = &e.kind {
                                 candidates.push(format!(
                                     "{}.{}",
@@ -5183,7 +5230,11 @@ impl Simulator {
                     Value::zero(32)
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess {
+                expr: recv,
+                member,
+                scoped,
+            } => {
                 if Self::is_parenless_zero_arg_builtin(&member.name) {
                     let recv_name = self.expr_assoc_name(recv).or_else(|| {
                         Self::plain_ident_name(recv).filter(|name| {
@@ -5254,7 +5305,7 @@ impl Simulator {
                         return self.eval_call(expr, &[]);
                     }
                 }
-                self.eval_expr_member_access(recv, member, ctx_width)
+                self.eval_expr_member_access(recv, member, *scoped, ctx_width)
             }
             ExprKind::Call { func, args } => self.eval_call(func, args),
             ExprKind::Dollar => {
@@ -5321,6 +5372,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: arr_e,
                             member,
+                            ..
                         } => {
                             if let ExprKind::Ident(h) = &arr_e.kind {
                                 Some((self.resolve_hier_name(h).into_owned(), member.name.clone()))
@@ -5346,6 +5398,7 @@ impl Simulator {
                 } else if let ExprKind::MemberAccess {
                     expr: arr_e,
                     member,
+                    ..
                 } = &expr.kind
                 {
                     if let ExprKind::Ident(h) = &arr_e.kind {
@@ -5382,10 +5435,10 @@ impl Simulator {
                     other => {
                         let recv = match &expr.kind {
                             ExprKind::Call { func, .. } => match &func.kind {
-                                ExprKind::MemberAccess { expr: r, member } => Some((r, member)),
+                                ExprKind::MemberAccess { expr: r, member, .. } => Some((r, member)),
                                 _ => None,
                             },
-                            ExprKind::MemberAccess { expr: r, member } => Some((r, member)),
+                            ExprKind::MemberAccess { expr: r, member, .. } => Some((r, member)),
                             _ => None,
                         };
                         recv.and_then(|(r, m)| {

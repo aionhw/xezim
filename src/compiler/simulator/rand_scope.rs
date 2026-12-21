@@ -144,7 +144,7 @@ impl Simulator {
             return None;
         }
         let (handle, name) = match &base.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 (self.eval_expr(expr).to_u64()? as usize, member.name.clone())
             }
             ExprKind::Ident(h) if h.path.len() == 1 => (
@@ -1795,7 +1795,7 @@ impl Simulator {
         // `prop[idx].a.b` as a member-access chain over an index expression.
         let mut names = Vec::new();
         let mut cur = e;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             names.push(member.name.clone());
             cur = expr;
         }
@@ -1829,7 +1829,7 @@ impl Simulator {
                 }
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let mut v = Self::member_chain(expr)?;
                 v.push(member.name.clone());
                 Some(v)
@@ -1852,6 +1852,7 @@ impl Simulator {
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: ident(&names[0]),
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1865,6 +1866,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: Box::new(e),
                     member: ident(n),
+                    scoped: false,
                 },
                 span,
             );
@@ -2917,6 +2919,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: Box::new(oa.clone()),
                             member: crate::ast::Identifier { name: prop.clone(), span },
+                            scoped: false,
                         },
                         span,
                     ),
@@ -3211,6 +3214,7 @@ impl Simulator {
                     .iter()
                     .map(|s| self.rewrite_back_ref_expr(sub, target, sub_access, s, bound))
                     .collect(),
+                scoped: false,
             })
             .collect()
     }
@@ -3291,6 +3295,7 @@ impl Simulator {
                                     ExprKind::MemberAccess {
                                         expr: Box::new(cur),
                                         member: seg.name.clone(),
+                                        scoped: false,
                                     },
                                     e.span,
                                 );
@@ -3313,6 +3318,7 @@ impl Simulator {
                             ExprKind::MemberAccess {
                                 expr: Box::new(sub_access.clone()),
                                 member: segs[0].name.clone(),
+                                scoped: false,
                             },
                             e.span,
                         );
@@ -3322,6 +3328,7 @@ impl Simulator {
                                 ExprKind::MemberAccess {
                                     expr: Box::new(cur),
                                     member: seg.name.clone(),
+                                    scoped: false,
                                 },
                                 e.span,
                             );
@@ -3336,7 +3343,7 @@ impl Simulator {
                 h.cached_resolved_name = crate::ast::cache::NameCache::new();
                 Expression::new(ExprKind::Ident(h), e.span)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 match self.rewrite_back_ref_expr_inner(sub, target, sub_access, expr, bound) {
                     Some(BackRefTarget::TargetThis) => {
                         Self::chain_expr(std::slice::from_ref(&member.name), e.span)
@@ -3350,6 +3357,7 @@ impl Simulator {
                                 ExprKind::MemberAccess {
                                     expr: Box::new(sub_access.clone()),
                                     member: member.clone(),
+                                    scoped: false,
                                 },
                                 e.span,
                             )
@@ -3358,6 +3366,7 @@ impl Simulator {
                                 ExprKind::MemberAccess {
                                     expr: Box::new(expr.as_ref().clone()),
                                     member: member.clone(),
+                                    scoped: false,
                                 },
                                 e.span,
                             )
@@ -3367,6 +3376,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: Box::new(inner),
                             member: member.clone(),
+                            scoped: false,
                         },
                         e.span,
                     ),

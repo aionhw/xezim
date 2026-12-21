@@ -411,7 +411,7 @@ impl Simulator {
                     _ => true,
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let name = member.name.as_str();
                 let (base, selected) = match &recv.kind {
                     ExprKind::Index { expr, .. } => (&**expr, true),
@@ -494,6 +494,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: inner,
                 member,
+                ..
             } => {
                 let TsRecv::Class(c) = self.ts_chain_recv(inner, cx)? else {
                     return None;

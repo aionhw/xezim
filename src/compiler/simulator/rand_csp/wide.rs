@@ -342,7 +342,7 @@ impl Simulator {
                     Self::csp_wide_expr_reads_with(x, read, opaque, skip_member);
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if !skip_member(e) {
                     read.insert(member.name.clone());
                 }
@@ -350,7 +350,7 @@ impl Simulator {
             }
             ExprKind::Call { func, args } => {
                 match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         if member.name == "size" && args.is_empty() && plain(expr) {
                             return;
                         }
@@ -1024,7 +1024,7 @@ impl Simulator {
         let ExprKind::Call { func, args } = &Self::unparen(e).kind else {
             return None;
         };
-        let ExprKind::MemberAccess { expr, member } = &func.kind else {
+        let ExprKind::MemberAccess { expr, member, .. } = &func.kind else {
             return None;
         };
         if member.name != "sum" || !args.is_empty() {

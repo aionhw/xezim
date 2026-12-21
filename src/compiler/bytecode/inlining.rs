@@ -2715,7 +2715,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 (h.path.last().map(|s| s.name.name.as_str()), plain(h))
             }
-            ExprKind::MemberAccess { expr, member } => (
+            ExprKind::MemberAccess { expr, member, .. } => (
                 Some(member.name.as_str()),
                 matches!(&expr.kind, ExprKind::Ident(h) if plain(h)),
             ),

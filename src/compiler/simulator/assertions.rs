@@ -221,6 +221,7 @@ impl Simulator {
             expr: Self::hier_ident_expr(vec![HierPathSegment {
                 name: crate::ast::Identifier { name: clk.clone(), span },
                 selects: Vec::new(),
+                scoped: false,
             }], span),
             edge,
             iff: None,
@@ -252,7 +253,7 @@ impl Simulator {
                     .map(|s| s.name.name.as_str())
                     .collect::<Vec<_>>()
                     .join("."),
-                crate::ast::expr::ExprKind::MemberAccess { expr, member } => {
+                crate::ast::expr::ExprKind::MemberAccess { expr, member, .. } => {
                     format!("{}.{}", hier_name(expr), member.name)
                 }
                 _ => format!("{:?}", std::mem::discriminant(&e.kind)),
@@ -342,6 +343,7 @@ impl Simulator {
                 let seg = crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name, span },
                     selects: Vec::new(),
+                    scoped: false,
                 };
                 *e = Self::hier_ident_expr(vec![seg], span);
                 return;
@@ -462,7 +464,7 @@ impl Simulator {
                     _ => None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     qualified(&h.path[0].name.name, &member.name)
                 }
@@ -529,7 +531,7 @@ impl Simulator {
                     out.push(k);
                 }
             }
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if matches!(member.name.as_str(), "triggered" | "matched") =>
             {
                 if let Some(k) = self.seq_endpoint_key(expr) {
@@ -3317,6 +3319,7 @@ impl Simulator {
                                 span: crate::ast::Span::dummy(),
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         crate::ast::Span::dummy(),
                     ),
@@ -3779,7 +3782,7 @@ impl Simulator {
                 }
                 Self::name_with_index(&base, i.to_i64()?)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let mut base = self.sva_cells_inner(expr, out, out_names.as_deref_mut())?;
                 base.push('.');
                 base.push_str(&member.name);

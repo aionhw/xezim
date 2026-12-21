@@ -442,7 +442,7 @@ impl Simulator {
             }
             // `ClassName::static_prop` or `obj.field` — resolve the
             // member's declared class type.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 // `this.field` — the current instance's class (its dynamic
                 // type, so an inherited property resolves too).
                 if matches!(base.kind, ExprKind::This) {
@@ -1014,7 +1014,7 @@ impl Simulator {
                 {
                     Some((h.path[1].name.name.as_str(), e.span))
                 }
-                ExprKind::MemberAccess { expr: base, member } => match &base.kind {
+                ExprKind::MemberAccess { expr: base, member, .. } => match &base.kind {
                     ExprKind::Ident(bh)
                         if bh.path.len() == 1 && bh.path[0].name.name == "super" =>
                     {
@@ -1031,6 +1031,7 @@ impl Simulator {
                             ExprKind::MemberAccess {
                                 expr: Box::new(Expression::new(ExprKind::This, span)),
                                 member: crate::ast::Identifier { name: qkey, span },
+                                scoped: false,
                             },
                             span,
                         ));
@@ -1088,10 +1089,11 @@ impl Simulator {
                 right: right.clone(),
                 kind: *kind,
             },
-            ExprKind::MemberAccess { expr, member } if !matches!(expr.kind, ExprKind::Ident(_)) => {
+            ExprKind::MemberAccess { expr, member, .. } if !matches!(expr.kind, ExprKind::Ident(_)) => {
                 ExprKind::MemberAccess {
                     expr: Box::new(self.super_chain_root(expr)?),
                     member: member.clone(),
+                    scoped: false,
                 }
             }
             _ => return None,
@@ -1106,7 +1108,7 @@ impl Simulator {
             ExprKind::Ident(h) if h.path.len() >= 2 && h.path[0].name.name == "super" => {
                 &h.path[1].name.name
             }
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if matches!(&expr.kind, ExprKind::Ident(bh)
                     if bh.path.len() == 1 && bh.path[0].name.name == "super") =>
             {
@@ -1170,6 +1172,7 @@ impl Simulator {
                                 ExprKind::MemberAccess {
                                     expr: Box::new(out),
                                     member: seg.name.clone(),
+                                    scoped: false,
                                 },
                                 e.span,
                             );
@@ -1186,7 +1189,7 @@ impl Simulator {
                 };
                 (prefix, m, e.span)
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 if !self.prop_maybe_shadowed(member.name.as_str()) {
                     // §8.14: `this.f.n` / `b.f.inner.n` — a shadowed member
                     // below the receiver selects the copy the receiver's
@@ -1202,6 +1205,7 @@ impl Simulator {
                         ExprKind::MemberAccess {
                             expr: Box::new(rb),
                             member: member.clone(),
+                            scoped: false,
                         },
                         e.span,
                     ));
@@ -1298,6 +1302,7 @@ impl Simulator {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             };
             let sh = HierarchicalIdentifier {
                 root: None,
@@ -1318,6 +1323,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: Box::new(prefix),
                 member: crate::ast::Identifier { name: qkey, span },
+                scoped: false,
             },
             span,
         ))
@@ -1384,7 +1390,7 @@ impl Simulator {
                 Some(Expression::new(ExprKind::Ident(nh), e.span))
             }
             // Inside a method body the same text is a MemberAccess chain.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let ExprKind::Ident(bh) = &base.kind else {
                     return None;
                 };
@@ -1395,6 +1401,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: Box::new(Expression::new(ExprKind::This, base.span)),
                         member: member.clone(),
+                        scoped: false,
                     },
                     e.span,
                 ))

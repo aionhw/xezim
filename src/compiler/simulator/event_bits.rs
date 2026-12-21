@@ -425,6 +425,7 @@ fn rooted_ident(name: &str, span: crate::ast::Span) -> Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),

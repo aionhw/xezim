@@ -1550,6 +1550,7 @@ impl Simulator {
         if let ExprKind::MemberAccess {
             expr: ma_base,
             member: ma_member,
+            ..
         } = &expr.kind
         {
             if let ExprKind::Ident(ma_hier) = &ma_base.kind {
@@ -2172,7 +2173,7 @@ impl Simulator {
                     });
                     cur = base;
                 }
-                ExprKind::MemberAccess { expr: base, member } => {
+                ExprKind::MemberAccess { expr: base, member, .. } => {
                     saw_member = true;
                     steps.push(PendingSel::Member(&member.name));
                     cur = base;
@@ -2245,7 +2246,7 @@ impl Simulator {
                 && !self.module.classes.contains_key(name)
         };
         match &lhs.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -2275,10 +2276,22 @@ impl Simulator {
                 }
                 None
             }
+            // §8.25.1: `pkg::Class::static_coll[i]` is not a package
+            // variable — stripping the package left `Class.coll[i]`,
+            // keying a parameterized class's collection to a bare,
+            // separate store. The qualified base resolves through
+            // `expr_assoc_name` / `flat_member_name`.
             ExprKind::Ident(h)
                 if h.path.len() >= 2
                     && h.path[0].selects.is_empty()
-                    && is_pkg(&h.path[0].name.name) =>
+                    && is_pkg(&h.path[0].name.name)
+                    && !(h.path.len() >= 3
+                        && h.path[1].selects.is_empty()
+                        && self.pkg_class_static_member(
+                            &h.path[0].name.name,
+                            &h.path[1].name.name,
+                            &h.path[2].name.name,
+                        )) =>
             {
                 let mut ident = h.clone();
                 ident.path.remove(0);
@@ -2385,6 +2398,7 @@ impl Simulator {
                     .map(|name| crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier { name, span: e.span },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect();
                 Some(Expression::new(

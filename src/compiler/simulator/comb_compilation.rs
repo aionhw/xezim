@@ -103,10 +103,12 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: ea,
                     member: ma,
+                    ..
                 },
                 ExprKind::MemberAccess {
                     expr: eb,
                     member: mb,
+                    ..
                 },
             ) => ma.name == mb.name && Self::exprs_structurally_eq(ea, eb),
             (
@@ -243,7 +245,7 @@ impl Simulator {
         // name resolution below.
         let mut chain = Vec::new();
         let mut cur = &ca.rhs;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             chain.push(member.name.as_str());
             cur = expr;
         }
@@ -544,7 +546,7 @@ impl Simulator {
                         }
                     }
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     append(expr, module, name, selected)?;
                     name.push('.');
                     name.push_str(&member.name);
@@ -682,6 +684,7 @@ impl Simulator {
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name: flat, span },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -805,7 +808,7 @@ impl Simulator {
                 }
                 Some(out)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let flat = self.select_entered_array_name(expr, member)?;
                 Some(Self::flat_name_ident(flat, e.span))
             }
@@ -900,6 +903,7 @@ impl Simulator {
         path.push(crate::ast::expr::HierPathSegment {
             name: member.clone(),
             selects: Vec::new(),
+            scoped: false,
         });
         let rooted = path.len() > 1 && path[0].name.name == "$root";
         if rooted {
@@ -951,13 +955,14 @@ impl Simulator {
                 path.extend(h.path.iter().cloned());
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if !Self::fold_hier_path_segments(expr, path) {
                     return false;
                 }
                 path.push(crate::ast::expr::HierPathSegment {
                     name: member.clone(),
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 true
             }
@@ -1796,6 +1801,7 @@ impl Simulator {
                                             span: crate::ast::Span::dummy(),
                                         },
                                         selects: Vec::new(),
+                                        scoped: false,
                                     }],
                                     span: crate::ast::Span::dummy(),
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1812,7 +1818,7 @@ impl Simulator {
             // Normalize `n.V` member targets and indexed paths up front so
             // multi-leaf struct driver coalescing sees canonical leaf idents.
             for ca in &mut expanded_cas {
-                if let ExprKind::MemberAccess { expr: base, member } = &ca.lhs.kind
+                if let ExprKind::MemberAccess { expr: base, member, .. } = &ca.lhs.kind
                     && let ExprKind::Ident(h) = &base.kind
                     && h.root.is_none()
                     && h.path.iter().all(|s| s.selects.is_empty())
@@ -1835,6 +1841,7 @@ impl Simulator {
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier { name: leaf, span },
                                     selects: Vec::new(),
+                                    scoped: false,
                                 }],
                                 span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3016,6 +3023,7 @@ impl Simulator {
                                     span: crate::ast::Span::dummy(),
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             })
                             .collect(),
                         span: crate::ast::Span::dummy(),
@@ -3370,6 +3378,7 @@ impl Simulator {
                                     span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),

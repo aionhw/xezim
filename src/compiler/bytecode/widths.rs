@@ -214,7 +214,7 @@ impl<'a> BytecodeCompiler<'a> {
             // width (strings, reals, parameter-sized) stay self-determined
             // (0) and StoreClassMember fits them; a guessed 32-bit context
             // truncated strings and wide values.
-            ExprKind::MemberAccess { expr, member } if self.method_mode => {
+            ExprKind::MemberAccess { expr, member, .. } if self.method_mode => {
                 // class-perf D.5: a bare unpacked-struct instance-property
                 // member store (`p.id = e`) is a struct cell of declared
                 // width `w`; sizing the RHS to that width (not the 32-bit
@@ -277,7 +277,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn packed_elem_member_width(&self, lhs: &Expression) -> Option<u32> {
         let mut path: Vec<&str> = Vec::new();
         let mut cur = lhs;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             path.push(member.name.as_str());
             cur = expr;
         }
@@ -478,14 +478,14 @@ impl<'a> BytecodeCompiler<'a> {
                 let fd = self.functions.and_then(|f| f.get(&name))?;
                 self.decl_signedness(&fd.return_type, Some(name.as_str()))
             }
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            ExprKind::MemberAccess { expr: base, member, .. } if self.method_mode => {
                 self.handle_member_width(base, &member.name)?;
                 let class = self.method_handle_chain_class(base)?;
                 Some(self.class_field_signed(&class, &member.name))
             }
             // §7.2.1: a member of a packed-structure element (`a[0].f`) has
             // its declared type's sign, as the direct member read gives it.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let mut root = base.as_ref();
                 while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &root.kind {
                     root = &**expr;
@@ -704,7 +704,7 @@ impl<'a> BytecodeCompiler<'a> {
                     })
                     .copied()
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let class = if matches!(&base.kind, ExprKind::Ident(h)
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -783,7 +783,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .and_then(|p| p.get(Self::hier_raw_name(&flat).as_str()).cloned())
                     .or_else(|| self.const_param_member_path(&flat))?
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.const_param_member(expr, &member.name)?
             }
             _ => return None,
@@ -829,7 +829,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -888,7 +888,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // both sides) at one bit and truncated the shift.
                 .or_else(|| self.bare_member_width(hier))
                 .unwrap_or(0),
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => self
+            ExprKind::MemberAccess { expr: base, member, .. } if self.method_mode => self
                 .handle_member_width(base, &member.name)
                 .or_else(|| self.class_scoped_enum(base, &member.name).map(|v| v.width))
                 .unwrap_or(0),
@@ -1108,7 +1108,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // `this.base[i]`: the same width sources as the bare
                 // spelling, in the same order — multi-dim packed dims
                 // first, then the plan element-width fact.
-                ExprKind::MemberAccess { expr: recv, member }
+                ExprKind::MemberAccess { expr: recv, member, .. }
                     if matches!(recv.kind, ExprKind::This) =>
                 {
                     self.coll_elem_packed_dims
@@ -1129,7 +1129,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             // `base.member` in MemberAccess spelling — the same packed-struct
             // member width as the dotted-Ident form above.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 let ExprKind::Ident(bh) = &base.kind else {
                     return 0;
                 };
@@ -1137,6 +1137,7 @@ impl<'a> BytecodeCompiler<'a> {
                 h.path.push(crate::ast::expr::HierPathSegment {
                     name: member.clone(),
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 self.packed_struct_member_target(&h)
                     .map(|(_, _, mw)| mw)

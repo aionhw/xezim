@@ -52,7 +52,7 @@ impl Simulator {
         let mut current = base;
         loop {
             match &current.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     parts.push(member.name.as_str());
                     current = expr;
                 }
@@ -434,6 +434,26 @@ impl Simulator {
                     Value::new(ew.max(1))
                 };
             }
+            // §7.4.6 / §11.5.1: an x/z index selects no element, so the
+            // read is the element type's default — never element 0, which
+            // the `to_i64().unwrap_or(0)` key spelling below silently
+            // read for a queue/dynamic array whose element type the
+            // probes above could not name.
+            let ew = self
+                .assoc_elem_width(&name)
+                .unwrap_or(ctx_width.max(1))
+                .max(1);
+            let two_state = self.module.two_state_signals.contains(&*name)
+                || self.module.two_state_signals.contains(store_name)
+                || name
+                    .rsplit(['.', '#'])
+                    .next()
+                    .is_some_and(|leaf| self.module.two_state_signals.contains(leaf));
+            return if two_state {
+                Value::zero(ew)
+            } else {
+                Value::new(ew)
+            };
         }
         // §7.9 / §7.10.4: an element of a queue or dynamic
         // array at or past its current SIZE does not exist, so

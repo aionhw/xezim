@@ -67,7 +67,7 @@ impl Simulator {
     /// index: the property sits below the trailing select.
     pub(super) fn chain_may_name_struct_prop(&self, e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.struct_prop_name_possible(&member.name)
                     || self.chain_may_name_struct_prop(expr)
             }
@@ -1203,7 +1203,7 @@ impl Simulator {
                     last.name.name,
                 )
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 // Ident/This receivers are re-evaluated (side-effect-free) to
                 // find the instance; a CALL receiver is resolved statically
                 // from its declared return type below.
@@ -1244,7 +1244,7 @@ impl Simulator {
                                 && h.path[1].name.name == "process")
                 ) || matches!(
                     &recv.kind,
-                    ExprKind::MemberAccess { expr: pkg, member }
+                    ExprKind::MemberAccess { expr: pkg, member, .. }
                         if member.name == "process"
                             && matches!(&pkg.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "std")
                 );
@@ -1394,7 +1394,7 @@ impl Simulator {
         let mut cur = e;
         let call = loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     suffix.push(format!(".{}", member.name));
                     cur = expr;
                 }
@@ -1477,7 +1477,7 @@ impl Simulator {
                     .filter(|&x| x != 0);
                 (h.path[1].name.name.clone(), hh)
             }
-            ExprKind::MemberAccess { expr: ob, member } => {
+            ExprKind::MemberAccess { expr: ob, member, .. } => {
                 let h = self.eval_handle_expr(ob).filter(|&h| h != 0)?;
                 (member.name.clone(), Some(h))
             }
@@ -1599,6 +1599,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1615,6 +1616,7 @@ impl Simulator {
                         name: seg.name.name.clone(),
                         span,
                     },
+                    scoped: false,
                 },
                 span,
             );
@@ -1671,6 +1673,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: Box::new(sb.clone()),
                 member: member.clone(),
+                scoped: false,
             },
             sb.span,
         );
@@ -1737,7 +1740,7 @@ impl Simulator {
                 let dt = self.p_elem_type(&name)?;
                 Self::resolve_type_ref(&dt, &self.module.typedef_types)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let Some(su) = self.chain_base_packed_struct(expr) else {
                     // §8.4/§7.2.1: a packed-struct property of a class
                     // object (`h.r` in `h.r.hdr.a`, `a[0].r.f`).
@@ -1851,7 +1854,7 @@ impl Simulator {
     ) -> Option<(u32, u32, u32)> {
         let mut names: Vec<&str> = Vec::new();
         let mut cur = chain;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             names.push(member.name.as_str());
             cur = expr;
         }
@@ -2134,7 +2137,7 @@ impl Simulator {
         {
             let mut fn_chain: Vec<&str> = vec![member.name.as_str()];
             let mut cur_e = expr;
-            while let ExprKind::MemberAccess { expr: inner, member: m } = &cur_e.kind {
+            while let ExprKind::MemberAccess { expr: inner, member: m, .. } = &cur_e.kind {
                 fn_chain.push(m.name.as_str());
                 cur_e = inner;
             }
@@ -2166,6 +2169,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: spec_expr,
                         member: fname,
+                        ..
                     } if matches!(spec_expr.kind, ExprKind::Specialization { .. }) => {
                         if let Some((base_cls, sig)) = self.resolve_call_spec_params(
                             Self::extract_call_spec(spec_expr),
@@ -2202,7 +2206,7 @@ impl Simulator {
                     // The `#(...)` is recovered from the whole expression
                     // below, exactly as the array-constant arm does.
                     ExprKind::Specialization { base, .. } => cur = base,
-                    ExprKind::MemberAccess { expr: e, member: m } => {
+                    ExprKind::MemberAccess { expr: e, member: m, .. } => {
                         below.push(m.name.clone());
                         cur = e;
                     }
@@ -2430,6 +2434,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 h2.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 h2.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -2442,6 +2447,7 @@ impl Simulator {
                         name: member.to_string(),
                         span,
                     },
+                    scoped: false,
                 },
                 span,
             ),
@@ -2498,6 +2504,7 @@ impl Simulator {
                         name: member.to_string(),
                         span: expr.span,
                     },
+                    scoped: false,
                 },
                 expr.span,
             );
@@ -2905,7 +2912,7 @@ impl Simulator {
         }
         // Pass the receiver itself, so `class_prop_receiver` finds a held
         // receiver call (`get().s.lo`, §11.3.2).
-        if let ExprKind::MemberAccess { expr, member } = &e.kind {
+        if let ExprKind::MemberAccess { expr, member, .. } = &e.kind {
             return self.class_agg_member_parts(expr, &member.name);
         }
         let (base, field) = Self::split_trailing_member(e)?;
@@ -2946,7 +2953,7 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     parts.push(format!(".{}", member.name));
                     cur = expr;
                 }
@@ -3505,7 +3512,7 @@ impl Simulator {
                     });
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     peeled.push(PendingSel::Member(member.name.as_str()));
                     cur = expr;
                 }
@@ -4273,7 +4280,7 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     segs.push(member.name.clone());
                     cur = expr;
                 }
@@ -4308,6 +4315,7 @@ impl Simulator {
                             span: e.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect(),
                 span: e.span,
@@ -4771,7 +4779,7 @@ impl Simulator {
     /// declares with a dynamic dimension go further.
     pub(super) fn struct_member_coll_name(&mut self, e: &Expression) -> Option<String> {
         let flat = match &e.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess { expr: base, member, .. } => {
                 if !self.struct_coll_member_possible(&member.name) {
                     return None;
                 }
@@ -4837,7 +4845,7 @@ impl Simulator {
                             .or_else(|| self.class_context_stack.last().cloned().flatten())?;
                         (cls, name.to_string())
                     }
-                    ExprKind::MemberAccess { expr: recv, member } => {
+                    ExprKind::MemberAccess { expr: recv, member, .. } => {
                         let cls = if matches!(recv.kind, ExprKind::This) {
                             self.this_stack
                                 .last()
@@ -4891,7 +4899,7 @@ impl Simulator {
                 }
                 Some(key)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = self.static_fixed_struct_element_path(expr)?;
                 Some(format!("{base}.{}", member.name))
             }
@@ -4929,7 +4937,7 @@ impl Simulator {
                 }
                 Some(key)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = self.class_struct_element_path(expr)?;
                 Some(format!("{base}.{}", member.name))
             }
@@ -5033,6 +5041,7 @@ impl Simulator {
                     ExprKind::MemberAccess {
                         expr: Box::new(e),
                         member: seg.name.clone(),
+                        scoped: false,
                     },
                     span,
                 );
@@ -5865,7 +5874,7 @@ impl Simulator {
                     return h.path.len() <= 2
                         && h.path.iter().any(|seg| set.contains(&seg.name.name));
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     if set.contains(&member.name) {
                         return true;
                     }
@@ -5913,7 +5922,7 @@ impl Simulator {
                     .or_else(|| self.class_context_stack.last().cloned().flatten())?;
                 (cls, name.to_string())
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let cls = if matches!(recv.kind, ExprKind::This) {
                     self.this_stack
                         .last()
@@ -6609,7 +6618,7 @@ impl Simulator {
         e: &Expression,
         depth: u32,
     ) -> Option<crate::ast::types::StructUnionType> {
-        let ExprKind::MemberAccess { expr: base, member } = &e.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &e.kind else {
             return None;
         };
         if depth > 8 {
@@ -6872,10 +6881,15 @@ impl Simulator {
                     e.span,
                 ))
             }
-            ExprKind::MemberAccess { expr, member } => Some(Expression::new(
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => Some(Expression::new(
                 ExprKind::MemberAccess {
                     expr: Box::new(self.hold_elem_ref_indices(expr)?),
                     member: member.clone(),
+                    scoped: *scoped,
                 },
                 e.span,
             )),
@@ -7499,7 +7513,7 @@ impl Simulator {
         }
         // Peel trailing MemberAccess steps down to the collection element Index.
         let mut rev_members: Vec<String> = Vec::new();
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess { expr, member, .. } = &cur.kind {
             rev_members.push(member.name.clone());
             cur = expr;
         }
@@ -7874,6 +7888,7 @@ impl Simulator {
         while let ExprKind::MemberAccess {
             expr: inner,
             member: m,
+            ..
         } = &cur.kind
         {
             nested.push(m.name.as_str());
@@ -8047,7 +8062,7 @@ impl Simulator {
                     Some((cn, prop))
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 let cn = match &recv.kind {
                     ExprKind::This => self
                         .this_stack

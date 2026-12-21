@@ -2503,16 +2503,16 @@ impl Simulator {
     pub(super) fn is_rand_dyn_size_expr(&self, handle: usize, e: &Expression) -> bool {
         let arr = match &e.kind {
             ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                ExprKind::MemberAccess { expr, member } if member.name == "size" => expr,
+                ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => expr,
                 _ => return false,
             },
-            ExprKind::MemberAccess { expr, member } if member.name == "size" => expr,
+            ExprKind::MemberAccess { expr, member, .. } if member.name == "size" => expr,
             _ => return false,
         };
         let name = match &arr.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => &h.path[0].name.name,
             // §18.7: `obj.m.size()` in `obj.randomize() with {…}`.
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if self.active_rand_receiver().is_some()
                     && Self::plain_ident_name(expr).as_deref() == self.active_rand_receiver() =>
             {
@@ -4544,7 +4544,7 @@ impl Simulator {
             e: &Expression,
             arr_name: &str,
         ) -> Option<(String, Vec<String>, Expression)> {
-            let ExprKind::MemberAccess { expr: base, member } = &e.kind else {
+            let ExprKind::MemberAccess { expr: base, member, .. } = &e.kind else {
                 return None;
             };
             let mut names = vec![member.name.clone()];
@@ -4556,6 +4556,7 @@ impl Simulator {
             while let ExprKind::MemberAccess {
                 expr: b2,
                 member: m2,
+                ..
             } = &cur.kind
             {
                 names.push(m2.name.clone());
@@ -4978,7 +4979,7 @@ impl Simulator {
             ExprKind::Index { expr: base, .. } => {
                 let mut members: Vec<String> = Vec::new();
                 let mut cur = base.as_ref();
-                while let ExprKind::MemberAccess { expr: b, member } = &cur.kind {
+                while let ExprKind::MemberAccess { expr: b, member, .. } = &cur.kind {
                     members.push(member.name.clone());
                     cur = b;
                 }

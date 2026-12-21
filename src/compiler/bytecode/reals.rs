@@ -513,12 +513,13 @@ impl<'a> BytecodeCompiler<'a> {
                 },
                 _ => true,
             },
-            ExprKind::MemberAccess { expr: base, member } => match &base.kind {
+            ExprKind::MemberAccess { expr: base, member, .. } => match &base.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                     let mut h = h.clone();
                     h.path.push(HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     self.ident_may_be_real(&h)
                 }

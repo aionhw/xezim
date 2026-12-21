@@ -194,7 +194,7 @@ impl DualFp {
                     self.expr(x);
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.expr(expr);
                 self.str(&member.name);
             }

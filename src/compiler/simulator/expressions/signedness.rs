@@ -55,7 +55,7 @@ impl Simulator {
             // Rebasing intentionally leaves an identity-bound interface
             // unchanged. Its source node can still be a member access while
             // its physical signal declaration uses the flat instance path.
-            if let ExprKind::MemberAccess { expr: receiver, member } = &root.kind
+            if let ExprKind::MemberAccess { expr: receiver, member, .. } = &root.kind
                 && let Some((bound, _)) = self.vif_recv_target(receiver)
             {
                 let name = format!("{bound}.{}", member.name);

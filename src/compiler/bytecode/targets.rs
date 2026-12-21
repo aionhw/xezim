@@ -78,7 +78,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut tail_range: Option<(&Expression, &Expression, &RangeKind)> = None;
         let mut cur = lhs;
         match &cur.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 tail_member = Some(member.name.as_str());
                 cur = expr;
             }
@@ -735,6 +735,12 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        // §8.23: explicit `Cls::member <= v` is a class-scope store;
+        // the AST path resolves it exactly.
+        if matches!(&lhs.kind, ExprKind::MemberAccess { scoped: true, .. }) {
+            self.bail("nba_target_scoped_member");
+            return false;
+        }
         if self.frame_bound_target(lhs) {
             self.bail("nba_frame_target");
             return false;
@@ -1186,7 +1192,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 // `arr[i].m <= v`: splice the member's static bit range into
                 // the selected ELEMENT, via the same NbaAssignArrayRange the
                 // `arr[i][hi:lo]` form uses.
@@ -1263,7 +1269,7 @@ impl<'a> BytecodeCompiler<'a> {
         // Like the dotted string READ (Step 9a), a string member's heap slot
         // holds the text verbatim under its bare key, so `this.name = name`
         // (a formal shadowing the member) stores faithfully too.
-        if let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
+        if let ExprKind::MemberAccess { expr: base, member, .. } = &lhs.kind
             && self.method_mode
             && self.method_handle_chain_ok(base)
             && self.method_instance_field_ok(base, &member.name)
@@ -1593,7 +1599,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let (elem_expr, member) = match &lhs.kind {
             ExprKind::Index { .. } => (lhs, None),
-            ExprKind::MemberAccess { expr, member }
+            ExprKind::MemberAccess { expr, member, .. }
                 if matches!(expr.kind, ExprKind::Index { .. }) =>
             {
                 (expr.as_ref(), Some(member.name.as_str()))
@@ -1686,6 +1692,7 @@ impl<'a> BytecodeCompiler<'a> {
                             name: m.to_string(),
                             span: lhs.span,
                         },
+                        scoped: false,
                     },
                     lhs.span,
                 )),
@@ -1814,6 +1821,12 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        // §8.23: explicit `Cls::member = v` is a class-scope store, not
+        // a shadowing property's member; the AST path resolves it exactly.
+        if matches!(&lhs.kind, ExprKind::MemberAccess { scoped: true, .. }) {
+            self.bail("blocking_target_scoped_member");
+            return false;
+        }
         if self.inst_array_multidim_elem(lhs) {
             self.bail("inst_array_member");
             return false;
@@ -1826,7 +1839,7 @@ impl<'a> BytecodeCompiler<'a> {
         // (`fit_member_cell` = `resize_for_assign(w)`), not `fit_class_prop`
         // (no is_signed overwrite / real conversion).
         if self.method_mode
-            && let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
+            && let ExprKind::MemberAccess { expr: base, member, .. } = &lhs.kind
             && let ExprKind::Ident(h) = &base.kind
             && h.root.is_none()
             && h.path.len() == 1
@@ -1855,7 +1868,7 @@ impl<'a> BytecodeCompiler<'a> {
         // class-perf method-mode: `this.<member> = e` / `<classlocal>.<member> = e`
         // is an OBJECT-field store off the heap.
         if self.method_mode
-            && let ExprKind::MemberAccess { expr: base, member } = &lhs.kind
+            && let ExprKind::MemberAccess { expr: base, member, .. } = &lhs.kind
             && self.method_handle_chain_ok(base)
         {
             if !self.method_instance_field_ok(base, &member.name) {
@@ -2092,7 +2105,7 @@ impl<'a> BytecodeCompiler<'a> {
                 return true;
             }
         }
-        if let ExprKind::MemberAccess { expr, member } = &lhs.kind {
+        if let ExprKind::MemberAccess { expr, member, .. } = &lhs.kind {
             // §13.4.1 `fname.member = …`: a write to a member of the
             // function's own RETURN VARIABLE, which an inlined body holds
             // in a register rather than a signal — so neither the signal
@@ -2152,7 +2165,18 @@ impl<'a> BytecodeCompiler<'a> {
         match &lhs.kind {
             // Handle `base.field` for unpacked struct member signals.
             // e.g. `a.field1 = Tsum(...).field1;` where `a.field1` is a separate signal.
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess {
+                expr,
+                member,
+                scoped,
+            } => {
+                // §8.23: explicit `Cls::static_prop = v` is a class-scope
+                // store, not the dotted signal a shadowing property owns;
+                // the AST path resolves it exactly.
+                if *scoped {
+                    self.bail("blocking_target_scoped_member");
+                    return false;
+                }
                 if let ExprKind::Ident(hier) = &expr.kind {
                     if hier.path.len() == 1 {
                         let base_name = hier.path[0].name.name.as_str();

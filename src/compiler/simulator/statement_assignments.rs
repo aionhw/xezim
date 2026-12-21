@@ -1516,7 +1516,7 @@ impl Simulator {
                     }
                     Some(())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     collect_names(expr, out, len)?;
                     if *len >= 8 { return None; }
                     out[*len] = member.name.as_str();
@@ -1741,7 +1741,7 @@ impl Simulator {
     /// parenless call when evaluated)?
     pub(super) fn chain_names_method(&self, e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 self.class_member_names()
                     .methods
                     .contains(member.name.as_str())
@@ -1763,7 +1763,7 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) -> bool {
-        let ExprKind::MemberAccess { expr: base, member } = &lvalue.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &lvalue.kind else {
             return false;
         };
         let recv: Option<&str> = match &base.kind {
@@ -1803,6 +1803,7 @@ impl Simulator {
             ExprKind::MemberAccess {
                 expr: rb,
                 member: rm,
+                ..
             } => {
                 // A deeper chain's receiver is evaluated by the collection
                 // probes too; it must be a plain read (no parenless call).
@@ -2119,7 +2120,7 @@ impl Simulator {
                             ExprKind::Ident(h) => h.path.iter().any(|s| s.name.name == var),
                             ExprKind::This => var == "this",
                             // `arr = '{this.arr[1], ...}`
-                            ExprKind::MemberAccess { expr, member } => {
+                            ExprKind::MemberAccess { expr, member, .. } => {
                                 matches!(expr.kind, ExprKind::This) && member.name == var
                             }
                             _ => false,
@@ -2180,6 +2181,14 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §8.25.1: `pkg::Class::static_coll` as a target — the whole
+        // collection, an element, or a field below it — is assigned
+        // through the same base shape the parameterized spelling
+        // strips to, so both name one store.
+        if let Some(canon) = self.pkg_class_static_canon(lvalue, true) {
+            self.exec_stmt_blocking_assign_body(stmt, &canon, rvalue);
+            return;
+        }
         // §23.6, §25.9: a virtual-interface variable named hierarchically
         // (`top.vif = a;`) is assigned as its bare name is.
         let hier_lvalue = match &lvalue.kind {
@@ -3272,7 +3281,7 @@ impl Simulator {
                 // `this` class (which would run a component ctor and
                 // trip the UVM ILLCRT guard deep inside the library).
                 let recv_member: Option<(Expression, String)> = match &root.kind {
-                    ExprKind::MemberAccess { expr: recv, member } => {
+                    ExprKind::MemberAccess { expr: recv, member, .. } => {
                         Some(((**recv).clone(), member.name.clone()))
                     }
                     ExprKind::Ident(ih) if ih.path.len() >= 3 => {

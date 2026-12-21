@@ -2819,7 +2819,7 @@ impl<'a> BytecodeCompiler<'a> {
                             }
                         }
                         ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
-                        ExprKind::MemberAccess { expr, member } => match &expr.kind {
+                        ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                             ExprKind::Ident(h) => {
                                 let prefix = h.path.last()?.name.name.as_str();
                                 let key = format!("{}::{}", prefix, member.name);
@@ -2976,7 +2976,23 @@ impl<'a> BytecodeCompiler<'a> {
                     None
                 }
             },
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess {
+                expr: base,
+                member,
+                scoped,
+            } => {
+                // §8.23: explicit `Cls::member` reads the class scope,
+                // not a shadowing property's member; AST resolves exactly.
+                // A class-scoped enum literal still folds to a constant.
+                if *scoped {
+                    if let Some(v) = self.class_scoped_enum(base, &member.name) {
+                        let dest = self.alloc_reg();
+                        self.emit(Insn::LoadConst(dest, Box::new(v)));
+                        return Some(dest);
+                    }
+                    self.bail("scoped_member_read");
+                    return None;
+                }
                 // §6.6.7/§7.2: a member of a pure function's unpacked-struct
                 // result (`res('{...}).V`, every struct nettype's resolved
                 // value) inlines over scalars.
@@ -3272,6 +3288,16 @@ impl<'a> BytecodeCompiler<'a> {
                 acc
             }
             ExprKind::Call { func, args } => {
+                // §8.23: explicit `Cls::method(...)` dispatches in the
+                // class scope, not through a shadowing property; the AST
+                // path resolves it exactly.
+                if matches!(&func.kind, ExprKind::MemberAccess { scoped: true, .. })
+                    || matches!(&func.kind, ExprKind::Ident(h) if h.path.len() >= 2
+                        && h.path.last().is_some_and(|s| s.scoped))
+                {
+                    self.bail("scoped_call");
+                    return None;
+                }
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
                 }
@@ -3344,7 +3370,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // has none — method_this_reg is None there, so statics with
                 // super calls decline here).
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: base, member } = &func.kind
+                    && let ExprKind::MemberAccess { expr: base, member, .. } = &func.kind
                     && matches!(&base.kind, ExprKind::Ident(h)
                         if h.path.len() == 1
                             && h.path[0].selects.is_empty()
@@ -3440,7 +3466,7 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(r);
                 }
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: base, member } = &func.kind
+                    && let ExprKind::MemberAccess { expr: base, member, .. } = &func.kind
                     // TYPED chain (Step 9e): a foreign-class collection
                     // member must never become a dispatch "handle".
                     && self.method_handle_chain_class(base).is_some()
@@ -3899,7 +3925,7 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                 };
                 if self.method_mode
-                    && let ExprKind::MemberAccess { expr: rx, member } = &func.kind
+                    && let ExprKind::MemberAccess { expr: rx, member, .. } = &func.kind
                     && let ExprKind::Ident(h) = &rx.kind
                     && h.root.is_none()
                     && h.path.len() == 1
@@ -4015,7 +4041,7 @@ impl<'a> BytecodeCompiler<'a> {
                     ExprKind::TypedPattern { .. } => "Expr_TypedPattern",
                     ExprKind::Call { .. } => "Expr_Call",
                     ExprKind::Inside { .. } => "Expr_Inside",
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         let _ = expr;
                         let _ = member;
                         "Expr_MemberAccess"

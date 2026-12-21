@@ -2384,7 +2384,7 @@ impl Simulator {
                     out.push("this");
                     Some(())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     path(expr, out)?;
                     out.push(member.name.as_str());
                     Some(())
@@ -2457,7 +2457,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     steps.push(Step::Field(member.name.as_str()));
                     cur = expr;
                 }
@@ -3195,7 +3195,7 @@ impl Simulator {
     /// constraint body produces) and a flattened `Ident([a, b])`.
     pub(super) fn split_trailing_member(e: &Expression) -> Option<(Expression, String)> {
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 Some(((**expr).clone(), member.name.clone()))
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {

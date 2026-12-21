@@ -753,6 +753,7 @@ fn ident_expr(name: &str) -> Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1090,6 +1091,7 @@ fn method_body_this_member_lowers() {
                     name: member.to_string(),
                     span: span(),
                 },
+                scoped: false,
             },
             span(),
         )
@@ -1206,6 +1208,7 @@ fn method_body_with_call_lowers_to_callmethod() {
                     name: member.to_string(),
                     span: span(),
                 },
+                scoped: false,
             },
             span(),
         )
@@ -1374,6 +1377,7 @@ fn method_body_with_shallow_copy_lowers_to_shallow_copy_insn() {
                     name: "x".to_string(),
                     span: span(),
                 },
+                scoped: false,
             },
             span(),
         ))),

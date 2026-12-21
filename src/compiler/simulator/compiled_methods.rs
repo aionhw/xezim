@@ -6170,6 +6170,7 @@ impl Simulator {
                                 span,
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -6408,7 +6409,7 @@ impl Simulator {
             // Read the declared type off the receiver's runtime class.
             // Both spellings occur: a MemberAccess node, and the FLATTENED
             // multi-segment Ident the parser produces for `u.h.mb`.
-            ExprKind::MemberAccess { expr: recv, member } => {
+            ExprKind::MemberAccess { expr: recv, member, .. } => {
                 if let ExprKind::Ident(rh) = &recv.kind
                     && let Some(hnd) = self.eval_ident_handle(&self.resolve_hier_name(rh))
                     && let Some(k) = self.handle_prop_container_kind(hnd, &member.name)
@@ -6453,7 +6454,7 @@ impl Simulator {
         }
         let prop: Option<String> = match &lvalue.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => Some(h.path[0].name.name.clone()),
-            ExprKind::MemberAccess { expr, member } if matches!(expr.kind, ExprKind::This) => {
+            ExprKind::MemberAccess { expr, member, .. } if matches!(expr.kind, ExprKind::This) => {
                 Some(member.name.clone())
             }
             _ => None,
@@ -6523,7 +6524,7 @@ impl Simulator {
                     out.extend(h.path.iter().map(|s| s.name.name.as_str()));
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     collect(expr, out) && {
                         out.push(member.name.as_str());
                         true

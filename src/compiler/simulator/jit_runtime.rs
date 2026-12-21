@@ -1084,7 +1084,7 @@ impl Simulator {
         }
         // (a) `base.member`: the field width comes from the packed layout of
         //     the property that `base` names.
-        if let ExprKind::MemberAccess { expr: base, member } = &expr.kind {
+        if let ExprKind::MemberAccess { expr: base, member, .. } = &expr.kind {
             if let Some((_cls, _prop, _h, dt)) = self.declared_prop_chain_type(base) {
                 if let Some(fields) = xezim_core::elaborate::packed_struct_field_layout(
                     &dt,
@@ -1236,7 +1236,7 @@ impl Simulator {
         }
         // (d) Virtual-interface member: `vif.data` sizes from the interface
         //     instance the handle's `vif` property is bound to.
-        if let ExprKind::MemberAccess { expr: base, member } = &expr.kind {
+        if let ExprKind::MemberAccess { expr: base, member, .. } = &expr.kind {
             // The receiver of a virtual-interface member is the property that
             // HOLDS the vif (`vif` in `vif.data`); it is declared in
             // `virtual_iface_properties`, not `property_types`, so the class is
@@ -1294,7 +1294,7 @@ impl Simulator {
     ) -> Option<(String, String, Option<usize>, crate::ast::types::DataType)> {
         use crate::ast::expr::ExprKind;
         let (base, prop) = match &expr.kind {
-            ExprKind::MemberAccess { expr, member } => (Some(&**expr), member.name.as_str()),
+            ExprKind::MemberAccess { expr, member, .. } => (Some(&**expr), member.name.as_str()),
             ExprKind::Ident(name) => (None, name.path.last()?.name.name.as_str()),
             _ => return None,
         };
@@ -1376,7 +1376,7 @@ impl Simulator {
                         .join("."),
                 )
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let base = self.declared_dotted_name(expr)?;
                 Some(format!("{base}.{}", member.name))
             }

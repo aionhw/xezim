@@ -76,7 +76,7 @@ impl Simulator {
             idx.push(i2);
             cur = b;
         }
-        let ExprKind::MemberAccess { expr: sb, member } = &cur.kind else {
+        let ExprKind::MemberAccess { expr: sb, member, .. } = &cur.kind else {
             return None;
         };
         let su = self.chain_base_packed_struct(sb)?;
@@ -140,6 +140,7 @@ impl Simulator {
         &mut self,
         expr: &Box<Expression>,
         member: &crate::ast::Identifier,
+        scoped: bool,
         ctx_width: u32,
     ) -> Value {
         // #1108: a whole array member of an instance-array element
@@ -158,6 +159,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: Box::new(this_rel),
                     member: member.clone(),
+                    scoped: false,
                 },
                 expr.span,
             );
@@ -217,6 +219,7 @@ impl Simulator {
         if let ExprKind::MemberAccess {
             expr: pkg_e,
             member: cls_m,
+            ..
         } = &expr.kind
             && let ExprKind::Ident(ph) = &pkg_e.kind
             && ph.path.len() == 1
@@ -289,6 +292,7 @@ impl Simulator {
                                     expr.span,
                                 )),
                                 member: member.clone(),
+                                scoped: false,
                             },
                             expr.span,
                         );
@@ -368,9 +372,12 @@ impl Simulator {
                 && self.module.classes.contains_key(&h.path[0].name.name)
             {
                 let scope = &h.path[0].name.name;
-                if let Some(v) = self
-                    .class_qualified_instance_value(scope, &member.name)
-                    .or_else(|| self.class_scoped_const(scope, &member.name))
+                // §8.3/§8.23: dotted `C.member` under a shadowing
+                // property is the property's member, not the class scope.
+                if (scoped || !self.enclosing_class_property_shadows(scope))
+                    && let Some(v) = self
+                        .class_qualified_instance_value(scope, &member.name)
+                        .or_else(|| self.class_scoped_const(scope, &member.name))
                 {
                     return v;
                 }
@@ -489,6 +496,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: expr.clone(),
                     member: member.clone(),
+                    scoped,
                 },
                 member.span,
             );
@@ -1162,9 +1170,11 @@ impl Simulator {
                     .unwrap_or_else(|| hier.path[0].name.name.clone());
                 let cls = &eff_cls;
                 if self.module.classes.contains_key(cls)
-                    && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
-                    && !self.signal_name_to_id.contains_key(cls.as_str())
-                    && !self.sig_contains_key(cls)
+                    && (scoped
+                        || (!self.enclosing_class_property_shadows(cls)
+                            && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
+                            && !self.signal_name_to_id.contains_key(cls.as_str())
+                            && !self.sig_contains_key(cls)))
                 {
                     // `Class::method` with NO parens invokes a
                     // parameterless STATIC function (LRM §13.4.1) —
@@ -1265,7 +1275,7 @@ impl Simulator {
             let mut cur_expr: &Expression = expr;
             loop {
                 match &cur_expr.kind {
-                    ExprKind::MemberAccess { expr: b, member: m } => {
+                    ExprKind::MemberAccess { expr: b, member: m, .. } => {
                         field_path.push(m.name.clone());
                         cur_expr = b.as_ref();
                     }
@@ -1315,7 +1325,7 @@ impl Simulator {
                     ExprKind::MemberAccess { .. } => {
                         let mut segs: Vec<String> = Vec::new();
                         let mut c = cur_expr;
-                        while let ExprKind::MemberAccess { expr: b, member: m } = &c.kind {
+                        while let ExprKind::MemberAccess { expr: b, member: m, .. } = &c.kind {
                             segs.push(m.name.clone());
                             c = b.as_ref();
                         }

@@ -125,6 +125,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -694,7 +695,7 @@ impl Simulator {
         let ExprKind::Call { func, args } = &expr.kind else {
             return None;
         };
-        let ExprKind::MemberAccess { expr: recv, member } = &func.kind else {
+        let ExprKind::MemberAccess { expr: recv, member, .. } = &func.kind else {
             return None;
         };
         if member.name != "sum" || !args.is_empty() || !self.csp_free(csp, required, env) {
@@ -1481,7 +1482,7 @@ impl Simulator {
                 2 if recv_ok(self, &h.path[0].name.name) => h.path[1].name.name.clone(),
                 _ => return None,
             },
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                 ExprKind::This => member.name.clone(),
                 ExprKind::Ident(h) if h.path.len() == 1 && recv_ok(self, &h.path[0].name.name) => {
                     member.name.clone()
@@ -1572,7 +1573,7 @@ impl Simulator {
                 }
                 Some(h.path.iter().map(|s| s.name.name.clone()).collect())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let mut v = Self::csp_member_path(expr)?;
                 v.push(member.name.clone());
                 Some(v)

@@ -66,6 +66,7 @@ fn seg(name: &str, span: crate::ast::Span) -> crate::ast::expr::HierPathSegment 
             span,
         },
         selects: Vec::new(),
+        scoped: false,
     }
 }
 
@@ -320,7 +321,7 @@ impl Simulator {
         let mut cur_e = e;
         loop {
             match &cur_e.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess { expr, member, .. } => {
                     segs.push((member.name.clone(), false));
                     cur_e = expr;
                 }
@@ -666,7 +667,7 @@ impl Simulator {
                 Self::csp_item_exprs(it, &mut |e| {
                     Self::walk_operands(e, &mut |x| match &x.kind {
                         ExprKind::Call { func, .. } => {
-                            if let ExprKind::MemberAccess { expr, member } = &func.kind
+                            if let ExprKind::MemberAccess { expr, member, .. } = &func.kind
                                 && member.name == "size"
                                 && Self::member_chain(expr)
                                     .is_some_and(|n| n.last() == Some(&prop.to_string()))
@@ -976,7 +977,7 @@ impl Simulator {
                 *e = ident_expr(path, span);
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 // `a[k].x` held as a member access over the element:
                 // one identifier path, as the parser shapes `a.b.x`.
                 if let ExprKind::Ident(h) = &expr.kind
@@ -1060,6 +1061,7 @@ impl Simulator {
                 ExprKind::MemberAccess {
                     expr: Box::new(out),
                     member: name,
+                    scoped: false,
                 },
                 span,
             );

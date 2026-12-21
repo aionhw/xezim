@@ -182,7 +182,7 @@ impl Simulator {
                 }
                 ok
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let Some(n) = self.csp_member(csp, e) {
                     push_name(&n, out);
                     return true;
@@ -491,7 +491,7 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.len() == 1 && &h.path[0].name.name == it => {
                     return Some(Self::csp_var_ae(csp, *v));
                 }
-                ExprKind::MemberAccess { expr, member } if member.name == "index" => {
+                ExprKind::MemberAccess { expr, member, .. } if member.name == "index" => {
                     if let ExprKind::Ident(h) = &expr.kind {
                         if h.path.len() == 1 && &h.path[0].name.name == it {
                             // §7.12.4: `index` is an int
@@ -727,7 +727,7 @@ impl Simulator {
         if !csp.sizes.is_empty()
             && let ExprKind::Call { func, args } = &e.kind
             && args.is_empty()
-            && let ExprKind::MemberAccess { expr, member } = &func.kind
+            && let ExprKind::MemberAccess { expr, member, .. } = &func.kind
             && member.name == "size"
             && let Some(&sv) = self
                 .csp_member(csp, expr)
@@ -740,7 +740,7 @@ impl Simulator {
         if !csp.wide.is_empty()
             && let ExprKind::Call { func, args } = &e.kind
             && args.is_empty()
-            && let ExprKind::MemberAccess { expr, member } = &func.kind
+            && let ExprKind::MemberAccess { expr, member, .. } = &func.kind
             && member.name == "size"
             && let Some(a) = self.csp_member(csp, expr).and_then(|n| csp.arrays.get(&n))
             && a.elems.first().is_some_and(|x| csp.wide.contains(&x.1))
@@ -754,7 +754,7 @@ impl Simulator {
         }
         // `arr.size()` of a solver array is a constant here
         if let ExprKind::Call { func, args } = &e.kind {
-            if let ExprKind::MemberAccess { expr, member } = &func.kind {
+            if let ExprKind::MemberAccess { expr, member, .. } = &func.kind {
                 if args.is_empty() && member.name == "size" {
                     if let Some(a) = self.csp_member(csp, expr).and_then(|n| csp.arrays.get(&n)) {
                         let mut v = Value::from_u64(a.elems.len() as u64, 32);
@@ -932,10 +932,10 @@ impl Simulator {
         };
         let (recv, method, args): (&Expression, &str, &[Expression]) = match &call.kind {
             ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str(), args),
+                ExprKind::MemberAccess { expr, member, .. } => (expr, member.name.as_str(), args),
                 _ => return None,
             },
-            ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str(), &[]),
+            ExprKind::MemberAccess { expr, member, .. } => (expr, member.name.as_str(), &[]),
             _ => return None,
         };
         // `arr.size()` is a constant of the solve (below `csp_sum`).

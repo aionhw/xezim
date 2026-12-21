@@ -570,7 +570,7 @@ impl Simulator {
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 Some((dt, rank.select()?))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 if !rank.is_element() {
                     return None;
@@ -581,7 +581,7 @@ impl Simulator {
                 // §6.19.5: `first`, `last`, `next` and `prev` return a value
                 // of the receiver's own type.
                 let chained = match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess { expr, member, .. } => {
                         Some(((**expr).clone(), member.name.clone()))
                     }
                     ExprKind::Ident(h)

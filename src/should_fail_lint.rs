@@ -1354,7 +1354,7 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
         }
         // A struct/interface member or an index: only trusted when the exact
         // dotted key was seeded (interface-port parameters do this).
-        ExprKind::MemberAccess { expr: base, member } => {
+        ExprKind::MemberAccess { expr: base, member, .. } => {
             let ExprKind::Ident(h) = &base.kind else {
                 return false;
             };
@@ -2232,7 +2232,7 @@ fn check_class(
                         for_each_stmt_expr(st, &mut |e| {
                             for_each_expr(e, &mut |x| {
                                 if let ExprKind::Call { func, .. } = &x.kind
-                                    && let ExprKind::MemberAccess { expr, member } = &func.kind
+                                    && let ExprKind::MemberAccess { expr, member, .. } = &func.kind
                                     && member.name == "new"
                                     && expr_is_super(expr)
                                 {
@@ -2483,7 +2483,7 @@ fn stmt_is_super_new(s: &Statement) -> bool {
     let ExprKind::Call { func, .. } = &e.kind else {
         return false;
     };
-    let ExprKind::MemberAccess { expr, member } = &func.kind else {
+    let ExprKind::MemberAccess { expr, member, .. } = &func.kind else {
         return false;
     };
     if member.name != "new" {
@@ -3097,7 +3097,7 @@ fn check_named_block_refs(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
                 true
             }
             ExprKind::Index { expr, .. } => segments(expr, out),
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 segments(expr, out) && {
                     out.push(member.name.clone());
                     true
@@ -6740,7 +6740,7 @@ fn check_nettype_partial_drivers(
         // reference (`u.p.V`, `u.p[0]`), as opposed to driving the whole net
         // `u.p` (`root` designates the outermost drive expression).
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let Some(n) = hier_partial(expr, instances, module_nets, false) {
                     return Some(n);
                 }
@@ -7133,7 +7133,7 @@ fn check_imported_hier_refs<'a>(
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
             let (inst, member) = match &x.kind {
-                ExprKind::MemberAccess { expr, member } => match &expr.kind {
+                ExprKind::MemberAccess { expr, member, .. } => match &expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                         (h.path[0].name.name.as_str(), member.name.as_str())
                     }
@@ -7320,7 +7320,7 @@ fn check_inherited_local_access(
                 for_each_stmt_expr(st, &mut |e| {
                     let n = match &e.kind {
                         ExprKind::Ident(h) if h.path.len() == 1 => h.path[0].name.name.as_str(),
-                        ExprKind::MemberAccess { expr, member }
+                        ExprKind::MemberAccess { expr, member, .. }
                             if matches!(expr.kind, ExprKind::This) =>
                         {
                             member.name.as_str()
@@ -8237,7 +8237,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                     _ => check_expr(base, env, enclosing, hits),
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if member.name == "new" {
                     return;
                 }
@@ -8258,6 +8258,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                     ExprKind::MemberAccess {
                         expr: inner,
                         member: cls_id,
+                        ..
                     } if matches!(
                         &inner.kind,
                         ExprKind::Ident(h)
@@ -9120,7 +9121,7 @@ fn check_member_access_roots(items: &[ModuleItem], errs: &mut Vec<String>) {
     let mut hits: Vec<String> = Vec::new();
     module_exprs(items, &mut |e| {
         for_each_expr(e, &mut |x| {
-            let ExprKind::MemberAccess { expr, member } = &x.kind else {
+            let ExprKind::MemberAccess { expr, member, .. } = &x.kind else {
                 return;
             };
             let ExprKind::Ident(h) = &expr.kind else {
@@ -10983,7 +10984,7 @@ fn check_process_restrictions(
                     _ => false,
                 }
             }
-            ExprKind::MemberAccess { expr: recv, member } if member.name == "process" => {
+            ExprKind::MemberAccess { expr: recv, member, .. } if member.name == "process" => {
                 matches!(
                     &peel_parens(recv).kind,
                     ExprKind::Ident(h)
@@ -11005,7 +11006,7 @@ fn check_process_restrictions(
             _ => e,
         };
         match &callee.kind {
-            ExprKind::MemberAccess { expr: recv, member } if member.name == "new" => {
+            ExprKind::MemberAccess { expr: recv, member, .. } if member.name == "new" => {
                 is_process_scope_expr(recv, user_defines_process)
             }
             ExprKind::Ident(h)
@@ -11131,7 +11132,7 @@ fn check_process_restrictions(
                     }
                     Some(cur)
                 }
-                ExprKind::MemberAccess { expr: recv, member } => {
+                ExprKind::MemberAccess { expr: recv, member, .. } => {
                     let cls = self.expr_type_key(recv)?;
                     self.lookup_class_prop(&cls, &member.name).map(str::to_string)
                 }

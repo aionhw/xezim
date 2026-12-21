@@ -771,7 +771,7 @@ impl Simulator {
     /// bare package identifier can name the receiver; evaluating an object
     /// expression here would run a getter again during collection dispatch.
     pub(super) fn package_collection_storage(&self, expr: &Expression) -> Option<String> {
-        let ExprKind::MemberAccess { expr: base, member } = &expr.kind else {
+        let ExprKind::MemberAccess { expr: base, member, .. } = &expr.kind else {
             return None;
         };
         let ExprKind::Ident(pkg) = &base.kind else {
@@ -1778,7 +1778,7 @@ impl Simulator {
         if !args.is_empty() {
             return None;
         }
-        let ExprKind::MemberAccess { expr, member } = &func.kind else {
+        let ExprKind::MemberAccess { expr, member, .. } = &func.kind else {
             return None;
         };
         if member.name != "size" && member.name != "len" {
@@ -2645,6 +2645,7 @@ impl Simulator {
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: v.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: crate::ast::Span::dummy(),
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3935,7 +3936,7 @@ impl Simulator {
     pub(super) fn constraint_operand_name(&self, e: &Expression) -> Option<String> {
         match &e.kind {
             ExprKind::Ident(h) => Some(self.resolve_hier_name(h).into_owned()),
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess { expr, member, .. } => {
                 if let ExprKind::Ident(bh) = &expr.kind {
                     if bh.path.len() == 1 {
                         let mut fh = bh.clone();
@@ -3945,6 +3946,7 @@ impl Simulator {
                                 span: member.span,
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         });
                         fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                         fh.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -3966,6 +3968,7 @@ impl Simulator {
                                     span: member.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             })
                             .collect(),
                         span: e.span,
