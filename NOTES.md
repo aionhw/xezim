@@ -62,6 +62,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Look up the time precision of a runtime `#delay`'s module once per scope
+  instead of on every evaluation (`assign #(d) y = a;` with a real `d`,
+  §3.14.3). With many such delays the lookup took a large share of the
+  run. `[PROF] timescale_scope_walks` counts the lookups.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

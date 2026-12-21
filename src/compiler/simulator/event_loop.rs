@@ -3332,6 +3332,10 @@ impl Simulator {
             self.delayed_updates.visits()
         );
         chatter!(
+            "[PROF] timescale_scope_walks={}",
+            self.timescale_scope_walks.get()
+        );
+        chatter!(
             "[PROF] sva_site_visits={} sva_event_evals={} sva_guard_evals={}",
             self.sva_edge_counts[0],
             self.sva_edge_counts[1],

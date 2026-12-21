@@ -4490,14 +4490,22 @@ impl Simulator {
     /// instance-scope hint. The top module's own definition when there is no
     /// hint (the process runs in the top scope).
     pub(super) fn current_module_def(&self) -> &str {
+        match self.current_timescale_scope() {
+            Some(s) => self.module_def_for_scope(s),
+            None => self.module.name.as_str(),
+        }
+    }
+
+    /// Instance scope whose module sets the current timescale, or `None`
+    /// for the top scope. See [`Self::current_module_def`].
+    fn current_timescale_scope(&self) -> Option<&str> {
         // An edge block executes outside any scheduled process, so
         // `current_pid` is whatever ran last — its module's timescale would
         // leak into this block's $time/%t (issue seen with --module-timescale
         // on a hierarchical design: the first clock edge in a scaled
         // submodule printed the TOP-scaled time). The dispatcher installs the
         // block's own instance scope here for the duration.
-        match self
-            .timescale_scope_override
+        self.timescale_scope_override
             .as_ref()
             .or_else(|| {
                 // §3.14.1: a delay inside an INLINED hierarchical/interface
@@ -4514,38 +4522,63 @@ impl Simulator {
                     .and_then(|c| c.frame_scope_hint.as_ref())
             })
             .or_else(|| self.process_scope_hint.get(&self.current_pid))
-        {
-            Some(s) if !s.is_empty() => {
-                let rel = s
-                    .strip_prefix(self.module.name.as_str())
-                    .and_then(|rest| rest.strip_prefix('.'))
-                    .unwrap_or(s);
-                // §3.2, §3.14.2.1: time units belong to design elements; a
-                // generate block is not one. An instance may share the top
-                // module's name, so the unstripped path is tried as well.
-                let instance = |scope| {
-                    self.scopes_to_instance(scope)
-                        .last()
-                        .and_then(|p| self.instance_by_path(p))
-                };
-                instance(rel)
-                    .or_else(|| instance(s))
-                    .map(|i| i.def_name.as_str())
-                    .unwrap_or(self.module.name.as_str())
-            }
-            _ => self.module.name.as_str(),
-        }
+            .map(String::as_str)
+            .filter(|s| !s.is_empty())
     }
 
-    /// Timeunit / time-precision exponents (powers of 10 in seconds) of the
-    /// current process's module (§20.3). Falls back to the design defaults.
-    pub(super) fn current_timescale_exp(&self) -> (i32, i32) {
-        let def = self.current_module_def();
+    /// Module definition of the design element that encloses scope `s`.
+    fn module_def_for_scope<'a>(&'a self, s: &'a str) -> &'a str {
+        self.timescale_scope_walks
+            .set(self.timescale_scope_walks.get() + 1);
+        let rel = s
+            .strip_prefix(self.module.name.as_str())
+            .and_then(|rest| rest.strip_prefix('.'))
+            .unwrap_or(s);
+        // §3.2, §3.14.2.1: time units belong to design elements; a
+        // generate block is not one. An instance may share the top
+        // module's name, so the unstripped path is tried as well.
+        let instance = |scope| {
+            self.scopes_to_instance(scope)
+                .last()
+                .and_then(|p| self.instance_by_path(p))
+        };
+        instance(rel)
+            .or_else(|| instance(s))
+            .map(|i| i.def_name.as_str())
+            .unwrap_or(self.module.name.as_str())
+    }
+
+    /// Timeunit / time-precision exponents of module definition `def`
+    /// (§20.3). Falls back to the design defaults.
+    fn timescale_exp_of_def(&self, def: &str) -> (i32, i32) {
         self.module
             .module_timescale_exp
             .get(def)
             .copied()
             .unwrap_or((self.module.timeunit_exp, self.module.timeprecision_exp))
+    }
+
+    /// Timeunit / time-precision exponents (powers of 10 in seconds) of the
+    /// current process's module (§20.3). Falls back to the design defaults.
+    ///
+    /// Every runtime `#delay` asks for this (§3.14.3 rounds it to the
+    /// module's precision). The instances and their timescales are fixed
+    /// after elaboration, so the answer for a scope is memoized: resolving
+    /// the enclosing instance walks the scope's generate blocks with a
+    /// binary search over every instance path at each step, a large share
+    /// of the run when many continuous assigns take `#(real_var)` delays.
+    pub(super) fn current_timescale_exp(&self) -> (i32, i32) {
+        let Some(scope) = self.current_timescale_scope() else {
+            return self.timescale_exp_of_def(self.module.name.as_str());
+        };
+        if let Some(&exp) = self.timescale_exp_by_scope.borrow().get(scope) {
+            return exp;
+        }
+        let exp = self.timescale_exp_of_def(self.module_def_for_scope(scope));
+        self.timescale_exp_by_scope
+            .borrow_mut()
+            .insert(scope.to_owned(), exp);
+        exp
     }
 
     /// §3.14.2 / §20.4 — the timescale a module REPORTS via `$printtimescale`.

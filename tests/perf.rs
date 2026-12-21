@@ -75,6 +75,8 @@ mod class_aggregate_resolution;
 mod parked_waiter_index;
 #[path = "perf/delayed_queue_scans.rs"]
 mod delayed_queue_scans;
+#[path = "perf/timescale_scope_memo.rs"]
+mod timescale_scope_memo;
 #[path = "perf/queue_shift_counters.rs"]
 mod queue_shift_counters;
 #[path = "perf/select_store_counters.rs"]

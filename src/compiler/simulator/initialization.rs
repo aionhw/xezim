@@ -5675,6 +5675,8 @@ impl Simulator {
                 v.parse().ok().map(|t| (t, t))
             }),
             timescale_scope_override: None,
+            timescale_exp_by_scope: std::cell::RefCell::default(),
+            timescale_scope_walks: std::cell::Cell::new(0),
             strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
             pending_call_static_class: None,
