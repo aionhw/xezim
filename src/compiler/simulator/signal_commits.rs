@@ -1719,6 +1719,9 @@ impl Simulator {
                     | Insn::StoreDynElem(..)
                     | Insn::LoadStaticLocal(..)
                     | Insn::StoreStaticLocal(..)
+                    | Insn::MethodStaticUnset(..)
+                    | Insn::LoadMethodStatic(..)
+                    | Insn::StoreMethodStatic(..)
                     | Insn::CovHit(..)
                     | Insn::AssertImm(..) => opaque = true,
                     // Constant bit/part selects record only the SLICE they

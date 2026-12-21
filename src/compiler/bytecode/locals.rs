@@ -1150,3 +1150,307 @@ fn declares_static(s: &Statement) -> bool {
     let known = stmt_children(s, &mut |c| out |= declares_static(c));
     out || !known
 }
+
+/// §6.21: does a method body leave its static local `name` (declared at
+/// name offset `decl_at`) unchanged after the declaration's initializer?
+/// Every use must read it; for a class handle (`handle`), `name.member` and
+/// `name.method(...)` reach the object, not the handle, and count as reads
+/// too. Conservative: passing it as a subroutine argument (an `output` or
+/// `ref` formal could write it), a method call on a non-handle (`s.putc`,
+/// `q.push_back`), declaring the name again, and any construct not modelled
+/// here count as writes.
+pub(super) fn static_local_never_written(
+    body: &[&Statement],
+    decl_at: usize,
+    name: &str,
+    handle: bool,
+) -> bool {
+    let w = NeverWritten {
+        name,
+        decl_at,
+        handle,
+    };
+    body.iter().all(|s| w.stmt(s))
+}
+
+struct NeverWritten<'n> {
+    name: &'n str,
+    decl_at: usize,
+    handle: bool,
+}
+
+/// System functions that only read their arguments.
+const READ_ONLY_SYSCALLS: &[&str] = &[
+    "$display",
+    "$displayb",
+    "$displayh",
+    "$displayo",
+    "$write",
+    "$writeb",
+    "$writeh",
+    "$writeo",
+    "$sformatf",
+    "$psprintf",
+    "$info",
+    "$warning",
+    "$error",
+    "$fatal",
+    "$bits",
+    "$size",
+    "$signed",
+    "$unsigned",
+    "$clog2",
+    "$isunknown",
+    "$countones",
+    "$onehot",
+    "$onehot0",
+    "$typename",
+    "$itor",
+    "$rtoi",
+    "$realtobits",
+    "$bitstoreal",
+    "$time",
+    "$realtime",
+    "$stime",
+    "$high",
+    "$low",
+    "$left",
+    "$right",
+    "$increment",
+    "$dimensions",
+];
+
+impl NeverWritten<'_> {
+    /// `h` names the static itself (a bare head segment, no scope root).
+    fn heads(&self, h: &HierarchicalIdentifier) -> bool {
+        h.root.is_none() && h.path.first().is_some_and(|s| s.name.name == self.name)
+    }
+
+    fn selects_ok(&self, h: &HierarchicalIdentifier) -> bool {
+        h.path
+            .iter()
+            .all(|s| s.selects.iter().all(|e| self.expr(e)))
+    }
+
+    /// `e` as an assignment target, output argument or `++` operand.
+    fn lvalue(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Ident(h) if self.heads(h) => {
+                // `h.m = v` writes the object a handle points at; any other
+                // target rooted at the static writes the static.
+                self.handle
+                    && h.path.len() > 1
+                    && h.path[0].selects.is_empty()
+                    && self.selects_ok(h)
+            }
+            ExprKind::Index { expr, index } => self.expr(index) && self.lvalue(expr),
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => self.expr(left) && self.expr(right) && self.lvalue(expr),
+            ExprKind::MemberAccess { expr, .. } => match &expr.kind {
+                ExprKind::Ident(h) if self.heads(h) && h.path.len() == 1 => {
+                    self.handle && self.selects_ok(h)
+                }
+                _ => self.lvalue(expr),
+            },
+            ExprKind::Concatenation(xs) => xs.iter().all(|x| self.lvalue(x)),
+            ExprKind::Paren(x) => self.lvalue(x),
+            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_none_or(|x| self.lvalue(x)),
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                slice_size.as_deref().is_none_or(|x| self.expr(x))
+                    && exprs.iter().all(|x| self.lvalue(x))
+            }
+            ExprKind::AssignmentPattern(items) => items.iter().all(|i| self.lvalue(i.expr())),
+            _ => self.expr(e),
+        }
+    }
+
+    /// `e` evaluated for its value.
+    fn expr(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_)
+            | ExprKind::StringLiteral(_)
+            | ExprKind::TypeLiteral(_)
+            | ExprKind::Dollar
+            | ExprKind::Null
+            | ExprKind::This
+            | ExprKind::Empty => true,
+            ExprKind::Ident(h) => self.selects_ok(h),
+            ExprKind::Unary { op, operand } => match op {
+                UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr => {
+                    self.lvalue(operand)
+                }
+                _ => self.expr(operand),
+            },
+            ExprKind::Binary { left, right, .. } => self.expr(left) && self.expr(right),
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => self.expr(condition) && self.expr(then_expr) && self.expr(else_expr),
+            ExprKind::Concatenation(xs) => xs.iter().all(|x| self.expr(x)),
+            ExprKind::Replication { count, exprs } => {
+                self.expr(count) && exprs.iter().all(|x| self.expr(x))
+            }
+            ExprKind::AssignmentPattern(items) => items.iter().all(|i| match i {
+                AssignmentPatternItem::Keyed(k, v) => self.expr(k) && self.expr(v),
+                _ => self.expr(i.expr()),
+            }),
+            ExprKind::Call { func, args } => {
+                let callee_ok = match &func.kind {
+                    // `name(...)` / `name.m(...)`: a method of a handle acts
+                    // on the object; on anything else it may write the static.
+                    ExprKind::Ident(h) if self.heads(h) => {
+                        self.handle && h.path.len() > 1 && self.selects_ok(h)
+                    }
+                    ExprKind::MemberAccess { expr, .. } => match &expr.kind {
+                        ExprKind::Ident(h) if self.heads(h) && h.path.len() == 1 => {
+                            self.handle && self.selects_ok(h)
+                        }
+                        _ => self.expr(expr),
+                    },
+                    _ => self.expr(func),
+                };
+                callee_ok && args.iter().all(|a| self.lvalue(a))
+            }
+            ExprKind::SystemCall { name, args } => {
+                if READ_ONLY_SYSCALLS.contains(&name.as_str()) {
+                    args.iter().all(|a| self.expr(a))
+                } else {
+                    args.iter().all(|a| self.lvalue(a))
+                }
+            }
+            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_none_or(|x| self.expr(x)),
+            ExprKind::Inside { expr, ranges } => {
+                self.expr(expr) && ranges.iter().all(|x| self.expr(x))
+            }
+            ExprKind::MemberAccess { expr, .. } => self.expr(expr),
+            ExprKind::Specialization { base, .. } => self.expr(base),
+            ExprKind::Index { expr, index } => self.expr(expr) && self.expr(index),
+            ExprKind::RangeSelect {
+                expr, left, right, ..
+            } => self.expr(expr) && self.expr(left) && self.expr(right),
+            ExprKind::Range(a, b) => self.expr(a) && self.expr(b),
+            ExprKind::Paren(x) | ExprKind::ShallowCopy { source: x } => self.expr(x),
+            ExprKind::TypedPattern { pattern, .. } => self.expr(pattern),
+            ExprKind::WithClause { expr, filter } => self.expr(expr) && self.expr(filter),
+            ExprKind::AssignExpr { lvalue, rvalue } => self.lvalue(lvalue) && self.expr(rvalue),
+            ExprKind::StreamOp {
+                slice_size, exprs, ..
+            } => {
+                slice_size.as_deref().is_none_or(|x| self.expr(x))
+                    && exprs.iter().all(|x| self.expr(x))
+            }
+            ExprKind::Tagged { inner, .. } => inner.as_deref().is_none_or(|x| self.expr(x)),
+            ExprKind::Matches { .. }
+            | ExprKind::RandomizeWith { .. }
+            | ExprKind::SvaClocked { .. } => false,
+        }
+    }
+
+    fn decl_ok(&self, declarators: &[VarDeclarator]) -> bool {
+        declarators.iter().all(|d| {
+            (d.name.name != self.name || d.name.span.start as usize == self.decl_at)
+                && d.init.as_deref().is_none_or(|x| self.expr(x))
+        })
+    }
+
+    fn stmt(&self, s: &Statement) -> bool {
+        match &s.kind {
+            StatementKind::Null
+            | StatementKind::ScopePop
+            | StatementKind::LoopStep
+            | StatementKind::DisableFork
+            | StatementKind::WaitFork
+            | StatementKind::Disable(_)
+            | StatementKind::Break
+            | StatementKind::Continue
+            | StatementKind::RsReturn
+            | StatementKind::Typedef(_) => true,
+            StatementKind::Expr(e) => self.expr(e),
+            StatementKind::BlockingAssign { lvalue, rvalue } => {
+                self.lvalue(lvalue) && self.expr(rvalue)
+            }
+            StatementKind::NonblockingAssign {
+                lvalue,
+                delay,
+                rvalue,
+            } => {
+                self.lvalue(lvalue)
+                    && delay.as_deref().is_none_or(|d| self.expr(d))
+                    && self.expr(rvalue)
+            }
+            StatementKind::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.expr(condition)
+                    && self.stmt(then_stmt)
+                    && else_stmt.as_deref().is_none_or(|e| self.stmt(e))
+            }
+            StatementKind::Case { expr, items, .. } => {
+                self.expr(expr)
+                    && items.iter().all(|it| {
+                        it.pattern.is_none()
+                            && it.patterns.iter().all(|p| self.expr(p))
+                            && it.guard.as_deref().is_none_or(|g| self.expr(g))
+                            && self.stmt(&it.stmt)
+                    })
+            }
+            StatementKind::For {
+                init,
+                condition,
+                step,
+                body,
+            } => {
+                init.iter().all(|i| match i {
+                    ForInit::VarDecl { name, init, .. } => {
+                        name.name != self.name && self.expr(init)
+                    }
+                    ForInit::Assign { lvalue, rvalue } => self.lvalue(lvalue) && self.expr(rvalue),
+                }) && condition.as_ref().is_none_or(|c| self.expr(c))
+                    && step.iter().all(|x| self.expr(x))
+                    && self.stmt(body)
+            }
+            StatementKind::Foreach { array, vars, body } => {
+                vars.iter().flatten().all(|v| v.name != self.name)
+                    && self.expr(array)
+                    && self.stmt(body)
+            }
+            StatementKind::While { condition, body }
+            | StatementKind::DoWhile { body, condition }
+            | StatementKind::Repeat {
+                count: condition,
+                body,
+            } => self.expr(condition) && self.stmt(body),
+            StatementKind::Forever { body } | StatementKind::ForeverTail { body } => {
+                self.stmt(body)
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().all(|x| self.stmt(x))
+            }
+            StatementKind::Wait { condition, stmt } => self.expr(condition) && self.stmt(stmt),
+            StatementKind::Return(e) => e.as_ref().is_none_or(|x| self.expr(x)),
+            StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } => self.decl_ok(declarators),
+            StatementKind::RandCase { items } => {
+                items.iter().all(|(e, s)| self.expr(e) && self.stmt(s))
+            }
+            StatementKind::EventTrigger { name, target, .. } => {
+                name.name != self.name && target.as_deref().is_none_or(|t| self.expr(t))
+            }
+            StatementKind::ForeachTail(_)
+            | StatementKind::TimingControl { .. }
+            | StatementKind::Assertion(_)
+            | StatementKind::ProceduralContinuous(_)
+            | StatementKind::Coverpoint { .. }
+            | StatementKind::Cross { .. }
+            | StatementKind::RsAction { .. }
+            | StatementKind::WaitOrder { .. } => false,
+        }
+    }
+}

@@ -718,7 +718,10 @@ impl Simulator {
     /// dispatcher recursed with a 7.8 KB frame per level).
     /// §6.21/§8.25: a subroutine's static cell is shared across calls of
     /// the same specialization.
-    fn static_local_storage_key(&self, name: &str) -> Option<String> {
+    pub(in crate::compiler::simulator) fn static_local_storage_key(
+        &self,
+        name: &str,
+    ) -> Option<String> {
         if self.in_const_param_eval {
             return None;
         }
@@ -735,6 +738,16 @@ impl Simulator {
                 _ => format!("{sub}::{name}"),
             },
         )
+    }
+
+    /// §8.25: `cn` names a class, or a specialization of one (`C#(1)`,
+    /// what a type parameter bound to it resolves to), which is not itself
+    /// a key of `module.classes`.
+    fn class_or_specialization(&self, cn: &str) -> bool {
+        self.module.classes.contains_key(cn)
+            || cn
+                .split_once('#')
+                .is_some_and(|(base, _)| self.module.classes.contains_key(base))
     }
 
     fn static_local_collection_key(&self, name: &str) -> Option<String> {
@@ -2013,10 +2026,30 @@ impl Simulator {
                     && !plain
                     && self.is_virtual_iface_type(data_type);
                 let eff_w = w;
-                let saved_static = if explicit_static
+                // §6.21: a static local's initializer runs once; a later call
+                // takes the persisted value instead. That holds for a class
+                // handle and a string too: `static C h = new;` used to run
+                // the constructor again on every call, then drop the object.
+                let run_once = explicit_static
                     && d.init.is_some()
-                    && (Self::integral_dt(self.resolve_dt_ref(data_type)) || is_real_type)
-                {
+                    && (Self::integral_dt(self.resolve_dt_ref(data_type))
+                        || is_real_type
+                        || (is_scalar_decl
+                            && !is_event_decl
+                            && !struct_init_later
+                            && !vif_init_later
+                            && (plain_class
+                                || class_name
+                                    .as_deref()
+                                    .is_some_and(|c| self.class_or_specialization(c))
+                                || matches!(
+                                    self.resolve_dt_ref(data_type),
+                                    crate::ast::types::DataType::Simple {
+                                        kind: crate::ast::types::SimpleType::String,
+                                        ..
+                                    }
+                                ))));
+                let saved_static = if run_once {
                     self.static_local_storage_key(&d.name.name)
                         .and_then(|key| self.static_local_vars.get(&key))
                         .cloned()
@@ -2168,13 +2201,8 @@ impl Simulator {
                     // `module.classes`. Accept it when its base class
                     // is real, so the var's type is recorded and
                     // `$cast`/`new` resolve the specialization later.
-                    let cn_is_class = self.module.classes.contains_key(cn)
-                        || self.module.covergroups.contains_key(cn)
-                        || (cn.contains('#')
-                            && self
-                                .module
-                                .classes
-                                .contains_key(cn.split('#').next().unwrap_or(cn)));
+                    let cn_is_class = self.class_or_specialization(cn)
+                        || self.module.covergroups.contains_key(cn);
                     if cn_is_class {
                         class_typed = true;
                         self.record_local_class_type(&d.name.name, cn);

@@ -1748,6 +1748,90 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §6.21, §6.8: run a class method's static-local initializer once.
+    /// The call that finds the subroutine's shared cell unset evaluates the
+    /// initializer into `slot` and stores it to the cell at once, so a
+    /// re-entrant call (recursion, or a callee calling back) sees it set and
+    /// skips it. Every later call skips it; a `frozen` static (never written
+    /// after this) also loads its value here, since the dispatch shell does
+    /// not seed it. False when the initializer does not compile.
+    fn emit_static_local_init(
+        &mut self,
+        slot: RegId,
+        decl: &crate::ast::stmt::VarDeclarator,
+        data_type: &crate::ast::types::DataType,
+        is_class_handle: bool,
+        frozen: bool,
+    ) -> bool {
+        let Some(expr) = decl.init.as_deref() else {
+            return false;
+        };
+        let name: &str = &decl.name.name;
+        let unset = self.alloc_reg();
+        self.emit(Insn::MethodStaticUnset(unset, name.into()));
+        let guard = self.insns.len();
+        self.emit(Insn::BranchIfFalse(unset, 0));
+        if is_class_handle {
+            // As a class-typed automatic local's initializer (Step 6).
+            let new_cls = Some(expr)
+                .filter(|e| Self::is_new_shape(e))
+                .and_then(|_| self.new_type_map.get(name))
+                .filter(|cls| {
+                    matches!(data_type, crate::ast::types::DataType::TypeReference { name, .. }
+                        if name.name.name.rsplit("::").next() == Some(cls.as_str()))
+                })
+                .cloned();
+            let value = match new_cls {
+                Some(cls) => self.compile_new_construct(expr, &cls),
+                None => self.compile_expr(expr, 0),
+            };
+            let Some(value) = value else {
+                return false;
+            };
+            self.emit(Insn::Move(slot, value));
+        } else {
+            // As a scalar automatic local's initializer: the declared
+            // type's width, string conversion and real rounding (§6.8).
+            let is_real = self.decl_is_real(data_type, None);
+            let is_string = self.decl_is_string(data_type, None);
+            let width = if is_string {
+                0
+            } else {
+                self.decl_width(data_type)
+            };
+            let Some(value) = self.compile_expr(expr, width) else {
+                return false;
+            };
+            self.emit(Insn::Move(slot, value));
+            if is_string && !self.expr_has_string_type_static(expr) {
+                self.emit(Insn::StrOp(slot, StrOpKind::ToStr, Box::new(vec![slot])));
+            }
+            if matches!(self.local_kinds.get(&slot), Some(LocalKind::Int { .. })) {
+                self.emit_real_to_int_fit(slot, expr, width);
+            }
+            if is_real {
+                self.emit_to_real(slot);
+            } else if width > 0 {
+                self.emit(Insn::Resize(slot, width));
+                self.emit_local_fit(slot);
+            }
+        }
+        self.emit(Insn::StoreMethodStatic(name.into(), slot));
+        if frozen {
+            let skip_load = self.insns.len();
+            self.emit(Insn::Jump(0));
+            let load = self.insns.len() as u32;
+            self.insns[guard] = Insn::BranchIfFalse(unset, load);
+            self.emit(Insn::LoadMethodStatic(slot, name.into()));
+            let end = self.insns.len() as u32;
+            self.insns[skip_load] = Insn::Jump(end);
+        } else {
+            let end = self.insns.len() as u32;
+            self.insns[guard] = Insn::BranchIfFalse(unset, end);
+        }
+        true
+    }
+
     pub(super) fn compile_stmt_decl_item(
         &mut self,
         stmt_span: crate::ast::Span,
@@ -1912,16 +1996,30 @@ impl<'a> BytecodeCompiler<'a> {
             self.decl_width(data_type)
         };
         // §6.21: a STATIC local persists across calls — its
-        // declaration runs ONCE. A declarator WITH an initializer
-        // has run-once semantics the block cannot express — bail
-        // the whole method to the AST path.
-        if self.method_mode
-            && matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
-        {
-            if decl.init.is_some() {
-                self.bail("static_local_init");
-                return false;
-            }
+        // declaration runs ONCE, initializer included (§6.8). A
+        // declarator with an initializer runs it under a guard on the
+        // call that finds the shared cell unset (see
+        // `emit_static_local_init`); `method_static_inits` says which
+        // shapes the block can keep coherent with that cell.
+        if self.method_mode && matches!(lifetime, Some(crate::ast::types::Lifetime::Static)) {
+            let plan = match &decl.init {
+                None => None,
+                Some(_) => match self
+                    .method_static_inits
+                    .get(&(decl.name.span.start as usize))
+                    .copied()
+                {
+                    Some(plan)
+                        if self.inlining_stack.is_empty() && (plan.frozen || plan.top_level) =>
+                    {
+                        Some(plan)
+                    }
+                    _ => {
+                        self.bail("static_local_init");
+                        return false;
+                    }
+                },
+            };
             let slot = self.alloc_reg();
             let is_real = self.decl_is_real(data_type, None);
             let is_string = self.decl_is_string(data_type, None);
@@ -1938,6 +2036,15 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 (w, self.type_default_value(data_type, w))
             };
+            if !is_class_handle && let Some(k) = self.local_kind_of(data_type, None) {
+                self.local_kinds.insert(slot, k);
+            }
+            if let Some(plan) = plan
+                && !self.emit_static_local_init(slot, decl, data_type, is_class_handle, plan.frozen)
+            {
+                self.bail("VarDecl_init");
+                return false;
+            }
             if is_class_handle {
                 self.method_handle_names.insert(decl.name.name.clone());
             } else {
@@ -1947,15 +2054,16 @@ impl<'a> BytecodeCompiler<'a> {
                 if is_string {
                     self.local_var_is_string.insert(decl.name.name.clone());
                 }
-                if let Some(k) = self.local_kind_of(data_type, None) {
-                    self.local_kinds.insert(slot, k);
-                }
             }
             self.local_var_regs
                 .insert(decl.name.name.clone(), (slot, w));
             self.decl_local_regs.insert(decl.name.name.clone());
-            self.method_static_locals
-                .push((decl.name.name.clone(), slot, default));
+            // A frozen static is loaded and stored by the block itself; the
+            // dispatch shell seeds and persists the others.
+            if !plan.is_some_and(|p| p.frozen) {
+                self.method_static_locals
+                    .push((decl.name.name.clone(), slot, default));
+            }
             return true;
         }
         // Step 6: a CLASS-typed local holds a heap HANDLE in a register.

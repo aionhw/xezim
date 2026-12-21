@@ -3998,7 +3998,10 @@ impl Simulator {
                 // out of the block could re-enter this same subroutine
                 // (recursion) and see the stale stored value, which the
                 // interpreter's write-through cell never shows; keep such
-                // bodies on the interpreter.
+                // bodies on the interpreter. A `new` counts: the constructor
+                // (§8.7) may call this subroutine back. A static the block
+                // loads itself (`frozen`, not in `static_locals`) is written
+                // only by its run-once initializer, so it cannot go stale.
                 let calls_out = |i: &super::bytecode::Insn| {
                     use super::bytecode::Insn as I;
                     matches!(
@@ -4007,6 +4010,7 @@ impl Simulator {
                             | I::CallScopedMethod(..)
                             | I::CallFreeFunction(..)
                             | I::CallStaticScoped(..)
+                            | I::ConstructObject(..)
                             | I::StmtFallback(..)
                             | I::EvalExprFallback(..)
                             | I::LoadDynElem(..)

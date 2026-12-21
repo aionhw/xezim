@@ -323,6 +323,17 @@ pub enum Insn {
     LoadStaticLocal(RegId, Box<(Box<str>, Value)>),
     /// §6.21: write a register back to a process block's static variable.
     StoreStaticLocal(Box<str>, RegId),
+    /// §6.21: 1 when this call's subroutine has not yet initialized its
+    /// static local of this name (the persistent cell is missing), else 0.
+    /// Guards the declaration initializer of a class method's static local,
+    /// which runs once.
+    MethodStaticUnset(RegId, Box<str>),
+    /// §6.21: load a subroutine's static local from its persistent cell; the
+    /// register is left alone when there is no cell yet.
+    LoadMethodStatic(RegId, Box<str>),
+    /// §6.21: write a register to a subroutine's static local cell now, so a
+    /// re-entrant call of the same subroutine sees the initialized value.
+    StoreMethodStatic(Box<str>, RegId),
     /// §9.7: Query the status of a process from its handle.
     LoadProcessStatus(RegId, RegId),
     /// Resize register to given width.
@@ -1284,6 +1295,9 @@ impl Insn {
             LoadProcessLocal(..)
             | LoadStaticLocal(..)
             | StoreStaticLocal(..)
+            | MethodStaticUnset(..)
+            | LoadMethodStatic(..)
+            | StoreMethodStatic(..)
             | LoadProcessStatus(..)
             | Format(..)
             | CaseMaskJump(..)
@@ -1380,6 +1394,9 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::LoadClassStatic(..) => "LoadSta,",
         Insn::LoadStaticLocal(..) => "LoadStLoc,",
         Insn::StoreStaticLocal(..) => "StorStLoc,",
+        Insn::MethodStaticUnset(..) => "MStUnset,",
+        Insn::LoadMethodStatic(..) => "LoadMSt,",
+        Insn::StoreMethodStatic(..) => "StorMSt,",
         Insn::StoreClassStatic(..) => "StorSta,",
         Insn::ConstructObject(..) => "NewObj,",
         Insn::ShallowCopy(..) => "ShallowCopy,",

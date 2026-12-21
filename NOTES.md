@@ -10,6 +10,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Run the declaration initializer of a class method's `static` local of
+  class or `string` type once, as for an integral one (§6.21, §6.8).
+  `static C h = new;` constructed an object on every call and dropped it,
+  also when the handle's type is a class specialization named through a
+  type parameter.
+- Keep a class method that writes a `static` local on the interpreter when
+  it calls a constructor, as for any other call out of it (§6.21, §8.7). A
+  constructor that calls the method back updated the stored value, and the
+  outer compiled call then overwrote it.
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
@@ -62,6 +71,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a class method with a `static` local that has an initializer
+  (§6.21). The initializer runs on the first call that reaches the
+  declaration and is stored at once, so a recursive call sees it. A static
+  the body only reads afterwards, such as UVM's
+  `static uvm_printer_element_proxy proxy = new("proxy");` in
+  `uvm_table_printer::m_emit_element`, may sit in a body that calls out; the
+  others still need a body without calls, constructor calls included, as a
+  static without an initializer does. Such a method ran entirely in the
+  interpreter.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
