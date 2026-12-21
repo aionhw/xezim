@@ -20,7 +20,7 @@ impl Simulator {
             vec![id.name.as_str()]
         };
         Expression::new(
-            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: path
@@ -37,7 +37,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             id.span,
         )
     }

@@ -54,10 +54,10 @@ impl<'a> BytecodeCompiler<'a> {
 
         fn may_target(expr: &Expression, name: &str) -> bool {
             match &expr.kind {
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. }
-                | ExprKind::Paren(expr) => may_target(expr, name),
+                ExprKind::Index { expr, .. } => { may_target(expr, name) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; may_target(expr, name) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; may_target(expr, name) },
+            ExprKind::Paren(expr) => { may_target(expr, name) },
                 ExprKind::Concatenation(parts) => parts.iter().any(|e| may_target(e, name)),
                 _ => BytecodeCompiler::plain_loop_ident(expr) == Some(name),
             }
@@ -73,11 +73,11 @@ impl<'a> BytecodeCompiler<'a> {
                         op: UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr,
                         operand,
                     } => !may_target(operand, name),
-                    ExprKind::Call { .. } => false,
-                    ExprKind::SystemCall { name, .. } => matches!(
+                    ExprKind::Call(_bx_call) => { false },
+                    ExprKind::SystemCall(bx_system_call) => { let name = &bx_system_call.name; matches!(
                         name.as_str(),
                         "$__xz_size_cast" | "$__xz_type_cast" | "$__xz_named_cast" | "$signed" | "$unsigned"
-                    ),
+                    ) },
                     _ => true,
                 };
             });
@@ -112,15 +112,16 @@ impl<'a> BytecodeCompiler<'a> {
                         || expr_hits(else_expr, banks)
                 }
                 ExprKind::Concatenation(xs) => xs.iter().any(|x| expr_hits(x, banks)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                     expr_hits(count, banks) || exprs.iter().any(|x| expr_hits(x, banks))
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => expr_hits(expr, banks) || expr_hits(left, banks) || expr_hits(right, banks),
-                ExprKind::Call { args, .. } | ExprKind::SystemCall { args, .. } => {
+                ExprKind::RangeSelect(bx_range_select1) => { let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right); expr_hits(expr, banks) || expr_hits(left, banks) || expr_hits(right, banks) },
+                ExprKind::Call(bx_call1) => {let args = &bx_call1.args;
                     args.iter().any(|a| expr_hits(a, banks))
-                }
+                 },
+            ExprKind::SystemCall(bx_system_call1) => {let args = &bx_system_call1.args;
+                    args.iter().any(|a| expr_hits(a, banks))
+                 }
                 _ => false,
             }
         }
@@ -522,9 +523,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::Index { expr, index } => {
                     scan(expr, k_leaf, acc_leaf, names) && scan(index, k_leaf, acc_leaf, names)
                 }
-                ExprKind::RangeSelect {
-                    expr, left, right, ..
-                } => {
+                ExprKind::RangeSelect(bx_range_select2) => {let (expr, left, right) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right);
                     scan(expr, k_leaf, acc_leaf, names)
                         && scan(left, k_leaf, acc_leaf, names)
                         && scan(right, k_leaf, acc_leaf, names)
@@ -548,7 +547,7 @@ impl<'a> BytecodeCompiler<'a> {
                         && scan(else_expr, k_leaf, acc_leaf, names)
                 }
                 ExprKind::Concatenation(v) => v.iter().all(|x| scan(x, k_leaf, acc_leaf, names)),
-                ExprKind::Replication { count, exprs } => {
+                ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&bx_replication1.count, &bx_replication1.exprs);
                     scan(count, k_leaf, acc_leaf, names)
                         && exprs.iter().all(|x| scan(x, k_leaf, acc_leaf, names))
                 }
@@ -776,9 +775,10 @@ impl<'a> BytecodeCompiler<'a> {
             let mut elem_of: Vec<Option<(usize, i64, i64)>> = vec![None; template.len()];
             let mut skip = vec![false; template.len()];
             for (i, ins) in template.iter().enumerate() {
-                let Insn::LoadArrayElem(_, arr, t) = ins else {
+                let Insn::LoadArrayElem(bx) = ins else {
                     continue;
                 };
+                let (_, arr, t) = (bx.dest, &bx.array, &bx.index_reg);
                 let ArrayOperand::Dense {
                     first_id, lo, hi, ..
                 } = &**arr
@@ -816,17 +816,19 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut plain = false;
                 for (n, i) in template.iter().enumerate() {
                     match (i, elem_of[n]) {
-                        (Insn::LoadArrayElem(d, ..), Some((first, lo, hi)))
+                        (Insn::LoadArrayElem(bx1), Some((first, lo, hi)))
                             if idx.is_some_and(|x| x >= lo && x <= hi)
                                 && first + ((hi - lo) as usize) < self.signal_widths.len() =>
                         {
+                            let d = &bx1.dest;
                             let eid = first + (idx.unwrap() - lo) as usize;
                             self.emit(Insn::LoadSignal(*d, eid as SigId));
                             plain = *d == r
                                 && self.signal_widths[eid] == width
                                 && !self.signal_signed[eid];
                         }
-                        (Insn::LoadArrayElem(_, _, t), Some(_)) => {
+                        (Insn::LoadArrayElem(bx2), Some(_)) => {
+                            let t = &bx2.index_reg;
                             // Out of range: the generic read (x), as compiled.
                             self.emit(Insn::LoadConst(*t, Box::new(kv.clone())));
                             self.emit(i.clone());
@@ -891,11 +893,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn reduce_operand_ok(insns: &[Insn], k_id: Option<usize>, acc_id: usize) -> bool {
         let hit = |s: SigId| s as usize == acc_id || Some(s as usize) == k_id;
         insns.iter().all(|i| match i {
-            Insn::LoadSignal(_, s)
-            | Insn::LoadSignalSigned(_, s)
-            | Insn::LoadSignalRange(_, s, ..)
-            | Insn::LoadSignalRangeDyn(_, s, ..)
-            | Insn::LoadSignalBit(_, s, _) => !hit(*s),
+            Insn::LoadSignal(_, s) => !hit(*s), Insn::LoadSignalSigned(_, s) => !hit(*s), Insn::LoadSignalRange(b_load_signal_range) => { let (_, s, _, _) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); !hit(*s) }, Insn::LoadSignalRangeDyn(b_load_signal_range_dyn) => { let (_, s, _, _) = (&b_load_signal_range_dyn.dest, &b_load_signal_range_dyn.signal_id, &b_load_signal_range_dyn.lo_reg, &b_load_signal_range_dyn.width); !hit(*s) }, Insn::LoadSignalBit(_, s, _) => !hit(*s),
             Insn::LoadConst(..)
             | Insn::LoadArrayElem(..)
             | Insn::Resize(..)

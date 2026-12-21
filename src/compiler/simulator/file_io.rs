@@ -1104,7 +1104,7 @@ impl Simulator {
         // (`ra[1].mem`), arrives as a MemberAccess chain rather than a flat
         // Ident. Resolve it as the hierarchical name it spells; without this
         // `$readmemh("f", r.mem)` in a task loaded nothing.
-        if matches!(expr.kind, ExprKind::MemberAccess { .. }) {
+        if matches!(expr.kind, ExprKind::MemberAccess(_)) {
             if let Some(flat) = self.member_chain_ident(expr) {
                 return self.resolve_memory_name(&flat, kind);
             }
@@ -1238,7 +1238,7 @@ impl Simulator {
         // memory.
         let name = match self.assoc_operand_name(arg) {
             Some(n) => n,
-            None if matches!(arg.kind, ExprKind::MemberAccess { .. }) => {
+            None if matches!(arg.kind, ExprKind::MemberAccess(_)) => {
                 let flat = self.member_chain_ident(arg)?;
                 self.assoc_operand_name(&flat)?
             }
@@ -1394,7 +1394,7 @@ impl Simulator {
                     out.extend(h.path.iter().cloned());
                     true
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                     if !collect(expr, out) {
                         return false;
                     }
@@ -1424,13 +1424,16 @@ impl Simulator {
             return None;
         }
         let root = match &e.kind {
-            ExprKind::MemberAccess { .. } => {
+            ExprKind::MemberAccess(_bx_member_access1) => {
                 let mut head = e;
                 loop {
                     match &head.kind {
-                        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
+                        ExprKind::MemberAccess(bx_member_access2) => {let expr = &bx_member_access2.expr;
                             head = expr
-                        }
+                         },
+            ExprKind::Index { expr, .. } => {
+                            head = expr
+                         }
                         _ => break,
                     }
                 }
@@ -1442,7 +1445,7 @@ impl Simulator {
             _ => None,
         };
         Some(Expression::new(
-            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root,
                 module_scoped: false,
                 path,
@@ -1450,7 +1453,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             e.span,
         ))
     }
@@ -1889,9 +1892,12 @@ impl Simulator {
                     .collect::<Vec<_>>()
                     .join("."),
             ),
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 Self::base_ident_name(expr)
-            }
+             },
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr;
+                Self::base_ident_name(expr)
+             }
             ExprKind::Paren(inner) => Self::base_ident_name(inner),
             _ => None,
         }
@@ -1923,7 +1929,7 @@ impl Simulator {
             let mut path = h.path.clone();
             let outer = std::mem::take(&mut path.last_mut()?.selects);
             let stripped = Expression::new(
-                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: h.root.clone(),
                     module_scoped: h.module_scoped,
                     path,
@@ -1931,7 +1937,7 @@ impl Simulator {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 cur.span,
             );
             let all: Vec<&Expression> = outer.iter().chain(selects).collect();
