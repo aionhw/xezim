@@ -15,7 +15,7 @@ impl Simulator {
         // A field of a variable split into segments reads the segments it
         // spans, so a relation on `cmd.base` and `cmd.sz` is judged once
         // those are fixed rather than once all of `cmd` is.
-        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+        if matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             && let Some(segs) = self.csp_field_segs(csp, e)
         {
             out.extend(segs);
@@ -78,7 +78,7 @@ impl Simulator {
                 {
                     let mut bh = h.clone();
                     let sels = std::mem::take(&mut bh.path.last_mut().unwrap().selects);
-                    let base = Expression::new(ExprKind::Ident(bh), e.span);
+                    let base = Expression::new(ExprKind::Ident(Box::new(*bh)), e.span);
                     if let Some(bn) = self.csp_member(csp, &base)
                         && csp.nd_dims.contains_key(&bn)
                     {
@@ -182,7 +182,7 @@ impl Simulator {
                 }
                 ok
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 if let Some(n) = self.csp_member(csp, e) {
                     push_name(&n, out);
                     return true;
@@ -228,7 +228,8 @@ impl Simulator {
                 }
                 self.csp_refs(csp, expr, env, out)
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(bx_call) => {
+                let (func, args) = (&bx_call.func, &bx_call.args);
                 // §18.5.12: a function in a constraint is called before the
                 // constraints are solved and its value is a state value; the
                 // rand variables it reads are the ones its arguments read,
@@ -244,11 +245,11 @@ impl Simulator {
                         .fold(true, |ok, a| self.csp_refs(csp, a, env, out) && ok);
                 }
                 let mut ok = match &func.kind {
-                    ExprKind::MemberAccess { expr, .. } => self.csp_refs(csp, expr, env, out),
+                    ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; self.csp_refs(csp, expr, env, out) },
                     _ => false,
                 };
                 // A method call on a non-rand handle may still read members.
-                if let ExprKind::MemberAccess { expr, .. } = &func.kind {
+                if let ExprKind::MemberAccess(bx_member_access2) = &func.kind {let expr = &bx_member_access2.expr;
                     if self.csp_member(csp, expr).is_none()
                         && !matches!(&expr.kind, ExprKind::Ident(_))
                     {
@@ -268,9 +269,9 @@ impl Simulator {
                 out.extend(tmp);
                 ok && ok2
             }
-            ExprKind::SystemCall { args, .. } => args
+            ExprKind::SystemCall(bx_system_call) => { let args = &bx_system_call.args; args
                 .iter()
-                .fold(true, |ok, a| self.csp_refs(csp, a, env, out) && ok),
+                .fold(true, |ok, a| self.csp_refs(csp, a, env, out) && ok) },
             ExprKind::Unary { operand, .. } => self.csp_refs(csp, operand, env, out),
             ExprKind::Binary { left, right, .. } => {
                 let a = self.csp_refs(csp, left, env, out);
@@ -286,11 +287,11 @@ impl Simulator {
                 let b = self.csp_refs(csp, then_expr, env, out);
                 self.csp_refs(csp, else_expr, env, out) && a && b
             }
-            ExprKind::Inside { expr, ranges } => ranges
+            ExprKind::Inside(bx_inside) => { let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges); ranges
                 .iter()
                 .fold(self.csp_refs(csp, expr, env, out), |ok, r| {
                     self.csp_refs(csp, r, env, out) && ok
-                }),
+                }) },
             ExprKind::Range(a, b) => {
                 let x = self.csp_refs(csp, a, env, out);
                 self.csp_refs(csp, b, env, out) && x
@@ -319,9 +320,7 @@ impl Simulator {
                 let x = self.csp_refs(csp, expr, env, out);
                 self.csp_refs(csp, index, env, out) && x
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right);
                 let x = self.csp_refs(csp, expr, env, out);
                 let y = self.csp_refs(csp, left, env, out);
                 self.csp_refs(csp, right, env, out) && x && y
@@ -329,11 +328,11 @@ impl Simulator {
             ExprKind::Concatenation(es) => es
                 .iter()
                 .fold(true, |ok, a| self.csp_refs(csp, a, env, out) && ok),
-            ExprKind::Replication { count, exprs } => exprs
+            ExprKind::Replication(bx_replication) => { let (count, exprs) = (&bx_replication.count, &bx_replication.exprs); exprs
                 .iter()
                 .fold(self.csp_refs(csp, count, env, out), |ok, a| {
                     self.csp_refs(csp, a, env, out) && ok
-                }),
+                }) },
             ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::TypeLiteral(_) => true,
             _ => false,
         }
@@ -416,7 +415,8 @@ impl Simulator {
         };
         match &Self::unparen(func).kind {
             ExprKind::Ident(h) => bare(h),
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access3) => {
+                let expr = &bx_member_access3.expr;
                 matches!(&expr.kind, ExprKind::Ident(h) if h.root.is_none()
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
@@ -491,7 +491,7 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.len() == 1 && &h.path[0].name.name == it => {
                     return Some(Self::csp_var_ae(csp, *v));
                 }
-                ExprKind::MemberAccess { expr, member } if member.name == "index" => {
+                ExprKind::MemberAccess(bx_member_access4) if bx_member_access4.member.name == "index" => {let (expr, _member) = (&bx_member_access4.expr, &bx_member_access4.member);
                     if let ExprKind::Ident(h) = &expr.kind {
                         if h.path.len() == 1 && &h.path[0].name.name == it {
                             // §7.12.4: `index` is an int
@@ -517,7 +517,7 @@ impl Simulator {
         }
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. } | ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::RangeSelect(_) | ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) || (!csp.segs.is_empty() && matches!(e.kind, ExprKind::Ident(_)))
         {
             if let Some(a) = self.csp_slice_ae(csp, e, env) {
@@ -669,7 +669,7 @@ impl Simulator {
                         .map(|x| Self::csp_var_ae(csp, x.1));
                 }
             }
-            ExprKind::SystemCall { name, args } => match (name.as_str(), args.as_slice()) {
+            ExprKind::SystemCall(bx_system_call1) => { let (name, args) = (&bx_system_call1.name, &bx_system_call1.args); match (name.as_str(), args.as_slice()) {
                 ("$__xz_type_cast", [t, inner]) => {
                     let ExprKind::TypeLiteral(dt) = &t.kind else {
                         return None;
@@ -720,31 +720,31 @@ impl Simulator {
                     return self.csp_cast(csp, inner, iw, Some(name == "$signed"), env);
                 }
                 _ => {}
-            },
+            } },
             _ => {}
         }
         // §18.5.8.1: in the size phase an array's size is a variable.
         if !csp.sizes.is_empty()
-            && let ExprKind::Call { func, args } = &e.kind
-            && args.is_empty()
-            && let ExprKind::MemberAccess { expr, member } = &func.kind
-            && member.name == "size"
+            && let ExprKind::Call(bx_call1) = &e.kind
+            && bx_call1.args.is_empty()
+            && let ExprKind::MemberAccess(bx_member_access5) = &bx_call1.func.kind
+            && bx_member_access5.member.name == "size"
             && let Some(&sv) = self
-                .csp_member(csp, expr)
-                .or_else(|| self.csp_row_of(csp, expr, env))
+                .csp_member(csp, &bx_member_access5.expr)
+                .or_else(|| self.csp_row_of(csp, &bx_member_access5.expr, env))
                 .and_then(|n| csp.sizes.get(&n))
-        {
+        {let (_func, _args) = (&bx_call1.func, &bx_call1.args); let (_expr, _member) = (&bx_member_access5.expr, &bx_member_access5.member);
             return Some(Self::csp_var_ae(csp, sv));
         }
         // The size of a wide solver array is fixed while it is solved.
         if !csp.wide.is_empty()
-            && let ExprKind::Call { func, args } = &e.kind
-            && args.is_empty()
-            && let ExprKind::MemberAccess { expr, member } = &func.kind
-            && member.name == "size"
-            && let Some(a) = self.csp_member(csp, expr).and_then(|n| csp.arrays.get(&n))
+            && let ExprKind::Call(bx_call2) = &e.kind
+            && bx_call2.args.is_empty()
+            && let ExprKind::MemberAccess(bx_member_access6) = &bx_call2.func.kind
+            && bx_member_access6.member.name == "size"
+            && let Some(a) = self.csp_member(csp, &bx_member_access6.expr).and_then(|n| csp.arrays.get(&n))
             && a.elems.first().is_some_and(|x| csp.wide.contains(&x.1))
-        {
+        {let (_func, _args) = (&bx_call2.func, &bx_call2.args); let (_expr, _member) = (&bx_member_access6.expr, &bx_member_access6.member);
             let mut v = Value::from_u64(a.elems.len() as u64, 32);
             v.is_signed = true;
             return Some(Ae::Const(v));
@@ -753,8 +753,8 @@ impl Simulator {
             return sum;
         }
         // `arr.size()` of a solver array is a constant here
-        if let ExprKind::Call { func, args } = &e.kind {
-            if let ExprKind::MemberAccess { expr, member } = &func.kind {
+        if let ExprKind::Call(bx_call3) = &e.kind {let (func, args) = (&bx_call3.func, &bx_call3.args);
+            if let ExprKind::MemberAccess(bx_member_access7) = &func.kind {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
                 if args.is_empty() && member.name == "size" {
                     if let Some(a) = self.csp_member(csp, expr).and_then(|n| csp.arrays.get(&n)) {
                         let mut v = Value::from_u64(a.elems.len() as u64, 32);
@@ -931,11 +931,11 @@ impl Simulator {
             _ => (e, None),
         };
         let (recv, method, args): (&Expression, &str, &[Expression]) = match &call.kind {
-            ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str(), args),
+            ExprKind::Call(bx_call4) => { let (func, args) = (&bx_call4.func, &bx_call4.args); match &func.kind {
+                ExprKind::MemberAccess(bx_member_access8) => { let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member); (expr, member.name.as_str(), args) },
                 _ => return None,
-            },
-            ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str(), &[]),
+            } },
+            ExprKind::MemberAccess(bx_member_access9) => { let (expr, member) = (&bx_member_access9.expr, &bx_member_access9.member); (expr, member.name.as_str(), &[]) },
             _ => return None,
         };
         // `arr.size()` is a constant of the solve (below `csp_sum`).

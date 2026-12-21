@@ -185,10 +185,8 @@ impl<'a> BytecodeCompiler<'a> {
                     Insn::LoadConst(d, v) if *d == r => Some(!v.has_xz() && !v.is_real),
                     i if Self::dest_reg(i) == Some(r)
                         || Self::in_place_reg(i) == Some(r)
-                        || matches!(
-                            i,
-                            Insn::EvalExprFallback(_, d, _) | Insn::QueuePop(d, ..) if *d == r
-                        )
+                        || matches!(i, Insn::EvalExprFallback(fb) if fb.dest == r)
+                        || matches!(i, Insn::QueuePop(d, ..) if *d == r)
                         || matches!(i, Insn::StmtFallback(..))
                         || matches!(i, Insn::InitLocalColl(..)) =>
                     {
@@ -201,22 +199,33 @@ impl<'a> BytecodeCompiler<'a> {
         let def_known = |at: usize, d: RegId| -> bool {
             match &insns[at] {
                 Insn::LoadConst(x, v) if *x == d => !v.has_xz() && !v.is_real,
-                Insn::Add(x, a, b)
-                | Insn::Sub(x, a, b)
-                | Insn::Mul(x, a, b)
-                | Insn::BitAnd(x, a, b)
-                | Insn::BitOr(x, a, b)
-                | Insn::BitXor(x, a, b)
-                | Insn::Shl(x, a, b)
-                | Insn::Shr(x, a, b)
-                | Insn::Eq(x, a, b)
-                | Insn::Neq(x, a, b)
-                | Insn::Lt(x, a, b)
-                | Insn::Leq(x, a, b)
-                | Insn::Gt(x, a, b)
-                | Insn::Geq(x, a, b)
-                    if *x == d =>
-                {
+                Insn::Add(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Sub(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Mul(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitAnd(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitOr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitXor(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shl(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Eq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Neq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Lt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Leq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Gt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Geq(x, a, b) if *x == d => {
                     operand(*a, at) && operand(*b, at)
                 }
                 Insn::BitNot(x, a) if *x == d => operand(*a, at),
@@ -551,9 +560,9 @@ impl<'a> BytecodeCompiler<'a> {
                         out.push(seg.name.name.clone());
                     }
                 }
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => root(expr, out),
+                ExprKind::Index { expr, .. } => { root(expr, out) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; root(expr, out) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; root(expr, out) },
                 ExprKind::Concatenation(parts) => parts.iter().for_each(|p| root(p, out)),
                 _ => {}
             }
@@ -684,9 +693,9 @@ impl<'a> BytecodeCompiler<'a> {
         else {
             return Some(false);
         };
-        let ExprKind::Call { func, args } = &call.kind else {
+        let ExprKind::Call(bx_call) = &call.kind else {
             return Some(false);
-        };
+        };let (func, args) = (&bx_call.func, &bx_call.args);
         let ExprKind::Ident(h) = &func.kind else {
             return Some(false);
         };
@@ -860,12 +869,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let i = k(index)?;
                     (expr, i, i)
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } => {
+                ExprKind::RangeSelect(bx_range_select1) => {let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right);
                     let (a, n) = (k(left)?, k(right)?);
                     match kind {
                         RangeKind::Constant => (expr, a, n),

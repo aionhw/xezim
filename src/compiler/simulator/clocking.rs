@@ -158,12 +158,7 @@ impl Simulator {
     /// `false`, which only an identical select supersedes.
     pub(super) fn drive_select_bits(&mut self, lhs: &Expression) -> Option<(usize, u32, u32, bool)> {
         let (base, a, b) = match &lhs.kind {
-            ExprKind::RangeSelect {
-                expr,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind);
                 let l = self.eval_expr(left).to_i64()?;
                 let r = self.eval_expr(right).to_i64()?;
                 match kind {
@@ -339,7 +334,7 @@ impl Simulator {
     /// handling of a procedural assignment.
     fn drive_clocking_net(&mut self, net: &str, val: &Value) {
         let lval = Expression::new(
-            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -353,7 +348,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             crate::ast::Span::dummy(),
         );
         self.assign_value(&lval, val);
@@ -493,14 +488,22 @@ impl Simulator {
     fn apply_bound_select(&mut self, sel: &Expression, base: Value) -> Value {
         fn swap_base(e: &mut Expression, saved: Expression) {
             match &mut e.kind {
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. }
+                ExprKind::Index { expr, .. }
                     if Simulator::select_chain_base(expr).is_some() =>
                 {
                     swap_base(expr, saved)
                 }
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
-                    **expr = saved;
+                ExprKind::RangeSelect(__z)
+                    if Simulator::select_chain_base(&__z.expr).is_some() =>
+                {
+                    swap_base(&mut *__z.expr, saved)
                 }
+                ExprKind::Index { expr, .. } => {
+                    **expr = saved;
+                 },
+            ExprKind::RangeSelect(bx_range_select1) => {let expr = &mut bx_range_select1.expr;
+                    **expr = saved;
+                 }
                 _ => *e = saved,
             }
         }
@@ -539,7 +542,7 @@ impl Simulator {
             }
             ExprKind::Paren(x) => walk(x),
             ExprKind::Concatenation(parts) => parts.iter().for_each(walk),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 walk(count);
                 exprs.iter().for_each(walk);
             }
@@ -547,17 +550,18 @@ impl Simulator {
                 walk(expr);
                 walk(index);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select2) => {let (expr, left, right) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right);
                 walk(expr);
                 walk(left);
                 walk(right);
             }
-            ExprKind::Call { args, .. } | ExprKind::SystemCall { args, .. } => {
+            ExprKind::Call(bx_call) => {let args = &bx_call.args;
                 args.iter().for_each(walk)
-            }
-            ExprKind::Inside { expr, ranges } => {
+             },
+            ExprKind::SystemCall(bx_system_call) => {let args = &bx_system_call.args;
+                args.iter().for_each(walk)
+             }
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
                 walk(expr);
                 ranges.iter().for_each(walk);
             }
@@ -584,10 +588,10 @@ impl Simulator {
                 self.intra_saved.insert(idx, v.clone());
                 slots.push(idx);
                 *e = Expression::new(
-                    ExprKind::SystemCall {
+                    ExprKind::SystemCall(Box::new(SystemCallData {
                         name: INTRA_KEPT_MARKER.to_string(),
                         args: vec![Self::intra_slot_literal(idx, e.span)],
-                    },
+                    })),
                     e.span,
                 );
             }
@@ -611,7 +615,7 @@ impl Simulator {
             }
             ExprKind::Paren(x) => subs.push(x),
             ExprKind::Concatenation(parts) => subs.extend(parts.iter_mut()),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&mut bx_replication1.count, &mut bx_replication1.exprs);
                 subs.push(count);
                 subs.extend(exprs.iter_mut());
             }
@@ -619,17 +623,18 @@ impl Simulator {
                 subs.push(expr);
                 subs.push(index);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select3) => {let (expr, left, right) = (&mut bx_range_select3.expr, &mut bx_range_select3.left, &mut bx_range_select3.right);
                 subs.push(expr);
                 subs.push(left);
                 subs.push(right);
             }
-            ExprKind::Call { args, .. } | ExprKind::SystemCall { args, .. } => {
+            ExprKind::Call(bx_call1) => {let args = &mut bx_call1.args;
                 subs.extend(args.iter_mut())
-            }
-            ExprKind::Inside { expr, ranges } => {
+             },
+            ExprKind::SystemCall(bx_system_call1) => {let args = &mut bx_system_call1.args;
+                subs.extend(args.iter_mut())
+             }
+            ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&mut bx_inside1.expr, &mut bx_inside1.ranges);
                 subs.push(expr);
                 subs.extend(ranges.iter_mut());
             }
@@ -775,7 +780,7 @@ impl Simulator {
                         continue;
                     }
                     let lval = Expression::new(
-                        ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                        ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                             root: None,
                             module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
@@ -789,7 +794,7 @@ impl Simulator {
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
                             cached_resolved_name: crate::ast::cache::NameCache::new(),
                             bound: crate::ast::binding::Bound::UNSET,
-                        }),
+                        })),
                         crate::ast::Span::dummy(),
                     );
                     self.assign_value(&lval, &val);
@@ -1167,32 +1172,34 @@ impl Simulator {
             return st.clone();
         };
         let kind = match &e.kind {
-            ExprKind::SystemCall { name, args } => ExprKind::SystemCall {
+            ExprKind::SystemCall(bx_system_call2) => { let (name, args) = (&bx_system_call2.name, &bx_system_call2.args); ExprKind::SystemCall(Box::new(SystemCallData {
                 name: name.clone(),
                 args: args.iter().map(|a| self.deferred_value_arg(a)).collect(),
-            },
-            ExprKind::Call { func, args } => {
+            })) },
+            ExprKind::Call(bx_call2) => {
+                let (func, args) = (&bx_call2.func, &bx_call2.args);
                 let ports = self.deferred_action_ports(func);
                 let args = args
                     .iter()
                     .enumerate()
                     .map(|(index, arg)| {
-                        if let ExprKind::NamedArg { name, expr } = &arg.kind {
+                        if let ExprKind::NamedArg(bx_named_arg) = &arg.kind {
+                            let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr);
                             let port = ports.iter().find(|p| p.name.name == name.name);
                             return Expression::new(
-                                ExprKind::NamedArg {
+                                ExprKind::NamedArg(Box::new(NamedArgData {
                                     name: name.clone(),
                                     expr: expr.as_ref().map(|arg| {
                                         Box::new(self.deferred_call_arg(arg, port))
                                     }),
-                                },
+                                })),
                                 arg.span,
                             );
                         }
                         self.deferred_call_arg(arg, ports.get(index))
                     })
                     .collect();
-                ExprKind::Call { func: func.clone(), args }
+                ExprKind::Call(Box::new(CallData { func: func.clone(), args }))
             }
             _ => return st.clone(),
         };
@@ -1227,22 +1234,23 @@ impl Simulator {
         use crate::ast::decl::ClassMethodKind;
 
         let method = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 self.get_expr_type_name(expr).map(|class| (class, member.name.as_str()))
             }
             // At module scope an instance method can be a flattened identifier.
-            ExprKind::Ident(path) if path.path.len() > 1 => {
+            ExprKind::Ident(bx_ident) if (&**bx_ident).path.len() > 1 => { let path = &**bx_ident;
                 let mut receiver = path.clone();
                 receiver.path.pop();
-                let receiver = Expression::new(ExprKind::Ident(receiver), func.span);
+                let receiver = Expression::new(ExprKind::Ident(Box::new(receiver)), func.span);
                 self.get_expr_type_name(&receiver)
                     .zip(path.path.last().map(|part| part.name.name.as_str()))
             }
-            ExprKind::Ident(path) => self
+            ExprKind::Ident(bx_ident1) => { let path = &**bx_ident1; self
                 .class_context_stack
                 .last()
                 .and_then(Clone::clone)
-                .zip(path.path.first().map(|part| part.name.name.as_str())),
+                .zip(path.path.first().map(|part| part.name.name.as_str()))
+            }
             _ => None,
         };
         if let Some((class, method)) = method {
@@ -1516,15 +1524,19 @@ impl Simulator {
     /// A `$monitor`/`$fmonitor` argument that must NOT drive re-printing:
     /// `$time`, `$stime`, `$realtime` change every step (LRM §21.2.3).
     pub(super) fn is_monitor_time_arg(e: &Expression) -> bool {
-        matches!(&e.kind, ExprKind::SystemCall { name, .. }
+        matches!(&e.kind, ExprKind::SystemCall(__z)
         if matches!(
-            name.as_str(),
-            "$time"
-                | "$stime"
-                | "$realtime"
-                | "$__xz_time_at"
-                | "$__xz_stime_at"
-                | "$__xz_realtime_at"
+            &**__z,
+            SystemCallData { name, .. }
+                if matches!(
+                    name.as_str(),
+                    "$time"
+                        | "$stime"
+                        | "$realtime"
+                        | "$__xz_time_at"
+                        | "$__xz_stime_at"
+                        | "$__xz_realtime_at"
+                )
         ))
     }
 
