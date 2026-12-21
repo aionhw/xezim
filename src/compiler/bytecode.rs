@@ -210,7 +210,7 @@ type ElemPackedDims = (Vec<(i64, i64)>, bool);
 /// variants carry one, and they are what pushed the enum to 24 bytes — an
 /// awkward size that costs a three-instruction `lea/add/lea` to address and
 /// packs only 2.67 instructions per 64-byte cache line.
-type SigId = u32;
+pub type SigId = u32;
 
 /// Narrow a `usize` signal-table index to the in-instruction [`SigId`].
 ///
@@ -671,12 +671,17 @@ impl RegLiveness {
                         pc = *target as usize;
                         continue;
                     }
-                    Insn::BranchIfFalse(_, target)
-                    | Insn::BranchUnlessZero(_, target)
-                    | Insn::BranchIfSignalFalse(_, target, _)
-                    | Insn::CmpBranch(_, _, _, _, target)
-                    | Insn::CmpBranchConst(_, _, _, _, target) => {
+                    Insn::BranchIfFalse(_, target) => {
                         self.pending.push(*target as usize);
+                    }, Insn::BranchUnlessZero(_, target) => {
+                        self.pending.push(*target as usize);
+                    }, Insn::BranchIfSignalFalse(_, target, _) => {
+                        self.pending.push(*target as usize);
+                    }, Insn::CmpBranch(b_cmp_branch) => { let (_, _, _, _, target) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); {
+                        self.pending.push(*target as usize);
+                    } }
+                    Insn::CmpBranchConst(d) => {
+                        self.pending.push(d.target as usize);
                     }
                     Insn::CaseJump(_, jump) => {
                         self.pending.extend(jump.table.iter().map(|&t| t as usize));
@@ -1539,7 +1544,10 @@ impl<'a> BytecodeCompiler<'a> {
     pub fn set_process_locals(&mut self, locals: &HashMap<String, Value>) {
         for (name, value) in locals {
             let reg = self.alloc_reg();
-            self.emit(Insn::LoadProcessLocal(reg, name.clone().into_boxed_str()));
+            self.emit(Insn::LoadProcessLocal(LoadProcessLocalData::boxed(
+                reg,
+                name.clone().into_boxed_str(),
+            )));
             self.local_var_regs.insert(name.clone(), (reg, value.width));
             self.process_local_names.insert(name.clone());
         }
@@ -2015,6 +2023,7 @@ impl<'a> BytecodeCompiler<'a> {
         // is what most often separates a `LoadConst` from its consumer. Its
         // pattern is disjoint from `fuse_array_read_nba`'s, so the order
         // between the two does not matter.
+        Self::strength_reduce_shift(&mut self.insns, signal_widths);
         Self::fuse_binop_const(&mut self.insns);
         {
             use std::sync::OnceLock;
@@ -2061,12 +2070,9 @@ impl<'a> BytecodeCompiler<'a> {
         let mut nba_targets: Vec<u32> = Vec::new();
         for i in &self.insns {
             let id = match i {
-                Insn::NbaAssign(id, _, _)
-                | Insn::NbaAssignConst(id, _, _)
-                | Insn::NbaAssignRange(id, _, _, _)
-                | Insn::NbaAssignRangeDyn(id, _, _, _)
-                | Insn::NbaAssignArrayRead(id, _, _, _)
-                | Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
+                Insn::NbaAssign(id, _, _) => Some(*id as u32), Insn::NbaAssignRange(b_nba_assign_range) => { let (id, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); Some(*id as u32) }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (id, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); Some(*id as u32) }, Insn::NbaAssignBitDyn(id, _, _) => Some(*id as u32),
+                Insn::NbaAssignConst(d) => Some(d.signal_id as u32),
+                Insn::NbaAssignArrayRead(d) => Some(d.dst_sig as u32),
                 _ => None,
             };
             if let Some(id) = id {
@@ -2151,9 +2157,12 @@ fn real_math_function(name: &str) -> bool {
 /// Whether a member/select chain is rooted at a call (`mk().f0[1]`).
 fn chain_has_call_base(e: &Expression) -> bool {
     match &e.kind {
-        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
-            matches!(expr.kind, ExprKind::Call { .. }) || chain_has_call_base(expr)
-        }
+        ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr;
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
+         },
+            ExprKind::Index { expr, .. } => {
+            matches!(expr.kind, ExprKind::Call(_)) || chain_has_call_base(expr)
+         }
         _ => false,
     }
 }

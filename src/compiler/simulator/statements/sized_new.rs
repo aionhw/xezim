@@ -28,7 +28,7 @@ impl Simulator {
             self.pin_stmt_recv_calls(&[expr]);
             // §10.10, §13.4.1: a call returning an unpacked array contributes
             // the elements it returns, in order (the call runs once).
-            if matches!(expr.kind, ExprKind::Call { .. })
+            if matches!(expr.kind, ExprKind::Call(_))
                 && let Some(src) = self.ret_collection_operand(expr)
             {
                 if let Some(src) = src.filter(|s| !self.is_associative_array(s)) {
@@ -104,7 +104,7 @@ impl Simulator {
             {
                 continue;
             }
-            if let ExprKind::RangeSelect { expr: base, .. } = &expr.kind {
+            if let ExprKind::RangeSelect(bx_range_select) = &expr.kind {let base = &bx_range_select.expr;
                 // A computed object receiver must be resolved only once.
                 let computed = Self::recv_chain_call(base).is_some();
                 if !computed && self.append_fixed_slice_concat_values(expr, &mut all_vals) {
@@ -147,7 +147,7 @@ impl Simulator {
     fn nested_concat_reads_unpacked(&mut self, parts: &[Expression]) -> bool {
         parts.iter().any(|part| match &Self::unparen(part).kind {
             ExprKind::Concatenation(items) => self.nested_concat_reads_unpacked(items),
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => self
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. } => self
                 .receiver_decl_type(part, 0)
                 .is_some_and(|(_, rank)| !rank.is_element()),
             _ => false,
@@ -172,10 +172,10 @@ impl Simulator {
                     false => Some(Self::unparen(else_expr)),
                 }
             }
-            ExprKind::SystemCall { name, args }
-                if name == "$__xz_named_cast"
-                    && args.len() == 2
-                    && matches!(&args[0].kind, ExprKind::Ident(h)
+            ExprKind::SystemCall(bx_system_call)
+                if bx_system_call.name == "$__xz_named_cast"
+                    && bx_system_call.args.len() == 2
+                    && matches!(&bx_system_call.args[0].kind, ExprKind::Ident(h)
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
                         && {
                             let class = self
@@ -186,8 +186,8 @@ impl Simulator {
                             Self::typedef_dims_via_tables(&self.module, class, &h.path[0].name.name)
                                 .is_some()
                         })
-                    && self.concat_array_operand_like(&args[1]) =>
-            {
+                    && self.concat_array_operand_like(&bx_system_call.args[1]) =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 Some(Self::unparen(&args[1]))
             }
             _ => None,
@@ -230,16 +230,13 @@ impl Simulator {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new")
         };
         match &rvalue.kind {
-            ExprKind::Call { func, args } if is_new(func) && !args.is_empty() => {
+            ExprKind::Call(bx_call) if is_new(&bx_call.func) && !bx_call.args.is_empty() => {let (_func, args) = (&bx_call.func, &bx_call.args);
                 Some((&args[0], None))
             }
-            ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::Call {
-                    func: inner,
-                    args: iargs,
-                } if is_new(inner) && !iargs.is_empty() => Some((&iargs[0], args.first())),
+            ExprKind::Call(bx_call1) => { let (func, args) = (&bx_call1.func, &bx_call1.args); match &func.kind {
+                ExprKind::Call(bx_call2) if is_new(&bx_call2.func) && !bx_call2.args.is_empty() => { let (_inner, iargs) = (&bx_call2.func, &bx_call2.args); Some((&iargs[0], args.first())) },
                 _ => None,
-            },
+            } },
             _ => None,
         }
     }
@@ -656,7 +653,7 @@ impl Simulator {
                         pre_vals = Some(vals);
                     }
                 }
-                ExprKind::RangeSelect { .. } => {
+                ExprKind::RangeSelect(_bx_range_select1) => {
                     evaluated_src = true;
                     let mut vals = Vec::new();
                     if self.append_fixed_slice_concat_values(pat_se, &mut vals) {
@@ -665,7 +662,7 @@ impl Simulator {
                         pre_vals = Some(svals);
                     }
                 }
-                ExprKind::Call { .. } => {
+                ExprKind::Call(_bx_call3) => {
                     evaluated_src = true;
                     if let Some(Some(ret_src)) = self.ret_collection_operand(pat_se) {
                         if !self.is_associative_array(&ret_src) {
@@ -782,7 +779,7 @@ impl Simulator {
                         resolved_dyn_src = self.expr_assoc_name(pat_se);
                     }
                 }
-                ExprKind::MemberAccess { .. } => {
+                ExprKind::MemberAccess(_bx_member_access) => {
                     resolved_dyn_src = self.expr_assoc_name(pat_se);
                 }
                 _ => {}
