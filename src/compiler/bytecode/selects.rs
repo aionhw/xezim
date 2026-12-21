@@ -1,5 +1,6 @@
 //! Index chains, element selects and part-selects.
 
+use super::instructions::RangeSelectData;
 use super::*;
 
 /// A packed dimension a select takes (`BytecodeCompiler::local_select_dim`):
@@ -740,7 +741,9 @@ impl<'a> BytecodeCompiler<'a> {
         let hi = self.alloc_reg();
         self.emit(Insn::Add(hi, lo, ewm1));
         self.emit(Insn::Resize(hi, 32));
-        self.emit(Insn::RangeSelect(dest, value, hi, lo));
+        self.emit(Insn::RangeSelect(RangeSelectData::boxed(
+            dest, value, hi, lo,
+        )));
         self.insns[skip] = Insn::BranchIfFalse(valid, self.insns.len() as u32);
         Some(dest)
     }
@@ -773,7 +776,9 @@ impl<'a> BytecodeCompiler<'a> {
                 return None;
             }
             let (lo, hi) = (lo as u32 * ew, (hi as u32 + 1) * ew - 1);
-            me.emit(Insn::RangeSelectConst(dest, value, hi, lo));
+            me.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
+                dest, value, hi, lo,
+            )));
             Some(dest)
         };
         if kind == RangeKind::Constant {
@@ -826,7 +831,9 @@ impl<'a> BytecodeCompiler<'a> {
         let bit = self.emit_slot_bit(wide, ew, if up { 0 } else { ew - 1 });
         self.emit(Insn::Resize(bit, 32));
         self.emit(Insn::SetSigned(bit));
-        self.emit(Insn::RangeSelectW(dest, value, bit, total, up));
+        self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(
+            dest, value, bit, total, up,
+        )));
         // The elements out of range read as the default value too.
         if two_state {
             self.emit(Insn::DropXz(dest));
