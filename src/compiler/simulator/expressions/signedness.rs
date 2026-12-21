@@ -21,8 +21,8 @@ impl Simulator {
         // declared element type. A selected generate scope likewise names
         // independently stored signals.
         let physical = match &root.kind {
-            ExprKind::MemberAccess { .. } => self.vif_rebase_expr(root)
-                .or_else(|| self.fold_indexed_hier_path(root)),
+            ExprKind::MemberAccess(_bx_member_access) => { self.vif_rebase_expr(root)
+                .or_else(|| self.fold_indexed_hier_path(root)) },
             ExprKind::Ident(h) if h.path.len() > 1 || h.path.iter().any(|s| !s.selects.is_empty()) =>
                 self.vif_rebase_expr(root).or_else(|| {
                     h.path.iter().any(|s| !s.selects.is_empty())
@@ -37,7 +37,7 @@ impl Simulator {
         // declared type is its class's.
         if !self.packed_named_signed_props.is_empty() {
             let prop = match &root.kind {
-                ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                ExprKind::MemberAccess(bx_member_access1) => { let member = &bx_member_access1.member; Some(member.name.as_str()) },
                 ExprKind::Ident(h) if h.root.is_none() => h
                     .path
                     .last()
@@ -55,16 +55,16 @@ impl Simulator {
             // Rebasing intentionally leaves an identity-bound interface
             // unchanged. Its source node can still be a member access while
             // its physical signal declaration uses the flat instance path.
-            if let ExprKind::MemberAccess { expr: receiver, member } = &root.kind
-                && let Some((bound, _)) = self.vif_recv_target(receiver)
-            {
+            if let ExprKind::MemberAccess(bx_member_access2) = &root.kind
+                && let Some((bound, _)) = self.vif_recv_target(&bx_member_access2.expr)
+            {let (_receiver, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                 let name = format!("{bound}.{}", member.name);
                 return self.declared_signed_select_depth(&name) == Some(selects);
             }
             // §7.2, §7.4.1: a member written as a member access
             // (`sa[1].m[1]`, `f().m[1]`, `h.st.m[1]`).
-            return matches!(&root.kind, ExprKind::MemberAccess { member, .. }
-                if self.packed_named_signed_members.contains(member.name.as_str()))
+            return matches!(&root.kind, ExprKind::MemberAccess(__z)
+                if self.packed_named_signed_members.contains(__z.member.name.as_str()))
                 && self.lvalue_static_type(root).is_some_and(|dt| {
                     super::bytecode::signed_named_packed_elem_depth(&dt, &self.module.typedef_types)
                         == Some(selects)
@@ -266,9 +266,22 @@ impl super::elaborate::TypeEnv for Simulator {
     /// sees an operator shape.
     fn leaf_signedness(&mut self, expr: &Expression) -> Option<bool> {
         match &expr.kind {
-            ExprKind::Number(n) => Some(self.eval_number(n).is_signed),
+            ExprKind::Number(n) => Some(match &**n {
+                // Signedness is a TYPE attribute of the literal itself; no
+                // `Value` need be materialized just to read the 1-bit flag
+                // `eval_number` would stamp on it (issue #2028 #3).
+                NumberLiteral::Integer { signed, .. } => *signed,
+                // Real/time literals load as `is_real` f64 values (unsigned
+                // flag); an unbased-unsized literal is a 1-bit fill (unsigned).
+                NumberLiteral::Real(_)
+                | NumberLiteral::Time(_)
+                | NumberLiteral::UnbasedUnsized(_) => false,
+            }),
             ExprKind::Ident(h) => {
-                let hint = self.plain_ident_read(h).map(|v| v.is_signed).or_else(|| {
+                // Cheap borrow-only signedness probe (no `Value` is built or
+                // cloned); the declared-signedness fallbacks below run only
+                // when the name is not a plain local/property read.
+                let hint = self.plain_ident_signed_hint(h).or_else(|| {
                     let name = self.resolve_hier_name(h);
                     self.signal_name_to_id
                         .get(name.as_ref())
@@ -291,10 +304,10 @@ impl super::elaborate::TypeEnv for Simulator {
                 }
                 hint
             }
-            ExprKind::MemberAccess { .. } => self.member_signed_hint(expr).or_else(|| {
+            ExprKind::MemberAccess(_bx_member_access3) => { self.member_signed_hint(expr).or_else(|| {
                 self.get_expr_type_name(expr)
                     .and_then(|name| self.concrete_type_signed(&name))
-            }),
+            }) },
             ExprKind::Index { .. } => {
                 let mut root = expr;
                 let mut indices = 0;
@@ -350,12 +363,20 @@ impl super::elaborate::TypeEnv for Simulator {
                     super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types)
                 })
             }
-            ExprKind::Call { func, .. } => self.call_return_type(func).map(|dt| {
+            ExprKind::Call(bx_call) => { let func = &bx_call.func; self.call_return_type(func).map(|dt| {
                 super::elaborate::is_type_signed_resolved(&dt, &self.module.typedef_types)
-            }),
+            }) },
             _ => self
                 .get_expr_type_name(expr)
                 .and_then(|name| self.concrete_type_signed(&name)),
         }
+    }
+
+    /// Engine-specific §11.8.2 leaf self-determined width. Reaches the
+    /// simulator's leaf-width logic (`leaf_lrm_self_width`) directly — NOT
+    /// `lrm_self_width`, which would re-enter the oracle and loop forever on
+    /// this very hook.
+    fn leaf_width_opt(&mut self, expr: &Expression) -> Option<u32> {
+        self.leaf_lrm_self_width(expr)
     }
 }
