@@ -59,6 +59,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Read a no-break space as white space and a leading byte-order mark as
+  nothing, and report other non-ASCII source as a parse error instead of
+  panicking while rendering the diagnostic (§5.2).
 
 **Performance**
 
