@@ -485,7 +485,7 @@ fn literal(e: &Expression) -> Option<u64> {
     use xezim_core::ast::expr::{NumberBase, NumberLiteral};
     match &e.kind {
         ExprKind::Paren(x) => literal(x),
-        ExprKind::Number(NumberLiteral::Integer { value, base, .. }) => {
+        ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, base, ..  } = &**bx_number else { unreachable!() };
             let radix = match base {
                 NumberBase::Binary => 2,
                 NumberBase::Octal => 8,
@@ -538,7 +538,7 @@ fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
             }
             Some(out)
         }
-        ExprKind::MemberAccess { expr, member } => {
+        ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
             let mut out = segments(expr, port_actual)?;
             out.push(seg(&member.name));
             Some(out)
@@ -556,7 +556,8 @@ fn segments(e: &Expression, port_actual: bool) -> Option<Vec<Seg>> {
 fn start(e: &Expression) -> u32 {
     match &e.kind {
         ExprKind::Ident(h) => h.path.first().map_or(e.span.start, |s| s.name.span.start),
-        ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => start(expr),
+        ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; start(expr) },
+            ExprKind::Index { expr, .. } => { start(expr) },
         _ => e.span.start,
     }
 }
@@ -565,7 +566,7 @@ fn start(e: &Expression) -> u32 {
 fn selects(e: &Expression, f: &mut dyn FnMut(&Expression)) {
     match &e.kind {
         ExprKind::Ident(h) => h.path.iter().flat_map(|s| &s.selects).for_each(f),
-        ExprKind::MemberAccess { expr, .. } => selects(expr, f),
+        ExprKind::MemberAccess(bx_member_access2) => { let expr = &bx_member_access2.expr; selects(expr, f) },
         ExprKind::Index { expr, index } => {
             selects(expr, f);
             f(index);
@@ -641,7 +642,7 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(else_expr);
         }
         ExprKind::Concatenation(xs) => xs.iter().for_each(each),
-        ExprKind::Replication { count, exprs } => {
+        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
             each(count);
             exprs.iter().for_each(each);
         }
@@ -659,20 +660,20 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
                 }
             }
         }
-        ExprKind::Call { func, args } => {
+        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
             each(func);
             args.iter().for_each(each);
         }
-        ExprKind::SystemCall { name, args } if !scope_args(name) => args.iter().for_each(each),
-        ExprKind::NamedArg { expr: Some(x), .. }
-        | ExprKind::Paren(x)
-        | ExprKind::Matches { expr: x, .. }
-        | ExprKind::MemberAccess { expr: x, .. }
-        | ExprKind::RandomizeWith { call: x, .. }
-        | ExprKind::Tagged { inner: Some(x), .. }
-        | ExprKind::ShallowCopy { source: x }
-        | ExprKind::TypedPattern { pattern: x, .. } => each(x),
-        ExprKind::Inside { expr, ranges } => {
+        ExprKind::SystemCall(bx_system_call) if !scope_args(&bx_system_call.name) => { let (_name, args) = (&bx_system_call.name, &bx_system_call.args); args.iter().for_each(each) },
+        ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(x) = bx_named_arg.expr.as_ref() else { unreachable!() }; each(x) },
+            ExprKind::Paren(x) => { each(x) },
+            ExprKind::Matches { expr: x, .. } => { each(x) },
+            ExprKind::MemberAccess(bx_member_access3) => { let x = &bx_member_access3.expr; each(x) },
+            ExprKind::RandomizeWith(bx_randomize_with) => { let x = &bx_randomize_with.call; each(x) },
+            ExprKind::Tagged(bx_tagged) if bx_tagged.inner.is_some() => { let Some(x) = bx_tagged.inner.as_ref() else { unreachable!() }; each(x) },
+            ExprKind::ShallowCopy { source: x } => { each(x) },
+            ExprKind::TypedPattern { pattern: x, .. } => { each(x) },
+        ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
             each(expr);
             ranges.iter().for_each(each);
         }
@@ -680,9 +681,7 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(expr);
             each(index);
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
+        ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right);
             each(expr);
             each(left);
             each(right);
@@ -695,13 +694,11 @@ fn expr_refs_in(e: &Expression, out: &mut Vec<Ref>, port_actual: bool) {
             each(lvalue);
             each(rvalue);
         }
-        ExprKind::StreamOp {
-            slice_size, exprs, ..
-        } => {
+        ExprKind::StreamOp(bx_stream_op) => {let (slice_size, exprs) = (&bx_stream_op.slice_size, &bx_stream_op.exprs);
             slice_size.iter().for_each(|x| each(x));
             exprs.iter().for_each(each);
         }
-        ExprKind::SvaClocked { events, body } => {
+        ExprKind::SvaClocked(bx_sva_clocked) => {let (events, body) = (&bx_sva_clocked.events, &bx_sva_clocked.body);
             for event in events {
                 each(&event.expr);
                 event.iff.iter().for_each(&mut each);
