@@ -205,7 +205,7 @@ pub(super) struct BulkCopyRun {
 ///   re-evaluates the gate, which restores the mask with the current value
 ///   of the masked input in hand (same-delta changes of both inputs are
 ///   read together).
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct CtlGate {
     /// The original binary gate or mux.
     pub(super) op: FusedGate,
@@ -338,7 +338,7 @@ pub(super) enum GateBin {
     Xor,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum FusedGate {
     /// dst = src, or dst = ~src when invert
     Buf1 {
@@ -369,6 +369,17 @@ pub(super) enum FusedGate {
         inputs: [BitRef; 3],
         input_count: u8,
         table: u64,
+    },
+    /// Zero-delay combinational UDP with 4..=10 variable inputs folded into a
+    /// dedicated 3^n compact current-input truth table (n≤3 keeps `UdpLut3`
+    /// above). Constant-tied terminals are folded in at build, so `input_count`
+    /// counts only the variable inputs and the table holds just `3^n` bytes,
+    /// not the sequential `3^(2n+1)` dense cube. Reads exist via the shared
+    /// table, so it stays cheap to clone like the rest of the fused line.
+    UdpCombLut {
+        dst: BitRef,
+        inputs: Box<[BitRef]>,
+        table: std::sync::Arc<[u8]>,
     },
 }
 

@@ -4,6 +4,24 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// A compiled, deduplicated UDP program shared by every instance of a given
+/// primitive name. Cached here so the sequential event filter — a scan over up
+/// to `n · 3^(2n+1)` LUT cells — is compiled once per UDP definition rather
+/// than once per instance (a 50 000-flop netlist would otherwise re-scan it on
+/// every DFF at build time).
+struct UdpProgram {
+    /// The primitive's table rows.
+    rows: Arc<[crate::ast::decl::UdpTableRow]>,
+    /// Sequential dense transition LUT (`None` when it would be too large or
+    /// the primitive is combinational), plus its input-state stride.
+    transition_lut: Option<Arc<[u8]>>,
+    lut_input_states: usize,
+    /// Cached event filter: the single event-bearing input and the transition
+    /// mask for the state machine (see `compile_udp_event_filter`).
+    event_input: Option<u8>,
+    event_transition_mask: u16,
+}
+
 impl Simulator {
     /// `--primitive-verbose` terminal annotation: the net's current 4-state
     /// value at lowering time plus an IMPLICIT-NET marker. A UDP terminal
@@ -43,11 +61,7 @@ impl Simulator {
         let mut pv_implicit_terms = 0usize;
         let mut programs: HashMap<
             String,
-            (
-                Arc<[crate::ast::decl::UdpTableRow]>,
-                Option<Arc<[u8]>>,
-                usize,
-            ),
+            UdpProgram,
         > = HashMap::default();
         let mut pv_lut = 0usize;
         let mut pv_event_filtered = 0usize;
@@ -280,77 +294,118 @@ impl Simulator {
                 .map(|b| b.sig_id)
                 .collect();
             let write_ids: Vec<u32> = vec![out_ref.sig_id];
-            let (rows, transition_lut, lut_input_states) =
+            // Fetch or build the deduplicated program for this UDP name. The
+            // sequential event filter is compiled once here (P1) — the map is
+            // the cache — so a 50k-flop netlist doesn't re-scan the dense LUT
+            // on every instance at build.
+            let (rows, transition_lut, lut_input_states, event_input, event_transition_mask) = {
                 if let Some(program) = programs.get(&inst.udp_name) {
-                    program.clone()
+                    (
+                        program.rows.clone(),
+                        program.transition_lut.clone(),
+                        program.lut_input_states,
+                        program.event_input,
+                        program.event_transition_mask,
+                    )
                 } else {
                     let rows: Arc<[crate::ast::decl::UdpTableRow]> =
                         Arc::from(inst.rows.into_boxed_slice());
                     let (transition_lut, lut_input_states) =
                         Self::compile_udp_transition_lut(&rows, n, inst.is_sequential)
                             .map_or((None, 0), |(lut, states)| (Some(Arc::from(lut)), states));
-                    let program = (rows, transition_lut, lut_input_states);
-                    programs.insert(inst.udp_name.clone(), program.clone());
-                    program
-                };
+                    let (event_input, event_transition_mask) = if inst.is_sequential {
+                        transition_lut
+                            .as_ref()
+                            .and_then(|lut| Self::compile_udp_event_filter(lut, lut_input_states, n))
+                            .map_or((None, 0), |(input, mask)| (Some(input as u8), mask))
+                    } else {
+                        (None, 0)
+                    };
+                    let program = UdpProgram {
+                        rows: rows.clone(),
+                        transition_lut: transition_lut.clone(),
+                        lut_input_states,
+                        event_input,
+                        event_transition_mask,
+                    };
+                    programs.insert(inst.udp_name.clone(), program);
+                    (rows, transition_lut, lut_input_states, event_input, event_transition_mask)
+                }
+            };
             if transition_lut.is_some() {
                 pv_lut += 1;
             }
-            let (event_input, event_transition_mask) = if inst.is_sequential {
-                transition_lut
-                    .as_ref()
-                    .and_then(|lut| Self::compile_udp_event_filter(lut, lut_input_states, n))
-                    .map_or((None, 0), |(input, mask)| (Some(input as u8), mask))
-            } else {
-                (None, 0)
-            };
             if event_input.is_some() {
                 pv_event_filtered += 1;
             }
-            if !inst.is_sequential
-                && rise == 0
-                && fall == 0
-                && n <= 3
-                && in_refs.iter().all(|input| input.sig_id != u32::MAX)
-            {
-                if let Some(lut) = transition_lut.as_ref() {
-                    let mut inputs = [out_ref; 3];
-                    inputs[..n].copy_from_slice(&in_refs);
-                    let mut table = 0u64;
-                    // For a combinational UDP, previous inputs and state do
-                    // not participate in row matching. Extract one current-
-                    // input plane from the general transition table.
-                    let prev_x = lut_input_states.saturating_sub(1);
-                    for cur_idx in 0..lut_input_states {
-                        let idx = ((2 * lut_input_states + prev_x) * lut_input_states) + cur_idx;
-                        table |= u64::from(lut[idx]) << (cur_idx * 2);
-                    }
-                    entries.push(CombEntry {
-                        item: CombItem::FusedGate {
-                            op: FusedGate::UdpLut3 {
+            // Combinational zero-delay UDP: lower to a compact current-input
+            // LUT. Constant-tied terminals (1'b0/1'b1/x) are folded in at build,
+            // so the effective input count and hence the 3^n table reflect only
+            // the variable inputs. Up to 3 variable inputs inline into the
+            // 64-bit `UdpLut3` fast path; 4..=10 use the boxed `UdpCombLut`
+            // (3^n bytes, instead of the sequential cube's 3^(2n+1)). Wider or
+            // delayed UDPs fall through to the runtime `UdpRuntime` path.
+            if !inst.is_sequential && rise == 0 && fall == 0 {
+                let var_count = in_refs.iter().filter(|b| b.sig_id != u32::MAX).count();
+                if var_count <= 10 {
+                    // Per-terminal current-input code: variable -> 0xFF sentinel,
+                    // constant -> its fixed 4-state code (z normalized to x).
+                    let codes: Vec<u8> = in_refs
+                        .iter()
+                        .map(|b| {
+                            if b.sig_id == u32::MAX {
+                                b.bit.min(2) as u8
+                            } else {
+                                0xFF
+                            }
+                        })
+                        .collect();
+                    if let Some(comb_lut) = Self::compile_udp_comb_lut(&rows, &codes) {
+                        let var_refs: Vec<BitRef> = in_refs
+                            .iter()
+                            .filter(|b| b.sig_id != u32::MAX)
+                            .copied()
+                            .collect();
+                        let op = if var_count <= 3 {
+                            let mut inputs = [out_ref; 3];
+                            inputs[..var_refs.len()].copy_from_slice(&var_refs);
+                            let mut table = 0u64;
+                            for (i, &v) in comb_lut.iter().enumerate() {
+                                table |= u64::from(v) << (i * 2);
+                            }
+                            FusedGate::UdpLut3 {
                                 dst: out_ref,
                                 inputs,
-                                input_count: n as u8,
+                                input_count: var_count as u8,
                                 table,
-                            },
-                        },
-                        cold: Box::new(CombEntryCold {
-                            rhs_time_scope: None,
-                            scope_hint: None,
-                            read_signal_ids: read_ids,
-                            write_signal_ids: write_ids,
-                            span: inst.span,
-                            cov: None,
-                            time0_effects: false,
-                            alias_t0_reads: None,
-                            read_packed_segs: Vec::new(),
-                            read_sig_ranges: Vec::new(),
-                            always_pid: None,
-                        }),
-                        has_unresolved_reads: false,
-                        defer_at_time0: false,
-                    });
-                    continue;
+                            }
+                        } else {
+                            FusedGate::UdpCombLut {
+                                dst: out_ref,
+                                inputs: var_refs.into_boxed_slice(),
+                                table: std::sync::Arc::from(comb_lut),
+                            }
+                        };
+                        entries.push(CombEntry {
+                            item: CombItem::FusedGate { op },
+                            cold: Box::new(CombEntryCold {
+                                rhs_time_scope: None,
+                                scope_hint: None,
+                                read_signal_ids: read_ids,
+                                write_signal_ids: write_ids,
+                                span: inst.span,
+                                cov: None,
+                                time0_effects: false,
+                                alias_t0_reads: None,
+                                read_packed_segs: Vec::new(),
+                                read_sig_ranges: Vec::new(),
+                                always_pid: None,
+                            }),
+                            has_unresolved_reads: false,
+                            defer_at_time0: false,
+                        });
+                        continue;
+                    }
                 }
             }
             self.udp_runtime.push(UdpRuntime {
@@ -572,6 +627,47 @@ impl Simulator {
             }
         }
         Some((lut.into_boxed_slice(), input_states))
+    }
+
+    /// Build a dedicated `3^n` current-input truth table for a zero-delay
+    /// combinational UDP. `codes` gives each terminal's fixed input: `0xFF`
+    /// marks a VARIABLE input, any other value (0/1/2, z already normalized to
+    /// x) is a CONSTANT terminal folded in at build time. The returned table is
+    /// indexed by the variable inputs only (in `codes` order), so `n` above is
+    /// the count of `0xFF` entries — `3^n` bytes, never the sequential cube's
+    /// `3^(2n+1)`. Unmatched input vectors default to x (2), matching the dense
+    /// transition LUT's level-dominance default. Returns `None` only if `n` is
+    /// too large to enumerate (capped by the caller at `n <= 10`).
+    fn compile_udp_comb_lut(
+        rows: &[crate::ast::decl::UdpTableRow],
+        codes: &[u8],
+    ) -> Option<Box<[u8]>> {
+        let total = codes.len();
+        let n = codes.iter().filter(|c| **c == 0xFF).count();
+        let input_states = 3usize.checked_pow(n as u32)?;
+        let mut lut = vec![2u8; input_states];
+        let mut cur = vec![0u8; total];
+        for eff_idx in 0..input_states {
+            let mut e = eff_idx;
+            for (i, code) in codes.iter().enumerate() {
+                cur[i] = if *code == 0xFF {
+                    let d = (e % 3) as u8;
+                    e /= 3;
+                    d
+                } else {
+                    *code
+                };
+            }
+            let mut next = 2u8;
+            for row in rows {
+                if let Some(output) = Self::udp_match_row(row, &cur, &cur, 0, false) {
+                    next = output.unwrap_or(2);
+                    break;
+                }
+            }
+            lut[eff_idx] = next;
+        }
+        Some(lut.into_boxed_slice())
     }
 
     /// Find a single event-bearing input for an edge-triggered sequential UDP.

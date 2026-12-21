@@ -509,6 +509,21 @@ impl Simulator {
                 }
                 (dst, ((table >> (lut_idx * 2)) & 3) as u8)
             }
+            FusedGate::UdpCombLut {
+                dst,
+                inputs,
+                table,
+            } => {
+                let mut lut_idx = 0usize;
+                let mut place = 1usize;
+                for input in inputs.iter() {
+                    let code =
+                        self.signal_table[input.sig_id as usize].get_bit_code(input.bit as usize);
+                    lut_idx += usize::from(code.min(2)) * place;
+                    place *= 3;
+                }
+                (dst, table[lut_idx])
+            }
         };
         (*dst, new_bit)
     }

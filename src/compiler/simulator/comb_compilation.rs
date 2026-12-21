@@ -5773,6 +5773,15 @@ impl Simulator {
                                 "udp3".to_string(),
                                 Vec::new(),
                             ),
+                            FusedGate::UdpCombLut { dst, inputs, .. } => (
+                                gate_dst(dst).0,
+                                gate_dst(dst).1,
+                                "udpComb".to_string(),
+                                inputs
+                                    .iter()
+                                    .map(|i| (i.sig_id, i.bit))
+                                    .collect(),
+                            ),
                         };
                         let dw = self.signal_widths.get(dst as usize).copied().unwrap_or(1);
                         if dw <= 1 {
@@ -6524,7 +6533,7 @@ impl Simulator {
                         let gates: Vec<FusedGate> = chunk
                             .iter()
                             .map(|&m| match &entries[m].item {
-                                CombItem::FusedGate { op } => *op,
+                                CombItem::FusedGate { op } => op.clone(),
                                 _ => unreachable!("class 3 admits only FusedGate"),
                             })
                             .collect();
