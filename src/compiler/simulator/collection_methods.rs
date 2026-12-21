@@ -3701,7 +3701,7 @@ impl Simulator {
             _ => array,
         };
         match &recv.kind {
-            ExprKind::MemberAccess { expr: inner, .. } => self.eval_handle_expr(inner),
+            ExprKind::MemberAccess(access) => self.eval_handle_expr(&access.expr),
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 self.eval_handle_expr(&Self::hier_receiver_expr(h, recv.span))
             }
