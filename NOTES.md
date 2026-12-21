@@ -17,6 +17,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- Resolve a bare class-local typedef used as a specialization argument
+  (`box#(T)`, `cfg_db#(vif)`) in its declaring class scope even when another
+  class declares a same-named typedef with a different target (§6.18,
+  §8.23, §8.25); the two specializations no longer collapse onto one keyed
+  by the bare name. An unpacked-array typedef (`typedef int T[4]`) in one
+  class no longer lends its dimensions to a same-named scalar typedef in a
+  same-named class in another package.
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

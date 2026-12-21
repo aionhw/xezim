@@ -2501,7 +2501,16 @@ impl Simulator {
                 // so the caller canonicalizes it like a direct naming.
                 return if cur != name { Some(cur) } else { None };
             }
-            if self.module.typedef_unpacked_dims.contains_key(&cur) {
+            // §6.22.1: a typedef carrying unpacked dimensions stands
+            // for the ARRAY type, not its element type — never spell
+            // it as the element here (`typedef int T[4]` is not `int`).
+            // The lookup is class-context-aware like
+            // `lookup_typedef_target`: the bare leaf a method writes
+            // must find the class-qualified entry (`A::T`).
+            if self
+                .typedef_unpacked_dims_of(&cur)
+                .is_some_and(|d| !d.is_empty())
+            {
                 return None;
             }
             let dt = self.lookup_typedef_target(&cur)?;
@@ -2578,10 +2587,54 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(cn).filter(|_| hops < 64) else {
                     break;
                 };
+                // §8.25: a type parameter hides a same-named typedef.
+                if cd.type_param_names.iter().any(|t| t == name) {
+                    return None;
+                }
                 if let Some(d) = cd.typedef_unpacked_dims.get(name) {
                     return Some(d);
                 }
-                if cd.typedef_targets.contains_key(name) {
+                // §6.18, §8.23: a typedef name several classes declare
+                // is keyed class-qualified (`A::T`) in the class table;
+                // the bare leaf a method of the declaring class writes
+                // must find it, preferring this class's own qualified
+                // spelling (package and specialization dropped as in
+                // `lookup_typedef_target`). Only the class's own table
+                // is probed: the module table keys a class typedef by
+                // its bare class prefix (`agent::T`), so probing it
+                // here would let a same-named class in another package
+                // (`pkg2::agent` with a scalar `typedef longint T`)
+                // steal this spelling's dimensions from the `agent`
+                // that declared them. Elaboration already records
+                // every unpacked typedef of `cd` in its own table.
+                let bare = cn.split('<').next().unwrap_or(cn);
+                let own = [
+                    format!("{cn}::{name}"),
+                    format!("{bare}::{name}"),
+                    format!("{}::{name}", bare.rsplit("::").next().unwrap_or(bare)),
+                ];
+                for key in &own {
+                    if let Some(d) = cd.typedef_unpacked_dims.get(key) {
+                        return Some(d);
+                    }
+                }
+                let mut leaf: Vec<(&String, &Vec<crate::ast::types::UnpackedDimension>)> = cd
+                    .typedef_unpacked_dims
+                    .iter()
+                    .filter(|(k, _)| k.rsplit("::").next() == Some(name))
+                    .collect();
+                leaf.sort_by(|a, b| a.0.cmp(b.0));
+                if leaf.len() == 1 {
+                    return Some(leaf[0].1);
+                }
+                if cd.typedef_targets.contains_key(name)
+                    || cd
+                        .typedef_targets
+                        .keys()
+                        .any(|k| k.rsplit("::").next() == Some(name))
+                {
+                    // This class declares the typedef and it carries no
+                    // unpacked dimensions; no outer table may answer.
                     return None;
                 }
                 cur = cd.extends.as_deref();
@@ -2706,16 +2759,19 @@ impl Simulator {
         }
     }
 
-    /// §6.22.1: the typedef that stands, in specialization keys, for the
+    /// §6.22.1: the key that stands, in specialization keys, for the
     /// unpacked array type the typedef `name` names: the first (by name)
     /// design-level typedef of a matching type. `db#(intq_t)` and
     /// `db#(tq_t)` (`typedef T tq_t[$]` inside `mon#(int)`) are one
-    /// specialization. None when `name` is no unpacked typedef or no
-    /// design-level typedef matches it.
+    /// specialization. When no design-level typedef spells the type (a
+    /// class-local `typedef int T[4]`), the type's own canonical text
+    /// is the key, dimensions included — the bare leaf would collide
+    /// with a same-named typedef of another type in another class, and
+    /// the element type alone would collapse `box#(int[4])` onto
+    /// `box#(int)`. None when `name` is no unpacked typedef; the
+    /// name set is the fast reject, so a fragment that is no unpacked
+    /// typedef never pays for a type-key computation.
     pub(super) fn unpacked_typedef_rep(&self, name: &str) -> Option<String> {
-        if self.module.typedef_unpacked_dims.is_empty() {
-            return None;
-        }
         let names = self.unpacked_typedef_names.get_or_init(|| {
             let mut set: HashSet<String> = HashSet::default();
             let add = |n: &str, set: &mut HashSet<String>| {
@@ -2802,7 +2858,7 @@ impl Simulator {
             }
             m
         });
-        reps.get(&key).cloned()
+        Some(reps.get(&key).cloned().unwrap_or(key))
     }
 
     /// Normalize layout whitespace outside of double-quoted string literals so that

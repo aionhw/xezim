@@ -325,9 +325,16 @@ impl Simulator {
                     }
                 }
             }
+            // Every target `typedef_alias_frag` can spell must pass this
+            // gate — including `logic [7:0]` vectors and signed atoms
+            // (`int unsigned`): leaving them out kept same-named
+            // class-local typedefs of those types keyed by the bare
+            // leaf, and let an unrelated class's `typedef int T;` open
+            // the gate for them by leaf alone.
             let alias_target = |dt: &DataType| match dt {
                 DataType::Interface { .. }
-                | DataType::IntegerAtom { signing: None, .. }
+                | DataType::IntegerAtom { .. }
+                | DataType::IntegerVector { .. }
                 | DataType::Real { .. }
                 | DataType::Simple { .. } => true,
                 DataType::TypeReference {
@@ -337,40 +344,60 @@ impl Simulator {
                 } => dimensions.is_empty() && type_args.is_empty(),
                 _ => false,
             };
-            let mut alias_typedefs: HashSet<String> = self
-                .module
-                .typedef_types
-                .iter()
-                .filter(|(_, dt)| alias_target(dt))
-                .map(|(n, _)| n.clone())
-                .collect();
+            // §6.18, §8.23: a typedef name several classes declare is
+            // keyed class-qualified (`A::T`); the bare leaf is how a method
+            // of the declaring class writes it (`box#(T)`), so the leaf
+            // must pass this gate too. Resolution itself stays
+            // context-aware (`lookup_typedef_target`): with no enclosing
+            // class declaring the leaf, the lookup misses and the fragment
+            // keeps its verbatim keying.
+            let mut alias_typedefs: HashSet<String> = HashSet::default();
+            let mut add_alias = |n: &String| {
+                alias_typedefs.insert(n.clone());
+                if let Some((_, leaf)) = n.rsplit_once("::") {
+                    alias_typedefs.insert(leaf.to_string());
+                }
+            };
+            for (n, dt) in self.module.typedef_types.iter() {
+                if alias_target(dt) {
+                    add_alias(n);
+                }
+            }
             for cd in self.module.classes.values() {
-                alias_typedefs.extend(
-                    cd.typedef_targets
-                        .iter()
-                        .filter(|(_, dt)| alias_target(dt))
-                        .map(|(n, _)| n.clone()),
-                );
+                for (n, dt) in cd.typedef_targets.iter() {
+                    if alias_target(dt) {
+                        add_alias(n);
+                    }
+                }
             }
             // Typedefs (module or class scope) aliasing a CLASS-SCOPED type
             // (`typedef R::elem_t et_t;`) — see `scoped_typedef_concrete`.
             let scoped_target = |dt: &DataType| {
                 matches!(dt, DataType::TypeReference { name, .. } if name.has_scope())
             };
-            let mut scoped_typedefs: HashSet<String> = self
-                .module
-                .typedef_types
-                .iter()
-                .filter(|(_, dt)| scoped_target(dt))
-                .map(|(n, _)| n.clone())
-                .collect();
+            // Same leaf insertion as `alias_typedefs` above: a
+            // same-named class-local scoped typedef is keyed `A::et_t`,
+            // but `scoped_typedef_concrete` gates on the bare leaf a
+            // method writes, so the leaf must be present too (the
+            // lookup itself stays class-context-aware).
+            let mut scoped_typedefs: HashSet<String> = HashSet::default();
+            let mut add_scoped = |n: &String| {
+                scoped_typedefs.insert(n.clone());
+                if let Some((_, leaf)) = n.rsplit_once("::") {
+                    scoped_typedefs.insert(leaf.to_string());
+                }
+            };
+            for (n, dt) in self.module.typedef_types.iter() {
+                if scoped_target(dt) {
+                    add_scoped(n);
+                }
+            }
             for cd in self.module.classes.values() {
-                scoped_typedefs.extend(
-                    cd.typedef_targets
-                        .iter()
-                        .filter(|(_, dt)| scoped_target(dt))
-                        .map(|(n, _)| n.clone()),
-                );
+                for (n, dt) in cd.typedef_targets.iter() {
+                    if scoped_target(dt) {
+                        add_scoped(n);
+                    }
+                }
             }
             // Class typedefs of a virtual interface (`typedef virtual bus_if
             // vif_t;`), by leaf: the names `class_scope_typedef_target`

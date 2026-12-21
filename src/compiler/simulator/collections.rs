@@ -2035,8 +2035,42 @@ impl Simulator {
             let mut cur = Some(ctx);
             while let Some(cname) = cur {
                 if let Some(cls) = self.module.classes.get(&cname) {
+                    // §8.25: a type parameter of the enclosing class hides a
+                    // same-named typedef of a base class; it is not a
+                    // typedef at all, so no table below may answer for it.
+                    if cls.type_param_names.iter().any(|t| t == nm) {
+                        return None;
+                    }
                     if let Some(dt) = cls.typedef_targets.get(nm).cloned() {
                         return Some(dt);
+                    }
+                    // §6.18, §8.23: a typedef name several classes declare
+                    // is keyed by its class-qualified spelling (`A::T`), so
+                    // the bare name a method of `A` writes (`box#(T)`) hits
+                    // no exact key. Within the enclosing class (or a base)
+                    // the leaf is unambiguous: take its sole leaf match,
+                    // preferring this class's own qualified spelling.
+                    let mut leaf: Vec<(&String, &crate::ast::types::DataType)> = cls
+                        .typedef_targets
+                        .iter()
+                        .filter(|(k, _)| k.rsplit("::").next() == Some(nm))
+                        .collect();
+                    leaf.sort_by(|a, b| a.0.cmp(b.0));
+                    // The declaring spelling may drop the package
+                    // (`pkg::agent` context, `agent::vif` key) or the
+                    // specialization (`agent<8>` context).
+                    let bare = cname.split('<').next().unwrap_or(&cname);
+                    let own = [
+                        format!("{cname}::{nm}"),
+                        format!("{bare}::{nm}"),
+                        format!("{}::{nm}", bare.rsplit("::").next().unwrap_or(bare)),
+                    ];
+                    if let Some((_, dt)) = leaf
+                        .iter()
+                        .find(|(k, _)| own.iter().any(|o| o == *k))
+                        .or_else(|| (leaf.len() == 1).then(|| &leaf[0]))
+                    {
+                        return Some((*dt).clone());
                     }
                     cur = cls.extends.clone();
                 } else {
