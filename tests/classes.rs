@@ -709,6 +709,8 @@ mod ctor_dispatch_and_p_format;
 
 #[path = "classes/assoc_enum_key_class_property.rs"]
 mod assoc_enum_key_class_property;
+#[path = "classes/foreach_key_type_member_chain.rs"]
+mod foreach_key_type_member_chain;
 
 #[path = "classes/array_of_collections_property.rs"]
 mod array_of_collections_property;

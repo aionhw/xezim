@@ -372,57 +372,41 @@ impl Simulator {
         // is by value, so drop the type binding on the way out too.
         let fe_key_type_var: Option<String> = (|| {
             let arr_name = Self::foreach_array_root_name(array)?;
-            // A subroutine-local array's key type lives in its frame's
-            // overlay (see the local associative-array declaration); ""
-            // there means an unnamed key type shadowing an outer array.
-            let local_kt = self.local_typedef_type_of(&format!("{}[]", arr_name));
-            if local_kt.as_deref() == Some("") {
-                return None;
-            }
-            // Module/package-scope collections record the key type in
-            // the module map; a CLASS PROPERTY records it on its class
-            // (§3b): walk `this`'s hierarchy when the module map
-            // misses — UVM's `severity_count[uvm_severity]` lives on
-            // uvm_report_server, and without this the summary printed
-            // members of an unrelated enum for every severity.
-            let kt = local_kt
-                .or_else(|| self.module.assoc_key_type_names.get(&arr_name).cloned())
-                .or_else(|| {
-                    // `foreach (c.data[k])`: the property's class is the
-                    // receiver's, not `this`'s.
-                    let recv = match &array.kind {
-                        ExprKind::Index { expr: b, .. } => &**b,
-                        _ => array,
-                    };
-                    let recv_handle = match &recv.kind {
-                        ExprKind::MemberAccess { expr: inner, .. } => self.eval_handle_expr(inner),
-                        ExprKind::Ident(h) if h.path.len() >= 2 => {
-                            self.eval_ident_handle(&h.path[0].name.name)
-                        }
-                        _ => None,
-                    };
-                    let handle = match recv_handle {
-                        Some(h) => h,
-                        None => self.this_stack.last().copied().flatten()?,
-                    };
-                    let mut cur = self
-                        .heap
-                        .get(handle)
-                        .and_then(|o| o.as_ref())
-                        .map(|i| i.class_name.to_string());
-                    let mut seen: HashSet<String> = HashSet::default();
-                    while let Some(cn) = cur {
-                        if !seen.insert(cn.clone()) {
-                            break;
-                        }
-                        let cd = self.module.classes.get(&cn)?;
-                        if let Some(kt) = cd.assoc_key_types.get(&arr_name) {
-                            return Some(kt.clone());
-                        }
-                        cur = cd.extends.clone();
+            // `foreach (c.data[k])`, `foreach (e.cfg.files[k])`: a target
+            // reached through a handle names that object's property, whose
+            // class records its key type; a same-named local or
+            // module-scope array is a different collection (§12.7.3).
+            let receiver = self.foreach_receiver_handle(array);
+            let declared = receiver.and_then(|h| self.property_assoc_key_type(h, &arr_name, false));
+            let kt = match declared {
+                Some(kt) => kt,
+                None => {
+                    // A subroutine-local array's key type lives in its
+                    // frame's overlay (see the local associative-array
+                    // declaration); "" there means an unnamed key type
+                    // shadowing an outer array.
+                    let local_kt = self.local_typedef_type_of(&format!("{}[]", arr_name));
+                    if local_kt.as_deref() == Some("") {
+                        return None;
                     }
-                    None
-                })?;
+                    // Module/package-scope collections record the key type
+                    // in the module map; a CLASS PROPERTY records it on its
+                    // class (§3b): walk `this`'s hierarchy when the module
+                    // map misses — UVM's `severity_count[uvm_severity]`
+                    // lives on uvm_report_server, and without this the
+                    // summary printed members of an unrelated enum for
+                    // every severity.
+                    local_kt
+                        .or_else(|| self.module.assoc_key_type_names.get(&arr_name).cloned())
+                        .or_else(|| {
+                            if receiver.is_some() {
+                                return None;
+                            }
+                            let this = self.this_stack.last().copied().flatten()?;
+                            self.property_assoc_key_type(this, &arr_name, false)
+                        })?
+                }
+            };
             let v = vars.first()?.as_ref()?.name.clone();
             self.meta_note(&v);
             // §7.8.2: a packed-struct key gives the index variable that

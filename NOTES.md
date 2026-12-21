@@ -10,6 +10,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Give a `foreach` loop variable the key type of an associative-array
+  property reached through a chain of handles or an array element
+  (`e.cfg.files[k]`, `this.cfg.files[k]`, `objs[i].files[k]`). The key type
+  was looked up on the class of the chain's first handle, so an enum key's
+  `name()` printed a member of another enum and `$typename` of an enum or
+  class key read `logic`. The property's declared key type also wins over a
+  same-named local or module-scope array (§12.7.3, §6.19.5.6).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
