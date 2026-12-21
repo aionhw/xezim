@@ -54,6 +54,10 @@ impl Simulator {
     /// warning and the instance is dropped (output left undriven).
     pub(super) fn build_udp_entries(&mut self, entries: &mut Vec<CombEntry>) {
         let insts = std::mem::take(&mut self.module.udp_instances);
+        // Deduplicated UDP definitions indexed by `UdpInstance::def_id`; the
+        // truth table and sequential/initial flags live here once per primitive
+        // (see P4: rows were previously cloned into every flattened instance).
+        let defs = std::mem::take(&mut self.module.udp_defs);
         let pv_total = insts.len();
         let mut pv_seq = 0usize;
         let mut pv_dropped = 0usize;
@@ -131,9 +135,10 @@ impl Simulator {
         // without the design sources at hand.
         let pv = xezim_core::primitive_verbose();
         for inst in insts {
+            let def = &defs[inst.def_id as usize];
             let rise = apply_delay_mode(inst.delay);
             let fall = apply_delay_mode(inst.delay_fall.unwrap_or(inst.delay));
-            if inst.is_sequential {
+            if def.is_sequential {
                 pv_seq += 1;
             }
             if pv {
@@ -143,17 +148,17 @@ impl Simulator {
                 eprintln!(
                     "[primitive-verbose] UDP '{}' instance '{}' ({}) — {} input terminal(s), \
                      {}, {} table row(s), init={}{}",
-                    inst.udp_name,
+                    def.name,
                     inst.inst_path,
                     loc,
                     inst.inputs.len(),
-                    if inst.is_sequential {
+                    if def.is_sequential {
                         "sequential"
                     } else {
                         "combinational"
                     },
-                    inst.rows.len(),
-                    inst.init.unwrap_or('x'),
+                    def.rows.len(),
+                    def.init.unwrap_or('x'),
                     if inst.delay > 0 {
                         format!(", delay={} tick(s)", inst.delay)
                     } else {
@@ -189,7 +194,7 @@ impl Simulator {
                          the output terminal net could not be resolved to a single 1-bit net.\n\
                          Consequence: this instance is DROPPED; its output is left UNDRIVEN.\n\
                          ========================================================================\n",
-                        inst.udp_name, inst.inst_path
+                        def.name, inst.inst_path
                     );
                     pv_dropped += 1;
                     continue;
@@ -275,14 +280,14 @@ impl Simulator {
                      output is left UNDRIVEN — downstream logic (e.g. a reset/clock\n\
                      chain through this cell) will never activate.\n\
                      ========================================================================\n",
-                    inst.udp_name, inst.inst_path, ti, desc
+                    def.name, inst.inst_path, ti, desc
                 );
                 pv_dropped += 1;
                 continue;
             }
 
             let idx = self.udp_runtime.len();
-            let init_state = match inst.init {
+            let init_state = match def.init {
                 Some('0') => 0u8,
                 Some('1') => 1u8,
                 _ => 2u8, // x (default start state)
@@ -299,7 +304,7 @@ impl Simulator {
             // the cache — so a 50k-flop netlist doesn't re-scan the dense LUT
             // on every instance at build.
             let (rows, transition_lut, lut_input_states, event_input, event_transition_mask) = {
-                if let Some(program) = programs.get(&inst.udp_name) {
+                if let Some(program) = programs.get(&def.name) {
                     (
                         program.rows.clone(),
                         program.transition_lut.clone(),
@@ -309,11 +314,11 @@ impl Simulator {
                     )
                 } else {
                     let rows: Arc<[crate::ast::decl::UdpTableRow]> =
-                        Arc::from(inst.rows.into_boxed_slice());
+                        Arc::from(def.rows.clone().into_boxed_slice());
                     let (transition_lut, lut_input_states) =
-                        Self::compile_udp_transition_lut(&rows, n, inst.is_sequential)
+                        Self::compile_udp_transition_lut(&rows, n, def.is_sequential)
                             .map_or((None, 0), |(lut, states)| (Some(Arc::from(lut)), states));
-                    let (event_input, event_transition_mask) = if inst.is_sequential {
+                    let (event_input, event_transition_mask) = if def.is_sequential {
                         transition_lut
                             .as_ref()
                             .and_then(|lut| Self::compile_udp_event_filter(lut, lut_input_states, n))
@@ -328,7 +333,7 @@ impl Simulator {
                         event_input,
                         event_transition_mask,
                     };
-                    programs.insert(inst.udp_name.clone(), program);
+                    programs.insert(def.name.clone(), program);
                     (rows, transition_lut, lut_input_states, event_input, event_transition_mask)
                 }
             };
@@ -345,7 +350,7 @@ impl Simulator {
             // 64-bit `UdpLut3` fast path; 4..=10 use the boxed `UdpCombLut`
             // (3^n bytes, instead of the sequential cube's 3^(2n+1)). Wider or
             // delayed UDPs fall through to the runtime `UdpRuntime` path.
-            if !inst.is_sequential && rise == 0 && fall == 0 {
+            if !def.is_sequential && rise == 0 && fall == 0 {
                 let var_count = in_refs.iter().filter(|b| b.sig_id != u32::MAX).count();
                 if var_count <= 10 {
                     // Per-terminal current-input code: variable -> 0xFF sentinel,
@@ -409,11 +414,11 @@ impl Simulator {
                 }
             }
             self.udp_runtime.push(UdpRuntime {
-                udp_name: inst.udp_name.clone(),
+                udp_name: def.name.clone(),
                 inst_path: inst.inst_path.clone(),
                 out_ref,
                 in_refs,
-                is_sequential: inst.is_sequential,
+                is_sequential: def.is_sequential,
                 delay: rise,
                 delay_fall: fall,
                 rows,
@@ -580,6 +585,9 @@ impl Simulator {
                 self.table_modified = true;
             }
         }
+        // Restore the definitions we moved out for immutable access while
+        // mutating `self` in the lowering loop.
+        self.module.udp_defs = defs;
     }
 
     /// Compile a small UDP definition into a dense ternary transition table.
