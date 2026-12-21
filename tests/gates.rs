@@ -128,6 +128,10 @@ mod review_select_continuous_delay;
 mod ascending_udp_port_1201;
 #[path = "gates/udp_initial_state.rs"]
 mod udp_initial_state;
+#[path = "gates/udp_force_leaf_clock.rs"]
+mod udp_force_leaf_clock;
+#[path = "gates/udp_instance_array_forms.rs"]
+mod udp_instance_array_forms;
 #[path = "gates/delayed_slice_ownership_1215.rs"]
 mod delayed_slice_ownership_1215;
 #[path = "gates/parameter_wave_scope_1213.rs"]

@@ -408,6 +408,20 @@ impl Simulator {
                 .iter()
                 .map(|&idx| self.udp_runtime[idx].out_ref.sig_id)
                 .collect();
+            // Wake on the upstream root event AND on every member instance's
+            // own (leaf) event signal. `force`/`release` write the leaf sig
+            // directly, without propagating through the alias copy to the
+            // root, so registering only the root would miss a forced leaf
+            // clock edge (the batch would keep sampling the stale root value).
+            let mut read_signal_ids = vec![event_ref.sig_id];
+            for &idx in indices.iter() {
+                if let Some(ei) = self.udp_runtime[idx].event_input {
+                    let leaf = self.udp_runtime[idx].in_refs[ei as usize].sig_id;
+                    if leaf != u32::MAX && !read_signal_ids.contains(&leaf) {
+                        read_signal_ids.push(leaf);
+                    }
+                }
+            }
             entries.push(CombEntry {
                 item: CombItem::UdpBatch {
                     event_ref,
@@ -416,7 +430,7 @@ impl Simulator {
                 cold: Box::new(CombEntryCold {
                     rhs_time_scope: None,
                     scope_hint: None,
-                    read_signal_ids: vec![event_ref.sig_id],
+                    read_signal_ids,
                     write_signal_ids,
                     span: crate::ast::Span::dummy(),
                     cov: None,
@@ -454,7 +468,9 @@ impl Simulator {
                 "[UDP_STATS] instances={} transition_lut={} row_fallback={} event_filtered={} batched_instances={} batches={} shared_definitions={}",
                 pv_total,
                 pv_lut,
-                pv_total.saturating_sub(pv_lut),
+                // Exclude dropped (unresolved) instances: they never get a
+                // transition LUT, so counting them would inflate `row_fallback`.
+                (pv_total.saturating_sub(pv_dropped)).saturating_sub(pv_lut),
                 pv_event_filtered,
                 pv_batched_instances,
                 pv_batches,
