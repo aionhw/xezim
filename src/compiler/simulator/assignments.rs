@@ -20,8 +20,8 @@ impl Simulator {
         if self.finished {
             return false;
         }
-        if matches!(&lhs.kind, ExprKind::MemberAccess { expr, .. }
-                if !matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() == 1))
+        if matches!(&lhs.kind, ExprKind::MemberAccess(__z)
+                if !matches!(&__z.expr.kind, ExprKind::Ident(h) if h.path.len() == 1))
             || matches!(&lhs.kind, ExprKind::Ident(h) if h.path.len() >= 3)
         {
             // §8.14/§8.23: a shadowed member names what the reference's
@@ -40,18 +40,22 @@ impl Simulator {
         // §8.14: the same for a select of a shadowed member (`this.v[3:0]`).
         if matches!(
             lhs.kind,
-            ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_)
         ) && !self.shadowed_prop_names.is_empty()
             && let Some(rewritten) = self.shadowed_select_rewrite(lhs)
         {
             return self.assign_value(&rewritten, val);
         }
-        if let ExprKind::MemberAccess { expr: b, .. }
-        | ExprKind::Index { expr: b, .. }
-        | ExprKind::RangeSelect { expr: b, .. } = &lhs.kind
+        let base = match &lhs.kind {
+            ExprKind::MemberAccess(__z) => Some(&__z.expr),
+            ExprKind::Index { expr, .. } => Some(expr),
+            ExprKind::RangeSelect(__z) => Some(&__z.expr),
+            _ => None,
+        };
+        if let Some(b) = base
             && matches!(
                 b.kind,
-                ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Call(_) | ExprKind::MemberAccess(_)
             )
             && let Some(changed) = self.recv_call_once_assign(lhs, val)
         {
@@ -146,10 +150,14 @@ impl Simulator {
         let mut selected = false;
         loop {
             match &root.kind {
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+                ExprKind::Index { expr, .. } => {
                     root = expr;
                     selected = true;
-                }
+                 },
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr;
+                    root = expr;
+                    selected = true;
+                 }
                 ExprKind::Paren(inner) => root = inner,
                 _ => break,
             }
@@ -198,7 +206,8 @@ impl Simulator {
         let mut root = lhs;
         loop {
             match &root.kind {
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => root = expr,
+                ExprKind::Index { expr, .. } => { root = expr },
+            ExprKind::RangeSelect(bx_range_select1) => { let expr = &bx_range_select1.expr; root = expr },
                 ExprKind::Paren(inner) => root = inner,
                 _ => break,
             }
@@ -276,7 +285,8 @@ impl Simulator {
 
     pub(super) fn lvalue_class_prop_two_state(&mut self, lhs: &Expression) -> bool {
         let mut cur = match &lhs.kind {
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => expr.as_ref(),
+            ExprKind::Index { expr, .. } => { expr.as_ref() },
+            ExprKind::RangeSelect(bx_range_select2) => { let expr = &bx_range_select2.expr; expr.as_ref() },
             _ => return false,
         };
         while let ExprKind::Index { expr: b, .. } = &cur.kind {

@@ -5,7 +5,7 @@
 //! an assignment to the slice's type (§10.9.1, §10.9.2), or a constant. The
 //! interpreter executes a plan; the bytecode compiler emits it.
 
-use crate::ast::expr::{AssignmentPatternItem, ExprKind, Expression};
+use crate::ast::expr::{AssignmentPatternItem, ExprKind, Expression, MemberAccessData};
 use crate::ast::types::{
     DataType, IntegerAtomType, IntegerVectorType, PackedDimension, Signing, StructUnionKind,
     StructUnionType, TypeName,
@@ -43,7 +43,7 @@ pub(crate) fn scoped_name_key(e: &Expression) -> Option<String> {
     let mut cur = e;
     loop {
         match &cur.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 links.push(&member.name);
                 cur = expr;
             }
@@ -82,10 +82,10 @@ pub(crate) fn type_name_expr(ty: &DataType) -> Option<Expression> {
     let mut e = ident_expr(links.next().unwrap_or(&name.name));
     for id in links.chain((!name.scopes.is_empty()).then_some(&name.name)) {
         e = Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(e),
                 member: id.clone(),
-            },
+            })),
             id.span,
         );
     }
@@ -97,7 +97,7 @@ pub(crate) fn named_type_of(e: &Expression) -> Option<DataType> {
     match &e.kind {
         ExprKind::TypedPattern { ty, .. } => Some((**ty).clone()),
         ExprKind::Paren(inner) => named_type_of(inner),
-        ExprKind::SystemCall { name, args } if name == "$__xz_named_cast" && args.len() == 2 => {
+        ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$__xz_named_cast" && bx_system_call.args.len() == 2 => {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
             match &args[0].kind {
                 ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
                     Some(type_ref(&h.path[0].name.name))
@@ -663,7 +663,7 @@ pub(crate) fn layout_struct_type<S: AsRef<str>>(
 fn lit_i64(e: &Expression) -> Option<i64> {
     use crate::ast::expr::{NumberLiteral, UnaryOp};
     match &e.kind {
-        ExprKind::Number(NumberLiteral::Integer { value, .. }) => value.parse().ok(),
+        ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
         ExprKind::Unary {
             op: UnaryOp::Minus,
             operand,
@@ -677,13 +677,13 @@ fn int_lit(v: i64) -> Expression {
     use crate::ast::expr::{NumberBase, NumberLiteral, UnaryOp};
     let span = crate::ast::Span::dummy();
     let lit = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: true,
             base: NumberBase::Decimal,
             value: v.unsigned_abs().to_string(),
             cached_val: crate::ast::cache::LiteralCache::new(None),
-        }),
+        })),
         span,
     );
     if v < 0 {
@@ -1146,7 +1146,7 @@ impl PlanBuilder<'_> {
             match it {
                 AssignmentPatternItem::Ordered(e) => match &e.kind {
                     // §10.9.1, §10.9.2: `'{n{a, b}}` repeats its items.
-                    ExprKind::Replication { count, exprs } => {
+                    ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                         let c = usize::try_from(self.r.const_i64(count)?).ok()?;
                         if c.checked_mul(exprs.len())? > MAX_ELEMS {
                             return None;
@@ -1540,7 +1540,7 @@ fn atom_shape(kind: IntegerAtomType) -> (u32, bool) {
 pub(crate) fn ident_expr(id: &crate::ast::Identifier) -> Expression {
     use crate::ast::expr::{HierPathSegment, HierarchicalIdentifier};
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -1551,7 +1551,7 @@ pub(crate) fn ident_expr(id: &crate::ast::Identifier) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         id.span,
     )
 }

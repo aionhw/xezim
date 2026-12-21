@@ -21,9 +21,9 @@ impl Simulator {
     /// evaluation.
     /// `e` is a call of a collection's `size()` / `num()` (an int).
     pub(super) fn count_method_call(&mut self, e: &Expression) -> bool {
-        let ExprKind::Call { func, args } = &e.kind else {
+        let ExprKind::Call(bx_call) = &e.kind else {
             return false;
-        };
+        };let (func, args) = (&bx_call.func, &bx_call.args);
         if !args.is_empty() || !self.callee_method_name_is(func, |m| matches!(m, "size" | "num")) {
             return false;
         }
@@ -33,13 +33,13 @@ impl Simulator {
         // A class member (`s.size()` in a method, `obj.s.size()`): its
         // storage is instance-scoped.
         let recv = match &func.kind {
-            ExprKind::MemberAccess { expr, .. } => (**expr).clone(),
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; (**expr).clone() },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let mut r = h.clone();
                 r.path.pop();
                 r.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 r.cached_resolved_name = crate::ast::cache::NameCache::new();
-                Expression::new(ExprKind::Ident(r), func.span)
+                Expression::new(ExprKind::Ident(Box::new(*r)), func.span)
             }
             _ => return false,
         };
@@ -128,7 +128,7 @@ impl Simulator {
         // every arithmetic/bitwise operand each evaluation, so keep this free
         // of allocations.
         let (recv_expr, mname): (&Expression, &str) = match &func.kind {
-            ExprKind::MemberAccess { expr, member } => (expr, member.name.as_str()),
+            ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); (expr, member.name.as_str()) },
             // A BARE `f(...)` call inside a class-method frame is
             // this-bounded: its width is the return type of the method
             // resolved from the CURRENT lexical class. Without this arm the
@@ -517,12 +517,7 @@ impl Simulator {
                     .filter(|w| *w > 0)
                     .unwrap_or(32)
             }
-            ExprKind::RangeSelect {
-                expr: rs_base,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (rs_base, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind);
                 // Signed bounds: `x[0:-1]` is TWO bits wide. Read as u64 the
                 // -1 became 0xFFFF_FFFF, `l >= r` picked the wrong branch and
                 // the width came out 0 — which then resized the RHS to nothing,
@@ -577,6 +572,21 @@ impl Simulator {
                 {
                     return count.saturating_mul(ew);
                 }
+                // §7.4: an element-range slice of a WHOLE fixed-size unpacked
+                // array (`d_arr[l:r]` select `count` consecutive elements,
+                // each elem_w bits wide). A `bit[7:0] d_arr[3:0]` slice
+                // `[2:1]` is 2*8 = 16 bits, not the raw label count 2; the
+                // streaming-concat width check below depends on this to ask
+                // `{>> {d_arr with [2:1]}}` target width vs a 16-bit RHS.
+                if let ExprKind::Ident(h) = &rs_base.kind {
+                    let nm = self.resolve_hier_name(h);
+                    if let Some((_, _, ew)) = self
+                        .array_bounds_opt(&*nm)
+                        .filter(|&(_, _, ew)| ew > 1)
+                    {
+                        return count.saturating_mul(ew);
+                    }
+                }
                 count
             }
             ExprKind::Index { expr: e, index: _ } => {
@@ -615,7 +625,7 @@ impl Simulator {
                             None => Some(n),
                         }
                     }
-                    ExprKind::MemberAccess { .. } => {
+                    ExprKind::MemberAccess(_bx_member_access2) => {
                         self.vif_member_flat_name(cur).map(std::borrow::Cow::Owned)
                     }
                     _ => None,
@@ -716,7 +726,7 @@ impl Simulator {
                 // structs): the width of the slice the store resolves to.
                 // Effect-free indices only, as they are evaluated here.
                 if let ExprKind::Index { expr: b, index: ix } = &expr.kind
-                    && matches!(cur.kind, ExprKind::MemberAccess { .. })
+                    && matches!(cur.kind, ExprKind::MemberAccess(_))
                     && Self::cond_expr_is_effect_free(expr, false)
                     && let Some((_, _, w)) = self.packed_struct_elem_slice(b, ix)
                 {
@@ -744,7 +754,7 @@ impl Simulator {
                 // `box::sarr[1].tail[1]`, `h.q[0].tail[1]`) takes the member's
                 // declared width even when no class instance has been constructed.
                 if !self.module.classes.is_empty()
-                    && matches!(cur.kind, ExprKind::MemberAccess { .. })
+                    && matches!(cur.kind, ExprKind::MemberAccess(_))
                     && self.chain_may_name_struct_prop(expr)
                     && let Some(w) = self.class_struct_elem_leaf_width(expr)
                 {
@@ -752,7 +762,7 @@ impl Simulator {
                 }
                 // §7.2, §7.4.5, §10.4.2 (#1806): NBA to an element of an array
                 // member of a module-level struct array (`av[1].tail[0] <= 9`).
-                if matches!(cur.kind, ExprKind::MemberAccess { .. })
+                if matches!(cur.kind, ExprKind::MemberAccess(_))
                     && Self::cond_expr_is_effect_free(expr, false)
                     && let Some(flat) = self.flat_member_name(expr)
                 {

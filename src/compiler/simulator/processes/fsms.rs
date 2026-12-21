@@ -56,24 +56,36 @@ impl Simulator {
                 let sig = match i {
                     Insn::LoadSignal(_, sig)
                     | Insn::LoadSignalSigned(_, sig)
-                    | Insn::LoadSignalRange(_, sig, _, _)
                     | Insn::LoadSignalBit(_, sig, _)
                     | Insn::BranchIfSignalFalse(sig, _, _)
                     | Insn::BlockingAssign(sig, _, _)
-                    | Insn::BlockingAssignRange(sig, _, _, _)
-                    | Insn::BlockingAssignRangeDyn(sig, _, _, _)
                     | Insn::BlockingAssignBitDyn(sig, _, _)
                     | Insn::NbaAssign(sig, _, _)
-                    | Insn::NbaAssignConst(sig, _, _)
-                    | Insn::NbaAssignRange(sig, _, _, _)
-                    | Insn::NbaAssignRangeDyn(sig, _, _, _)
-                    | Insn::NbaAssignBitDyn(sig, _, _)
-                    | Insn::NbaAssignArrayRead(sig, _, _, _) => Some(*sig as usize),
-                    Insn::LoadArrayElem(_, arr, _)
-                    | Insn::BlockingAssignArray(arr, _, _, _)
-                    | Insn::NbaAssignArray(arr, _, _, _)
-                    | Insn::NbaAssignArrayRange(arr, ..)
-                    | Insn::BlockingAssignArrayRange(arr, ..) => match arr.as_ref() {
+                    | Insn::NbaAssignBitDyn(sig, _, _) => Some(*sig as usize),
+                    Insn::LoadSignalRange(b) => Some(b.signal_id as usize),
+                    Insn::BlockingAssignRange(b) => Some(b.signal_id as usize),
+                    Insn::BlockingAssignRangeDyn(b) => Some(b.signal_id as usize),
+                    Insn::NbaAssignConst(b) => Some(b.signal_id as usize),
+                    Insn::NbaAssignRange(b) => Some(b.signal_id as usize),
+                    Insn::NbaAssignRangeDyn(b) => Some(b.signal_id as usize),
+                    Insn::NbaAssignArrayRead(b) => Some(b.dst_sig as usize),
+                    Insn::LoadArrayElem(b) => match b.array.as_ref() {
+                        super::bytecode::ArrayOperand::Dense { first_id, .. } => Some(*first_id),
+                        _ => None,
+                    },
+                    Insn::BlockingAssignArray(b) => match b.array.as_ref() {
+                        super::bytecode::ArrayOperand::Dense { first_id, .. } => Some(*first_id),
+                        _ => None,
+                    },
+                    Insn::NbaAssignArray(b) => match b.array.as_ref() {
+                        super::bytecode::ArrayOperand::Dense { first_id, .. } => Some(*first_id),
+                        _ => None,
+                    },
+                    Insn::NbaAssignArrayRange(b) => match b.array.as_ref() {
+                        super::bytecode::ArrayOperand::Dense { first_id, .. } => Some(*first_id),
+                        _ => None,
+                    },
+                    Insn::BlockingAssignArrayRange(b) => match b.array.as_ref() {
                         super::bytecode::ArrayOperand::Dense { first_id, .. } => Some(*first_id),
                         _ => None,
                     },
@@ -98,8 +110,8 @@ impl Simulator {
             });
             let packed_read = f.compiled.instructions.iter().any(|i| {
                 matches!(i, Insn::BlockingAssignArrayRange(..))
-                    || matches!(i, Insn::NbaAssignArrayRead(_, arr, _, _)
-                        if matches!(arr.as_ref(), super::bytecode::ArrayOperand::Dense { first_id, .. }
+                    || matches!(i, Insn::NbaAssignArrayRead(b)
+                        if matches!(b.array.as_ref(), super::bytecode::ArrayOperand::Dense { first_id, .. }
                             if is_packed_id(*first_id) && self.packed.width(*first_id) > 64))
             });
             if bad_signal || packed_read {
