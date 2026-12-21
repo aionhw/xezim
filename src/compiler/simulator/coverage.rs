@@ -1298,7 +1298,11 @@ impl Simulator {
     /// §19.5.6 / §19.5.7: values of `ignore_bins` and `illegal_bins` are
     /// excluded from every other bin of the coverpoint (explicit, array
     /// and automatic), so they count neither toward the bins nor toward
-    /// the coverage denominator. Merged, sorted, inclusive ranges.
+    /// the coverage denominator. Merged, sorted, inclusive ranges. This
+    /// is the static shape, so a bin with an `iff` guard (§19.5) is left
+    /// out: its exclusion is conditional, the values stay countable
+    /// while the guard is false, and sampling applies the exclusion
+    /// only while the guard holds.
     pub(super) fn cg_excluded_ranges(
         &self,
         cp: &crate::ast::decl::Coverpoint,
@@ -1314,6 +1318,7 @@ impl Simulator {
                         | crate::ast::decl::CoverBinKind::Illegal
                 ) && !b.is_wildcard
                     && b.transitions.is_empty()
+                    && b.iff_guard.is_none()
             })
             .flat_map(|b| self.cg_bin_value_ranges(b, ctor))
             .collect();
@@ -2481,6 +2486,14 @@ impl Simulator {
     ) -> Vec<(String, crate::ast::decl::CoverBinKind)> {
         let mut out = Vec::new();
         for bin in cp.bins.iter().filter(|b| !b.transitions.is_empty()) {
+            // §19.5: a transition bin's own `iff` guard — while it is
+            // false the bin does not count and does not step, exactly as
+            // a coverpoint guard suppresses the whole sample.
+            if let Some(g) = &bin.iff_guard
+                && !self.eval_expr(g).is_true()
+            {
+                continue;
+            }
             let base = format!("{}.{}", cp_name, bin.name.name);
             let seqs = self.cg_trans_sequences(bin, ctor);
             let Some(Some(inst)) = self.cg_heap.get_mut(handle) else {
@@ -2674,7 +2687,9 @@ impl Simulator {
                         .map(|i| Self::cg_bin_scope(i).into_owned())
                         .unwrap_or_default();
                     // §19.5.6/§19.5.7: an ignored or illegal value is in no
-                    // other bin.
+                    // other bin. A guarded-off ignore/illegal bin excludes
+                    // nothing: its `iff` (§19.5) makes it inactive, so the
+                    // value belongs to its ordinary bin again.
                     let has_excl = cp.bins.iter().any(|b| {
                         matches!(
                             b.kind,
@@ -2684,24 +2699,44 @@ impl Simulator {
                     });
                     let excluded = has_excl
                         && vi.is_some_and(|v| {
+                            // The guard-active ignore/illegal bins only;
+                            // evaluating a guard needs `&mut self`, so
+                            // collect their indices first.
+                            let active: Vec<usize> = cp
+                                .bins
+                                .iter()
+                                .enumerate()
+                                .filter(|(_, b)| {
+                                    matches!(
+                                        b.kind,
+                                        crate::ast::decl::CoverBinKind::Ignore
+                                            | crate::ast::decl::CoverBinKind::Illegal
+                                    )
+                                })
+                                .filter(|(_, b)| {
+                                    b.iff_guard
+                                        .as_ref()
+                                        .is_none_or(|g| self.eval_expr(g).is_true())
+                                })
+                                .map(|(i, _)| i)
+                                .collect();
                             if real {
-                                cp.bins
-                                    .iter()
-                                    .filter(|b| {
-                                        matches!(
-                                            b.kind,
-                                            crate::ast::decl::CoverBinKind::Ignore
-                                                | crate::ast::decl::CoverBinKind::Illegal
-                                        )
-                                    })
-                                    .any(|b| {
-                                        Self::cg_in_ranges(
-                                            v,
-                                            &self.cg_real_ranges(&b.values, &ctor),
-                                        )
-                                    })
+                                active.iter().any(|&i| {
+                                    Self::cg_in_ranges(
+                                        v,
+                                        &self.cg_real_ranges(&cp.bins[i].values, &ctor),
+                                    )
+                                })
                             } else {
-                                Self::cg_in_ranges(v, &self.cg_excluded_ranges(cp, &ctor))
+                                let ranges: Vec<(i64, i64)> = active
+                                    .iter()
+                                    .filter(|&&i| {
+                                        !cp.bins[i].is_wildcard
+                                            && cp.bins[i].transitions.is_empty()
+                                    })
+                                    .flat_map(|&i| self.cg_bin_value_ranges(&cp.bins[i], &ctor))
+                                    .collect();
+                                Self::cg_in_ranges(v, &Self::cg_merge_ranges(ranges))
                             }
                         });
                     // `default` bins count only the values no other value
@@ -2713,7 +2748,15 @@ impl Simulator {
                     for bin in &cp.bins {
                         let base_key = format!("{}.{}", cp_name, bin.name.name);
                         if bin.kind == crate::ast::decl::CoverBinKind::Default {
-                            default_bin_keys.push(base_key);
+                            // §19.5: a `default` bin's own `iff` guard
+                            // keeps it from counting while false.
+                            if bin
+                                .iff_guard
+                                .as_ref()
+                                .is_none_or(|g| self.eval_expr(g).is_true())
+                            {
+                                default_bin_keys.push(base_key);
+                            }
                             continue;
                         }
                         if !bin.transitions.is_empty() {
@@ -2766,13 +2809,19 @@ impl Simulator {
                         if !matched || vi.is_some_and(|v| !self.cg_with_admits(bin, v, &ctor)) {
                             continue;
                         }
-                        any_value_match = true;
                         // §19.5: a bin's own `iff` guard keeps it from
-                        // counting while false (#605); the value still
-                        // belongs to it, so no `default` bin takes it.
-                        if let Some(g) = &bin.iff_guard
-                            && !self.eval_expr(g).is_true()
-                        {
+                        // counting while false (#605). A value bin still
+                        // owns the value, so no `default` bin takes it;
+                        // a guarded-off ignore/illegal bin is inactive
+                        // and owns nothing, so `default` may take it.
+                        let guard_active = bin
+                            .iff_guard
+                            .as_ref()
+                            .is_none_or(|g| self.eval_expr(g).is_true());
+                        if guard_active || bin.kind == crate::ast::decl::CoverBinKind::Bins {
+                            any_value_match = true;
+                        }
+                        if !guard_active {
                             continue;
                         }
                         match bin.kind {

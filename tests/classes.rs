@@ -398,6 +398,8 @@ mod covergroup_bins;
 mod covergroup_coverage_query;
 #[path = "classes/covergroup_cross_bins.rs"]
 mod covergroup_cross_bins;
+#[path = "classes/covergroup_iff_unparenthesized.rs"]
+mod covergroup_iff_unparenthesized;
 #[path = "classes/covergroup_illegal_bins.rs"]
 mod covergroup_illegal_bins;
 #[path = "classes/covergroup_implicit_names.rs"]
