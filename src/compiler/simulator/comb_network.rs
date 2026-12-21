@@ -317,6 +317,10 @@ pub(super) struct UdpRuntime {
     /// so an inactive edge skips the per-eval `/` + `%` to read it back (P6).
     /// Kept in step with every `input_state_idx` write.
     pub(super) prev_event_code: u8,
+    /// Per-terminal variable rank (`>=0`) or constant marker (`-1`), matching
+    /// the folded (variable-only) LUT indexing: `input_state_idx` and
+    /// `lut_input_states` count only the variable terminals.
+    pub(super) fold_rank: Vec<i8>,
     /// Current output/state level: 0,1,2(=x).
     pub(super) state: u8,
     /// Previous input levels (0,1,2); 255 = uninitialised (first eval). Only

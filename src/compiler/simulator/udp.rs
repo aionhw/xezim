@@ -20,6 +20,9 @@ struct UdpProgram {
     /// mask for the state machine (see `compile_udp_event_filter`).
     event_input: Option<u8>,
     event_transition_mask: u16,
+    /// Per-terminal variable rank (`>=0`) or constant marker (`-1`), matching
+    /// the folded (variable-only) LUT indexing used by the eval paths.
+    fold_rank: Box<[i8]>,
 }
 
 impl Simulator {
@@ -64,7 +67,7 @@ impl Simulator {
         let mut pv_const_terms = 0usize;
         let mut pv_implicit_terms = 0usize;
         let mut programs: HashMap<
-            String,
+            (String, Vec<u8>),
             UdpProgram,
         > = HashMap::default();
         let mut pv_lut = 0usize;
@@ -293,6 +296,26 @@ impl Simulator {
                 _ => 2u8, // x (default start state)
             };
             let n = in_refs.len();
+            // Per-terminal current-input code for LUT building: `0xFF` marks a
+            // VARIABLE terminal, any other value (0/1/2, z already normalized
+            // to x) is a CONSTANT terminal. Constant pins cannot change, so the
+            // dense sequential cube and the combinational table fold them out;
+            // `fold_rank[i]` = rank of terminal i among the variable terminals
+            // (left-to-right), or `-1` for a constant terminal.
+            let codes: Vec<u8> = in_refs
+                .iter()
+                .map(|b| if b.sig_id == u32::MAX { b.bit.min(2) as u8 } else { 0xFF })
+                .collect();
+            let mut fold_rank = vec![0i8; n];
+            let mut m = 0usize;
+            for (i, &code) in codes.iter().enumerate() {
+                if code == 0xFF {
+                    fold_rank[i] = m as i8;
+                    m += 1;
+                } else {
+                    fold_rank[i] = -1;
+                }
+            }
             let read_ids: Vec<u32> = in_refs
                 .iter()
                 .filter(|b| b.sig_id != u32::MAX)
@@ -303,25 +326,35 @@ impl Simulator {
             // sequential event filter is compiled once here (P1) — the map is
             // the cache — so a 50k-flop netlist doesn't re-scan the dense LUT
             // on every instance at build.
-            let (rows, transition_lut, lut_input_states, event_input, event_transition_mask) = {
-                if let Some(program) = programs.get(&def.name) {
+            let (rows, transition_lut, lut_input_states, event_input, event_transition_mask,
+                 program_fold_rank) = {
+                // The folded (constant-aware) transition LUT depends on which
+                // terminals are constant and their fixed values, so the cache
+                // key is (name, codes): instances resolving every terminal the
+                // same way share one compiled program, while instances binding
+                // a different terminal to a constant get their own (correct)
+                // folded LUT. The dominant 50k-flop case (every terminal a real
+                // net -> `codes` all 0xFF) still dedups to a single entry.
+                let key = (def.name.clone(), codes.clone());
+                if let Some(program) = programs.get(&key) {
                     (
                         program.rows.clone(),
                         program.transition_lut.clone(),
                         program.lut_input_states,
                         program.event_input,
                         program.event_transition_mask,
+                        program.fold_rank.clone(),
                     )
                 } else {
                     let rows: Arc<[crate::ast::decl::UdpTableRow]> =
                         Arc::from(def.rows.clone().into_boxed_slice());
                     let (transition_lut, lut_input_states) =
-                        Self::compile_udp_transition_lut(&rows, n, def.is_sequential)
+                        Self::compile_udp_transition_lut(&rows, &codes, def.is_sequential)
                             .map_or((None, 0), |(lut, states)| (Some(Arc::from(lut)), states));
                     let (event_input, event_transition_mask) = if def.is_sequential {
                         transition_lut
                             .as_ref()
-                            .and_then(|lut| Self::compile_udp_event_filter(lut, lut_input_states, n))
+                            .and_then(|lut| Self::compile_udp_event_filter(lut, lut_input_states, &fold_rank))
                             .map_or((None, 0), |(input, mask)| (Some(input as u8), mask))
                     } else {
                         (None, 0)
@@ -332,9 +365,11 @@ impl Simulator {
                         lut_input_states,
                         event_input,
                         event_transition_mask,
+                        fold_rank: fold_rank.clone().into_boxed_slice(),
                     };
-                    programs.insert(def.name.clone(), program);
-                    (rows, transition_lut, lut_input_states, event_input, event_transition_mask)
+                    programs.insert(key, program);
+                    (rows, transition_lut, lut_input_states, event_input, event_transition_mask,
+                     fold_rank.clone().into_boxed_slice())
                 }
             };
             if transition_lut.is_some() {
@@ -428,8 +463,15 @@ impl Simulator {
                 input_state_idx: (lut_input_states as u32).saturating_sub(1),
                 event_input,
                 event_transition_mask,
-                event_place: event_input.map_or(0, |ei| 3u32.pow(ei as u32)),
-                // Initial `input_state_idx` = 3^n - 1 (all trits x), so the
+                // Event inputs are always variable terminals (constants can't
+                // change), so the place is `3^rank`, in the folded index space.
+                event_place: event_input.map_or(0, |ei| {
+                    let r = program_fold_rank[ei as usize];
+                    debug_assert!(r >= 0, "event input must be a variable terminal");
+                    3u32.pow(r as u32)
+                }),
+                fold_rank: program_fold_rank.to_vec(),
+                // Initial `input_state_idx` = 3^m - 1 (all trits x), so the
                 // initial cached event trit is x (2); it is not read until the
                 // first event evaluation commits a real value.
                 prev_event_code: 2,
@@ -607,11 +649,25 @@ impl Simulator {
     /// The table is shared by all flattened instances of that definition.
     pub(super) fn compile_udp_transition_lut(
         rows: &[crate::ast::decl::UdpTableRow],
-        input_count: usize,
+        codes: &[u8],
         is_sequential: bool,
     ) -> Option<(Box<[u8]>, usize)> {
         const MAX_LUT_ENTRIES: usize = 200_000;
-        let input_states = 3usize.checked_pow(input_count as u32)?;
+        // Constant-tied terminals (any non-0xFF `codes` entry) are folded out
+        // of the dense cube: they cannot change, so they do not contribute a
+        // dimension. `fold_rank[i]` = position of terminal i among the variable
+        // terminals (in left-to-right order), or `-1` for a constant terminal.
+        let mut fold_rank = vec![0i8; codes.len()];
+        let mut m = 0usize;
+        for (i, &code) in codes.iter().enumerate() {
+            if code == 0xFF {
+                fold_rank[i] = m as i8;
+                m += 1;
+            } else {
+                fold_rank[i] = -1;
+            }
+        }
+        let input_states = 3usize.checked_pow(m as u32)?;
         let entries = input_states.checked_mul(input_states)?.checked_mul(3)?;
         if entries > MAX_LUT_ENTRIES {
             return None;
@@ -625,14 +681,28 @@ impl Simulator {
             }
         }
 
+        // Fill the full-width current/previous vectors: variable positions
+        // come from the projected index, constant positions from their fixed
+        // codes.
+        let fill =
+            |var_values: &[u8], out: &mut Vec<u8>, codes: &[u8], fold_rank: &[i8]| {
+                for ((o, &code), &r) in out.iter_mut().zip(codes).zip(fold_rank) {
+                    *o = if r >= 0 { var_values[r as usize] } else { code };
+                }
+            };
+
         let mut lut = vec![2u8; entries];
-        let mut cur = vec![0u8; input_count];
-        let mut prev = vec![0u8; input_count];
+        let mut cur = vec![0u8; codes.len()];
+        let mut prev = vec![0u8; codes.len()];
+        let mut var_cur = vec![0u8; m];
+        let mut var_prev = vec![0u8; m];
         for state in 0..3u8 {
             for prev_idx in 0..input_states {
-                decode_ternary(prev_idx, &mut prev);
+                decode_ternary(prev_idx, &mut var_prev);
+                fill(&var_prev, &mut prev, codes, &fold_rank);
                 for cur_idx in 0..input_states {
-                    decode_ternary(cur_idx, &mut cur);
+                    decode_ternary(cur_idx, &mut var_cur);
+                    fill(&var_cur, &mut cur, codes, &fold_rank);
                     let mut next = 2u8;
                     for row in rows {
                         if let Some(output) =
@@ -698,10 +768,18 @@ impl Simulator {
     pub(super) fn compile_udp_event_filter(
         lut: &[u8],
         input_states: usize,
-        input_count: usize,
+        fold_rank: &[i8],
     ) -> Option<(usize, u16)> {
-        for event_input in 0..input_count {
-            let place = 3usize.pow(event_input as u32);
+        // Constant-tied terminals cannot change, so only variable terminals can
+        // be an event input. Indices are in the folded (variable-only) space
+        // that the transition LUT is indexed by, so the per-rank `place` below
+        // is `3^rank` — never the full-width `3^terminal`.
+        for (terminal, &r) in fold_rank.iter().enumerate() {
+            if r < 0 {
+                continue;
+            }
+            let r = r as usize;
+            let place = 3usize.pow(r as u32);
             let digit = |encoded: usize| (encoded / place) % 3;
             let mut passive_holds = true;
             for state in 0..3usize {
@@ -745,7 +823,7 @@ impl Simulator {
                 }
             }
             if mask != 0 {
-                return Some((event_input, mask));
+                return Some((terminal, mask));
             }
         }
         None
@@ -807,7 +885,7 @@ impl Simulator {
                 {
                     let mut cur_idx = 0usize;
                     let mut input_place = 1usize;
-                    for input in &self.udp_runtime[idx].in_refs {
+                    for (i, input) in self.udp_runtime[idx].in_refs.iter().enumerate() {
                         let input_code = if input.sig_id == u32::MAX {
                             input.bit as u8
                         } else {
@@ -815,8 +893,11 @@ impl Simulator {
                                 .get_bit_code(input.bit as usize)
                                 .min(2)
                         };
-                        cur_idx += input_code as usize * input_place;
-                        input_place *= 3;
+                        // Fold constant terminals out of the encoded index (P5).
+                        if self.udp_runtime[idx].fold_rank[i] >= 0 {
+                            cur_idx += input_code as usize * input_place;
+                            input_place *= 3;
+                        }
                     }
                     let prev_idx = cur_idx - code as usize * place + prev * place;
                     let rt = &self.udp_runtime[idx];
@@ -838,6 +919,7 @@ impl Simulator {
         }
         let mut cur_idx = 0usize;
         let mut place = 1usize;
+        let fold_rank = &self.udp_runtime[idx].fold_rank;
         for i in 0..n {
             let b = self.udp_runtime[idx].in_refs[i];
             let code = if b.sig_id == u32::MAX {
@@ -847,8 +929,12 @@ impl Simulator {
                 self.signal_table[b.sig_id as usize].get_bit_code(b.bit as usize)
             };
             cur[i] = if code >= 2 { 2 } else { code }; // 0,1,x (z->x)
-            cur_idx += cur[i] as usize * place;
-            place *= 3;
+            // Fold constant terminals out of the encoded index (P5): only
+            // variable terminals contribute a ternary digit.
+            if fold_rank[i] >= 0 {
+                cur_idx += cur[i] as usize * place;
+                place *= 3;
+            }
         }
 
         let rt = &self.udp_runtime[idx];
@@ -897,14 +983,19 @@ impl Simulator {
                 // Data-terminal changes were intentionally not dispatched.
                 // Treat their previous values as already current so this LUT
                 // lookup represents only the event-bearing input transition.
+                // Places advance only over variable terminals (P5: constants
+                // are folded out of the encoded index).
                 let event_input = event_input as usize;
                 let mut place = 1usize;
                 for i in 0..n {
-                    if i != event_input {
-                        let old = (prev_idx / place) % 3;
-                        prev_idx = prev_idx - old * place + cur[i] as usize * place;
+                    let f = rt.fold_rank[i];
+                    if f >= 0 {
+                        if i != event_input {
+                            let old = (prev_idx / place) % 3;
+                            prev_idx = prev_idx - old * place + cur[i] as usize * place;
+                        }
+                        place *= 3;
                     }
-                    place *= 3;
                 }
             }
             let idx = ((cur_state as usize * (rt.lut_input_states as usize) + prev_idx)
@@ -1099,8 +1190,11 @@ impl Simulator {
                         .get_bit_code(input.bit as usize)
                         .min(2)
                 };
-                cur_idx += code as usize * place;
-                place *= 3;
+                // Fold constant terminals out of the encoded index (P5).
+                if self.udp_runtime[idx].fold_rank[input_idx] >= 0 {
+                    cur_idx += code as usize * place;
+                    place *= 3;
+                }
             }
             let prev_idx = cur_idx - event_code as usize * event_place + prev_event * event_place;
             let rt = &self.udp_runtime[idx];
