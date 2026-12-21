@@ -81,7 +81,7 @@ fn leaf(base: &str, m: &str) -> String {
 
 fn ident(name: &str, span: Span) -> Expression {
     Expression::new(
-        ExprKind::Ident(HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![HierPathSegment {
@@ -95,7 +95,7 @@ fn ident(name: &str, span: Span) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         span,
     )
 }
@@ -135,11 +135,9 @@ fn effect_free(e: &Expression) -> bool {
             else_expr,
         } => effect_free(condition) && effect_free(then_expr) && effect_free(else_expr),
         ExprKind::Concatenation(v) => v.iter().all(effect_free),
-        ExprKind::MemberAccess { expr, .. } => effect_free(expr),
+        ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; effect_free(expr) },
         ExprKind::Index { expr, index } => effect_free(expr) && effect_free(index),
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => effect_free(expr) && effect_free(left) && effect_free(right),
+        ExprKind::RangeSelect(bx_range_select) => { let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right); effect_free(expr) && effect_free(left) && effect_free(right) },
         _ => false,
     }
 }
@@ -187,7 +185,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
             });
         }
         return Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: new_path,
@@ -195,20 +193,20 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             base.span,
         );
     }
     let mut cur = base.clone();
     for seg in path.split('.') {
         cur = Expression::new(
-            ExprKind::MemberAccess {
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(cur),
                 member: Identifier {
                     name: seg.to_string(),
                     span: base.span,
                 },
-            },
+            })),
             base.span,
         );
     }
@@ -324,22 +322,23 @@ fn expr_mentions_prefix(e: &Expression, prefix: &str, fname: &str) -> bool {
         ExprKind::Index { expr, index } => {
             expr_mentions_prefix(expr, prefix, fname) || expr_mentions_prefix(index, prefix, fname)
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
+        ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right);
             expr_mentions_prefix(expr, prefix, fname)
                 || expr_mentions_prefix(left, prefix, fname)
                 || expr_mentions_prefix(right, prefix, fname)
         }
-        ExprKind::MemberAccess { expr, .. } => expr_mentions_prefix(expr, prefix, fname),
-        ExprKind::Concatenation(xs) | ExprKind::SystemCall { args: xs, .. } => {
+        ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; expr_mentions_prefix(expr, prefix, fname) },
+        ExprKind::Concatenation(xs) => {
             xs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
-        }
-        ExprKind::Replication { count, exprs } => {
+         },
+            ExprKind::SystemCall(bx_system_call) => {let xs = &bx_system_call.args;
+            xs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
+         }
+        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
             expr_mentions_prefix(count, prefix, fname)
                 || exprs.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
         }
-        ExprKind::Call { func, args } => {
+        ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
             expr_mentions_prefix(func, prefix, fname)
                 || args.iter().any(|x| expr_mentions_prefix(x, prefix, fname))
         }
@@ -372,7 +371,7 @@ impl Ctx<'_> {
     /// into `(root_expr, "m1.m2....")`.
     fn peel_member_chain<'e>(mut e: &'e Expression) -> (&'e Expression, Vec<&'e str>) {
         let mut chain = Vec::new();
-        while let ExprKind::MemberAccess { expr, member } = &e.kind {
+        while let ExprKind::MemberAccess(bx_member_access2) = &e.kind {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member);
             chain.push(member.name.as_str());
             e = expr;
         }
@@ -416,10 +415,7 @@ impl Ctx<'_> {
     fn expr(&self, e: &mut Expression) -> Option<()> {
         let span = e.span;
         let replace: Option<Expression> = match &mut e.kind {
-            ExprKind::MemberAccess {
-                expr: direct_base,
-                member,
-            } => {
+            ExprKind::MemberAccess(bx_member_access3) => {let (direct_base, member) = (&mut bx_member_access3.expr, &mut bx_member_access3.member);
                 let outer_member = member.name.as_str();
                 let (root, chain) = Self::peel_member_chain(direct_base);
                 let mut full_chain = chain;
@@ -471,22 +467,22 @@ impl Ctx<'_> {
             }
             // `d.size()` / `d.num()`: the call site fixes the element count
             // (§7.5.2), so it folds to a constant.
-            ExprKind::Call { func, args } => {
-                if let ExprKind::MemberAccess { expr: base, member } = &func.kind
-                    && let Some(n) = bare_name(base)
+            ExprKind::Call(bx_call1) => {let (func, args) = (&mut bx_call1.func, &mut bx_call1.args);
+                if let ExprKind::MemberAccess(bx_member_access4) = &func.kind
+                    && let Some(n) = bare_name(&bx_member_access4.expr)
                     && let Some(Kind::Array(_, len)) = self.names.get(n)
-                {
+                {let (_base, member) = (&bx_member_access4.expr, &bx_member_access4.member);
                     if !matches!(member.name.as_str(), "size" | "num") || !args.is_empty() {
                         return None;
                     }
                     Some(Expression::new(
-                        ExprKind::Number(NumberLiteral::Integer {
+                        ExprKind::Number(Box::new(NumberLiteral::Integer {
                             size: None,
                             signed: true,
                             base: NumberBase::Decimal,
                             value: len.to_string(),
                             cached_val: crate::ast::cache::LiteralCache::new(None),
-                        }),
+                        })),
                         span,
                     ))
                 } else {
@@ -558,12 +554,7 @@ impl Ctx<'_> {
                 self.expr(index)?;
                 None
             }
-            ExprKind::RangeSelect {
-                expr: a,
-                left,
-                right,
-                ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select2) => {let (a, left, right) = (&mut bx_range_select2.expr, &mut bx_range_select2.left, &mut bx_range_select2.right);
                 self.expr(a)?;
                 self.expr(left)?;
                 self.expr(right)?;
@@ -575,14 +566,14 @@ impl Ctx<'_> {
                 }
                 None
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&mut bx_replication1.count, &mut bx_replication1.exprs);
                 self.expr(count)?;
                 for x in exprs {
                     self.expr(x)?;
                 }
                 None
             }
-            ExprKind::SystemCall { args, .. } => {
+            ExprKind::SystemCall(bx_system_call1) => {let args = &mut bx_system_call1.args;
                 for a in args {
                     self.expr(a)?;
                 }

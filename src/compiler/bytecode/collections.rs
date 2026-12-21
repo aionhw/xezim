@@ -24,7 +24,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 (rest, last.name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -236,7 +236,11 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_local = self.local_var_regs.insert(var.clone(), (var_reg, 0));
         self.reg_var_loop_depth += 1;
 
-        self.emit(Insn::ForeachKeys(slot, handle_reg, coll.into_boxed_str()));
+        self.emit(Insn::ForeachKeys(ForeachKeysData::boxed(
+            slot,
+            handle_reg,
+            coll.into_boxed_str(),
+        )));
         let top = self.insns.len() as u32;
         self.emit(Insn::ForeachNext(ok, slot, var_reg));
         let br = self.insns.len();
@@ -366,7 +370,7 @@ impl<'a> BytecodeCompiler<'a> {
         args: &[Expression],
     ) -> bool {
         let (class, method): (Option<String>, &str) = match &func.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access1) => {let (base, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                 let class = match &base.kind {
                     ExprKind::This => self.method_class.clone(),
                     ExprKind::Ident(h)
@@ -456,7 +460,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         args.enumerate().any(|(i, arg)| match &arg.kind {
             ExprKind::Empty => false,
-            ExprKind::NamedArg { .. } => true,
+            ExprKind::NamedArg(_bx_named_arg) => { true },
             _ => positions.contains(&i),
         })
     }
@@ -615,11 +619,11 @@ impl<'a> BytecodeCompiler<'a> {
         let handle_reg = self.compile_member_coll_elem_read(coll_base, index, 0)?;
         let dest = self.alloc_reg();
         let hint = self.member_slot_hint(Some(elem_class.as_str()), member);
-        self.emit(Insn::LoadClassMember(
+        self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
             dest,
             handle_reg,
-            Box::new(ClassMemberRef::new(member, hint)),
-        ));
+            ClassMemberRef::new(member, hint),
+        )));
         Some(dest)
     }
 
@@ -684,11 +688,11 @@ impl<'a> BytecodeCompiler<'a> {
                     let this = self.method_this_reg?;
                     let r = self.alloc_reg();
                     let hint = self.member_slot_hint(self.method_class.as_deref(), name);
-                    self.emit(Insn::LoadClassMember(
+                    self.emit(Insn::LoadClassMember(ClassMemberData::boxed(
                         r,
                         this,
-                        Box::new(ClassMemberRef::new(name, hint)),
-                    ));
+                        ClassMemberRef::new(name, hint),
+                    )));
                     return Some(r);
                 }
                 None
@@ -727,10 +731,7 @@ impl<'a> BytecodeCompiler<'a> {
                         && self.member_class_names.contains(name))
                     || self.static_member_names.contains(name)
             }
-            crate::ast::expr::ExprKind::MemberAccess {
-                expr: inner,
-                member,
-            } => {
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access2) => {let (inner, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                 let m = member.name.as_str();
                 let loadable =
                     !(self.class_shadow_names.contains(m) && !self.member_safe_names.contains(m));
@@ -835,9 +836,9 @@ impl<'a> BytecodeCompiler<'a> {
             //     class, from the plan's per-class member map);
             //   * a free function with a plain class return type
             //     (`uvm_get_report_object()`).
-            crate::ast::expr::ExprKind::Call { func, .. } => {
-                if let crate::ast::expr::ExprKind::MemberAccess { expr: base, member } = &func.kind
-                {
+            crate::ast::expr::ExprKind::Call(bx_call) => {let func = &bx_call.func;
+                if let crate::ast::expr::ExprKind::MemberAccess(bx_member_access3) = &func.kind
+                {let (base, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                     let cur = self.method_handle_chain_class(base)?;
                     if cur == UNTYPED {
                         return None;
@@ -870,10 +871,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 None
             }
-            crate::ast::expr::ExprKind::MemberAccess {
-                expr: inner,
-                member,
-            } => {
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access4) => {let (inner, member) = (&bx_member_access4.expr, &bx_member_access4.member);
                 let cur = self.method_handle_chain_class(inner)?;
                 if cur == UNTYPED {
                     return None;
@@ -955,7 +953,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn coll_call_receiver(func: &Expression) -> Option<(std::borrow::Cow<'_, Expression>, &str)> {
         use std::borrow::Cow;
         match &func.kind {
-            ExprKind::MemberAccess { expr, member } => Some((Cow::Borrowed(expr), &member.name)),
+            ExprKind::MemberAccess(bx_member_access5) => { let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member); Some((Cow::Borrowed(expr), &member.name)) },
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
@@ -964,7 +962,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut recv = h.clone();
                 recv.path.pop();
                 Some((
-                    Cow::Owned(Expression::new(ExprKind::Ident(recv), func.span)),
+                    Cow::Owned(Expression::new(ExprKind::Ident(Box::new(*recv)), func.span)),
                     &h.path.last()?.name.name,
                 ))
             }
@@ -1037,7 +1035,7 @@ impl<'a> BytecodeCompiler<'a> {
                     _ => return None,
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member);
                 (member.name.as_str(), Some(Cow::Borrowed(expr.as_ref())))
             }
             _ => return None,
@@ -1122,14 +1120,14 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::Move(slot, v));
             }
         }
-        self.emit(Insn::CallCollMethod(
+        self.emit(Insn::CallCollMethod(CallCollMethodData::boxed(
             dest,
             handle_reg,
             Box::new(NamePair(coll.as_ref().into(), meth.into())),
             arg_start,
             n,
             bare as u8,
-        ));
+        )));
         self.emit_arg_slot_writeback(args, arg_start, None)?;
         Some(dest)
     }
@@ -1166,11 +1164,11 @@ impl<'a> BytecodeCompiler<'a> {
     /// record a returned collection in `vm_ret_coll`).
     pub(super) fn call_insn_dest(insn: &Insn) -> Option<RegId> {
         match insn {
-            Insn::CallMethod(d, ..)
-            | Insn::CallScopedMethod(d, ..)
-            | Insn::CallFreeFunction(d, ..)
-            | Insn::CallStaticScoped(d, ..)
-            | Insn::CallCollMethod(d, ..) => Some(*d),
+            Insn::CallMethod(d) => Some(d.dest),
+            Insn::CallScopedMethod(d) => Some(d.dest),
+            Insn::CallFreeFunction(d) => Some(d.dest),
+            Insn::CallStaticScoped(d) => Some(d.dest),
+            Insn::CallCollMethod(d) => Some(d.dest),
             _ => None,
         }
     }
@@ -1365,7 +1363,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 Some((name.to_string(), true, None))
             }
-            crate::ast::expr::ExprKind::MemberAccess { expr: base, member } => {
+            crate::ast::expr::ExprKind::MemberAccess(bx_member_access7) => {let (base, member) = (&bx_member_access7.expr, &bx_member_access7.member);
                 let m = member.name.as_str();
                 // A receiver of another declared class (`p.contents` with
                 // `pattern p`) is admitted by THAT class's collections. A
@@ -1423,14 +1421,14 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             let mut root = h.clone();
             root.path.truncate(1);
-            Expression::new(ExprKind::Ident(root), h.span)
+            Expression::new(ExprKind::Ident(Box::new(root)), h.span)
         };
         for seg in prefix.iter().skip(1) {
             expr = Expression::new(
-                ExprKind::MemberAccess {
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(expr),
                     member: seg.name.clone(),
-                },
+                })),
                 h.span,
             );
         }
@@ -1522,14 +1520,14 @@ impl<'a> BytecodeCompiler<'a> {
         };
         let sz_reg = self.alloc_reg();
         let arg_start = self.next_reg as RegId;
-        self.emit(Insn::CallCollMethod(
+        self.emit(Insn::CallCollMethod(CallCollMethodData::boxed(
             sz_reg,
             call_h,
             Box::new(NamePair(coll.into(), "size".into())),
             arg_start,
             0,
             bare as u8,
-        ));
+        )));
         let one = self.alloc_reg();
         let mut one_v = Value::from_u64(1, 32);
         one_v.is_signed = true;
@@ -1588,12 +1586,12 @@ impl<'a> BytecodeCompiler<'a> {
         let elem_is_string =
             Self::split_local_coll_key(&coll).is_some_and(|n| self.local_coll_strings.contains(n));
         let dest = self.alloc_reg();
-        self.emit(Insn::LoadCollElem(
+        self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
             dest,
             handle_reg,
             coll.into_boxed_str(),
             idx_reg,
-        ));
+        )));
         // §11.8.1: honor the enclosing context width like every other read
         // (the exec arm stores the raw store width; the caller resizes).
         // EXCEPTION (Step 9e): a HANDLE-typed element must pass through
@@ -1674,12 +1672,12 @@ impl<'a> BytecodeCompiler<'a> {
             let slot = if l >= r { d - lo_b } else { hi_b - d };
             let off = u32::try_from(slot.checked_mul(ew)?).ok()?;
             let dest = self.alloc_reg();
-            self.emit(Insn::RangeSelectConst(
+            self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(
                 dest,
                 elem_reg,
                 off + ew as u32 - 1,
                 off,
-            ));
+            )));
             if ctx_width > 0 {
                 self.emit(Insn::Resize(dest, ctx_width));
             }
@@ -1713,7 +1711,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.emit(Insn::Mul(off_reg, slot_reg, ew_reg));
         self.emit(Insn::Resize(off_reg, 32));
         let dest = self.alloc_reg();
-        self.emit(Insn::RangeSelectW(dest, elem_reg, off_reg, ew as u32, true));
+        self.emit(Insn::RangeSelectW(RangeSelectWData::boxed(dest, elem_reg, off_reg, ew as u32, true)));
         if ctx_width > 0 {
             self.emit(Insn::Resize(dest, ctx_width));
         }
@@ -1781,12 +1779,12 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(idx_reg) = idx_opt else {
             return false;
         };
-        self.emit(Insn::StoreCollElem(
+        self.emit(Insn::StoreCollElem(StoreCollElemData::boxed(
             handle_reg,
             coll.into_boxed_str(),
             idx_reg,
             val_reg,
-        ));
+        )));
         true
     }
 }

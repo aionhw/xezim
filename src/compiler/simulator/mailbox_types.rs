@@ -36,7 +36,7 @@ impl Simulator {
         let e = Self::unparen(e);
         match &e.kind {
             ExprKind::StringLiteral(_) => return MbxMsgKind::String,
-            ExprKind::Number(NumberLiteral::Real(_) | NumberLiteral::Time(_)) => {
+            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Real(_) | NumberLiteral::Time(_)) => {
                 return MbxMsgKind::Real { short: false };
             }
             ExprKind::Null => return MbxMsgKind::Class(None),
@@ -47,8 +47,8 @@ impl Simulator {
         // fall through to the expression geometry.
         let declared = match &e.kind {
             ExprKind::TypedPattern { ty, .. } => Some((**ty).clone()),
-            ExprKind::SystemCall { name, args } if name == "$__xz_type_cast" => {
-                match args.first().map(|arg| &arg.kind) {
+            ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$__xz_type_cast" => {
+                match bx_system_call.args.first().map(|arg| &arg.kind) {
                     Some(ExprKind::TypeLiteral(dt)) => Some((**dt).clone()),
                     _ => None,
                 }
