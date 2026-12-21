@@ -928,12 +928,12 @@ impl Simulator {
             StatementKind::BlockingAssign { rvalue, .. } => Self::intra_timing_suspends(rvalue),
             StatementKind::Expr(e) => {
                 let callee = match &e.kind {
-                    ExprKind::Call { func, .. } => func,
+                    ExprKind::Call(call) => &*call.func,
                     _ => e,
                 };
                 let name = match &callee.kind {
                     ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-                    ExprKind::MemberAccess { member, .. } => Some(member.name.as_str()),
+                    ExprKind::MemberAccess(access) => Some(access.member.name.as_str()),
                     _ => None,
                 };
                 name.is_some_and(|n| tasks.contains(n))
