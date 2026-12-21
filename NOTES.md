@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Run an interpreted `for`, `while` or `do-while` loop until its condition
+  is false (§12.7). It stopped after 10,000,000 passes and went on as if the
+  loop had ended, so a loop that clears a memory of more than 10M words left
+  the top of it x. `XEZIM_LOOP_LIMIT=<n>` is now an opt-in guard: a loop
+  still running after `n` passes ends the simulation with an error naming it.
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
