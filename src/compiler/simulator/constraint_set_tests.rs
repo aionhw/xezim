@@ -63,13 +63,13 @@ fn deferred_bound_fold_failure_retains_evaluator_fallback() {
     use crate::ast::expr::{NumberBase, NumberLiteral};
     let num = |value: &str| {
         Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(64),
                 signed: false,
                 base: NumberBase::Decimal,
                 value: value.into(),
                 cached_val: crate::ast::cache::LiteralCache::new(None),
-            }),
+            })),
             crate::ast::Span::dummy(),
         )
     };

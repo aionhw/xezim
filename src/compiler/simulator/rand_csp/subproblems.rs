@@ -372,16 +372,19 @@ impl Simulator {
                 let start = usize::from(h.path.first().is_some_and(|s| s.name.name == "this"));
                 h.path.get(start).map(|s| s.name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 if matches!(Self::unparen(expr).kind, ExprKind::This) {
                     Some(member.name.as_str())
                 } else {
                     Self::sub_expr_root_member(expr)
                 }
             }
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 Self::sub_expr_root_member(expr)
-            }
+             },
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr;
+                Self::sub_expr_root_member(expr)
+             }
             _ => None,
         }
     }
@@ -390,16 +393,16 @@ impl Simulator {
         let mut hit = false;
         Self::walk_operands(e, &mut |x| {
             let recv = match &x.kind {
-                ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                    ExprKind::MemberAccess { expr, member } if member.name == "size" => {
+                ExprKind::Call(bx_call) if bx_call.args.is_empty() => { let (func, _args) = (&bx_call.func, &bx_call.args); match &func.kind {
+                    ExprKind::MemberAccess(bx_member_access1) if bx_member_access1.member.name == "size" => {let (expr, _member) = (&bx_member_access1.expr, &bx_member_access1.member);
                         Some(expr.as_ref())
                     }
                     _ => None,
-                },
-                ExprKind::MemberAccess { expr, member } if member.name == "size" => {
+                } },
+                ExprKind::MemberAccess(bx_member_access2) if bx_member_access2.member.name == "size" => {let (expr, _member) = (&bx_member_access2.expr, &bx_member_access2.member);
                     Some(expr.as_ref())
                 }
-                ExprKind::SystemCall { name, args } if name == "$size" => args.first(),
+                ExprKind::SystemCall(bx_system_call) if bx_system_call.name == "$size" => { let (_name, args) = (&bx_system_call.name, &bx_system_call.args); args.first() },
                 _ => None,
             };
             if let Some(r) = recv
