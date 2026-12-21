@@ -4623,13 +4623,21 @@ impl<'a> BytecodeCompiler<'a> {
                 // -- 1-bit unsigned results --
                 Insn::Eq(d, _, _) => set_to = Some((*d, true)), Insn::Neq(d, _, _) => set_to = Some((*d, true)), Insn::CaseEq(d, _, _) => set_to = Some((*d, true)), Insn::CasezEq(d, _, _) => set_to = Some((*d, true)), Insn::CasexEq(d, _, _) => set_to = Some((*d, true)), Insn::Lt(d, _, _) => set_to = Some((*d, true)), Insn::Leq(d, _, _) => set_to = Some((*d, true)), Insn::Gt(d, _, _) => set_to = Some((*d, true)), Insn::Geq(d, _, _) => set_to = Some((*d, true)), Insn::LogAnd(d, _, _) => set_to = Some((*d, true)), Insn::LogOr(d, _, _) => set_to = Some((*d, true)), Insn::LogNot(d, _) => set_to = Some((*d, true)),
                 // -- unconditionally unsigned constructors --
-                Insn::BitAnd(d, _, _) => set_to = Some((*d, true)), Insn::BitOr(d, _, _) => set_to = Some((*d, true)), Insn::BitXor(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalBit(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalRange(b_load_signal_range4) => { let (d, _, _, _) = (&b_load_signal_range4.dest, &b_load_signal_range4.signal_id, &b_load_signal_range4.left, &b_load_signal_range4.right); set_to = Some((*d, true)) }, Insn::Concat(d, _) => set_to = Some((*d, true)),
+                Insn::LoadSignalBit(d, _, _) => set_to = Some((*d, true)), Insn::LoadSignalRange(b_load_signal_range4) => { let (d, _, _, _) = (&b_load_signal_range4.dest, &b_load_signal_range4.signal_id, &b_load_signal_range4.left, &b_load_signal_range4.right); set_to = Some((*d, true)) }, Insn::Concat(d, _) => set_to = Some((*d, true)),
                 // -- signed only when BOTH operands are --
                 Insn::Add(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
                 }, Insn::Sub(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
                 }, Insn::Mul(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::BitAnd(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::BitOr(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::BitXor(d, l, r) => {
+                    set_to = Some((*d, clean.contains(l) || clean.contains(r)))
+                }, Insn::BitXnor(d, l, r) => {
                     set_to = Some((*d, clean.contains(l) || clean.contains(r)))
                 }
                 // -- flag preserved / propagated from the source --
@@ -4640,17 +4648,14 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::LoadSignalSigned(d, _) => set_to = Some((*d, false)),
                 Insn::BinOpConst(b_bin_op_const8) => {let (d, sr, k, kind) = (&b_bin_op_const8.dest, &b_bin_op_const8.src, &b_bin_op_const8.val, &b_bin_op_const8.kind); 
                     let c = match kind {
-                        // `bitwise_and/or/xor` clear the flag unconditionally
-                        // (the register-form rule above); losing that for
-                        // the fused forms kept 14k scrubs on a C910 SoC.
                         BinOpConstKind::Eq
-                        | BinOpConstKind::CaseEq
+                        | BinOpConstKind::CaseEq => true,
+                        BinOpConstKind::Add
+                        | BinOpConstKind::Mul
+                        | BinOpConstKind::Sub
                         | BinOpConstKind::Xor
                         | BinOpConstKind::And
-                        | BinOpConstKind::Or => true,
-                        BinOpConstKind::Add | BinOpConstKind::Mul | BinOpConstKind::Sub => {
-                            clean.contains(sr) || !k.is_signed
-                        }
+                        | BinOpConstKind::Or => clean.contains(sr) || !k.is_signed,
                     };
                     set_to = Some((*d, c));
                 }
