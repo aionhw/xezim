@@ -87,6 +87,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Stop mirroring the whole signal table into the name-keyed copy at the end
+  of every time slot when a `$monitor`/`$fmonitor` is armed. The slot-end
+  check now evaluates its arguments against the signal table directly (as
+  `$strobe` already did), so a monitor beside a large memory no longer
+  makes each slot cost O(design) (§21.2.3).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
