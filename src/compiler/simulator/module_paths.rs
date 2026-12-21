@@ -119,13 +119,13 @@ impl ModulePaths {
 fn path_enable_expr(cond: Expression) -> Arc<Expression> {
     let span = cond.span;
     let zero = Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: true,
             base: NumberBase::Decimal,
             value: "0".to_string(),
             cached_val: Default::default(),
-        }),
+        })),
         span,
     );
     Arc::new(Expression::new(

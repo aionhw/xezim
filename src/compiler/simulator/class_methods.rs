@@ -12,9 +12,9 @@ impl Simulator {
     pub(super) fn stmt_calls_super_new(s: &Statement) -> bool {
         use crate::ast::stmt::StatementKind as SK;
         let expr_is_super_new = |e: &Expression| -> bool {
-            let ExprKind::Call { func, .. } = &e.kind else {
+            let ExprKind::Call(bx_call) = &e.kind else {
                 return false;
-            };
+            };let func = &bx_call.func;
             match &func.kind {
                 // Flattened form: `super.new` as a single dotted Ident.
                 ExprKind::Ident(h) => {
@@ -23,7 +23,7 @@ impl Simulator {
                 }
                 // Common form: `super.new(...)` parses as a MemberAccess whose
                 // base is the `super` keyword and member is `new`.
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                     member.name == "new"
                         && matches!(&expr.kind, ExprKind::Ident(h)
                             if h.path.last().is_some_and(|s| s.name.name == "super"))
