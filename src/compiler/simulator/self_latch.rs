@@ -68,12 +68,14 @@ impl Var {
                 }
                 Some(v)
             }
-            ExprKind::RangeSelect { expr, .. } | ExprKind::MemberAccess { expr, .. } => {
-                Some(Self {
-                    part: true,
-                    ..Self::of(expr)?
-                })
-            }
+            ExprKind::RangeSelect(sel) => Some(Self {
+                part: true,
+                ..Self::of(&sel.expr)?
+            }),
+            ExprKind::MemberAccess(access) => Some(Self {
+                part: true,
+                ..Self::of(&access.expr)?
+            }),
             _ => None,
         }
     }
@@ -112,7 +114,7 @@ fn common_writes(a: &[Var], b: &[Var]) -> Vec<Var> {
 
 fn literal_index(e: &Expression) -> Option<i64> {
     match &e.kind {
-        ExprKind::Number(NumberLiteral::Integer { .. }) => {
+        ExprKind::Number(n) if matches!(**n, NumberLiteral::Integer { .. }) => {
             super::elaborate::const_eval_i64_with_params(e, None)
         }
         ExprKind::Paren(e) => literal_index(e),
@@ -137,16 +139,14 @@ fn expr_reads(e: &Expression, out: &mut Vec<Var>) -> Option<()> {
             select_base_reads(expr, out)?;
             out.push(Var::of(e)?);
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
-            expr_reads(left, out)?;
-            expr_reads(right, out)?;
-            select_base_reads(expr, out)?;
+        ExprKind::RangeSelect(sel) => {
+            expr_reads(&sel.left, out)?;
+            expr_reads(&sel.right, out)?;
+            select_base_reads(&sel.expr, out)?;
             out.push(Var::of(e)?);
         }
-        ExprKind::MemberAccess { expr, .. } => {
-            select_base_reads(expr, out)?;
+        ExprKind::MemberAccess(access) => {
+            select_base_reads(&access.expr, out)?;
             out.push(Var::of(e)?);
         }
         ExprKind::Unary { op, operand } => {
@@ -176,14 +176,14 @@ fn expr_reads(e: &Expression, out: &mut Vec<Var>) -> Option<()> {
                 expr_reads(p, out)?;
             }
         }
-        ExprKind::Replication { count, exprs } => {
-            expr_reads(count, out)?;
-            for p in exprs {
+        ExprKind::Replication(rep) => {
+            expr_reads(&rep.count, out)?;
+            for p in &rep.exprs {
                 expr_reads(p, out)?;
             }
         }
-        ExprKind::SystemCall { name, args } if name == "$signed" || name == "$unsigned" => {
-            for a in args {
+        ExprKind::SystemCall(call) if call.name == "$signed" || call.name == "$unsigned" => {
+            for a in &call.args {
                 expr_reads(a, out)?;
             }
         }
@@ -196,7 +196,8 @@ fn expr_reads(e: &Expression, out: &mut Vec<Var>) -> Option<()> {
 /// its own (`m[1][j]` reads `m[1]`, not all of `m`).
 fn select_base_reads(e: &Expression, out: &mut Vec<Var>) -> Option<()> {
     match &e.kind {
-        ExprKind::Paren(e) | ExprKind::MemberAccess { expr: e, .. } => select_base_reads(e, out),
+        ExprKind::Paren(e) => select_base_reads(e, out),
+        ExprKind::MemberAccess(access) => select_base_reads(&access.expr, out),
         ExprKind::Ident(h) => {
             for s in h.path.iter().flat_map(|s| &s.selects) {
                 expr_reads(s, out)?;
@@ -207,12 +208,10 @@ fn select_base_reads(e: &Expression, out: &mut Vec<Var>) -> Option<()> {
             expr_reads(index, out)?;
             select_base_reads(expr, out)
         }
-        ExprKind::RangeSelect {
-            expr, left, right, ..
-        } => {
-            expr_reads(left, out)?;
-            expr_reads(right, out)?;
-            select_base_reads(expr, out)
+        ExprKind::RangeSelect(sel) => {
+            expr_reads(&sel.left, out)?;
+            expr_reads(&sel.right, out)?;
+            select_base_reads(&sel.expr, out)
         }
         _ => expr_reads(e, out),
     }
