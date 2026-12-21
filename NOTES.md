@@ -62,6 +62,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compare a concurrent assertion's clock bit at each assertion edge pass
+  when the clock is a one-bit member of a packed struct signal
+  (`@(posedge clks.c0)`, or a module clock port bound to `clks.c1`), as a
+  one-bit clock is compared, including a struct declared in a generate
+  block (§16.5, §7.2.1). The member was looked up by name for every such
+  site at every time slot, and its clock event evaluated even when the bit
+  had not moved.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

@@ -2734,9 +2734,43 @@ impl Simulator {
         *self.activation_scope.borrow_mut() = prev_scope;
     }
 
+    /// The cell a clock event compares at each pass: a one-bit signal
+    /// (`SVA_SIG_MARKER`), or a one-bit packed struct member that would
+    /// otherwise be read by name at every pass (§7.2.1).
+    fn sva_clock_cell(
+        &self,
+        expr: &Expression,
+        signal: Option<&str>,
+    ) -> (Option<usize>, Option<u32>) {
+        match &expr.kind {
+            ExprKind::SystemCall { name, args } if name == SVA_SIG_MARKER && args.len() == 1 => (
+                Self::sva_signal_marker_id(args)
+                    .filter(|&id| self.signal_widths.get(id) == Some(&1) && !self.signal_real[id]),
+                None,
+            ),
+            ExprKind::Ident(_) => match signal.and_then(|n| self.packed_member_bit_cell(n)) {
+                Some((id, bit)) => (Some(id), Some(bit)),
+                None => (None, None),
+            },
+            _ => (None, None),
+        }
+    }
+
+    /// A clock event on a clock cell whose bit is the one it saw last can
+    /// have no edge and no change (#1654).
+    fn sva_clock_cell_unmoved(&self, event: &SvaClockEvent) -> bool {
+        event.scalar_clock_id.is_some_and(|id| {
+            let bit = event.scalar_clock_bit.unwrap_or(0) as usize;
+            self.signal_table[id].get_bit_code(bit) == event.previous.get_bit_code(0)
+        })
+    }
+
     fn sva_event_value(&mut self, event: &SvaClockEvent) -> Value {
         if let Some(id) = event.scalar_clock_id {
-            return self.sva_signal_value(id);
+            return match event.scalar_clock_bit {
+                None => self.sva_signal_value(id),
+                Some(bit) => self.signal_table[id].range_select(bit as usize, bit as usize),
+            };
         }
         match &event.signal {
             Some(name) => self
@@ -2751,9 +2785,7 @@ impl Simulator {
     pub(super) fn sva_events_fired(&mut self, events: &mut [SvaClockEvent]) -> bool {
         let mut fired = false;
         for event in events {
-            if let Some(id) = event.scalar_clock_id
-                && self.signal_table[id].get_bit_code(0) == event.previous.get_bit_code(0)
-            {
+            if self.sva_clock_cell_unmoved(event) {
                 continue;
             }
             let current = self.sva_event_value(event);
@@ -2902,21 +2934,14 @@ impl Simulator {
                 }
                 _ => None,
             };
-            let scalar_clock_id = match &event.expr.kind {
-                ExprKind::SystemCall { name, args }
-                    if name == SVA_SIG_MARKER && args.len() == 1 =>
-                {
-                    Self::sva_signal_marker_id(args).filter(|&id| {
-                        self.signal_widths.get(id) == Some(&1) && !self.signal_real[id]
-                    })
-                }
-                _ => None,
-            };
+            let (scalar_clock_id, scalar_clock_bit) =
+                self.sva_clock_cell(&event.expr, signal.as_deref());
             let mut clock_event = SvaClockEvent {
                 event,
                 signal,
                 previous: Value::all_x(1),
                 scalar_clock_id,
+                scalar_clock_bit,
             };
             clock_event.previous = self.sva_event_value(&clock_event);
             // A watched clock had its event in this time step only if it
@@ -3380,21 +3405,14 @@ impl Simulator {
                     }
                     _ => None,
                 };
-                let scalar_clock_id = match &event.expr.kind {
-                    ExprKind::SystemCall { name: n, args }
-                        if n == SVA_SIG_MARKER && args.len() == 1 =>
-                    {
-                        Self::sva_signal_marker_id(args).filter(|&id| {
-                            self.signal_widths.get(id) == Some(&1) && !self.signal_real[id]
-                        })
-                    }
-                    _ => None,
-                };
+                let (scalar_clock_id, scalar_clock_bit) =
+                    self.sva_clock_cell(&event.expr, signal.as_deref());
                 let mut clock_event = SvaClockEvent {
                     event,
                     signal,
                     previous: Value::all_x(1),
                     scalar_clock_id,
+                    scalar_clock_bit,
                 };
                 clock_event.previous = self.sva_event_value(&clock_event);
                 clock_events.push(clock_event);
@@ -4631,11 +4649,12 @@ impl Simulator {
             // clock cell whose bit is the one the site saw last cannot have
             // an edge or a change, and its `iff` is not looked at (#1654).
             let site = &self.sva_sites[i];
-            if site.events.iter().chain(site.sub_clocks.iter().flatten()).all(|e| {
-                e.scalar_clock_id.is_some_and(|id| {
-                    self.signal_table[id].get_bit_code(0) == e.previous.get_bit_code(0)
-                })
-            }) {
+            if site
+                .events
+                .iter()
+                .chain(site.sub_clocks.iter().flatten())
+                .all(|e| self.sva_clock_cell_unmoved(e))
+            {
                 if !site.quiet_disable || !site.attempts.is_empty() || !site.matured.is_empty() {
                     self.sva_cancel_disabled(i);
                 }

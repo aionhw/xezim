@@ -3557,6 +3557,50 @@ impl Simulator {
         Some((elem_name, Some(lo as usize), elem_w as u32))
     }
 
+    /// §7.2.1: the module signal and bit of `name` when
+    /// `get_signal_value_by_name` reads it as a one-bit slice of a packed
+    /// struct signal (its packed-leaf branch) and that slice needs no
+    /// re-stamping (an unsigned, 4-state member). `None` whenever the name
+    /// could resolve any other way: a frame entry, a signal of its own, an
+    /// element select at the end, a `<top>.` spelling, a `ref`-aliased or
+    /// local base. A base in a generate scope (`gen_dom[0].clocks`) is a
+    /// module signal like any other.
+    pub(super) fn packed_member_bit_cell(&self, name: &str) -> Option<(usize, u32)> {
+        if !name.contains('.')
+            || name.ends_with(']')
+            || name.contains('\\')
+            || self.frame_get(name).is_some()
+            || self.signal_name_to_id.contains_key(name)
+            || self.sig_contains_key(name)
+        {
+            return None;
+        }
+        let top = self.module.name.as_str();
+        if name.len() > top.len() && name.as_bytes()[top.len()] == b'.' && name.starts_with(top) {
+            return None;
+        }
+        let (base, off, w) = self.packed_leaf_of_hier(name)?;
+        if w != 1
+            || self.ref_alias_base_value(&base).is_some()
+            || self
+                .local_stack
+                .last()
+                .is_some_and(|m| m.contains_key(base.as_str()))
+        {
+            return None;
+        }
+        let field = &name[base.len() + 1..];
+        let id = *self.signal_name_to_id.get(base.as_str())?;
+        if is_packed_id(id)
+            || self.signal_real[id]
+            || self.struct_member_signed(&base, field)
+            || (!self.mixed_packed_vars.is_empty() && self.packed_member_two_state(&base, field))
+        {
+            return None;
+        }
+        Some((id, off))
+    }
+
     pub(super) fn packed_leaf_of_hier(&self, full: &str) -> Option<(String, u32, u32)> {
         // §7.2.1: try EVERY split point, longest base first. `a.b.c.d` may be
         // the signal `a.b` with the field path `c.d` — the layout records a

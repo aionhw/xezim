@@ -112,3 +112,5 @@ mod class_spec_caching;
 mod struct_operand_type_probe;
 #[path = "perf/struct_member_read_copies.rs"]
 mod struct_member_read_copies;
+#[path = "perf/sva_packed_member_clocks.rs"]
+mod sva_packed_member_clocks;

@@ -61,6 +61,11 @@ pub(super) struct SvaClockEvent {
     /// fallback, so this derived index is omitted from the saved state.
     #[serde(skip)]
     pub(super) scalar_clock_id: Option<usize>,
+    /// The bit of `scalar_clock_id`'s cell that is the clock: `None` for a
+    /// one-bit signal, `Some(lsb)` for a one-bit member of a packed struct
+    /// signal (§7.2.1), such as a port bound to `clocks_o.clk_main`.
+    #[serde(skip)]
+    pub(super) scalar_clock_bit: Option<u32>,
 }
 
 /// The remembered result of a `disable iff` guard made of signal reads and
