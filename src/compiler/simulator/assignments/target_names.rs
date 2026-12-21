@@ -319,10 +319,10 @@ impl Simulator {
                 let base = match &expr.kind {
                     // `this.q[i]`: name the receiver like `obj.q[i]`; the
                     // storage resolvers map `this.q` through the handle.
-                    ExprKind::MemberAccess { expr: recv, member }
-                        if matches!(recv.kind, ExprKind::This)
+                    ExprKind::MemberAccess(bx_member_access)
+                        if matches!(bx_member_access.expr.kind, ExprKind::This)
                             && self.this_stack.last().copied().flatten().is_some() =>
-                    {
+                    {let (_recv, member) = (&bx_member_access.expr, &bx_member_access.member);
                         format!("this.{}", member.name)
                     }
                     _ => match self.class_scoped_elem_store(expr) {
@@ -396,9 +396,9 @@ impl Simulator {
             // `C#(int)::q[0].f` reaches the element members the class wrote.
             // A static FIXED array keeps one store per declaring class
             // (`C::m`), the one its methods use.
-            ExprKind::MemberAccess { expr, member }
-                if matches!(expr.kind, ExprKind::Specialization { .. }) =>
-            {
+            ExprKind::MemberAccess(bx_member_access1)
+                if matches!(bx_member_access1.expr.kind, ExprKind::Specialization(_)) =>
+            {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                 let spec = self
                     .resolve_call_spec_params(Self::extract_call_spec(expr), &self.current_spec)?;
                 self.ensure_spec_statics(&spec.0, &spec.1);
@@ -411,7 +411,7 @@ impl Simulator {
                 self.current_spec = saved;
                 key
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                 let mut base = self.flat_member_name(expr)?;
                 base.reserve(member.name.len() + 1);
                 base.push('.');

@@ -389,7 +389,9 @@ impl Simulator {
             // convert against the global tick directly — eval_delay_ticks'
             // module-timescale context isn't established at compile time.
             // §3.14.1: by an exact power of ten (`secs / 1e-15` is not).
-            if let ExprKind::Number(crate::ast::expr::NumberLiteral::Time(secs)) = &e.kind {
+            if let ExprKind::Number(__n) = &e.kind
+                && let crate::ast::expr::NumberLiteral::Time(secs) = &**__n
+            {
                 let ticks = super::elaborate::scale_pow10(*secs, -Self::secs_to_exp(slf.tick_s));
                 return super::elaborate::round_time_units(ticks) as u64;
             }
@@ -976,10 +978,10 @@ impl Simulator {
                 .and_then(|s| s.type_name.as_deref())
                 .and_then(|t| self.builtin_container_kind(t));
             let (is_new, ctor_args): (bool, Vec<Expression>) = match &init.kind {
-                ExprKind::Call { func, args }
-                    if matches!(&func.kind, ExprKind::Ident(h)
+                ExprKind::Call(bx_call)
+                    if matches!(&bx_call.func.kind, ExprKind::Ident(h)
                         if h.path.len() == 1 && h.path[0].name.name == "new") =>
-                {
+                {let (_func, args) = (&bx_call.func, &bx_call.args);
                     (true, args.clone())
                 }
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => {
@@ -2296,16 +2298,14 @@ impl Simulator {
                     && self.class_static_init_is_plain_const(then_expr)
                     && self.class_static_init_is_plain_const(else_expr)
             }
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr;
                 self.class_static_init_is_plain_const(expr)
             }
             ExprKind::Index { expr, index } => {
                 self.class_static_init_is_plain_const(expr)
                     && self.class_static_init_is_plain_const(index)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right);
                 self.class_static_init_is_plain_const(expr)
                     && self.class_static_init_is_plain_const(left)
                     && self.class_static_init_is_plain_const(right)
@@ -2313,7 +2313,7 @@ impl Simulator {
             ExprKind::Concatenation(parts) => {
                 parts.iter().all(|p| self.class_static_init_is_plain_const(p))
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 self.class_static_init_is_plain_const(count)
                     && exprs
                         .iter()
@@ -2443,10 +2443,10 @@ impl Simulator {
                 .and_then(|s| s.type_name.as_deref())
                 .and_then(|t| self.builtin_container_kind(t));
             let (is_new, ctor_args): (bool, Vec<Expression>) = match &init.kind {
-                ExprKind::Call { func, args }
-                    if matches!(&func.kind, ExprKind::Ident(h)
+                ExprKind::Call(bx_call1)
+                    if matches!(&bx_call1.func.kind, ExprKind::Ident(h)
                         if h.path.len() == 1 && h.path[0].name.name == "new") =>
-                {
+                {let (_func, args) = (&bx_call1.func, &bx_call1.args);
                     (true, args.clone())
                 }
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => {

@@ -52,7 +52,7 @@ impl Simulator {
         let mut current = base;
         loop {
             match &current.kind {
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                     parts.push(member.name.as_str());
                     current = expr;
                 }

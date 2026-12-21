@@ -196,7 +196,7 @@ impl Simulator {
                 .and_then(|s| s.type_name.as_deref())
                 .and_then(|t| self.builtin_container_kind(t));
             let (is_new, ctor_args): (bool, &[Expression]) = match &init.kind {
-                ExprKind::Call { func, args } if matches!(&func.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" && h.path[0].selects.is_empty()) => {
+                ExprKind::Call(bx_call) if matches!(&bx_call.func.kind, ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" && h.path[0].selects.is_empty()) => {let (_func, args) = (&bx_call.func, &bx_call.args);
                     (true, args.as_slice())
                 }
                 ExprKind::Ident(h)
@@ -553,7 +553,7 @@ impl Simulator {
                     }
                 } else if matches!(
                     init.kind,
-                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+                    ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
                 ) && self.is_associative_array(&scoped)
                     && self.assign_whole_coll(&scoped, None, init)
                 {
@@ -649,7 +649,7 @@ impl Simulator {
 
 pub(super) fn prop_ident_expr(name: &str) -> Expression {
     Expression::new(
-        ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+        ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
             root: None,
             module_scoped: false,
             path: vec![crate::ast::expr::HierPathSegment {
@@ -663,7 +663,7 @@ pub(super) fn prop_ident_expr(name: &str) -> Expression {
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
-        }),
+        })),
         crate::ast::Span::dummy(),
     )
 }

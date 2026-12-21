@@ -285,6 +285,7 @@ thread_local! {}
 // §23.3.1, §27.5: fold instance-array member paths only when an instance sits in one.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
 // §11.8.1: retain unsigned conversions on signed bitwise results.
+// §11.4: typed conditionals, compact instructions, and four-state-safe folds.
 // §6.21: a class method's static local with an initializer compiles; the initializer runs once.
 // §6.21, §8.7: a constructor call keeps a method whose static local it writes on the interpreter.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b5;

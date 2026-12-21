@@ -107,8 +107,11 @@ impl Simulator {
         }
         fn is_const_extends_expr(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer { .. })
-                | ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => true,
+                ExprKind::Number(__n)
+                    if matches!(
+                        &**__n,
+                        NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_)
+                    ) => true,
                 ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => is_const_extends_expr(x),
                 ExprKind::Binary { left, right, .. } => {
                     is_const_extends_expr(left) && is_const_extends_expr(right)
@@ -122,9 +125,9 @@ impl Simulator {
                         && is_const_extends_expr(then_expr)
                         && is_const_extends_expr(else_expr)
                 }
-                ExprKind::SystemCall { name, args }
+                ExprKind::SystemCall(bx_system_call)
                     if matches!(
-                        name.as_str(),
+                        bx_system_call.name.as_str(),
                         "$clog2"
                             | "$signed"
                             | "$unsigned"
@@ -132,7 +135,7 @@ impl Simulator {
                             | "$__xz_size_cast"
                             | "$__xz_named_cast"
                     ) =>
-                {
+                {let (name, args) = (&bx_system_call.name, &bx_system_call.args);
                     let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                         1
                     } else {
@@ -145,13 +148,16 @@ impl Simulator {
         }
         fn expr_has_based_literal(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer {
-                    size,
-                    signed,
-                    base,
-                    ..
-                }) => !(matches!(base, NumberBase::Decimal) && size.is_none() && *signed),
-                ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => true,
+                ExprKind::Number(bx_number) => match &**bx_number {
+                    NumberLiteral::Integer {
+                        size,
+                        signed,
+                        base,
+                        ..
+                    } => !(matches!(base, NumberBase::Decimal) && size.is_none() && *signed),
+                    NumberLiteral::UnbasedUnsized(_) => true,
+                    _ => false,
+                },
                 ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
                     expr_has_based_literal(x)
                 }
@@ -167,18 +173,21 @@ impl Simulator {
                         || expr_has_based_literal(then_expr)
                         || expr_has_based_literal(else_expr)
                 }
-                ExprKind::SystemCall { args, .. } => args.iter().any(expr_has_based_literal),
+                ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; args.iter().any(expr_has_based_literal) },
                 _ => false,
             }
         }
         fn spec_literal_text(e: &Expression) -> Option<String> {
-            let ExprKind::Number(NumberLiteral::Integer {
+            let ExprKind::Number(__n) = &e.kind else {
+                return None;
+            };
+            let NumberLiteral::Integer {
                 size,
                 signed,
                 base,
                 value,
                 ..
-            }) = &e.kind
+            } = &**__n
             else {
                 return None;
             };
@@ -215,9 +224,7 @@ impl Simulator {
                 None => (None, text.trim()),
             };
             let inner = match &expr.kind {
-                ExprKind::NamedArg {
-                    expr: Some(x), ..
-                } => x.as_ref(),
+                ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(x) = bx_named_arg.expr.as_ref() else { unreachable!() }; x.as_ref() },
                 _ => expr,
             };
             // §20.6.2: `extends mem #($bits(addr_t))` sizes by the width of
@@ -393,20 +400,19 @@ impl Simulator {
         }
         let mut exprs: Vec<Option<Expression>> = vec![None; order.len()];
         for e in &cd.extends_args {
-            if let ExprKind::NamedArg {
-                name,
-                expr: Some(x),
-            } = &e.kind
+            if let ExprKind::NamedArg(__z) = &e.kind
             {
-                if let Some(i) = order.iter().position(|p| *p == name.name) {
-                    exprs[i] = Some((**x).clone());
+                if let Some(x) = __z.expr.as_ref() {
+                    if let Some(i) = order.iter().position(|p| *p == __z.name.name) {
+                        exprs[i] = Some((**x).clone());
+                    }
                 }
             }
         }
         let used = texts.iter().rposition(|t| t.is_some()).map_or(0, |i| i + 1);
         let ident = |name: &str| {
             Expression::new(
-                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
                     path: vec![crate::ast::expr::HierPathSegment {
@@ -420,7 +426,7 @@ impl Simulator {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 crate::ast::Span::dummy(),
             )
         };
@@ -443,7 +449,7 @@ impl Simulator {
                     let e = match Self::parse_spec_number(body) {
                         Some(n) => {
                             let lit =
-                                Expression::new(ExprKind::Number(n), crate::ast::Span::dummy());
+                                Expression::new(ExprKind::Number(Box::new(n)), crate::ast::Span::dummy());
                             if neg {
                                 Expression::new(
                                     ExprKind::Unary {
@@ -2006,10 +2012,10 @@ impl Simulator {
     /// Bare class constructors need a declared destination type (§8.8).
     pub(super) fn static_new_args(init: &Expression) -> Option<&[Expression]> {
         match &init.kind {
-            ExprKind::Call { func, args }
-                if matches!(&func.kind, ExprKind::Ident(h)
+            ExprKind::Call(bx_call)
+                if matches!(&bx_call.func.kind, ExprKind::Ident(h)
                 if h.path.len() == 1 && h.path[0].name.name == "new") =>
-            {
+            {let (_func, args) = (&bx_call.func, &bx_call.args);
                 Some(args)
             }
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].name.name == "new" => Some(&[]),
@@ -2072,14 +2078,14 @@ impl Simulator {
     /// Freeze constructor type arguments while their declaring class is
     /// active. Keep named assignments and type literals intact.
     pub(super) fn freeze_static_type_arg(&self, e: &Expression) -> Expression {
-        if let ExprKind::NamedArg { name, expr } = &e.kind {
+        if let ExprKind::NamedArg(bx_named_arg1) = &e.kind {let (name, expr) = (&bx_named_arg1.name, &bx_named_arg1.expr);
             return Expression::new(
-                ExprKind::NamedArg {
+                ExprKind::NamedArg(Box::new(NamedArgData {
                     name: name.clone(),
                     expr: expr
                         .as_ref()
                         .map(|e| Box::new(self.freeze_static_type_arg(e))),
-                },
+                })),
                 e.span,
             );
         }
@@ -2099,7 +2105,7 @@ impl Simulator {
             return Expression::new(ExprKind::StringLiteral(text.to_string()), span);
         }
         if let Some(number) = Self::parse_spec_number(text.trim_start_matches('-')) {
-            let literal = Expression::new(ExprKind::Number(number), span);
+            let literal = Expression::new(ExprKind::Number(Box::new(number)), span);
             return if text.starts_with('-') {
                 Expression::new(
                     ExprKind::Unary {
@@ -2115,10 +2121,10 @@ impl Simulator {
         let ident = |name: &str| Self::hier_ident_expr(Self::iface_path_segs(name, span), span);
         if let Some((base, sig)) = self.extract_spec_from_string(text) {
             return Expression::new(
-                ExprKind::Specialization {
+                ExprKind::Specialization(Box::new(SpecializationData {
                     base: Box::new(ident(&base)),
                     type_args_text: sig,
-                },
+                })),
                 span,
             );
         }
@@ -3039,11 +3045,17 @@ impl Simulator {
         let literal_only = |e: &Expression| -> bool {
             fn walk(e: &Expression, ok_name: &dyn Fn(&str) -> bool) -> bool {
                 match &e.kind {
-                    ExprKind::Number(NumberLiteral::Integer { .. })
-                    | ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => true,
-                    ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => {
+                    ExprKind::Number(__n)
+                        if matches!(
+                            &**__n,
+                            NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_)
+                        ) => true,
+                    ExprKind::Ident(_) => {
                         spec_operand_name(e).is_some_and(|n| ok_name(&n))
-                    }
+                     },
+            ExprKind::MemberAccess(_bx_member_access) => {
+                        spec_operand_name(e).is_some_and(|n| ok_name(&n))
+                     }
                     ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => walk(x, ok_name),
                     ExprKind::Binary { left, right, .. } => {
                         walk(left, ok_name) && walk(right, ok_name)
@@ -3057,9 +3069,9 @@ impl Simulator {
                             && walk(then_expr, ok_name)
                             && walk(else_expr, ok_name)
                     }
-                    ExprKind::SystemCall { name, args }
+                    ExprKind::SystemCall(bx_system_call2)
                         if matches!(
-                            name.as_str(),
+                            bx_system_call2.name.as_str(),
                             "$clog2"
                                 | "$signed"
                                 | "$unsigned"
@@ -3067,7 +3079,7 @@ impl Simulator {
                                 | "$__xz_size_cast"
                                 | "$__xz_named_cast"
                         ) =>
-                    {
+                    {let (name, args) = (&bx_system_call2.name, &bx_system_call2.args);
                         let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast")
                         {
                             1
@@ -3101,12 +3113,12 @@ impl Simulator {
                             .join("::"),
                     )
                 }
-                ExprKind::MemberAccess { expr, member } => match &expr.kind {
+                ExprKind::MemberAccess(bx_member_access1) => { let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member); match &expr.kind {
                     ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
                         Some(format!("{}::{}", h.path[0].name.name, member.name))
                     }
                     _ => None,
-                },
+                } },
                 _ => None,
             }
         }
@@ -3134,9 +3146,12 @@ impl Simulator {
         let mut ptab: HashMap<String, Value> = HashMap::default();
         fn names_in(e: &Expression, out: &mut Vec<String>) {
             match &e.kind {
-                ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => {
+                ExprKind::Ident(_) => {
                     out.extend(spec_operand_name(e))
-                }
+                 },
+            ExprKind::MemberAccess(_bx_member_access2) => {
+                    out.extend(spec_operand_name(e))
+                 }
                 ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => names_in(x, out),
                 ExprKind::Binary { left, right, .. } => {
                     names_in(left, out);
@@ -3151,7 +3166,7 @@ impl Simulator {
                     names_in(then_expr, out);
                     names_in(else_expr, out);
                 }
-                ExprKind::SystemCall { name, args } => {
+                ExprKind::SystemCall(bx_system_call3) => {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args);
                     let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                         1
                     } else {
@@ -3217,26 +3232,26 @@ impl Simulator {
     /// `e` with each `$bits(type)` that `spec_bits_of_type` sizes replaced
     /// by its width as a decimal literal.
     fn fold_spec_bits_of_types(&self, e: &Expression, shadowed: &[&str]) -> Expression {
-        if let ExprKind::SystemCall { name, args } = &e.kind
-            && name == "$bits"
-            && args.len() == 1
-            && let Some(w) = self.spec_bits_of_type(&args[0], shadowed)
+        if let ExprKind::SystemCall(bx_system_call4) = &e.kind
+            && bx_system_call4.name.as_str() == "$bits"
+            && bx_system_call4.args.len() == 1
+            && let Some(w) = self.spec_bits_of_type(&bx_system_call4.args[0], shadowed)
         {
             return Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: None,
                     signed: true,
                     base: NumberBase::Decimal,
                     value: w.to_string(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                }),
+                })),
                 e.span,
             );
         }
         let mut out = e.clone();
         match &mut out.kind {
-            ExprKind::SystemCall { args, .. } => {
-                for a in args.iter_mut() {
+            ExprKind::SystemCall(bx_system_call5) => {
+                for a in bx_system_call5.args.iter_mut() {
                     *a = self.fold_spec_bits_of_types(a, shadowed);
                 }
             }
@@ -3278,7 +3293,9 @@ impl Simulator {
         fn operands(sim: &Simulator, e: &Expression, named: &mut bool) -> bool {
             use crate::ast::types::{DataType, IntegerAtomType};
             match &e.kind {
-                ExprKind::Number(crate::ast::expr::NumberLiteral::Integer { .. }) => true,
+                ExprKind::Number(__n)
+                    if matches!(&**__n, crate::ast::expr::NumberLiteral::Integer { .. }) =>
+                    true,
                 ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => operands(sim, x, named),
                 ExprKind::Binary { left, right, .. } => {
                     operands(sim, left, named) && operands(sim, right, named)
@@ -3292,14 +3309,14 @@ impl Simulator {
                         && operands(sim, then_expr, named)
                         && operands(sim, else_expr, named)
                 }
-                ExprKind::SystemCall { name, args }
-                    if matches!(name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
+                ExprKind::SystemCall(bx_system_call6)
+                    if matches!(bx_system_call6.name.as_str(), "$clog2" | "$signed" | "$unsigned") =>
                 {
-                    args.iter().all(|a| operands(sim, a, named))
+                    bx_system_call6.args.iter().all(|a| operands(sim, a, named))
                 }
                 // §20.6.2: `$bits` of a named type is a constant.
-                ExprKind::SystemCall { name, args } if name == "$bits" && args.len() == 1 => {
-                    let ok = sim.spec_bits_of_type(&args[0], &[]).is_some();
+                ExprKind::SystemCall(bx_system_call7) if bx_system_call7.name.as_str() == "$bits" && bx_system_call7.args.len() == 1 => {
+                    let ok = sim.spec_bits_of_type(&bx_system_call7.args[0], &[]).is_some();
                     *named |= ok;
                     ok
                 }
@@ -3357,14 +3374,14 @@ impl Simulator {
         fn eval(sim: &Simulator, e: &Expression, real: &mut bool) -> Option<f64> {
             use crate::ast::expr::{BinaryOp, NumberLiteral, UnaryOp};
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer { .. }) => {
+                ExprKind::Number(__n) if matches!(&**__n, NumberLiteral::Integer { .. }) => {
                     super::elaborate::const_eval_i64_with_params(e, None).map(|n| n as f64)
                 }
-                ExprKind::Number(NumberLiteral::Real(r)) => {
+                ExprKind::Number(__n) if let NumberLiteral::Real(r) = &**__n => {
                     *real = true;
                     Some(*r)
                 }
-                ExprKind::Number(NumberLiteral::Time(secs)) => {
+                ExprKind::Number(__n) if let NumberLiteral::Time(secs) = &**__n => {
                     *real = true;
                     let (unit_exp, prec_exp) = sim.current_timescale_exp();
                     Some(super::elaborate::time_literal_in_units(*secs, unit_exp, prec_exp))
@@ -3444,7 +3461,7 @@ impl Simulator {
                 | ExprKind::Unary { .. }
                 | ExprKind::Paren(_)
                 | ExprKind::Conditional { .. }
-                | ExprKind::SystemCall { .. }
+                | ExprKind::SystemCall(_)
         ) {
             return None;
         }
@@ -3657,9 +3674,9 @@ impl Simulator {
                     && self.bind_default_operands(then_expr, earlier, bound, ptab)
                     && self.bind_default_operands(else_expr, earlier, bound, ptab)
             }
-            ExprKind::SystemCall { name, args }
+            ExprKind::SystemCall(bx_system_call8)
                 if matches!(
-                    name.as_str(),
+                    bx_system_call8.name.as_str(),
                     "$clog2"
                         | "$signed"
                         | "$unsigned"
@@ -3667,7 +3684,7 @@ impl Simulator {
                         | "$__xz_size_cast"
                         | "$__xz_named_cast"
                 ) =>
-            {
+            {let (name, args) = (&bx_system_call8.name, &bx_system_call8.args);
                 let start = if matches!(name.as_str(), "$__xz_type_cast" | "$__xz_named_cast") {
                     1
                 } else {
@@ -3706,7 +3723,7 @@ impl Simulator {
                 }
             }
             // `pkg::P` in a type's argument list parses as a member access.
-            ExprKind::MemberAccess { expr, member } => match &expr.kind {
+            ExprKind::MemberAccess(bx_member_access3) => { let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                     let key = format!("{}::{}", h.path[0].name.name, member.name);
                     match self.module.parameters.get(&key) {
@@ -3718,7 +3735,7 @@ impl Simulator {
                     }
                 }
                 _ => false,
-            },
+            } },
             _ => false,
         }
     }
@@ -4680,7 +4697,7 @@ impl Simulator {
         if !self.class_member_names().constant_arrays.contains(leaf) {
             // Qualified package arrays also use this path inside methods.
             // Ordinary literals, ranges, and bare scalar names return here.
-            let ExprKind::MemberAccess { .. } = &expr.kind else {
+            let ExprKind::MemberAccess(_bx_member_access4) = &expr.kind else {
                 return None;
             };
         }
@@ -5159,7 +5176,7 @@ impl Simulator {
                     &rvalue.kind,
                     ExprKind::Null
                         | ExprKind::Ident(_)
-                        | ExprKind::MemberAccess { .. }
+                        | ExprKind::MemberAccess(_)
                         | ExprKind::Index { .. }
                 ) {
                     return false;
@@ -5951,7 +5968,7 @@ impl<'a> ConstSpecExprParser<'a> {
 
         if b0.is_ascii_digit() || b0 == b'\'' {
             let num = self.parse_number()?;
-            return Ok(Expression::new(ExprKind::Number(num), span));
+            return Ok(Expression::new(ExprKind::Number(Box::new(num)), span));
         }
 
         if Self::is_ident_start(b0) {
@@ -5977,7 +5994,7 @@ impl<'a> ConstSpecExprParser<'a> {
                 }
             }
             let ident_expr = Expression::new(
-                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
                     path,
@@ -5985,7 +6002,7 @@ impl<'a> ConstSpecExprParser<'a> {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 span,
             );
             self.skip_ws_and_comments()?;
@@ -5993,10 +6010,10 @@ impl<'a> ConstSpecExprParser<'a> {
                 self.pos += 1;
                 let mem = self.parse_ident()?;
                 return Ok(Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(ident_expr),
                         member: crate::ast::Identifier { name: mem, span },
-                    },
+                    })),
                     span,
                 ));
             }

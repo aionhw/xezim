@@ -185,10 +185,8 @@ impl<'a> BytecodeCompiler<'a> {
                     Insn::LoadConst(d, v) if *d == r => Some(!v.has_xz() && !v.is_real),
                     i if Self::dest_reg(i) == Some(r)
                         || Self::in_place_reg(i) == Some(r)
-                        || matches!(
-                            i,
-                            Insn::EvalExprFallback(_, d, _) | Insn::QueuePop(d, ..) if *d == r
-                        )
+                        || matches!(i, Insn::EvalExprFallback(fb) if fb.dest == r)
+                        || matches!(i, Insn::QueuePop(d, ..) if *d == r)
                         || matches!(i, Insn::StmtFallback(..))
                         || matches!(i, Insn::InitLocalColl(..)) =>
                     {
@@ -201,22 +199,33 @@ impl<'a> BytecodeCompiler<'a> {
         let def_known = |at: usize, d: RegId| -> bool {
             match &insns[at] {
                 Insn::LoadConst(x, v) if *x == d => !v.has_xz() && !v.is_real,
-                Insn::Add(x, a, b)
-                | Insn::Sub(x, a, b)
-                | Insn::Mul(x, a, b)
-                | Insn::BitAnd(x, a, b)
-                | Insn::BitOr(x, a, b)
-                | Insn::BitXor(x, a, b)
-                | Insn::Shl(x, a, b)
-                | Insn::Shr(x, a, b)
-                | Insn::Eq(x, a, b)
-                | Insn::Neq(x, a, b)
-                | Insn::Lt(x, a, b)
-                | Insn::Leq(x, a, b)
-                | Insn::Gt(x, a, b)
-                | Insn::Geq(x, a, b)
-                    if *x == d =>
-                {
+                Insn::Add(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Sub(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Mul(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitAnd(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitOr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::BitXor(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shl(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Shr(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Eq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Neq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Lt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Leq(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Gt(x, a, b) if *x == d => {
+                    operand(*a, at) && operand(*b, at)
+                }, Insn::Geq(x, a, b) if *x == d => {
                     operand(*a, at) && operand(*b, at)
                 }
                 Insn::BitNot(x, a) if *x == d => operand(*a, at),
@@ -551,9 +560,9 @@ impl<'a> BytecodeCompiler<'a> {
                         out.push(seg.name.name.clone());
                     }
                 }
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => root(expr, out),
+                ExprKind::Index { expr, .. } => { root(expr, out) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; root(expr, out) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; root(expr, out) },
                 ExprKind::Concatenation(parts) => parts.iter().for_each(|p| root(p, out)),
                 _ => {}
             }
@@ -684,9 +693,9 @@ impl<'a> BytecodeCompiler<'a> {
         else {
             return Some(false);
         };
-        let ExprKind::Call { func, args } = &call.kind else {
+        let ExprKind::Call(bx_call) = &call.kind else {
             return Some(false);
-        };
+        };let (func, args) = (&bx_call.func, &bx_call.args);
         let ExprKind::Ident(h) = &func.kind else {
             return Some(false);
         };
@@ -860,12 +869,7 @@ impl<'a> BytecodeCompiler<'a> {
                     let i = k(index)?;
                     (expr, i, i)
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } => {
+                ExprKind::RangeSelect(bx_range_select1) => {let (expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right);
                     let (a, n) = (k(left)?, k(right)?);
                     match kind {
                         RangeKind::Constant => (expr, a, n),
@@ -1244,23 +1248,21 @@ impl NeverWritten<'_> {
                     && self.selects_ok(h)
             }
             ExprKind::Index { expr, index } => self.expr(index) && self.lvalue(expr),
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => self.expr(left) && self.expr(right) && self.lvalue(expr),
-            ExprKind::MemberAccess { expr, .. } => match &expr.kind {
+            ExprKind::RangeSelect(sel) => {
+                self.expr(&sel.left) && self.expr(&sel.right) && self.lvalue(&sel.expr)
+            }
+            ExprKind::MemberAccess(access) => match &access.expr.kind {
                 ExprKind::Ident(h) if self.heads(h) && h.path.len() == 1 => {
                     self.handle && self.selects_ok(h)
                 }
-                _ => self.lvalue(expr),
+                _ => self.lvalue(&access.expr),
             },
             ExprKind::Concatenation(xs) => xs.iter().all(|x| self.lvalue(x)),
             ExprKind::Paren(x) => self.lvalue(x),
-            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_none_or(|x| self.lvalue(x)),
-            ExprKind::StreamOp {
-                slice_size, exprs, ..
-            } => {
-                slice_size.as_deref().is_none_or(|x| self.expr(x))
-                    && exprs.iter().all(|x| self.lvalue(x))
+            ExprKind::NamedArg(arg) => arg.expr.as_deref().is_none_or(|x| self.lvalue(x)),
+            ExprKind::StreamOp(stream) => {
+                stream.slice_size.as_deref().is_none_or(|x| self.expr(x))
+                    && stream.exprs.iter().all(|x| self.lvalue(x))
             }
             ExprKind::AssignmentPattern(items) => items.iter().all(|i| self.lvalue(i.expr())),
             _ => self.expr(e),
@@ -1291,59 +1293,57 @@ impl NeverWritten<'_> {
                 else_expr,
             } => self.expr(condition) && self.expr(then_expr) && self.expr(else_expr),
             ExprKind::Concatenation(xs) => xs.iter().all(|x| self.expr(x)),
-            ExprKind::Replication { count, exprs } => {
-                self.expr(count) && exprs.iter().all(|x| self.expr(x))
+            ExprKind::Replication(rep) => {
+                self.expr(&rep.count) && rep.exprs.iter().all(|x| self.expr(x))
             }
             ExprKind::AssignmentPattern(items) => items.iter().all(|i| match i {
                 AssignmentPatternItem::Keyed(k, v) => self.expr(k) && self.expr(v),
                 _ => self.expr(i.expr()),
             }),
-            ExprKind::Call { func, args } => {
-                let callee_ok = match &func.kind {
+            ExprKind::Call(call) => {
+                let callee_ok = match &call.func.kind {
                     // `name(...)` / `name.m(...)`: a method of a handle acts
                     // on the object; on anything else it may write the static.
                     ExprKind::Ident(h) if self.heads(h) => {
                         self.handle && h.path.len() > 1 && self.selects_ok(h)
                     }
-                    ExprKind::MemberAccess { expr, .. } => match &expr.kind {
+                    ExprKind::MemberAccess(access) => match &access.expr.kind {
                         ExprKind::Ident(h) if self.heads(h) && h.path.len() == 1 => {
                             self.handle && self.selects_ok(h)
                         }
-                        _ => self.expr(expr),
+                        _ => self.expr(&access.expr),
                     },
-                    _ => self.expr(func),
+                    _ => self.expr(&call.func),
                 };
-                callee_ok && args.iter().all(|a| self.lvalue(a))
+                callee_ok && call.args.iter().all(|a| self.lvalue(a))
             }
-            ExprKind::SystemCall { name, args } => {
-                if READ_ONLY_SYSCALLS.contains(&name.as_str()) {
-                    args.iter().all(|a| self.expr(a))
+            ExprKind::SystemCall(call) => {
+                if READ_ONLY_SYSCALLS.contains(&call.name.as_str()) {
+                    call.args.iter().all(|a| self.expr(a))
                 } else {
-                    args.iter().all(|a| self.lvalue(a))
+                    call.args.iter().all(|a| self.lvalue(a))
                 }
             }
-            ExprKind::NamedArg { expr, .. } => expr.as_deref().is_none_or(|x| self.expr(x)),
-            ExprKind::Inside { expr, ranges } => {
-                self.expr(expr) && ranges.iter().all(|x| self.expr(x))
+            ExprKind::NamedArg(arg) => arg.expr.as_deref().is_none_or(|x| self.expr(x)),
+            ExprKind::Inside(inside) => {
+                self.expr(&inside.expr) && inside.ranges.iter().all(|x| self.expr(x))
             }
-            ExprKind::MemberAccess { expr, .. } => self.expr(expr),
-            ExprKind::Specialization { base, .. } => self.expr(base),
+            ExprKind::MemberAccess(access) => self.expr(&access.expr),
+            ExprKind::Specialization(spec) => self.expr(&spec.base),
             ExprKind::Index { expr, index } => self.expr(expr) && self.expr(index),
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => self.expr(expr) && self.expr(left) && self.expr(right),
+            ExprKind::RangeSelect(sel) => {
+                self.expr(&sel.expr) && self.expr(&sel.left) && self.expr(&sel.right)
+            }
             ExprKind::Range(a, b) => self.expr(a) && self.expr(b),
             ExprKind::Paren(x) | ExprKind::ShallowCopy { source: x } => self.expr(x),
             ExprKind::TypedPattern { pattern, .. } => self.expr(pattern),
             ExprKind::WithClause { expr, filter } => self.expr(expr) && self.expr(filter),
             ExprKind::AssignExpr { lvalue, rvalue } => self.lvalue(lvalue) && self.expr(rvalue),
-            ExprKind::StreamOp {
-                slice_size, exprs, ..
-            } => {
-                slice_size.as_deref().is_none_or(|x| self.expr(x))
-                    && exprs.iter().all(|x| self.expr(x))
+            ExprKind::StreamOp(stream) => {
+                stream.slice_size.as_deref().is_none_or(|x| self.expr(x))
+                    && stream.exprs.iter().all(|x| self.expr(x))
             }
-            ExprKind::Tagged { inner, .. } => inner.as_deref().is_none_or(|x| self.expr(x)),
+            ExprKind::Tagged(tagged) => tagged.inner.as_deref().is_none_or(|x| self.expr(x)),
             ExprKind::Matches { .. }
             | ExprKind::RandomizeWith { .. }
             | ExprKind::SvaClocked { .. } => false,

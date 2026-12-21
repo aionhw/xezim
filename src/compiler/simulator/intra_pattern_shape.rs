@@ -199,9 +199,9 @@ impl Simulator {
                     Self::unparen(e).kind,
                     ExprKind::Ident(_)
                         | ExprKind::Index { .. }
-                        | ExprKind::MemberAccess { .. }
-                        | ExprKind::Call { .. }
-                        | ExprKind::SystemCall { .. }
+                        | ExprKind::MemberAccess(_)
+                        | ExprKind::Call(_)
+                        | ExprKind::SystemCall(_)
                 ) =>
             {
                 match self.item_shape(elem) {

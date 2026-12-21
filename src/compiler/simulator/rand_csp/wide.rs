@@ -317,7 +317,7 @@ impl Simulator {
         // A plain member path: its `size()` reads no element.
         let plain = |x: &Expression| match &x.kind {
             ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.is_empty()),
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr;
                 matches!(expr.kind, ExprKind::This | ExprKind::Ident(_))
             }
             _ => false,
@@ -342,15 +342,15 @@ impl Simulator {
                     Self::csp_wide_expr_reads_with(x, read, opaque, skip_member);
                 }
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                 if !skip_member(e) {
                     read.insert(member.name.clone());
                 }
                 Self::csp_wide_expr_reads_with(expr, read, opaque, skip_member);
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
                 match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                         if member.name == "size" && args.is_empty() && plain(expr) {
                             return;
                         }
@@ -384,7 +384,7 @@ impl Simulator {
                     Self::csp_wide_expr_reads_with(a, read, opaque, skip_member);
                 }
             }
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(bx_system_call) => {let (name, args) = (&bx_system_call.name, &bx_system_call.args);
                 if name == "$size" && args.len() == 1 && plain(&args[0]) {
                     return;
                 }
@@ -411,13 +411,13 @@ impl Simulator {
             ExprKind::Concatenation(xs) => xs
                 .iter()
                 .for_each(|x| Self::csp_wide_expr_reads_with(x, read, opaque, skip_member)),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 Self::csp_wide_expr_reads_with(count, read, opaque, skip_member);
                 exprs
                     .iter()
                     .for_each(|x| Self::csp_wide_expr_reads_with(x, read, opaque, skip_member));
             }
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
                 Self::csp_wide_expr_reads_with(expr, read, opaque, skip_member);
                 ranges
                     .iter()
@@ -427,9 +427,7 @@ impl Simulator {
                 Self::csp_wide_expr_reads_with(expr, read, opaque, skip_member);
                 Self::csp_wide_expr_reads_with(index, read, opaque, skip_member);
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right);
                 Self::csp_wide_expr_reads_with(expr, read, opaque, skip_member);
                 Self::csp_wide_expr_reads_with(left, read, opaque, skip_member);
                 Self::csp_wide_expr_reads_with(right, read, opaque, skip_member);
@@ -858,9 +856,9 @@ impl Simulator {
     ) -> bool {
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. }
+            ExprKind::RangeSelect(_)
                 | ExprKind::Index { .. }
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Ident(_)
         ) && let Some((v, lo, w, whole)) = self.csp_wide_bits(csp, e, env)
         {
@@ -897,7 +895,7 @@ impl Simulator {
                 let xs: Vec<&Expression> = xs.iter().collect();
                 all(self, &xs, out)
             }
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges);
                 let mut xs: Vec<&Expression> = vec![expr];
                 xs.extend(ranges.iter());
                 all(self, &xs, out)
@@ -906,9 +904,7 @@ impl Simulator {
             // A select at a position not known yet (`f[id]`, `f[id][7:0]`)
             // reads the bits of what it selects from, and its index.
             ExprKind::Index { expr, index } => self.csp_wide_sel_deps(csp, expr, index, env, out),
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => all(self, &[expr, left, right], out),
+            ExprKind::RangeSelect(bx_range_select1) => { let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right); all(self, &[expr, left, right], out) },
             ExprKind::Ident(_) => match Self::csp_split_last_select(e) {
                 Some((b, i)) => self.csp_wide_sel_deps(csp, &b, &i, env, out),
                 None => false,
@@ -954,7 +950,7 @@ impl Simulator {
         let mut x = e;
         let root = loop {
             match &Self::unparen(x).kind {
-                ExprKind::MemberAccess { expr, .. } => x = expr,
+                ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; x = expr },
                 ExprKind::Index { expr, .. } => {
                     indexed = true;
                     x = expr;
@@ -1021,12 +1017,12 @@ impl Simulator {
 
     /// §7.12.3: identify an unfiltered reduction at its element width.
     fn csp_wide_sum_array(&mut self, csp: &Csp, e: &Expression) -> Option<CspArr> {
-        let ExprKind::Call { func, args } = &Self::unparen(e).kind else {
+        let ExprKind::Call(bx_call1) = &Self::unparen(e).kind else {
             return None;
-        };
-        let ExprKind::MemberAccess { expr, member } = &func.kind else {
+        };let (func, args) = (&bx_call1.func, &bx_call1.args);
+        let ExprKind::MemberAccess(bx_member_access4) = &func.kind else {
             return None;
-        };
+        };let (expr, member) = (&bx_member_access4.expr, &bx_member_access4.member);
         if member.name != "sum" || !args.is_empty() {
             return None;
         }
@@ -1096,7 +1092,7 @@ impl Simulator {
         if self.csp_free(csp, e, env) {
             if matches!(
                 e.kind,
-                ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
+                ExprKind::Number(ref __n) if matches!(&**__n, crate::ast::expr::NumberLiteral::UnbasedUnsized(_))
             ) {
                 // §5.7.1: `'0`/`'1` take the width of the context.
                 return Some((1, false));
@@ -1266,7 +1262,9 @@ impl Simulator {
     ) -> Option<WOp> {
         let e = Self::unparen(e);
         if self.csp_free(csp, e, env) {
-            if let ExprKind::Number(crate::ast::expr::NumberLiteral::UnbasedUnsized(c)) = &e.kind {
+            if let ExprKind::Number(__n) = &e.kind
+                && let crate::ast::expr::NumberLiteral::UnbasedUnsized(c) = &**__n
+            {
                 let mut o = WOp::zero(w);
                 match c {
                     '0' => {}
@@ -1892,9 +1890,9 @@ impl Simulator {
     ) -> bool {
         if matches!(
             e.kind,
-            ExprKind::RangeSelect { .. }
+            ExprKind::RangeSelect(_)
                 | ExprKind::Index { .. }
-                | ExprKind::MemberAccess { .. }
+                | ExprKind::MemberAccess(_)
                 | ExprKind::Ident(_)
         ) && let Some((v, lo, w, _)) = self.csp_wide_bits(csp, e, env)
         {
