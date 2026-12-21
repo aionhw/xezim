@@ -62,6 +62,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Keep element names (`mem[3]`) out of the interface-alias name cache. An
+  interpreted loop over a memory, in a design with an interface port, added
+  an entry of about 120 bytes for each element it wrote and kept it for the
+  whole run, so zeroing a 128M-word memory grew the heap by about 16 GB.
+  Element names now resolve again on each lookup (§7.4, §25.3).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
