@@ -22,7 +22,7 @@ impl Simulator {
             return false;
         }
         match (&a.kind, &b.kind) {
-            (ExprKind::Number(na), ExprKind::Number(nb)) => match (na, nb) {
+            (ExprKind::Number(na), ExprKind::Number(nb)) => match (&**na, &**nb) {
                 (
                     NumberLiteral::Integer {
                         size: sa,
@@ -100,15 +100,10 @@ impl Simulator {
             }
             (ExprKind::Paren(xa), ExprKind::Paren(xb)) => Self::exprs_structurally_eq(xa, xb),
             (
-                ExprKind::MemberAccess {
-                    expr: ea,
-                    member: ma,
-                },
-                ExprKind::MemberAccess {
-                    expr: eb,
-                    member: mb,
-                },
-            ) => ma.name == mb.name && Self::exprs_structurally_eq(ea, eb),
+                ExprKind::MemberAccess(__a),
+                ExprKind::MemberAccess(bx_member_access),
+            ) => __a.member.name == bx_member_access.member.name
+                && Self::exprs_structurally_eq(&__a.expr, &bx_member_access.expr),
             (
                 ExprKind::Index {
                     expr: ea,
@@ -120,23 +115,13 @@ impl Simulator {
                 },
             ) => Self::exprs_structurally_eq(ea, eb) && Self::exprs_structurally_eq(ia, ib),
             (
-                ExprKind::RangeSelect {
-                    expr: ea,
-                    kind: ka,
-                    left: la,
-                    right: ra,
-                },
-                ExprKind::RangeSelect {
-                    expr: eb,
-                    kind: kb,
-                    left: lb,
-                    right: rb,
-                },
+                ExprKind::RangeSelect(__a),
+                ExprKind::RangeSelect(bx_range_select),
             ) => {
-                ka == kb
-                    && Self::exprs_structurally_eq(ea, eb)
-                    && Self::exprs_structurally_eq(la, lb)
-                    && Self::exprs_structurally_eq(ra, rb)
+                __a.kind == bx_range_select.kind
+                    && Self::exprs_structurally_eq(&__a.expr, &bx_range_select.expr)
+                    && Self::exprs_structurally_eq(&__a.left, &bx_range_select.left)
+                    && Self::exprs_structurally_eq(&__a.right, &bx_range_select.right)
             }
             (ExprKind::Concatenation(va), ExprKind::Concatenation(vb)) => {
                 va.len() == vb.len()
@@ -146,42 +131,39 @@ impl Simulator {
                         .all(|(x, y)| Self::exprs_structurally_eq(x, y))
             }
             (
-                ExprKind::Replication {
-                    count: ca,
-                    exprs: va,
-                },
-                ExprKind::Replication {
-                    count: cb,
-                    exprs: vb,
-                },
+                ExprKind::Replication(__a),
+                ExprKind::Replication(bx_replication),
             ) => {
-                Self::exprs_structurally_eq(ca, cb)
-                    && va.len() == vb.len()
-                    && va
+                Self::exprs_structurally_eq(&__a.count, &bx_replication.count)
+                    && __a.exprs.len() == bx_replication.exprs.len()
+                    && __a
+                        .exprs
                         .iter()
-                        .zip(vb)
+                        .zip(&bx_replication.exprs)
                         .all(|(x, y)| Self::exprs_structurally_eq(x, y))
             }
             (
-                ExprKind::Call { func: fa, args: aa },
-                ExprKind::Call { func: fb, args: ab },
+                ExprKind::Call(__a),
+                ExprKind::Call(bx_call),
             ) => {
-                Self::exprs_structurally_eq(fa, fb)
-                    && aa.len() == ab.len()
-                    && aa
+                Self::exprs_structurally_eq(&__a.func, &bx_call.func)
+                    && __a.args.len() == bx_call.args.len()
+                    && __a
+                        .args
                         .iter()
-                        .zip(ab)
+                        .zip(&bx_call.args)
                         .all(|(x, y)| Self::exprs_structurally_eq(x, y))
             }
             (
-                ExprKind::SystemCall { name: na, args: aa },
-                ExprKind::SystemCall { name: nb, args: ab },
+                ExprKind::SystemCall(__a),
+                ExprKind::SystemCall(bx_system_call),
             ) => {
-                na == nb
-                    && aa.len() == ab.len()
-                    && aa
+                __a.name == bx_system_call.name
+                    && __a.args.len() == bx_system_call.args.len()
+                    && __a
+                        .args
                         .iter()
-                        .zip(ab)
+                        .zip(&bx_system_call.args)
                         .all(|(x, y)| Self::exprs_structurally_eq(x, y))
             }
             (ExprKind::AssignmentPattern(ia), ExprKind::AssignmentPattern(ib)) => {
@@ -201,11 +183,11 @@ impl Simulator {
                     })
             }
             (
-                ExprKind::NamedArg { name: na, expr: ea },
-                ExprKind::NamedArg { name: nb, expr: eb },
+                ExprKind::NamedArg(__a),
+                ExprKind::NamedArg(bx_named_arg),
             ) => {
-                na.name == nb.name
-                    && match (ea, eb) {
+                __a.name.name == bx_named_arg.name.name
+                    && match (&__a.expr, &bx_named_arg.expr) {
                         (Some(xa), Some(xb)) => Self::exprs_structurally_eq(xa, xb),
                         (None, None) => true,
                         _ => false,
@@ -243,11 +225,11 @@ impl Simulator {
         // name resolution below.
         let mut chain = Vec::new();
         let mut cur = &ca.rhs;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess(bx_member_access1) = &cur.kind {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
             chain.push(member.name.as_str());
             cur = expr;
         }
-        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call { .. }) {
+        if chain.is_empty() || !matches!(cur.kind, ExprKind::Call(_)) {
             return None;
         }
         let leaf_name = Self::resolve_hier_name_static(lhs_hier, &self.module);
@@ -291,12 +273,12 @@ impl Simulator {
     )> {
         let (ca0, _, base_name, _) = run.first()?;
         let mut cur = &ca0.rhs;
-        while let ExprKind::MemberAccess { expr, .. } = &cur.kind {
+        while let ExprKind::MemberAccess(bx_member_access2) = &cur.kind {let expr = &bx_member_access2.expr;
             cur = expr;
         }
-        let ExprKind::Call { func, args } = &cur.kind else {
+        let ExprKind::Call(bx_call1) = &cur.kind else {
             return None;
-        };
+        };let (func, args) = (&bx_call1.func, &bx_call1.args);
         let ca_span = ca0.lhs.span;
         let call_expr = cur.clone();
 
@@ -476,13 +458,17 @@ impl Simulator {
         if let Some(flat) = self.constant_selected_storage(e) {
             return Some(Self::flat_name_ident(flat, e.span));
         }
-        let (ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. }) = &e.kind else {
-            return None;
+        let expr = match &e.kind {
+            ExprKind::Index { expr, .. } => expr,
+            ExprKind::RangeSelect(__z) => &__z.expr,
+            _ => return None,
         };
         let base = self.fold_indexed_hier_path(expr)?;
         let mut out = e.clone();
-        if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &mut out.kind {
-            **expr = base;
+        match &mut out.kind {
+            ExprKind::Index { expr, .. } => **expr = base,
+            ExprKind::RangeSelect(__z) => *__z.expr = base,
+            _ => {}
         }
         Some(out)
     }
@@ -544,7 +530,7 @@ impl Simulator {
                         }
                     }
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access3) => {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                     append(expr, module, name, selected)?;
                     name.push('.');
                     name.push_str(&member.name);
@@ -620,11 +606,15 @@ impl Simulator {
             return;
         }
         match &mut expr.kind {
-            ExprKind::Unary { operand, .. }
-            | ExprKind::Paren(operand)
-            | ExprKind::MemberAccess { expr: operand, .. } => {
+            ExprKind::Unary { operand, .. } => {
                 self.fold_indexed_scope_reads(operand);
-            }
+             },
+            ExprKind::Paren(operand) => {
+                self.fold_indexed_scope_reads(operand);
+             },
+            ExprKind::MemberAccess(bx_member_access4) => {let operand = &mut bx_member_access4.expr;
+                self.fold_indexed_scope_reads(operand);
+             }
             ExprKind::Binary { left, right, .. }
             | ExprKind::Index {
                 expr: left,
@@ -643,25 +633,33 @@ impl Simulator {
                     self.fold_indexed_scope_reads(part);
                 }
             }
-            ExprKind::RangeSelect { expr, left, right, .. } => {
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&mut bx_range_select1.expr, &mut bx_range_select1.left, &mut bx_range_select1.right);
                 for part in [expr, left, right] {
                     self.fold_indexed_scope_reads(part);
                 }
             }
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication1) => {let (count, exprs) = (&mut bx_replication1.count, &mut bx_replication1.exprs);
                 self.fold_indexed_scope_reads(count);
                 for part in exprs {
                     self.fold_indexed_scope_reads(part);
                 }
             }
-            ExprKind::Concatenation(parts)
-            | ExprKind::Call { args: parts, .. }
-            | ExprKind::SystemCall { args: parts, .. } => {
+            ExprKind::Concatenation(parts) => {
                 for part in parts {
                     self.fold_indexed_scope_reads(part);
                 }
-            }
-            ExprKind::NamedArg { expr: Some(value), .. } => {
+             },
+            ExprKind::Call(bx_call2) => {let parts = &mut bx_call2.args;
+                for part in parts {
+                    self.fold_indexed_scope_reads(part);
+                }
+             },
+            ExprKind::SystemCall(bx_system_call1) => {let parts = &mut bx_system_call1.args;
+                for part in parts {
+                    self.fold_indexed_scope_reads(part);
+                }
+             }
+            ExprKind::NamedArg(bx_named_arg1) if bx_named_arg1.expr.is_some() => {let Some(value) = bx_named_arg1.expr.as_mut() else { unreachable!() };
                 self.fold_indexed_scope_reads(value);
             }
             _ => {}
@@ -676,7 +674,7 @@ impl Simulator {
     /// (re-resolving a `[0]`-selecting path truncated it back to the leaf).
     pub(super) fn flat_name_ident(flat: String, span: crate::ast::Span) -> Expression {
         Expression::new(
-            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -687,7 +685,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             span,
         )
     }
@@ -755,8 +753,9 @@ impl Simulator {
         let mut cur = e;
         loop {
             match &cur.kind {
-                ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => cur = expr,
-                ExprKind::MemberAccess { expr, .. } => {
+                ExprKind::Index { expr, .. } => { cur = expr },
+            ExprKind::RangeSelect(bx_range_select2) => { let expr = &bx_range_select2.expr; cur = expr },
+                ExprKind::MemberAccess(bx_member_access5) => {let expr = &bx_member_access5.expr;
                     if matches!(expr.kind, ExprKind::Index { .. }) {
                         return true;
                     }
@@ -795,17 +794,27 @@ impl Simulator {
 
     fn inst_array_member_canon_inner(&self, e: &Expression) -> Option<Expression> {
         match &e.kind {
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 let base = self.inst_array_member_canon_inner(expr)?;
                 let mut out = e.clone();
-                if let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } =
-                    &mut out.kind
-                {
-                    **expr = base;
+                match &mut out.kind {
+                    ExprKind::Index { expr, .. } => **expr = base,
+                    ExprKind::RangeSelect(__z) => *__z.expr = base,
+                    _ => {}
                 }
                 Some(out)
-            }
-            ExprKind::MemberAccess { expr, member } => {
+             },
+            ExprKind::RangeSelect(bx_range_select3) => {let expr = &bx_range_select3.expr;
+                let base = self.inst_array_member_canon_inner(expr)?;
+                let mut out = e.clone();
+                match &mut out.kind {
+                    ExprKind::Index { expr, .. } => **expr = base,
+                    ExprKind::RangeSelect(__z) => *__z.expr = base,
+                    _ => {}
+                }
+                Some(out)
+             }
+            ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member);
                 let flat = self.select_entered_array_name(expr, member)?;
                 Some(Self::flat_name_ident(flat, e.span))
             }
@@ -951,7 +960,7 @@ impl Simulator {
                 path.extend(h.path.iter().cloned());
                 true
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
                 if !Self::fold_hier_path_segments(expr, path) {
                     return false;
                 }
@@ -1585,7 +1594,7 @@ impl Simulator {
     /// Interpret a small integer constant literal.
     fn const_small_int(e: &Expression) -> Option<i64> {
         match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer { value, .. }) => value.parse().ok(),
+            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
             _ => None,
         }
     }
@@ -1787,7 +1796,7 @@ impl Simulator {
                         for n in names {
                             let mut c = ca.clone();
                             c.lhs = Expression::new(
-                                ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                                ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                     root: None,
                                     module_scoped: false,
                                     path: vec![crate::ast::expr::HierPathSegment {
@@ -1801,7 +1810,7 @@ impl Simulator {
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                                     bound: crate::ast::binding::Bound::UNSET,
-                                }),
+                                })),
                                 ca.lhs.span,
                             );
                             expanded_cas.push(c);
@@ -1812,11 +1821,11 @@ impl Simulator {
             // Normalize `n.V` member targets and indexed paths up front so
             // multi-leaf struct driver coalescing sees canonical leaf idents.
             for ca in &mut expanded_cas {
-                if let ExprKind::MemberAccess { expr: base, member } = &ca.lhs.kind
-                    && let ExprKind::Ident(h) = &base.kind
+                if let ExprKind::MemberAccess(bx_member_access8) = &ca.lhs.kind
+                    && let ExprKind::Ident(h) = &bx_member_access8.expr.kind
                     && h.root.is_none()
                     && h.path.iter().all(|s| s.selects.is_empty())
-                {
+                {let (_base, member) = (&bx_member_access8.expr, &bx_member_access8.member);
                     let leaf = format!(
                         "{}.{}",
                         h.path
@@ -1829,7 +1838,7 @@ impl Simulator {
                     if self.signal_name_to_id.contains_key(leaf.as_str()) {
                         let span = ca.lhs.span;
                         ca.lhs = Expression::new(
-                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
                                 module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
@@ -1840,7 +1849,7 @@ impl Simulator {
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                                 bound: crate::ast::binding::Bound::UNSET,
-                            }),
+                            })),
                             span,
                         );
                     }
@@ -1865,7 +1874,7 @@ impl Simulator {
                         }
                         let (ca0, _, base0, _) = &pending_run[0];
                         let mut call0 = &ca0.rhs;
-                        while let ExprKind::MemberAccess { expr, .. } = &call0.kind {
+                        while let ExprKind::MemberAccess(bx_member_access9) = &call0.kind {let expr = &bx_member_access9.expr;
                             call0 = expr;
                         }
                         if basek == *base0
@@ -2125,12 +2134,18 @@ impl Simulator {
             let lhs_base_hier: Option<&crate::ast::expr::HierarchicalIdentifier> =
                 match &ca.lhs.kind {
                     ExprKind::Ident(h) => Some(h),
-                    ExprKind::Index { expr: b, .. } | ExprKind::RangeSelect { expr: b, .. } => {
+                    ExprKind::Index { expr: b, .. } => {
                         match &b.kind {
                             ExprKind::Ident(h) => Some(h),
                             _ => None,
                         }
-                    }
+                     },
+            ExprKind::RangeSelect(bx_range_select4) => {let b = &bx_range_select4.expr;
+                        match &b.kind {
+                            ExprKind::Ident(h) => Some(h),
+                            _ => None,
+                        }
+                     }
                     _ => None,
                 };
             // Applies to select-form LHS too: a port hop whose actual shares
@@ -2385,7 +2400,7 @@ impl Simulator {
             // it follows the structural delay mode.
             let select_target = matches!(
                 ca.lhs.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect { .. }
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
             );
             let select_fall = ca.delay_fall().or_else(|| {
                 ca.gate_delay_fall()
@@ -2433,7 +2448,7 @@ impl Simulator {
                     lo: 0,
                     width: 0,
                     vector: ca.origin().is_some()
-                        && matches!(ca.lhs.kind, ExprKind::RangeSelect { .. }),
+                        && matches!(ca.lhs.kind, ExprKind::RangeSelect(_)),
                     select_delays: Some((select_fall, ca.delay_off())),
                 })
             } else {
@@ -4287,12 +4302,16 @@ impl Simulator {
                     continue;
                 };
                 let [
-                    I::LoadSignalRange(reg, src, src_hi, src_lo),
-                    I::BlockingAssignRange(dst, dst_hi, dst_lo, value_reg),
+                    I::LoadSignalRange(bx1),
+                    I::BlockingAssignRange(bx2_r),
                 ] = compiled.instructions.as_slice()
                 else {
                     continue;
                 };
+                let (reg, src, src_hi, src_lo) =
+                    (&bx1.dest, &bx1.signal_id, &bx1.left, &bx1.right);
+                let (dst, dst_hi, dst_lo, value_reg) =
+                    (&bx2_r.signal_id, &bx2_r.hi, &bx2_r.lo, &bx2_r.value_reg);
                 if reg != value_reg || src_hi < src_lo || dst_hi < dst_lo {
                     continue;
                 }
@@ -4717,14 +4736,18 @@ impl Simulator {
                     Some(cb) => {
                         for ins in cb.instructions.iter() {
                             match ins {
-                                DI::LoadSignal(_, sig)
-                                | DI::LoadSignalSigned(_, sig)
-                                | DI::LoadSignalBit(_, sig, _)
-                                | DI::LoadSignalRange(_, sig, _, _)
-                                | DI::BranchIfSignalFalse(sig, _, _) => {
+                                DI::LoadSignal(_, sig) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalSigned(_, sig) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalBit(_, sig, _) => {
+                                    observed.insert(*sig as usize);
+                                }, DI::LoadSignalRange(b_load_signal_range) => { let (_, sig, _, _) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); {
+                                    observed.insert(*sig as usize);
+                                } }, DI::BranchIfSignalFalse(sig, _, _) => {
                                     observed.insert(*sig as usize);
                                 }
-                                DI::NbaAssignArrayRead(_, _, idx, _) => {
+                                DI::NbaAssignArrayRead(b_nba_assign_array_read) => {let (_, _, idx, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width);
                                     observed.insert(*idx as usize);
                                 }
                                 _ => {}
@@ -4908,23 +4931,30 @@ impl Simulator {
                     Some(cb) => {
                         for ins in cb.instructions.iter() {
                             match ins {
-                                CI::NbaAssign(sig, ..)
-                                | CI::NbaAssignConst(sig, ..)
-                                | CI::NbaAssignRange(sig, ..)
-                                | CI::NbaAssignRangeDyn(sig, ..)
-                                | CI::NbaAssignBitDyn(sig, ..)
-                                | CI::NbaAssignArrayRead(sig, ..)
-                                | CI::BlockingAssign(sig, ..)
-                                | CI::BlockingAssignRange(sig, ..)
-                                | CI::BlockingAssignRangeDyn(sig, ..)
-                                | CI::BlockingAssignBitDyn(sig, ..)
-                                | CI::BlockingAssignString(sig, ..) => {
+                                CI::NbaAssign(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::NbaAssignConst(b_nba_assign_const) => { let (sig, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignRange(b_nba_assign_range) => { let (sig, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (sig, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::NbaAssignBitDyn(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::NbaAssignArrayRead(b_nba_assign_array_read1) => { let (sig, _, _, _) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssign(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::BlockingAssignRange(b_blocking_assign_range) => { let (sig, _, _, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (sig, _, _, _) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); {
+                                    edge_written.insert(*sig as usize);
+                                } }, CI::BlockingAssignBitDyn(sig, ..) => {
+                                    edge_written.insert(*sig as usize);
+                                }, CI::BlockingAssignString(sig, ..) => {
                                     edge_written.insert(*sig as usize);
                                 }
-                                CI::NbaAssignArray(arr, ..)
-                                | CI::NbaAssignArrayRange(arr, ..)
-                                | CI::BlockingAssignArray(arr, ..)
-                                | CI::BlockingAssignArrayRange(arr, ..) => {
+                                CI::NbaAssignArray(b_nba_assign_array) => { let (arr, _, _, _) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); {
                                     if let super::bytecode::ArrayOperand::Dense {
                                         first_id,
                                         lo,
@@ -4937,7 +4967,46 @@ impl Simulator {
                                             edge_written.insert(first_id + k);
                                         }
                                     }
-                                }
+                                } }, CI::NbaAssignArrayRange(b_nba_assign_array_range) => { let (arr, _, _, _, _) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }, CI::BlockingAssignArray(b_blocking_assign_array) => { let (arr, _, _, _) = (&b_blocking_assign_array.array, &b_blocking_assign_array.index_reg, &b_blocking_assign_array.value_reg, &b_blocking_assign_array.width); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }, CI::BlockingAssignArrayRange(b_blocking_assign_array_range) => { let (arr, _, _, _, _) = (&b_blocking_assign_array_range.array, &b_blocking_assign_array_range.index_reg, &b_blocking_assign_array_range.hi_reg, &b_blocking_assign_array_range.lo_reg, &b_blocking_assign_array_range.value_reg); {
+                                    if let super::bytecode::ArrayOperand::Dense {
+                                        first_id,
+                                        lo,
+                                        hi,
+                                        ..
+                                    } = arr.as_ref()
+                                    {
+                                        let n = (hi - lo).unsigned_abs() as usize + 1;
+                                        for k in 0..n {
+                                            edge_written.insert(first_id + k);
+                                        }
+                                    }
+                                } }
                                 _ => {}
                             }
                         }
@@ -4993,10 +5062,7 @@ impl Simulator {
                 let mut hit = 0usize;
                 for ins in cb.instructions.iter() {
                     let sig = match ins {
-                        CI::LoadSignal(_, sig)
-                        | CI::LoadSignalSigned(_, sig)
-                        | CI::LoadSignalBit(_, sig, _)
-                        | CI::LoadSignalRange(_, sig, _, _) => Some(*sig as usize),
+                        CI::LoadSignal(_, sig) => Some(*sig as usize), CI::LoadSignalSigned(_, sig) => Some(*sig as usize), CI::LoadSignalBit(_, sig, _) => Some(*sig as usize), CI::LoadSignalRange(b_load_signal_range1) => { let (_, sig, _, _) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right); Some(*sig as usize) },
                         _ => None,
                     };
                     if let Some(sig) = sig {
@@ -5734,7 +5800,7 @@ impl Simulator {
                         for ins in compiled.instructions.iter() {
                             match ins {
                                 VI::LoadSignalBit(_, id, b) => loads.push((*id, *b)),
-                                VI::LoadSignalRange(_, id, l, r) if l == r => loads.push((*id, *l)),
+                                VI::LoadSignalRange(b_load_signal_range2) if b_load_signal_range2.left == b_load_signal_range2.right => { let (_, id, l, _r) = (&b_load_signal_range2.dest, &b_load_signal_range2.signal_id, &b_load_signal_range2.left, &b_load_signal_range2.right); loads.push((*id, *l))},
                                 VI::LoadSignal(_, id)
                                     if self
                                         .signal_widths
@@ -5748,7 +5814,7 @@ impl Simulator {
                                 VI::BitXor(..) => shape.push('^'),
                                 VI::BitNot(..) => shape.push('~'),
                                 VI::Move(..) | VI::MoveResize(..) | VI::Resize(..) => {}
-                                VI::BlockingAssignRange(id, hi, lo, _) if hi == lo => {
+                                VI::BlockingAssignRange(b_blocking_assign_range1) if b_blocking_assign_range1.hi == b_blocking_assign_range1.lo => {let (id, hi, _lo, _) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg);
                                     store = Some((*id, *hi));
                                 }
                                 VI::BlockingAssign(id, _, w)
@@ -5921,11 +5987,15 @@ impl Simulator {
                 let Some(cb) = cb else { continue };
                 for ins in cb.instructions.iter() {
                     match ins {
-                        KI::LoadSignal(_, sg)
-                        | KI::LoadSignalSigned(_, sg)
-                        | KI::LoadSignalBit(_, sg, _)
-                        | KI::LoadSignalRange(_, sg, _, _)
-                        | KI::BranchIfSignalFalse(sg, _, _) => {
+                        KI::LoadSignal(_, sg) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalSigned(_, sg) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalBit(_, sg, _) => {
+                            edge_reads.insert(*sg as usize);
+                        }, KI::LoadSignalRange(b_load_signal_range3) => { let (_, sg, _, _) = (&b_load_signal_range3.dest, &b_load_signal_range3.signal_id, &b_load_signal_range3.left, &b_load_signal_range3.right); {
+                            edge_reads.insert(*sg as usize);
+                        } }, KI::BranchIfSignalFalse(sg, _, _) => {
                             edge_reads.insert(*sg as usize);
                         }
                         _ => {}
@@ -7168,8 +7238,8 @@ impl Simulator {
             (&lhs.kind, &rhs.kind),
             (ExprKind::Ident(_), ExprKind::Ident(_))
                 | (ExprKind::Ident(_), ExprKind::Index { .. })
-                | (ExprKind::RangeSelect { .. }, _)
-                | (_, ExprKind::RangeSelect { .. })
+                | (ExprKind::RangeSelect(_), _)
+                | (_, ExprKind::RangeSelect(_))
         )
     }
 
@@ -7444,8 +7514,8 @@ impl Simulator {
                 }
             }
             // Case 2: constant 1-D slice `assign dst[a:b] = src[c:d];` (or whole 1-D side).
-            _ if matches!(lhs.kind, ExprKind::RangeSelect { .. })
-                || matches!(rhs.kind, ExprKind::RangeSelect { .. }) =>
+            _ if matches!(lhs.kind, ExprKind::RangeSelect(_))
+                || matches!(rhs.kind, ExprKind::RangeSelect(_)) =>
             {
                 let resolve_1d_slice = |e: &Expression| -> Option<(usize, usize, isize)> {
                     match &e.kind {
@@ -7458,12 +7528,7 @@ impl Simulator {
                             let start = if desc { first + len - 1 } else { first };
                             Some((start, len, if desc { -1 } else { 1 }))
                         }
-                        ExprKind::RangeSelect {
-                            expr: base,
-                            kind,
-                            left,
-                            right,
-                        } => {
+                        ExprKind::RangeSelect(bx_range_select5) => {let (base, kind, left, right) = (&bx_range_select5.expr, &bx_range_select5.kind, &bx_range_select5.left, &bx_range_select5.right);
                             let ExprKind::Ident(h) = &base.kind else {
                                 return None;
                             };
