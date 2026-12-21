@@ -344,7 +344,8 @@ fn bit_at(
             }
         }
         ExprKind::Concatenation(parts) => bit_of_parts(module, parts, pos, scope),
-        ExprKind::Replication { count, exprs } => {
+        ExprKind::Replication(rep) => {
+            let (count, exprs) = (&rep.count, &rep.exprs);
             // §11.4.12.1: copies of the concatenated operands.
             let w = parts_width(module, exprs, scope)?;
             let n = const_index(count, params, scope)?;
@@ -392,7 +393,8 @@ fn value_width(module: &ElaboratedModule, e: &Expression, scope: &str) -> Option
             Some(part_select_labels((i64::MAX, 0), *kind, l, r)?.1)
         }
         ExprKind::Concatenation(parts) => parts_width(module, parts, scope),
-        ExprKind::Replication { count, exprs } => {
+        ExprKind::Replication(rep) => {
+            let (count, exprs) = (&rep.count, &rep.exprs);
             parts_width(module, exprs, scope)?.checked_mul(const_index(count, params, scope)?)
         }
         _ => None,
