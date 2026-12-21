@@ -226,7 +226,7 @@ impl Simulator {
                     | UnaryOp::BitXor
                     | UnaryOp::BitXnor
             ),
-            ExprKind::Inside { .. } => true,
+            ExprKind::Inside(_bx_inside) => { true },
             // A one-segment name is the object's property when it has one
             // (§18.7); a select or member is sized from its declaration.
             ExprKind::Ident(h)
@@ -243,9 +243,12 @@ impl Simulator {
                 }
                 _ => !Self::expr_contains_call(e) && self.lrm_self_width(e) == Some(1),
             },
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => {
+            ExprKind::Ident(_) => {
                 !Self::expr_contains_call(e) && self.lrm_self_width(e) == Some(1)
-            }
+             },
+            ExprKind::MemberAccess(_bx_member_access) => {
+                !Self::expr_contains_call(e) && self.lrm_self_width(e) == Some(1)
+             }
             _ => false,
         }
     }
@@ -334,7 +337,7 @@ impl Simulator {
             return;
         }
         match &e.kind {
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges);
                 if let Some((n, _)) = prop_of(expr) {
                     let rs = inside_ranges(self, ranges);
                     out.push((n, Some(rs)));
@@ -344,7 +347,7 @@ impl Simulator {
                 op: UnaryOp::LogNot,
                 operand,
             } => {
-                if let ExprKind::Inside { expr, ranges } = &Self::unparen(operand).kind {
+                if let ExprKind::Inside(bx_inside2) = &Self::unparen(operand).kind {let (expr, ranges) = (&bx_inside2.expr, &bx_inside2.ranges);
                     if let Some((n, w)) = prop_of(expr) {
                         let mut rs = inside_ranges(self, ranges);
                         rs.sort();
@@ -1868,11 +1871,8 @@ impl Simulator {
                             (Some(expr), Some(rs))
                         }
                         ConstraintItem::Expr(expr) => {
-                            if let ExprKind::Inside {
-                                expr: inner,
-                                ranges,
-                            } = &expr.kind
-                            {
+                            if let ExprKind::Inside(bx_inside3) = &expr.kind
+                            {let (inner, ranges) = (&bx_inside3.expr, &bx_inside3.ranges);
                                 let cr: Vec<ConstraintRange> = ranges
                                     .iter()
                                     .map(|r| match &r.kind {
@@ -3507,10 +3507,10 @@ impl Simulator {
     pub(super) fn assoc_queries_only(expr: &Expression, colls: &[RandColl]) -> bool {
         fn walk(e: &Expression, colls: &[RandColl], found: &mut bool) -> bool {
             match &e.kind {
-                ExprKind::Call { func, args } => {
-                    if let ExprKind::MemberAccess { expr, member } = &func.kind
-                        && matches!(member.name.as_str(), "size" | "num" | "exists")
-                    {
+                ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
+                    if let ExprKind::MemberAccess(bx_member_access1) = &func.kind
+                        && matches!(bx_member_access1.member.name.as_str(), "size" | "num" | "exists")
+                    {let (expr, _member) = (&bx_member_access1.expr, &bx_member_access1.member);
                         let assoc = Simulator::plain_ident_name(expr).is_some_and(|n| {
                             colls
                                 .iter()
@@ -3575,56 +3575,51 @@ impl Simulator {
                     )
                 })
             }
-            ExprKind::RangeSelect {
-                expr: base,
-                kind,
-                left,
-                right,
-            } => self.strip_rand_receiver_prefix(base).map(|b| {
+            ExprKind::RangeSelect(bx_range_select) => { let (base, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right); self.strip_rand_receiver_prefix(base).map(|b| {
                 Expression::new(
-                    ExprKind::RangeSelect {
+                    ExprKind::RangeSelect(Box::new(RangeSelectData {
                         expr: Box::new(b),
                         kind: *kind,
                         left: left.clone(),
                         right: right.clone(),
-                    },
+                    })),
                     expr.span,
                 )
-            }),
+            }) },
             // `obj.m.size` / `obj.m.size()` and other members or methods
             // of a receiver-prefixed property: the sizing pass resizes
             // the object's own `m`, so the acceptance check must read it.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access2) => {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                 self.strip_rand_receiver_prefix(base).map(|b| {
                     Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(b),
                             member: member.clone(),
-                        },
+                        })),
                         expr.span,
                     )
                 })
             }
-            ExprKind::Call { func, args } => match &func.kind {
-                ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::Call(bx_call1) => { let (func, args) = (&bx_call1.func, &bx_call1.args); match &func.kind {
+                ExprKind::MemberAccess(bx_member_access3) => {let (base, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                     self.strip_rand_receiver_prefix(base).map(|b| {
                         Expression::new(
-                            ExprKind::Call {
+                            ExprKind::Call(Box::new(CallData {
                                 func: Box::new(Expression::new(
-                                    ExprKind::MemberAccess {
+                                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                                         expr: Box::new(b),
                                         member: member.clone(),
-                                    },
+                                    })),
                                     func.span,
                                 )),
                                 args: args.clone(),
-                            },
+                            })),
                             expr.span,
                         )
                     })
                 }
                 _ => None,
-            },
+            } },
             _ => None,
         }
     }
@@ -3658,7 +3653,7 @@ impl Simulator {
     pub(super) fn strip_rand_receiver_prefix(&self, expr: &Expression) -> Option<Expression> {
         let recv = self.active_rand_receiver()?;
         let member: crate::ast::Identifier = match &expr.kind {
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access4) => {let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member);
                 if Self::plain_ident_name(base).as_deref() != Some(recv) {
                     return None;
                 }
@@ -3684,7 +3679,7 @@ impl Simulator {
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
         };
-        Some(Expression::new(ExprKind::Ident(fh), expr.span))
+        Some(Expression::new(ExprKind::Ident(Box::new(fh)), expr.span))
     }
 
     /// §18.7 — an inline `obj.randomize() with { obj.member == … }` constraint
@@ -3699,9 +3694,9 @@ impl Simulator {
         handle: usize,
         rand_set: &HashSet<String>,
     ) -> Option<String> {
-        let ExprKind::MemberAccess { expr: recv, member } = &expr.kind else {
+        let ExprKind::MemberAccess(bx_member_access5) = &expr.kind else {
             return None;
-        };
+        };let (recv, member) = (&bx_member_access5.expr, &bx_member_access5.member);
         let prop = member.name.clone();
         if !rand_set.contains(&prop) {
             return None;
@@ -3798,15 +3793,20 @@ impl Simulator {
         let mut has_select = false;
         loop {
             match &cur.kind {
-                ExprKind::MemberAccess { expr: b, .. } => {
+                ExprKind::MemberAccess(bx_member_access6) => {let b = &bx_member_access6.expr;
                     steps += 1;
                     cur = b;
                 }
-                ExprKind::Index { expr: b, .. } | ExprKind::RangeSelect { expr: b, .. } => {
+                ExprKind::Index { expr: b, .. } => {
                     steps += 1;
                     has_select = true;
                     cur = b;
-                }
+                 },
+            ExprKind::RangeSelect(bx_range_select1) => {let b = &bx_range_select1.expr;
+                    steps += 1;
+                    has_select = true;
+                    cur = b;
+                 }
                 _ => break,
             }
         }

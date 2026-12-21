@@ -581,6 +581,8 @@ mod x_propagation_assertions;
 mod zero_width_select_unselected_generate;
 #[path = "misc/let_declaration_scopes.rs"]
 mod let_declaration_scopes;
+#[path = "misc/let_mintypmax_delay.rs"]
+mod let_mintypmax_delay;
 #[path = "misc/constraint_inside_wrap.rs"]
 mod constraint_inside_wrap;
 #[path = "misc/loop_var_scope_lint.rs"]
