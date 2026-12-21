@@ -567,6 +567,21 @@ xezim --keywords 1364-1995 old_rtl.v
 `--keywords` takes any §22.14 version, `1364-1995` to `1800-2023`, each also with
 `-noconfig` (environment: `XEZIM_KEYWORDS`, `XEZIM_NO_CONFIG_KEYWORDS=1`).
 
+Without `--keywords`, the file name picks the keyword set: a `.v` or `.vh` file
+is read as Verilog-2005 (the last IEEE 1364 keyword set, so `uwire` is a net type there), so a port or net named `int`, `logic`, `bit` or any
+other word SystemVerilog later reserved is an ordinary identifier there, while
+a `.sv` or `.svh` file is SystemVerilog. A mixed file list works per file,
+library (`-v`/`-y`) files included; an `` `include ``d file takes its
+includer's mode, and a `` `begin_keywords `` region still wins. Only the
+keyword set changes — the grammar stays SystemVerilog's — so a `.v` file that
+uses SystemVerilog constructs (`logic` declarations, `always_ff`, …) is a
+parse error until the run passes `-sv` (or `--sv`), which reads every file as
+SystemVerilog; `--v2001` (also `-v2001`) does the reverse for `.sv` files. The
+last of the two given wins. An explicit `--keywords` choice wins over
+the extension and over `-sv` — `-sv` only lifts the `.v` default, so a
+flow that passes both keeps the keyword set it named; `--v2001` is a
+force, not a default-lift, and wins over `--keywords`.
+
 ## Non-standard extensions
 
 These are **not** part of IEEE 1800 — they are de-facto extensions of commercial

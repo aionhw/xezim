@@ -288,6 +288,15 @@ fn design_cache_key_for(
         hash.bytes(&[f.get() as u8]);
     }
     hash.bytes(&[sv_parser::lexer::scanner::default_keywords_key()]);
+    // A `.v` file is read with the Verilog-2005 keyword set and a `.sv`
+    // file as SystemVerilog (§22.14); the source paths hashed below carry
+    // the extensions (library dependency paths and preprocessed
+    // `include` text are hashed below too), this byte carries a forced
+    // `-sv`/`--v2001` mode, and `default_keywords_key` above carries an
+    // explicit `--keywords` choice. The text invalidates entries cached
+    // before the per-file mode (v2: the `.v` default is 1364-2005).
+    hash.text("per-file-language-mode-v2");
+    hash.bytes(&[sv_parser::lexer::scanner::language_mode_override_key()]);
     // The macros a `-v`/`-y` library file starts from select its `ifdef`
     // branches and expand its macro uses.
     hash.bytes(&[macro_carry as u8]);
@@ -1199,7 +1208,8 @@ fn reinstall_ooc_constraint_bodies(
     for (i, source) in sources.iter().enumerate() {
         let path = source_paths.get(i).map(std::path::PathBuf::from);
         let pre = pp.preprocess_file(source, path.as_deref());
-        let tokens = lexer::Lexer::new(&pre).tokenize();
+        let tokens =
+            lexer::Lexer::new_for_file(&pre, source_paths.get(i).map(String::as_str)).tokenize();
         let mut parser = sv_parser::parse::Parser::new(tokens);
         let src_ast = parser.parse_source_text();
         drop(parser);

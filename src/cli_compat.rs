@@ -213,10 +213,26 @@ pub(crate) fn handle_flag(
         return Ok(used);
     }
     match t {
-        // SystemVerilog is always on, every file already shares one
-        // compilation unit (macros and `$unit` declarations carry across
-        // files), and there is no separate optimizer, GUI or 32-bit mode.
-        "-sv" | "-mfcu" | "-quiet" | "-64" | "-32" | "-nologo" | "-batch" => Ok(1),
+        // Language mode: a `.v` file defaults to the Verilog-2005 keyword
+        // set and a `.sv` file to SystemVerilog (§22.14); `-sv` forces
+        // SystemVerilog for every file, `-v2001` forces Verilog-2001.
+        // The last of the two given wins.
+        "-sv" => {
+            xezim::sv_parser::lexer::scanner::set_language_mode_override(Some(
+                xezim::sv_parser::lexer::LanguageMode::SystemVerilog,
+            ));
+            Ok(1)
+        }
+        "-v2001" | "-vlog01compat" => {
+            xezim::sv_parser::lexer::scanner::set_language_mode_override(Some(
+                xezim::sv_parser::lexer::LanguageMode::Verilog2001,
+            ));
+            Ok(1)
+        }
+        // Every file already shares one compilation unit (macros and
+        // `$unit` declarations carry across files), and there is no
+        // separate optimizer, GUI or 32-bit mode.
+        "-mfcu" | "-quiet" | "-64" | "-32" | "-nologo" | "-batch" => Ok(1),
         _ if t.starts_with("-mfcu=") || is_pass_through_args(t) => Ok(1),
         // Design visibility for debug: xezim keeps every object visible.
         // Assertions and covergroups are always compiled and evaluated.

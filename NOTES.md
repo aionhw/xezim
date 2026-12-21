@@ -65,6 +65,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
+**Command line**
+
+- **BREAKING:** a `.v`/`.vh` file is now read with the Verilog-2005
+  keyword set (§22.14), so a name SystemVerilog later reserved (`int`,
+  `logic`, …) is an identifier there; `.sv`/`.svh` files stay
+  SystemVerilog and a mixed list works per file. A `.v` file that uses
+  SystemVerilog constructs (`logic` declarations, `always_ff`, …) now
+  fails to parse and needs `-sv`/`--sv` (every file as SystemVerilog);
+  `--v2001`/`-v2001` forces the Verilog-2001 set for every file. An
+  explicit `--keywords` choice wins over the extension and over `-sv`.
+
 ### 0.11.8 — power-aware simulation, scheduling, and SystemVerilog conformance (December 2026)
 
 UPF power-down resets unretained collections on every transition. Class

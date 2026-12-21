@@ -193,6 +193,8 @@ mod ivtest_round55_pins;
 mod ivtest_tail2_cluster;
 #[path = "misc/ivtest_tail_cluster.rs"]
 mod ivtest_tail_cluster;
+#[path = "misc/language_mode.rs"]
+mod language_mode;
 #[path = "misc/library_flags.rs"]
 mod library_flags;
 #[path = "misc/local_name_geometry_leak_916.rs"]

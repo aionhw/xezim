@@ -97,7 +97,7 @@ fn library_file_macros_reach_packages_and_the_merged_dump() {
     write(&dir, "feature.v", "`define FEATURE\nmodule unused_cell; endmodule\n");
     write(
         &dir,
-        "leaf.v",
+        "leaf.sv",
         "`ifdef FEATURE\n\
          package pk_on; localparam int V = 7; endpackage\n\
          module leaf; import pk_on::*; initial $display(\"V=%0d\", V); endmodule\n\
@@ -107,7 +107,7 @@ fn library_file_macros_reach_packages_and_the_merged_dump() {
          `endif\n",
     );
     write(&dir, "top3.v", "module top;\n  leaf u();\n  initial #1 $finish;\nendmodule\n");
-    let args = ["--relax-library-packages", "top3.v", "-v", "feature.v", "-v", "leaf.v", "-s", "top"];
+    let args = ["--relax-library-packages", "top3.v", "-v", "feature.v", "-v", "leaf.sv", "-s", "top"];
     let text = xezim(&dir, &[&["--carry-lib-macros"][..], &args].concat());
     assert!(text.contains("V=7"), "{text}");
     let text = xezim(&dir, &args);

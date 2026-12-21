@@ -178,7 +178,7 @@ fn distinct_namespaces_and_unadopted_library_interface_stay_silent() {
 
     let dir = scratch("lib_if");
     let main_p = dir.join("main_if.sv");
-    let lib_p = dir.join("lib.v");
+    let lib_p = dir.join("lib.sv");
     std::fs::write(
         &main_p,
         "interface bus_if; logic a; initial $display(\"main bus_if\"); endinterface\n\
