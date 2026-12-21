@@ -55,9 +55,14 @@ impl Simulator {
     ) -> Option<Option<MemberSelectBits>> {
         let mut selects = Vec::new();
         let mut member = lvalue;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &member.kind {
+        loop {
+            let base = match &member.kind {
+                ExprKind::Index { expr, .. } => expr,
+                ExprKind::RangeSelect(sel) => &sel.expr,
+                _ => break,
+            };
             selects.push(member);
-            member = expr;
+            member = base;
         }
         if selects.is_empty() {
             return None;
@@ -98,9 +103,7 @@ impl Simulator {
                     steps.push(MemberSel::Index(known(index)?));
                     continue;
                 }
-                ExprKind::RangeSelect {
-                    left, right, kind, ..
-                } => (known(left)?, known(right)?, *kind),
+                ExprKind::RangeSelect(sel) => (known(&sel.left)?, known(&sel.right)?, sel.kind),
                 _ => return None,
             };
             let (first, last) = match kind {
