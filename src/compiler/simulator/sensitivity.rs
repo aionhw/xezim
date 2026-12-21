@@ -3795,13 +3795,13 @@ impl Simulator {
         // `~1'b1` is 0 in one bit and -2 in 64.
         fn literal(e: &Expression) -> bool {
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(n) => matches!(&**n, NumberLiteral::Integer {
                     size: None | Some(32),
                     signed: true,
                     base: NumberBase::Decimal,
                     value,
                     ..
-                }) => value.replace('_', "").parse::<i32>().is_ok(),
+                } if value.replace('_', "").parse::<i32>().is_ok()),
                 ExprKind::Paren(e)
                 | ExprKind::Unary {
                     op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::LogNot,
