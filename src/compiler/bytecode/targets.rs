@@ -1951,7 +1951,8 @@ impl<'a> BytecodeCompiler<'a> {
                                 self.bail("local_elem_idx");
                                 return false;
                             };
-                            let valid = self.local_lane_in_bounds(idx_reg, yw / ew);
+                            let (valid, _) =
+                                self.local_lane_in_bounds(index, idx_reg, 0, u64::from(yw / ew));
                             let skip = self.insns.len();
                             self.emit(Insn::BranchIfFalse(valid, 0));
                             let ew_reg = self.alloc_reg();

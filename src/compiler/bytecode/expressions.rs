@@ -1500,6 +1500,11 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.truncate_insns(member_start);
                 self.next_reg = member_reg;
+                if let Some(dest) = self.compile_local_struct_elem_chain(expr, index) {
+                    return Some(dest);
+                }
+                self.truncate_insns(member_start);
+                self.next_reg = member_reg;
                 if let Some(dest) = self.compile_packed_member_index(expr, index) {
                     return Some(dest);
                 }
@@ -1603,7 +1608,8 @@ impl<'a> BytecodeCompiler<'a> {
                             };
                             let dest = self.alloc_reg();
                             self.emit(Insn::LoadConst(dest, Box::new(default)));
-                            let valid = self.local_lane_in_bounds(idx_reg, width / ew);
+                            let (valid, _) =
+                                self.local_lane_in_bounds(index, idx_reg, 0, u64::from(width / ew));
                             let skip = self.insns.len();
                             self.emit(Insn::BranchIfFalse(valid, 0));
                             let ew_reg = self.alloc_reg();
@@ -1970,6 +1976,15 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::RangeSelect { expr, .. } if self.formal_member_elem_range(expr) => {
                 self.bail("formal_member_elem_range");
                 None
+            }
+            ExprKind::RangeSelect {
+                expr,
+                left,
+                right,
+                kind,
+                ..
+            } if self.local_packed_range_shape(expr).is_some() => {
+                self.compile_local_packed_range(expr, left, right, *kind)
             }
             ExprKind::RangeSelect {
                 expr,

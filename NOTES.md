@@ -10,6 +10,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Select whole elements of a packed multi-dimensional variable declared in a
+  compiled `always` block, named block or task: `logic [7:0][3:0] t;
+  y = t[2];` read bit 2. Part-selects of such a variable, in functions too
+  (`t[3:2]`, `t[i +: 2]`), and element selects below the outer dimension of
+  an array of packed structs select elements as well, and a function's array
+  of packed structs declared `[4:1]` no longer reads its elements as if
+  declared `[3:0]`. A narrow signed index of -1 no longer reads or writes
+  element 7 of a function's packed local, and an out-of-range part-select of
+  a 4-state local reads x (§7.4.1, §11.5.1).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for

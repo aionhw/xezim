@@ -2060,6 +2060,26 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             self.local_var_is_string.remove(name);
         }
+        // §7.4.1, §11.5.1: `logic [7:0][3:0] t; y = t[2];` selects element
+        // 2 of the local, as it does of a subroutine's local
+        // (`compile_pure_decl`). Without the element width the select
+        // compiled as a bit select, and a local named like no design
+        // signal has no entry in the design's tables to fall back on.
+        match self
+            .decl_elem_width(data_type)
+            .filter(|&ew| ew > 0 && width >= ew && width % ew == 0)
+        {
+            Some(ew) => {
+                if self.decl_outer_dim_unnormalized(data_type) {
+                    self.bail("packed_outer_dim_local");
+                    return false;
+                }
+                self.local_var_elem.insert(name.clone(), ew);
+            }
+            None => {
+                self.local_var_elem.remove(name);
+            }
+        }
         self.local_var_regs.insert(name.clone(), (slot, width));
         self.record_local_packed_type(slot, data_type);
         if let Some(fields) = self.packed_formal_layout(data_type, width) {

@@ -923,10 +923,16 @@ impl<'a> BytecodeCompiler<'a> {
         let (Some(params), Some(types)) = (self.params, self.typedef_types) else {
             return;
         };
+        // §7.4.1: an array of packed structs or enums (`s_t [1:0][3:0]`) has
+        // no vector dimensions to chain, but its type still places a
+        // part-select (`local_packed_range_shape`).
         if crate::compiler::elaborate::packed_full_dims_chained(dt, params, types)
             .is_some_and(|dims| dims.len() > 1)
+            || self.decl_elem_width(dt).is_some_and(|ew| ew > 1)
         {
             self.local_packed_types.insert(reg, dt.clone());
+        } else {
+            self.local_packed_types.remove(&reg);
         }
     }
 
