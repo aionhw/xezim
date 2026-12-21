@@ -17,6 +17,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- A `foreach` index variable (or `for`-init declaration) that shadows a
+  non-static class member no longer makes a static method illegal; the
+  shadow is scoped to the loop body (§8.10, §12.7.1, §12.7.3).
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.

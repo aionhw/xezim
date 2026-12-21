@@ -2260,7 +2260,8 @@ fn check_class(
                 // §8.10 name resolution is lexical: a bare `Ident` that names
                 // a non-static member is illegal only when it is NOT shadowed
                 // by a formal or local declared in the same method. Collect
-                // the method's own names first.
+                // the method's own names first; loop variables are added by
+                // the scan, scoped to their loop body (§12.7.3).
                 let mut locals: HashSet<String> = HashSet::new();
                 match &m.kind {
                     ClassMethodKind::Function(f) => locals.extend(
@@ -2284,18 +2285,15 @@ fn check_class(
                 }
                 let mut nonstatic_hits: Vec<String> = Vec::new();
                 for st in method_items {
-                    for_each_stmt_expr(st, &mut |e| {
-                        for_each_expr(e, &mut |x| {
-                            uses_this |= expr_is_this(x);
-                            uses_super |= expr_is_super(x);
-                            nonstatic_hits.extend(expr_nonstatic_hits(
-                                x,
-                                &nonstatic_props,
-                                &nonstatic_methods,
-                                &locals,
-                            ));
-                        });
-                    });
+                    scan_static_method_stmt(
+                        st,
+                        &locals,
+                        &nonstatic_props,
+                        &nonstatic_methods,
+                        &mut nonstatic_hits,
+                        &mut uses_this,
+                        &mut uses_super,
+                    );
                 }
                 if uses_this {
                     errs.push(format!(
@@ -9576,6 +9574,158 @@ fn expr_nonstatic_hits(
             _ => Vec::new(),
         },
         _ => Vec::new(),
+    }
+}
+
+/// §8.10 scan of one statement of a static method, collecting bare-name
+/// accesses to non-static members (and `this`/`super` uses). `locals` holds
+/// the names that shadow class members at this point: the method's formals
+/// and declared locals, plus any enclosing loop variables. A `foreach`
+/// index variable is an implicit local declaration (§12.7.3) and a
+/// `for`-init declaration (§12.7.1) likewise, so each shadows a same-named
+/// member inside its loop body only — a genuine member access elsewhere in
+/// the method, or in the loop's own array/init expression, still counts.
+#[allow(clippy::too_many_arguments)]
+fn scan_static_method_stmt(
+    stmt: &Statement,
+    locals: &HashSet<String>,
+    nonstatic_props: &HashSet<&str>,
+    nonstatic_methods: &HashSet<&str>,
+    hits: &mut Vec<String>,
+    uses_this: &mut bool,
+    uses_super: &mut bool,
+) {
+    fn scan_expr(
+        e: &Expression,
+        locals: &HashSet<String>,
+        nonstatic_props: &HashSet<&str>,
+        nonstatic_methods: &HashSet<&str>,
+        hits: &mut Vec<String>,
+        uses_this: &mut bool,
+        uses_super: &mut bool,
+    ) {
+        for_each_expr(e, &mut |x| {
+            *uses_this |= expr_is_this(x);
+            *uses_super |= expr_is_super(x);
+            hits.extend(expr_nonstatic_hits(
+                x,
+                nonstatic_props,
+                nonstatic_methods,
+                locals,
+            ));
+        });
+    }
+    macro_rules! scan {
+        ($st:expr, $locals:expr) => {
+            scan_static_method_stmt(
+                $st,
+                $locals,
+                nonstatic_props,
+                nonstatic_methods,
+                hits,
+                uses_this,
+                uses_super,
+            )
+        };
+    }
+    macro_rules! scan_e {
+        ($e:expr, $locals:expr) => {
+            scan_expr(
+                $e,
+                $locals,
+                nonstatic_props,
+                nonstatic_methods,
+                hits,
+                uses_this,
+                uses_super,
+            )
+        };
+    }
+    match &stmt.kind {
+        StatementKind::Foreach { array, vars, body } => {
+            scan_e!(array, locals);
+            let mut inner = locals.clone();
+            inner.extend(vars.iter().flatten().map(|v| v.name.clone()));
+            scan!(body, &inner);
+        }
+        StatementKind::For {
+            init,
+            condition,
+            step,
+            body,
+        } => {
+            // Each declaration enters scope after its own initializer, so
+            // `for (int i = i; ...)` still reads the member while a later
+            // `j = i` sees the loop variable.
+            let mut inner = locals.clone();
+            for i in init {
+                match i {
+                    ForInit::VarDecl { name, init, .. } => {
+                        scan_e!(init, &inner);
+                        inner.insert(name.name.clone());
+                    }
+                    ForInit::Assign { lvalue, rvalue } => {
+                        scan_e!(lvalue, &inner);
+                        scan_e!(rvalue, &inner);
+                    }
+                }
+            }
+            if let Some(c) = condition {
+                scan_e!(c, &inner);
+            }
+            for s in step {
+                scan_e!(s, &inner);
+            }
+            scan!(body, &inner);
+        }
+        StatementKind::If {
+            condition,
+            then_stmt,
+            else_stmt,
+            ..
+        } => {
+            scan_e!(condition, locals);
+            scan!(then_stmt, locals);
+            if let Some(e) = else_stmt {
+                scan!(e, locals);
+            }
+        }
+        StatementKind::Case { expr, items, .. } => {
+            scan_e!(expr, locals);
+            for it in items {
+                for p in &it.patterns {
+                    scan_e!(p, locals);
+                }
+                if let Some(g) = &it.guard {
+                    scan_e!(g, locals);
+                }
+                scan!(&it.stmt, locals);
+            }
+        }
+        StatementKind::While { condition, body } | StatementKind::DoWhile { body, condition } => {
+            scan_e!(condition, locals);
+            scan!(body, locals);
+        }
+        StatementKind::Repeat { count, body } => {
+            scan_e!(count, locals);
+            scan!(body, locals);
+        }
+        StatementKind::Forever { body } => scan!(body, locals),
+        StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+            for st in stmts {
+                scan!(st, locals);
+            }
+        }
+        StatementKind::TimingControl { stmt, .. } => scan!(stmt, locals),
+        StatementKind::Wait { condition, stmt } => {
+            scan_e!(condition, locals);
+            scan!(stmt, locals);
+        }
+        _ => {
+            for_each_stmt_expr(stmt, &mut |e| {
+                scan_e!(e, locals);
+            });
+        }
     }
 }
 
