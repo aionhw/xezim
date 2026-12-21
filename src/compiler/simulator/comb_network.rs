@@ -301,10 +301,10 @@ pub(super) struct UdpRuntime {
     /// table for small UDPs. Values are 0, 1, or 2 (=x).
     pub(super) transition_lut: Option<Arc<[u8]>>,
     /// Number of ternary input vectors (`3 ^ input_count`) in the LUT.
-    pub(super) lut_input_states: usize,
+    pub(super) lut_input_states: u32,
     /// Cached ternary encoding of the last input vector. The LUT path can
     /// compare and index this directly instead of rebuilding previous inputs.
-    pub(super) input_state_idx: usize,
+    pub(super) input_state_idx: u32,
     /// When only one input can cause a state transition, identify that port
     /// and the previous/current trit pairs worth evaluating. Other pairs can
     /// update the cached trit and return without reading the remaining ports.
@@ -312,8 +312,11 @@ pub(super) struct UdpRuntime {
     pub(super) event_transition_mask: u16,
     /// Current output/state level: 0,1,2(=x).
     pub(super) state: u8,
-    /// Previous input levels (0,1,2); 255 = uninitialised (first eval).
-    pub(super) prev_inputs: Vec<u8>,
+    /// Previous input levels (0,1,2); 255 = uninitialised (first eval). Only
+    /// allocated (and read/written) on the row-matching fallback path — the
+    /// transition-LUT path tracks the previous vector via `input_state_idx`
+    /// and never touches this Vec.
+    pub(super) prev_inputs: Option<Vec<u8>>,
     pub(super) initialized: bool,
     /// True once we've warned about a no-match with a delayed multibit output.
     pub(super) warned: bool,

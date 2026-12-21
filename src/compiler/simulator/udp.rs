@@ -413,6 +413,7 @@ impl Simulator {
                     }
                 }
             }
+            let has_lut = transition_lut.is_some();
             self.udp_runtime.push(UdpRuntime {
                 udp_name: def.name.clone(),
                 inst_path: inst.inst_path.clone(),
@@ -423,12 +424,19 @@ impl Simulator {
                 delay_fall: fall,
                 rows,
                 transition_lut,
-                lut_input_states,
-                input_state_idx: lut_input_states.saturating_sub(1),
+                lut_input_states: lut_input_states as u32,
+                input_state_idx: (lut_input_states as u32).saturating_sub(1),
                 event_input,
                 event_transition_mask,
                 state: init_state,
-                prev_inputs: vec![255u8; n],
+                // The row-matching fallback (no transition LUT) is the only
+                // consumer of the previous-input vector; the LUT tracks it via
+                // `input_state_idx`, so skip the per-instance allocation.
+                prev_inputs: if has_lut {
+                    None
+                } else {
+                    Some(vec![255u8; n])
+                },
                 initialized: false,
                 warned: false,
             });
@@ -770,13 +778,13 @@ impl Simulator {
                         .min(2)
                 };
                 let place = 3usize.pow(event_input as u32);
-                let prev = (self.udp_runtime[idx].input_state_idx / place) % 3;
+                let prev = (self.udp_runtime[idx].input_state_idx as usize / place) % 3;
                 let transition = prev * 3 + code as usize;
                 if prev == code as usize {
                     // This entry was triggered by a data-terminal change.
                     // Such changes were proven state-holding by the compiled
                     // filter; refresh their cached trits without a LUT lookup.
-                    let mut encoded = self.udp_runtime[idx].input_state_idx;
+                    let mut encoded = self.udp_runtime[idx].input_state_idx as usize;
                     let mut data_place = 1usize;
                     for i in 0..n {
                         if i != event_input {
@@ -793,14 +801,15 @@ impl Simulator {
                         }
                         data_place *= 3;
                     }
-                    self.udp_runtime[idx].input_state_idx = encoded;
+                    self.udp_runtime[idx].input_state_idx = encoded as u32;
                     return;
                 }
                 if prev != code as usize
                     && self.udp_runtime[idx].event_transition_mask & (1u16 << transition) == 0
                 {
                     let rt = &mut self.udp_runtime[idx];
-                    rt.input_state_idx = rt.input_state_idx - prev * place + code as usize * place;
+                    rt.input_state_idx = (rt.input_state_idx as usize - prev * place
+                        + code as usize * place) as u32;
                     return;
                 }
                 if prev != code as usize {
@@ -820,14 +829,14 @@ impl Simulator {
                     let prev_idx = cur_idx - code as usize * place + prev * place;
                     let rt = &self.udp_runtime[idx];
                     let lut = rt.transition_lut.as_ref().expect("filtered UDP has LUT");
-                    let lut_idx = ((rt.state as usize * rt.lut_input_states + prev_idx)
-                        * rt.lut_input_states)
+                    let lut_idx = ((rt.state as usize * (rt.lut_input_states as usize) + prev_idx)
+                        * (rt.lut_input_states as usize))
                         + cur_idx;
                     let new_code = lut[lut_idx];
                     {
                         let rt = &mut self.udp_runtime[idx];
                         rt.state = new_code;
-                        rt.input_state_idx = cur_idx;
+                        rt.input_state_idx = cur_idx as u32;
                     }
                     self.drive_udp_output(idx, new_code);
                     return;
@@ -860,7 +869,7 @@ impl Simulator {
         let mut prev = [2u8; 32];
         if !has_lut {
             for i in 0..n {
-                prev[i] = if first { 2 } else { rt.prev_inputs[i] };
+                prev[i] = if first { 2 } else { rt.prev_inputs.as_ref().unwrap()[i] };
             }
         }
 
@@ -877,7 +886,7 @@ impl Simulator {
             // a real (non-x) input value is present — otherwise keep `initial`.
             !rt.is_sequential || (0..n).any(|i| cur[i] != 2)
         } else if has_lut {
-            cur_idx != rt.input_state_idx
+            cur_idx != rt.input_state_idx as usize
         } else {
             (0..n).any(|i| cur[i] != prev[i])
         };
@@ -887,9 +896,9 @@ impl Simulator {
 
         let new_code = if let Some(lut) = &rt.transition_lut {
             let mut prev_idx = if first {
-                rt.lut_input_states.saturating_sub(1)
+                (rt.lut_input_states as usize).saturating_sub(1)
             } else {
-                rt.input_state_idx
+                rt.input_state_idx as usize
             };
             if let Some(event_input) = rt.event_input {
                 // Data-terminal changes were intentionally not dispatched.
@@ -905,7 +914,8 @@ impl Simulator {
                     place *= 3;
                 }
             }
-            let idx = ((cur_state as usize * rt.lut_input_states + prev_idx) * rt.lut_input_states)
+            let idx = ((cur_state as usize * (rt.lut_input_states as usize) + prev_idx)
+                * (rt.lut_input_states as usize))
                 + cur_idx;
             lut[idx]
         } else {
@@ -934,9 +944,11 @@ impl Simulator {
         {
             let rt = &mut self.udp_runtime[idx];
             rt.state = new_code;
-            rt.input_state_idx = cur_idx;
+            rt.input_state_idx = cur_idx as u32;
             for i in 0..n {
-                rt.prev_inputs[i] = cur[i];
+                if let Some(pv) = &mut rt.prev_inputs {
+                    pv[i] = cur[i];
+                }
             }
             rt.initialized = true;
         }
@@ -1061,15 +1073,15 @@ impl Simulator {
                 event_code
             };
             let event_place = 3usize.pow(event_input as u32);
-            let prev_event = (self.udp_runtime[idx].input_state_idx / event_place) % 3;
+            let prev_event = (self.udp_runtime[idx].input_state_idx as usize / event_place) % 3;
             if prev_event == event_code as usize {
                 continue;
             }
             let transition = prev_event * 3 + event_code as usize;
             if self.udp_runtime[idx].event_transition_mask & (1u16 << transition) == 0 {
                 let rt = &mut self.udp_runtime[idx];
-                rt.input_state_idx = rt.input_state_idx - prev_event * event_place
-                    + event_code as usize * event_place;
+                rt.input_state_idx = (rt.input_state_idx as usize - prev_event * event_place
+                    + event_code as usize * event_place) as u32;
                 continue;
             }
 
@@ -1091,14 +1103,14 @@ impl Simulator {
             let prev_idx = cur_idx - event_code as usize * event_place + prev_event * event_place;
             let rt = &self.udp_runtime[idx];
             let lut = rt.transition_lut.as_ref().expect("batched UDP has LUT");
-            let lut_idx = ((rt.state as usize * rt.lut_input_states + prev_idx)
-                * rt.lut_input_states)
+            let lut_idx = ((rt.state as usize * (rt.lut_input_states as usize) + prev_idx)
+                * (rt.lut_input_states as usize))
                 + cur_idx;
             let new_code = lut[lut_idx];
             {
                 let rt = &mut self.udp_runtime[idx];
                 rt.state = new_code;
-                rt.input_state_idx = cur_idx;
+                rt.input_state_idx = cur_idx as u32;
             }
             self.drive_udp_output(idx, new_code);
         }
