@@ -1250,6 +1250,25 @@ fn dead_constant_branch_folding() {
 }
 
 // Phase 4 deferred-item-2: width-gated identity / zero strength reductions in
+/// §11.4.3: a zero divisor can produce X from two-state operands, so
+/// folding a later multiply by zero would change the result.
+#[test]
+fn const_folder_preserves_unknown_arithmetic_results() {
+    for op in [Insn::Div(2, 0, 1), Insn::Mod(2, 0, 1), Insn::Pow(2, 0, 1)] {
+        let zero = Box::new(Value::zero(8));
+        let mut insns = vec![
+            Insn::LoadSignal(0, 0),
+            Insn::DropXz(0),
+            Insn::LoadSignal(1, 1),
+            Insn::DropXz(1),
+            op,
+            Insn::BinOpConst(BinOpConstData::boxed(3, 2, zero, BinOpConstKind::Mul)),
+        ];
+        BytecodeCompiler::fold_const_regs(&mut insns, &[8, 8]);
+        assert!(matches!(insns[5], Insn::BinOpConst(_)), "{insns:?}");
+    }
+}
+
 // `fold_const_regs_masked`: x+0 -> Move(x), x-0 -> Move(x), x*1 -> Move(x),
 // x*0 -> LoadConst(0). These fire only when the magnitude operand's width is
 // tracked AND it is PROVABLY 2-STATE (an x/z-capable live signal must not be

@@ -427,6 +427,68 @@ endmodule
     );
 }
 
+/// §11.4.11: an unknown selector preserves equal strings and runs each arm.
+#[test]
+fn c11_4_11_equal_string_arms_preserve_value_and_effects() {
+    check(
+        "equal_string_conditional_arms",
+        r#"
+module top;
+  localparam string A = "same";
+  localparam string P = 1'bx ? A : "same";
+  string s1 = "same", s2 = "same", value;
+  logic selector = 1'bx;
+  int left_count, right_count;
+  function automatic string left();
+    left_count++;
+    return s1;
+  endfunction
+  function automatic string right();
+    right_count++;
+    return s2;
+  endfunction
+  initial begin
+    value = selector ? s1 : s2;
+    $display("T|param=%s vars=%s", P, value);
+    value = selector ? left() : right();
+    $display("T|unknown=%s calls=%0d,%0d", value, left_count, right_count);
+    selector = 1'b1;
+    value = selector ? left() : right();
+    $display("T|known=%s calls=%0d,%0d", value, left_count, right_count);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|param=same vars=same", "T|unknown=same calls=1,1", "T|known=same calls=2,1"],
+        &[],
+    );
+}
+
+/// §11.4.14.4: use the full slice size when it is wider than a machine word.
+#[test]
+fn c11_4_14_wide_positive_stream_slice_sizes() {
+    check(
+        "wide_positive_stream_slice_sizes",
+        r#"
+module top;
+  logic [7:0] data = 8'hd2;
+  logic [7:0] reversed, unchanged, unpacked_dst;
+  initial begin
+    reversed = {<<65'sd1{data}};
+    unchanged = {<< 80'h1_0000_0000_0000_0000 {data}};
+    {<<65'sd1{unpacked_dst}} = data;
+    $display("T|small=%h large=%h unpack=%h", reversed, unchanged, unpacked_dst);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|small=4b large=d2 unpack=4b"],
+        &[],
+    );
+}
+
 // §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
 // its operands exactly ONCE, then replicates the bit template N times. The
 // bytecode compiler previously compiled each term inside the N loop, running a
@@ -1072,6 +1134,23 @@ endmodule
         e1.contains("Parameter value must be constant"),
         "module tagged localparam: missing expected message in {e1:?}"
     );
+
+    // The same diagnostic applies to the body of an instantiated module.
+    let child = t_lines(
+        r#"
+module child;
+  typedef union tagged packed { void Invalid; bit [7:0] Valid; } maybe_t;
+  localparam maybe_t P = tagged Valid 8'ha5;
+  initial $display("T|child=%h", P);
+endmodule
+module top;
+  child u();
+endmodule
+"#,
+        "top",
+    )
+    .unwrap_err();
+    assert!(child.contains("Parameter value must be constant"), "{child}");
 
     // package-level localparam.
     let e2 = t_lines(

@@ -31,6 +31,9 @@ module top;
     cr = 1'bz ? c1 : c2;
     $display("cr_eq_z=%b", cr == null);
 
+    cr = 1'bx ? c1 : c1;
+    $display("same_eq=%b", cr == c1);
+
     // A known condition still picks the taken arm (non-null).
     cr = 1'b1 ? c1 : c2;
     $display("known_eq=%b", cr == null);
@@ -40,7 +43,7 @@ endmodule
     let lines = sim_lines(src);
     assert_eq!(
         lines,
-        vec!["cr_eq=1", "cr_eq_z=1", "known_eq=0"],
+        vec!["cr_eq=1", "cr_eq_z=1", "same_eq=1", "known_eq=0"],
         "\n--- source ---\n{src}\n--- output ---\n{lines:#?}"
     );
 }
