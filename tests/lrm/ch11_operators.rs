@@ -1,6 +1,6 @@
 //! IEEE 1800-2023 clause 11: operators and expressions.
 
-use crate::harness::{Order, check, check_error};
+use crate::harness::{Order, check, check_error, t_lines};
 
 // §11.4.8 / §11.8.1: signed bitwise results keep `is_signed` (both operands
 // signed) and sign-extend a narrower signed operand. Exercises the 4-state
@@ -156,6 +156,572 @@ endmodule
     );
 }
 
+// §11.5.1 / issue #2028 #3: an indexed-down part-select `x[idx -: W]` whose
+// unsigned `idx` is smaller than `W-1` underflows the low bound `idx-(W-1)`
+// below 0. The bytecode `Sub` (32-bit, unsigned) previously wrapped that to
+// 4294967294, so the runtime dropped the whole write instead of keeping only
+// the in-range low bits. Both the blocking and NBA paths must mark the bound
+// signed so `to_index` recovers the negative lsb (issue #2028 #3).
+#[test]
+fn c11_5_1_indexed_down_part_select_underflow() {
+    check(
+        "indexed_down_part_select_underflow",
+        r#"
+module top;
+    logic clk = 0;
+    logic [7:0] xn, xb;   // NBA and blocking targets
+    logic [3:0] idx;
+    always @(posedge clk) begin
+        xb[idx -: 4] = 4'b1001;    // blocking
+        xn[idx -: 4] <= 4'b1001;   // NBA
+    end
+    initial begin
+        // in range: low bound = idx-3 = 4 -> bits [7:4]
+        idx = 4'd7; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 90 90
+        // underflow: low bound = 2-3 = -1 -> bits [0:2] written (value's bit
+        // 0 drops below bit 0), so only bits [2:1:0]=100 remain -> 0x04
+        idx = 4'd2; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 04 04
+        // deeper underflow: low bound = 0-3 = -3 -> only bit [0] written
+        idx = 4'd0; xb = 8'h00; xn = 8'h00; #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h", xb, xn);   // 01 01  (4'b1001 low 1 bit = 1)
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|90 90", "T|04 04", "T|01 01"],
+        &[],
+    );
+}
+
+// §7.4.6 / issue #2028 #4: a slice of an unpacked array that is COMPLETELY
+// out of bounds (`a[100 +: 2]` on `a[0:3]`) still names a value array whose
+// elements read as the default (x for a 4-state type, 0 for a 2-state one);
+// the assignment must proceed and fill defaults rather than being skipped and
+// leaving the destination stale.
+#[test]
+fn c11_5_1_fully_oob_unpacked_slice_reads_defaults() {
+    check(
+        "fully_oob_unpacked_slice_reads_defaults",
+        r#"
+module top;
+    int a[0:3] = '{1, 2, 3, 4};
+    int dst[0:1] = '{99, 99}, dst2[0:1] = '{99, 99};
+    bit f[0:3] = '{1, 0, 1, 0};        // 2-state: OOB reads 0
+    bit fb[0:1] = '{1, 1};
+    int oob_p = 10, oob_n = -5;
+    logic [15:0] p;
+    initial begin
+        dst  = a[oob_p +: 2];   // fully OOB (high): defaults
+        dst2 = a[oob_n +: 2];   // fully OOB (negative base): defaults
+        fb   = f[oob_p +: 2];   // 2-state OOB: reads 0,0
+        p = {dst[0], dst[1], dst2[0], dst2[1], fb[0], fb[1]};
+        $display("T|%h", p);   // all defaults packed to 0
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0000"],
+        &[],
+    );
+}
+
+// §9.2.2.2 / issue #2028 #6: an `always_comb` that reads one region of an
+// unpacked array and writes another (disjoint) region must re-fire when the
+// READ region changes. The inferred sensitivity previously collapsed every
+// slice to the whole-array name, so the block treated its own (partial) write
+// as covering the read it performs elsewhere and dropped the dependency — the
+// output froze on whatever the settle sampled.
+#[test]
+fn c11_5_1_always_comb_disjoint_unpacked_slice_sensitivity() {
+    check(
+        "always_comb_disjoint_unpacked_slice_sensitivity",
+        r#"
+module top;
+    logic [7:0] arr [0:3];
+    logic [7:0] src [0:3];
+    logic [7:0] d[0:3];
+    logic [7:0] e[0:5];
+    always_comb arr[0:1] = arr[2:3];      // `:` slice
+    always_comb d[0 +: 2] = src[2 +: 2];   // `+:` slice
+    always_comb e[0 -: 3] = e[3 -: 3];     // `-:` self-fed slice
+    initial begin
+        arr[2]=8'h11; arr[3]=8'h22; #1;
+        arr[2]=8'hAA; arr[3]=8'hBB; #1;
+        src[2]=8'h01; src[3]=8'h02; #1;
+        src[2]=8'hCC; src[3]=8'hDD; #1;
+        e[3]=8'h01; e[4]=8'h02; e[5]=8'h03; #1;
+        e[3]=8'hCC; e[4]=8'hDD; e[5]=8'hEE; #1;
+        $display("T|%h %h %h %h %h", arr[0], arr[1], d[0], d[1], e[0]);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|aa bb cc dd cc"],
+        &[],
+    );
+}
+
+// §11.6.1 / issue #2028 #7: the `**` (power) result is sized from the LEFT
+// operand only — the exponent is self-determined and must not widen the
+// result. Previously both the AST and bytecode sized `a ** e` by the MAX of
+// the two operand widths, so with a 4-bit base and a 16-bit exponent the
+// power computed at 16 bits (2**4 = 16) instead of the 4-bit base (2**4
+// overflows to 0). `eq_c` stayed 0 and `sum` read 17; the reference sizes
+// the power at the base width → `eq_c=1`, `sum=1`.
+#[test]
+fn c11_4_3_power_result_width_is_left_operand() {
+    check(
+        "power_result_width_is_left_operand",
+        r#"
+module top;
+    logic [3:0] a = 4'd2;
+    logic [15:0] e = 16'd4;
+    logic signed [7:0] s = -8'sd2;
+    logic [3:0] e3 = 4'd3;
+    logic eq_c, lt_c;
+    assign eq_c = ((a ** e) == 4'd0);
+    assign lt_c = ((s ** e3) < 0);
+    initial begin
+        #1;
+        $display("T|eq_c=%b lt_c=%b sum=%0d", eq_c, lt_c, (a ** e) + 4'd1);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|eq_c=1 lt_c=1 sum=1"],
+        &[],
+    );
+}
+
+// §11.4.11 + §20.6.2 / issue #2028 #8: a conditional's CHOSEN arm is computed
+// at the ternary's result width (the max of the two arm widths), and `$bits`
+// of a conditional reports that static max-arm width — NOT the folded taken
+// arm's width. With signed 4-bit `a + b` and 8-bit `d`, the reference computes
+// the ternary at 8 bits (10, not the 4-bit wrap −6) and sizes `$bits(c ?
+// 4'hF : (d + 8'd0))` at 8.
+#[test]
+fn c11_4_11_conditional_max_width_signed_arms() {
+    check(
+        "conditional_max_width_signed_arms",
+        r#"
+module top;
+    logic signed [3:0] a = 4'sd5, b = 4'sd5;
+    logic signed [7:0] d = 8'sd0;
+    logic c = 1'b1;
+    logic [15:0] r;
+    assign r = {8'hAA, (c ? 4'hF : 8'h00)};
+    initial begin
+        #1;
+        $display("T|signed_tern=%0d r=%h w=%0d", c ? (a + b) : d, r, $bits(c ? 4'hF : (d + 8'd0)));
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|signed_tern=10 r=aa0f w=8"],
+        &[],
+    );
+}
+
+// §11.6.1 / issue #2028 #9: arithmetic operands are context-resized only to
+// WIDEN — an operand already as wide as the target context must keep its full
+// width or its high unknowns are truncated before the operation. With 8-bit
+// `a`, `b` (b's bit 7 X) and a 4-bit target, `r1 <= a + b` and `r2 <= -b`
+// must compute at 8 bits and propagate the X/carry: the reference gives
+// `xxxx xxxx`, where the buggy bytecode computed both operands at 4 bits and
+// lost the X (`0010 1111`).
+#[test]
+fn c11_4_3_bytecode_arith_propagates_wide_unknowns() {
+    check(
+        "bytecode_arith_propagates_wide_unknowns",
+        r#"
+module top;
+    logic clk = 0;
+    logic [7:0] a = 8'b1000_0001, b = 8'bx000_0001;
+    logic [3:0] r1, r2;
+    always @(posedge clk) begin
+        r1 <= a + b;
+        r2 <= -b;
+    end
+    initial begin
+        #5 clk = 1; #5;
+        $display("T|r1=%b r2=%b", r1, r2);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r1=xxxx r2=xxxx"],
+        &[],
+    );
+}
+
+// §10.4.1 / issue #2026 #4: an assignment expression's value is the value
+// ASSIGNED to the LHS — after the assignment's own coercions. `(u = -1)` on
+// an unsigned 8-bit `u` is unsigned 0xff (so `(u = -1) < 0` is 0), `(b =
+// 8'h5x)` on a 2-state `bit` is 0x50 (X dropped), and `(i = 2.7)` on an
+// `int` is the rounded 3, not the real 2.7.
+#[test]
+fn c10_4_1_assign_expr_value_is_assigned_lhs() {
+    check(
+        "assign_expr_value_is_assigned_lhs",
+        r#"
+module top;
+  logic [7:0] u;
+  bit [7:0] b;
+  int i;
+  real r;
+  logic s1;
+  logic [7:0] s2;
+  real s3, s4;
+  initial begin
+    s1 = ((u = -1) < 0);
+    s2 = (b = 8'h5x);
+    s3 = (i = 2.7);
+    s4 = ((r = 5) / 2);
+    $display("T|s1=%b s2=%h s3=%0.1f s4=%0.1f", s1, s2, s3, s4);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|s1=0 s2=50 s3=3.0 s4=2.5"],
+        &[],
+    );
+}
+
+// §11.4.11 / issue #2026 #9: an X/z conditional must (a) equalize BOTH
+// branches to the wider width before the per-bit merge, or a narrow signed arm
+// keeps leading unknowns — `1'bx ? n4 : n8` with a 4-bit n4 and 8-bit n8 must
+// sign-extend n4 to 0xff (not xxxx1111) — and (b) resolve a STRING conditional
+// to the default empty string, both at run time and in a string localparam's
+// elaboration (`1'bx ? "a" : "b"` is "").
+#[test]
+fn c11_4_11_x_condition_merge_widen_and_string_default() {
+    check(
+        "x_condition_merge_widen_and_string_default",
+        r#"
+module top;
+  string s1 = "abc", s2 = "abd", sr;
+  logic signed [3:0] n4 = -4'sd1;
+  logic signed [7:0] n8 = -8'sd1;
+  logic signed [7:0] sm;
+  localparam string PS = 1'bx ? "a" : "b";
+  initial begin
+    sr = 1'bx ? s1 : s2;
+    sm = (1'bx ? n4 : n8);
+    $display("T|sr=[%s] sm=%b PS=[%s]", sr, sm, PS);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|sr=[] sm=11111111 PS=[]"],
+        &[],
+    );
+}
+
+/// §11.4.11: an unknown selector preserves equal strings and runs each arm.
+#[test]
+fn c11_4_11_equal_string_arms_preserve_value_and_effects() {
+    check(
+        "equal_string_conditional_arms",
+        r#"
+module top;
+  localparam string A = "same";
+  localparam string P = 1'bx ? A : "same";
+  string s1 = "same", s2 = "same", value;
+  logic selector = 1'bx;
+  int left_count, right_count;
+  function automatic string left();
+    left_count++;
+    return s1;
+  endfunction
+  function automatic string right();
+    right_count++;
+    return s2;
+  endfunction
+  initial begin
+    value = selector ? s1 : s2;
+    $display("T|param=%s vars=%s", P, value);
+    value = selector ? left() : right();
+    $display("T|unknown=%s calls=%0d,%0d", value, left_count, right_count);
+    selector = 1'b1;
+    value = selector ? left() : right();
+    $display("T|known=%s calls=%0d,%0d", value, left_count, right_count);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|param=same vars=same", "T|unknown=same calls=1,1", "T|known=same calls=2,1"],
+        &[],
+    );
+}
+
+/// §11.4.14.4: use the full slice size when it is wider than a machine word.
+#[test]
+fn c11_4_14_wide_positive_stream_slice_sizes() {
+    check(
+        "wide_positive_stream_slice_sizes",
+        r#"
+module top;
+  logic [7:0] data = 8'hd2;
+  logic [7:0] reversed, unchanged, unpacked_dst;
+  initial begin
+    reversed = {<<65'sd1{data}};
+    unchanged = {<< 80'h1_0000_0000_0000_0000 {data}};
+    {<<65'sd1{unpacked_dst}} = data;
+    $display("T|small=%h large=%h unpack=%h", reversed, unchanged, unpacked_dst);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|small=4b large=d2 unpack=4b"],
+        &[],
+    );
+}
+
+// §11.4.12.1 / issue #2027 #2: a multi-term replication `{N{a,b}}` evaluates
+// its operands exactly ONCE, then replicates the bit template N times. The
+// bytecode compiler previously compiled each term inside the N loop, running a
+// side-effecting operand (here a count-incrementing call) N times.
+#[test]
+fn c11_4_12_1_multi_term_replication_evaluates_once() {
+    check(
+        "multi_term_replication_evaluates_once",
+        r#"
+module top;
+    logic clk = 0;
+    int cnt = 0;
+    logic [23:0] r1;    // {3{a,c}} -> 48-bit, low 24 = c,a,c
+    logic [31:0] r2;    // {2{x,y,z}} -> low 32 = z,y,x,z
+    function automatic logic [7:0] mk(input logic [7:0] v);
+        cnt++;
+        return v;
+    endfunction
+    always @(posedge clk) begin
+        r1 <= {3{mk(8'h5A), mk(8'hC3)}};
+        r2 <= {2{mk(8'h11), mk(8'h22), mk(8'h33)}};
+    end
+    initial begin
+        #5 clk = 1; #5; clk = 0; #5;
+        $display("T|%h %h cnt=%0d", r1, r2, cnt);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|c35ac3 33112233 cnt=5"],
+        &[],
+    );
+}
+
+// §11.4.13 / issue #2027 #3: `inside` over an unpacked operand enumerates its
+// element values — a multi-dimensional array flattens to all scalar elements,
+// and a slice / sub-array / negative-base row enumerates its own elements.
+// The value-range enumeration previously only scanned a whole flat array
+// (`name[i]` leaves), missing N-D arrays and slice operands entirely.
+#[test]
+fn c11_4_13_inside_unpacked_multi_dim_and_slices() {
+    check(
+        "inside_unpacked_multi_dim_and_slices",
+        r#"
+module top;
+    int m[2][2] = '{'{1, 2}, '{3, 4}};
+    int cube[2][2][2] = '{'{ '{0,1}, '{2,3} }, '{ '{4,5}, '{6,7} }};
+    int neg[-2:1] = '{10, 20, 30, 40};
+    logic r1, r2, r3, r4, r5, r6;
+    initial begin
+        r1 = (5 inside {m});          // 0 (whole 2-D array)
+        r2 = (7 inside {cube});       // 1 (whole 3-D array)
+        r3 = (9 inside {cube});       // 0
+        r4 = (30 inside {neg});       // 1 (negative-base 1-D)
+        r5 = (3 inside {m[1]});       // 1 (second row)
+        r6 = (20 inside {neg[-1:0]}); // 1 (slice of negative-base)
+        $display("T|%b %b %b %b %b %b", r1, r2, r3, r4, r5, r6);
+    end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|0 1 0 1 1 1"],
+        &[],
+    );
+}
+
+// §11.4.14 / issue #2027 #4: a streaming LHS `{>>{list}} = rhs` distributes
+// the RHS bit stream MSB-first to each target. A PLAIN queue or dynamic array
+// target in any position (not just the last) resizes to absorb the bits the
+// targets after it leave — before, a non-last `q[$]` in `{>>{q, tail}} = src`
+// fell through to the scalar path and was never resized or filled (it came
+// back 4 zero bytes, tail 0). `{>>{q, tail}}` over 32'h11223344 gives a 3-byte
+// queue 11 22 33 and tail 44; a `new[2]` dynamic array grows to 3 to take
+// 11 22 33 and its scalar after it takes 44.
+#[test]
+fn c11_4_14_stream_plain_queue_and_dyn_array_mid_list() {
+    check(
+        "stream_plain_queue_and_dyn_array_mid_list",
+        r#"
+module top;
+  byte q[$];
+  byte tail;
+  logic [31:0] src = 32'h1122_3344;
+  byte d[];
+  byte d_tail;
+  initial begin
+    {>> {q, tail}} = src;
+    d = new[2];
+    {>> {d, d_tail}} = src;
+    $display("T|q_sz=%0d q0=%h tail=%h | d_sz=%0d d0=%h d1=%h dt=%h",
+      q.size(), q.size()>0 ? q[0] : 8'h0, tail, d.size(), d[0], d[1], d_tail);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|q_sz=3 q0=11 tail=44 | d_sz=3 d0=11 d1=22 dt=44"],
+        &[],
+    );
+}
+
+// §11.4.14 legality (issue #2027): a streaming concat has three run-time
+// errors the reference reports and halts on. xezim emits the same
+// diagnostics (it keeps running, but the error is counted). 1) a stream may
+// not be truncated — `pack_narrow = {>>{src}}` with a 16-bit target from a
+// 32-bit source; 2) fixed targets whose widths do not sum to the stream —
+// `{>>{a, b, c}} = src` for three 8-bit targets and a 16-bit source; and
+// 3) a zero slice size — `{<< 0 {a}}`.
+#[test]
+fn c11_4_14_stream_concat_illegal_forms_error() {
+    check_error(
+        "stream_truncate_illegal",
+        r#"
+module top;
+  logic [31:0] src = 32'h1234_5678;
+  logic [15:0] pack_narrow;
+  initial begin
+    pack_narrow = {>> {src}};
+  end
+endmodule
+"#,
+        "top",
+        "streaming concat may not be truncated",
+    );
+    check_error(
+        "stream_fixed_target_width_mismatch",
+        r#"
+module top;
+  logic [7:0] a, b, c;
+  logic [15:0] src = 16'h1234;
+  initial begin
+    {>> {a, b, c}} = src;
+  end
+endmodule
+"#,
+        "top",
+        "exceeds the source",
+    );
+    check_error(
+        "stream_zero_slice_size",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  initial begin
+    b = {<< 0 {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+    // Issue #2027 #7: a NEGATIVE slice size (a signed constant or runtime
+    // value) must also be rejected, not silently clamped to 1. The reference
+    // reports the same "Zero or negative slice size" error for
+    // `localparam int NEG = -1; {<< NEG {a}}`.
+    check_error(
+        "stream_negative_slice_size",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  localparam int NEG = -1;
+  initial begin
+    b = {<< NEG {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+    // Issue #2027 #7: the slice-size legality check applies to BOTH
+    // streaming directions — `{>> 0 {a}}` errors just like `{<< 0 {a}}`,
+    // even though `>>` performs no per-slice reversal (the reference
+    // reports the same "Zero or negative slice size" error).
+    check_error(
+        "stream_zero_slice_right_to_left_pack",
+        r#"
+module top;
+  logic [7:0] a = 8'hA5, b;
+  initial begin
+    b = {>> 0 {a}};
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+    check_error(
+        "stream_zero_slice_right_to_left_unpack",
+        r#"
+module top;
+  logic [7:0] a;
+  logic [7:0] src = 8'h12;
+  initial begin
+    {>> 0 {a}} = src;
+  end
+endmodule
+"#,
+        "top",
+        "Zero or negative slice size is not allowed.",
+    );
+}
+
+// §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*
+// stream, not an integral width-crossing — the joined string simply takes all
+// the bytes and must NOT trip the truncation legality error that applies to
+// integral targets (regression: UVM's `m_uvm_string_queue_join = {>>{i}}`
+// over an 8 KiB message queue).
+#[test]
+fn c11_4_14_stream_string_queue_not_truncation_error() {
+    check(
+        "stream_string_queue_join",
+        r#"
+module top;
+  function automatic string join_str(ref string q[$]);
+    join_str = {>>{q}};
+  endfunction
+  string q[$] = '{"ab", "cd", "ef"};
+  string r;
+  initial begin
+    r = join_str(q);
+    $display("T|r=[%s]", r);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|r=[abcdef]"],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
@@ -173,7 +739,7 @@ module top;
     // -> looser than ?: -> a -> (b ? c : d)
     w = 1'b0 -> 1'b1 ? 4'hA : 4'h5; $display("T|%b", w);   // 0->A=1 -> 0001
     // ternary else nests <-> -> a ? b : (c <-> d)
-    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // 1?3:(1)=3 -> 0011
+    w = 1'b1 ? 4'h3 : 4'hA <-> 4'hA; $display("T|%b", w); // (1?3:A)<->A = 3<->A=1 -> 0001
     // -> right-assoc -> a -> (b -> c)
     w = 1'b1 -> 1'b0 -> 1'b1; $display("T|%b", w);        // 1->(0->1)=1 -> 0001
     // <-> right-assoc -> a <-> (b <-> c)
@@ -185,7 +751,37 @@ endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|0001", "T|0001", "T|0011", "T|0001", "T|0001", "T|0010"],
+        &["T|0001", "T|0001", "T|0001", "T|0001", "T|0001", "T|0010"],
+        &[],
+    );
+}
+
+// §11.4.7 / Table 11-2: `?:` binds TIGHTER than `->`/`<->`, so their
+// operand grabs the ternary as a whole: `a ? b : c -> d` is
+// `(a ? b : c) -> d` and `a ? b : c <-> d` is `(a ? b : c) <-> d`, not
+// `a ? b : (c -> d)`. The ternary's condition/LHS side nests the reverse
+// way: `a -> b ? c : d` is `a -> (b ? c : d)`. The first two cases are the
+// exact disambiguators that distinguished the correct precedence from the
+// buggy tighter `->` build (issue #2026 #1); all verified byte-for-byte
+// against the reference simulator.
+#[test]
+fn c11_4_8_ternary_implies_precedence() {
+    check(
+        "ternary_implies_precedence",
+        r#"
+module top;
+  logic ra, rb, rc, rd, re;
+  assign ra = (1'b1 ? 1'b0 : 1'b0 -> 1'b0);  // (1?0:0)->0 = 0->0 = 1
+  assign rb = (1'b1 ? 1'b1 : 1'b0 -> 1'b0);  // (1?1:0)->0 = 1->0 = 0
+  assign rc = (1'b1 ? 1'b1 <-> 1'b0 : 1'b0); // 1 ? (1<->0) : 0 = 1 ? 0 : 0 = 0
+  assign rd = (1'b0 -> 1'b1 ? 1'b0 : 1'b1);  // 0 -> (1?0:1=0) = 0->0 = 1
+  assign re = (1'b1 <-> 1'b1 ? 1'b1 : 1'b0); // 1 <-> (1?1:0=1) = 0
+  initial $display("T|ra=%0d rb=%0d rc=%0d rd=%0d re=%0d", ra, rb, rc, rd, re);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|ra=1 rb=0 rc=0 rd=1 re=1"],
         &[],
     );
 }
@@ -281,6 +877,90 @@ endmodule
         "top",
         Order::Exact,
         &["T|r1=15 r2=15"],
+        &[],
+    );
+}
+
+
+// §11.3.5 / §11.4.7: `&&`, `||` and `->` short-circuit — the right operand
+// (and its side effects) is not evaluated once the left decides the result.
+// `a -> b` is `!a || b`: a definite 0 `a` makes it 1 without running `b`.
+// Exercises both the AST interpreter path ($display / initial block) and the
+// 4-state bytecode VM path (always @(posedge clk)), where short-circuiting
+// previously only ran in compiled methods (issue #2026 #2).
+#[test]
+fn c11_3_5_logical_short_circuit_ast_and_bytecode() {
+    check(
+        "logical_short_circuit",
+        r#"
+module top;
+  // --- AST path (initial block) ---
+  int c1=0, c2=0, c3=0, c4=0, c5=0;
+  function bit f1(); c1++; return 1; endfunction
+  function bit f2(); c2++; return 1; endfunction
+  function bit f3(); c3++; return 1; endfunction
+  function int f4(); c4++; return 42; endfunction
+  function int f5(); c5++; return 99; endfunction
+  logic zero = 0, one = 1, r1, r2, r3;
+  int r4;
+  initial begin
+    r1 = zero && f1();
+    r2 = one  || f2();
+    r3 = zero -> f3();
+    r4 = one ? f4() : f5();
+    $display("T|a %b%b%b %0d %0d,%0d,%0d,%0d,%0d", r1, r2, r3, r4, c1, c2, c3, c4, c5);
+  end
+
+  // --- Bytecode path ---
+  logic clk = 0;
+  int x = 0, y = 0;
+  logic a = 0, b = 1, br1, br2, br3;
+  int br4;
+  function bit bump_x(); x++; return 1; endfunction
+  function bit bump_y(); y++; return 1; endfunction
+  always @(posedge clk) begin
+    br1 <= a && bump_x();
+    br2 <= b || bump_x();
+    br3 <= a -> bump_x();
+    br4 <= b ? 10 : (bump_y() ? 20 : 30);
+  end
+  initial begin
+    #5 clk = 1; #5;
+    $display("T|b %b%b%b %0d %0d,%0d", br1, br2, br3, br4, x, y);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|a 011 42 0,0,0,1,0", "T|b 011 10 0,0"],
+        &[],
+    );
+}
+
+// §11.3.5 / §11.6.1: short-circuit checks conservatively test the WHOLE
+// operand, not its low 64 bits. A `>64`-bit truthy value whose low word is
+// zero (`128'd1 << 64`) still makes `&&` short-circuit to 1 and `||` skip its
+// right operand's effect (issue #2026 #3).
+#[test]
+fn c11_3_5_wide_operand_short_circuit() {
+    check(
+        "logical_short_circuit_wide",
+        r#"
+module top;
+  logic [127:0] w = 128'd1 << 64;
+  int calls = 0;
+  function bit f(); calls++; return 1'b1; endfunction
+  logic r1, r3;
+  initial begin
+    r1 = (w && 1'b1);
+    r3 = (w || f());
+    $display("T|%b %b %0d", r1, r3, calls);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|1 1 0"],
         &[],
     );
 }
@@ -425,6 +1105,221 @@ fn c11_9_tagged_union_inactive_member() {
     );
 }
 
+// §6.20.1 / §11.9 (issue #2029 #1): a data localparam/parameter/class-const
+// may not be initialized with a tagged-union value — the value is only
+// materialized when its type is known from a runtime context, so it has no
+// constant folding. The reference rejects the declaration with
+// "Parameter value must be constant." instead of folding the `tagged`
+// constructor to 0. This is an elaboration rejection, so it surfaces as a
+// failed compile/elaborate (`t_lines` returns `Err`), not a run-time error.
+#[test]
+fn c6_20_1_tagged_union_not_a_constant() {
+    // module-body localparam (the issue's reproducer).
+    let e1 = t_lines(
+        r#"
+typedef union tagged packed {
+  void Invalid;
+  bit [7:0] Valid;
+} maybe_b;
+module top;
+  localparam maybe_b P1 = tagged Valid 8'hA5;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("module tagged localparam: expected elaboration error"));
+    assert!(
+        e1.contains("Parameter value must be constant"),
+        "module tagged localparam: missing expected message in {e1:?}"
+    );
+
+    // The same diagnostic applies to the body of an instantiated module.
+    let child = t_lines(
+        r#"
+module child;
+  typedef union tagged packed { void Invalid; bit [7:0] Valid; } maybe_t;
+  localparam maybe_t P = tagged Valid 8'ha5;
+  initial $display("T|child=%h", P);
+endmodule
+module top;
+  child u();
+endmodule
+"#,
+        "top",
+    )
+    .unwrap_err();
+    assert!(child.contains("Parameter value must be constant"), "{child}");
+
+    // package-level localparam.
+    let e2 = t_lines(
+        r#"
+package p;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  localparam maybe_b P = tagged Valid 8'hA5;
+endpackage
+module top;
+  import p::*;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("package tagged localparam: expected elaboration error"));
+    assert!(
+        e2.contains("Parameter value must be constant"),
+        "package tagged localparam: missing expected message in {e2:?}"
+    );
+
+    // a plain (non-tagged) class-handle localparam is still legal.
+    t_lines(
+        r#"
+class C;
+endclass
+module top;
+  localparam C P = null;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .expect("a `null` class localparam must stay legal");
+
+    // class-body localparam (issue #2029 #1 last surface).
+    let e3 = t_lines(
+        r#"
+typedef union tagged packed {
+  void Invalid;
+  bit [7:0] Valid;
+} maybe_b;
+class C;
+  localparam maybe_b P = tagged Valid 8'hA5;
+endclass
+module top;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("class tagged localparam: expected elaboration error"));
+    assert!(
+        e3.contains("Parameter value must be constant"),
+        "class tagged localparam: missing expected message in {e3:?}"
+    );
+
+    // class localparam inside a package is rejected the same way.
+    let e4 = t_lines(
+        r#"
+package p;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  class C;
+    localparam maybe_b P = tagged Valid 8'hA5;
+  endclass
+endpackage
+module top;
+  import p::*;
+  initial $display("T|done");
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("package class tagged localparam: expected elaboration error"));
+    assert!(
+        e4.contains("Parameter value must be constant"),
+        "package class tagged localparam: missing expected message in {e4:?}"
+    );
+}
+
+// §11.9 (issue #2029 #1): a `tagged` union expression used where its type
+// cannot be determined from context is rejected. The reference rejects, e.g.,
+// `A == (tagged Valid 8'hA5)` (an untyped `tagged` operand of `==`) with
+// "The type of a tagged union expression must be determined from context.",
+// while still accepting `tagged` as an assignment RHS, a declaration
+// initializer, a conditional-assignment arm, and a cast `maybe_b'(tagged ...)`.
+#[test]
+fn c11_9_tagged_union_needs_context() {
+    // Contextless: `tagged` is the direct RHS operand of `==`.
+    let e1 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b A = tagged Valid 8'hA5;
+  initial $display("T|res=%0d", (A == (tagged Valid 8'hA5)));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless `==` tagged: expected elaboration error"));
+    assert!(
+        e1.contains("The type of a tagged union expression must be determined from context."),
+        "contextless `==` tagged: missing expected message in {e1:?}"
+    );
+
+    // Same for a unary operand.
+    let e2 = t_lines(
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  initial $display("T|res=%0d", (!tagged Invalid));
+endmodule
+"#,
+        "top",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("contextless unary tagged: expected elaboration error"));
+    assert!(
+        e2.contains("The type of a tagged union expression must be determined from context."),
+        "contextless unary tagged: missing expected message in {e2:?}"
+    );
+
+    // Legal contexts: assignment RHS, declaration initializer,
+    // conditional-assignment arm, and cast pattern all stay accepted.
+    check(
+        "11.9_tagged_union_legal_contexts",
+        r#"
+module top;
+  typedef union tagged packed {
+    void Invalid;
+    bit [7:0] Valid;
+  } maybe_b;
+  maybe_b D = tagged Valid 8'hC3;
+  maybe_b x;
+  maybe_b y;
+  bit c = 1;
+  initial begin
+    x = tagged Valid 8'hA5;
+    y = c ? tagged Valid 8'h11 : tagged Invalid;
+    y = maybe_b'(tagged Valid 8'h22);
+    $display("T|x=%b", x);
+    $display("T|y=%b", y);
+    $display("T|d=%b", D);
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|x=110100101", "T|y=100100010", "T|d=111000011"],
+        &[],
+    );
+}
+
 // §11.2.2, §11.3.6, §11.4.2, §11.4.3, §11.4.4, §11.4.5, ...: all operators, streaming, inside, conditional, concatenation
 #[test]
 fn c11_operators() {
@@ -547,6 +1442,121 @@ fn c11_operators() {
             "T|11.2.2b|1",
             "T|11.10|1",
             "T|11.4.11f|3.000000",
+        ],
+        &[],
+    );
+}
+
+// §11.4.3 / §11.4.10 / §11.5.1 Fast-Tier two-state lowering: `Div`, `Negate`,
+// `AShr` and the dynamic-indexed part-select (`base[idx +: w]`/`[idx -: w]`)
+// in a clocked body, which the two-state lowered pipeline executes on clean
+// (X-free) operands. The final div-by-zero forces the 4-state all-X path, as
+// does an out-of-range part-select index. Verified byte-for-byte against the
+// reference simulator.
+#[test]
+fn c11_two_state_div_neg_ashr_range_select_w() {
+    check(
+        "two_state_div_neg_ashr_rngselw",
+        r#"
+module top;
+  logic clk = 0;
+  logic        [15:0] a, b;
+  logic signed [15:0] sa;
+  logic        [7:0]  base;
+  logic        [4:0]  idx;
+  logic        [15:0] q_div, q_neg;
+  logic  signed[15:0] q_ashr;
+  logic        [3:0]  q_up, q_dn;
+  always @(posedge clk) begin
+    q_div  <= a / b;
+    q_neg  <= -a;
+    q_ashr <= sa >>> 3;
+    q_up   <= base[idx +: 4];
+    q_dn   <= base[idx -: 4];
+  end
+  initial begin
+    a = 16'h5555; b = 16'h0012; base = 8'hA5; idx = 5'd1; sa = -16'sd100;
+    repeat (3) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|%h %h %h %h %h", q_div, q_neg, q_ashr, q_up, q_dn);
+    a = 16'h8000; b = 16'h0004; idx = 5'd4; sa = 16'h0123;
+    repeat (3) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|%h %h %h %h %h", q_div, q_neg, q_ashr, q_up, q_dn);
+    idx = 5'd31;   // out-of-range index on the 8-bit base: both read x
+    repeat (3) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|%h %h", q_up, q_dn);
+    b = 16'h0000;
+    repeat (3) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|%h", q_div);
+    $finish;
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|04bd aaab fff3 2 X",
+            "T|2000 8000 0024 a 2",
+            "T|x x",
+            "T|xxxx",
+        ],
+        &[],
+    );
+}
+
+// §10.4.1 / §11.4.1 / §11.4.13 Compiled bytecode lowering for `AssignExpr`
+// and `inside` with constant-bound range members `[lo:hi]` in a clocked body.
+#[test]
+fn c11_compiled_assign_expr_and_inside_ranges() {
+    check(
+        "compiled_assign_expr_and_inside_ranges",
+        r#"
+module top;
+  logic clk = 0;
+  logic [7:0] a, c, x, y;
+  logic [3:0] b4;
+  bit   [7:0] bit8;
+  logic [7:0] u8;
+  logic signed [7:0] s8;
+  logic       u_lt, s_lt;
+  logic [3:0] sel;
+  logic       in_hit, in_miss, in_mix, in_xz;
+
+  always @(posedge clk) begin
+    y <= (x = a + 8'd1) + 8'd2;
+    b4 <= (c[3:0] = 8'hAB);
+    u_lt <= ((u8 = -1) < 0);
+    s_lt <= ((s8 = -1) < 0);
+    bit8 <= (bit8 = 8'h5x);
+    in_hit <= (sel inside {[4:7]});
+    in_miss <= (sel inside {[10:12]});
+    in_mix <= (sel inside {1, [4:7], 12});
+    in_xz <= (4'b111x inside {[4:7]});
+  end
+
+  initial begin
+    a = 8'd10; c = 8'd0; sel = 4'd4;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|1|%0d %0d %h %b %b %h %b %b %b %b",
+             x, y, b4, u_lt, s_lt, bit8, in_hit, in_miss, in_mix, in_xz);
+
+    a = 8'd20; sel = 4'd12;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|2|%0d %0d %h %b %b %h %b %b %b %b",
+             x, y, b4, u_lt, s_lt, bit8, in_hit, in_miss, in_mix, in_xz);
+
+    sel = 4'd8;
+    repeat (2) begin #5 clk = 1; #5 clk = 0; end
+    $display("T|3|%b %b %b", in_hit, in_miss, in_mix);
+    $finish;
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|1|11 13 b 0 1 50 1 0 1 x",
+            "T|2|21 23 b 0 1 50 0 1 1 x",
+            "T|3|0 0 0",
         ],
         &[],
     );

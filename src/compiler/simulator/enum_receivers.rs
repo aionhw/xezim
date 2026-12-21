@@ -236,7 +236,7 @@ impl Simulator {
         // `first`, `last` and `num` do not read the receiver, but a call in
         // it still runs.
         if matches!(m, "first" | "last" | "num")
-            && (matches!(recv.kind, ExprKind::Call { .. }) || Self::chain_has_call_base(recv))
+            && (matches!(recv.kind, ExprKind::Call(_)) || Self::chain_has_call_base(recv))
         {
             let _ = self.eval_expr(recv);
         }
@@ -551,9 +551,9 @@ impl Simulator {
         }
         match &e.kind {
             ExprKind::Paren(inner) => self.receiver_decl_type(inner, depth + 1),
-            ExprKind::SystemCall { name, args }
-                if (name == "$__xz_named_cast" || name == "$__xz_type_cast") && args.len() == 2 =>
-            {
+            ExprKind::SystemCall(bx_system_call)
+                if (bx_system_call.name == "$__xz_named_cast" || bx_system_call.name == "$__xz_type_cast") && bx_system_call.args.len() == 2 =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 let tn = self.named_cast_key(&args[0])?;
                 if !self.module.enum_members.contains_key(&tn)
                     && self.lookup_typedef_target(&tn).is_none()
@@ -570,18 +570,18 @@ impl Simulator {
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 Some((dt, rank.select()?))
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 if !rank.is_element() {
                     return None;
                 }
                 self.member_decl(&dt, &member.name)
             }
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
                 // §6.19.5: `first`, `last`, `next` and `prev` return a value
                 // of the receiver's own type.
                 let chained = match &func.kind {
-                    ExprKind::MemberAccess { expr, member } => {
+                    ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                         Some(((**expr).clone(), member.name.clone()))
                     }
                     ExprKind::Ident(h)
