@@ -723,7 +723,9 @@ macro_rules! write_sig {
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
 // §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB104";
+// §9.2.2.2.1: a constant select of an instance port keeps its packed region, so a
+// block stays sensitive to the bits of the port its sibling blocks write.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB106";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

@@ -3203,8 +3203,7 @@ impl Simulator {
                 if !is_always_comb {
                     SKIP_FN_BODY_READS.with(|c| c.set(true));
                 }
-                let whole =
-                    Self::collect_stmt_reads_whole(&ab.stmt, &self.module, &mut reads, &mut writes);
+                let (whole, _) = self.collect_stmt_reads_sized(&ab.stmt, &mut reads, &mut writes);
                 SKIP_FN_BODY_READS.with(|c| c.set(false));
                 // Top-prefix-strip helper: `<top>.<rest>` → `<rest>`. Used
                 // to resolve hierarchical refs whose path includes the

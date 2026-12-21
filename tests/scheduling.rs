@@ -759,3 +759,5 @@ mod lazy_initial_order;
 mod lazy_initial_unrolled_1056;
 #[path = "scheduling/process_condition_effects.rs"]
 mod process_condition_effects;
+#[path = "scheduling/port_packed_comb_sensitivity.rs"]
+mod port_packed_comb_sensitivity;

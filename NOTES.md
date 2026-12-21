@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep an `always_comb` that writes one bit of an instance's output port
+  sensitive to the other bits of the port it reads (§9.2.2.2.1). A ready
+  chain built from one block per bit (`y[j] = y[j-1] & a[j]`) counted the
+  whole port as written by each block, so each bit kept the previous bit's
+  stale value. Prepared comb caches are rebuilt.
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for

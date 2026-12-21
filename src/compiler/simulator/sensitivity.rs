@@ -40,6 +40,45 @@ thread_local! {
     static CURRENT_SENS_CLASS: RefCell<Option<String>> = const { RefCell::new(None) };
     /// Cycle guard for recursive static class method body collection.
     static ACTIVE_CLASS_METHODS: RefCell<HashSet<(String, String)>> = RefCell::new(HashSet::default());
+    /// While `collect_stmt_reads_sized` runs: signal-table widths of the
+    /// packed variables no elaborated declaration sizes, and the names a
+    /// packed selection looked for and did not find (`packed_base_width`).
+    static PACKED_BASE_WIDTHS: RefCell<Option<PackedBaseWidths>> = const { RefCell::new(None) };
+}
+
+#[derive(Default)]
+struct PackedBaseWidths {
+    known: HashMap<String, u32>,
+    missed: HashSet<String>,
+}
+
+/// The widths `collect_stmt_reads_sized` installed; dropping it restores the
+/// enclosing ones.
+pub(super) struct PackedBaseWidthsScope(Option<PackedBaseWidths>);
+
+impl Drop for PackedBaseWidthsScope {
+    fn drop(&mut self) {
+        let outer = self.0.take();
+        PACKED_BASE_WIDTHS.with(|c| *c.borrow_mut() = outer);
+    }
+}
+
+/// §9.2.2.2.1: the width of the packed variable `name` from the signal
+/// table, when `collect_stmt_reads_sized` supplied it. An instance's port
+/// (`output logic [3:0] y`) has no `var_decl_types` entry, and
+/// `module.signals` is emptied once the signal table is built, so without
+/// this a constant select of it (`y[j-1]`) had no region and the whole
+/// variable counted as self-written.
+fn packed_base_width(name: &str) -> Option<u32> {
+    PACKED_BASE_WIDTHS.with(|c| {
+        let mut c = c.borrow_mut();
+        let widths = c.as_mut()?;
+        let width = widths.known.get(name).copied();
+        if width.is_none() {
+            widths.missed.insert(name.to_string());
+        }
+        width
+    })
 }
 
 /// The names a function body declares below its top-level statement list:
@@ -234,15 +273,20 @@ impl Simulator {
                         w.checked_mul(l.abs_diff(r).checked_add(1)?)
                     })?
                 } else {
-                    let w = module.signals.get(&name).map(|s| s.width).or_else(|| {
-                        module.var_decl_types.get(&name).map(|dt| {
-                            super::elaborate::resolve_type_width(
-                                dt,
-                                Some(&module.parameters),
-                                Some(&module.typedefs),
-                            )
+                    let w = module
+                        .signals
+                        .get(&name)
+                        .map(|s| s.width)
+                        .or_else(|| {
+                            module.var_decl_types.get(&name).map(|dt| {
+                                super::elaborate::resolve_type_width(
+                                    dt,
+                                    Some(&module.parameters),
+                                    Some(&module.typedefs),
+                                )
+                            })
                         })
-                    })?;
+                        .or_else(|| packed_base_width(&name))?;
                     dims.push(
                         module
                             .ascending_packed
@@ -3279,6 +3323,54 @@ impl Simulator {
         WHOLE_READS.with(|c| c.replace(outer)).unwrap_or_default()
     }
 
+    /// `collect_stmt_reads_whole` for a block of this simulator. A constant
+    /// select of a packed variable that no elaborated declaration sizes (an
+    /// instance's port) gets its region from the signal table's width, so
+    /// §9.2.2.2.1(b) excludes only the bits the block writes: a ready chain
+    /// built from one `always_comb` per bit of an output port (`y[j] =
+    /// y[j-1] & a[j]`) stays sensitive to the bits its siblings write.
+    /// The block is collected again only when such a width was missing.
+    /// The widths stay installed until the returned scope drops, so another
+    /// collection of the same block sizes the same selections.
+    pub(super) fn collect_stmt_reads_sized(
+        &self,
+        stmt: &Statement,
+        reads: &mut HashSet<String>,
+        writes: &mut HashSet<String>,
+    ) -> (ImplicitReadOrigins, PackedBaseWidthsScope) {
+        let scope = PackedBaseWidthsScope(
+            PACKED_BASE_WIDTHS.with(|c| c.replace(Some(PackedBaseWidths::default()))),
+        );
+        let mut origins = Self::collect_stmt_reads_whole(stmt, &self.module, reads, writes);
+        let missed = PACKED_BASE_WIDTHS
+            .with(|c| {
+                c.borrow_mut()
+                    .as_mut()
+                    .map(|w| std::mem::take(&mut w.missed))
+            })
+            .unwrap_or_default();
+        let known: HashMap<String, u32> = missed
+            .into_iter()
+            .filter_map(|name| {
+                let &id = self.signal_name_to_id.get(name.as_str())?;
+                let width = *self.signal_widths.get(id)?;
+                (width > 0).then_some((name, width))
+            })
+            .collect();
+        if !known.is_empty() {
+            PACKED_BASE_WIDTHS.with(|c| {
+                *c.borrow_mut() = Some(PackedBaseWidths {
+                    known,
+                    missed: HashSet::default(),
+                })
+            });
+            reads.clear();
+            writes.clear();
+            origins = Self::collect_stmt_reads_whole(stmt, &self.module, reads, writes);
+        }
+        (origins, scope)
+    }
+
     /// §9.2.2.2.1(b): is read `r` excluded from a block's implicit sensitivity
     /// because the block writes it? Exact; a written '.'-prefix (`out` written,
     /// `out.vld` read); or a bare base that is in `reads` only as the prefix of
@@ -3381,7 +3473,7 @@ impl Simulator {
         // §9.2.2.2: `@*` sensitivity excludes called-function CONTENTS.
         let skip = SKIP_FN_BODY_READS.with(|c| c.replace(true));
         NBA_SEEN.with(|c| c.set(false));
-        let whole = Self::collect_stmt_reads_whole(body, &self.module, &mut reads, &mut writes);
+        let (whole, sized) = self.collect_stmt_reads_sized(body, &mut reads, &mut writes);
         let body_suspends = self.stmt_is_blocking(body)
             || Self::stmt_contains_delay_control(body)
             || Self::stmt_contains_event_control(body)
@@ -3396,6 +3488,7 @@ impl Simulator {
             whole,
             body_suspends,
         );
+        drop(sized);
         SKIP_FN_BODY_READS.with(|c| c.set(skip));
         let top_prefix = format!("{}.", self.module.name);
         let mut out: Vec<Sensitivity> = Vec::new();
