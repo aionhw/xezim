@@ -286,7 +286,7 @@ impl Simulator {
                 base.push_str(&self.dump_index_suffix(index)?);
                 Some(base)
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 let mut base = self.dump_scope_arg(expr)?;
                 base.push('.');
                 base.push_str(&member.name);
