@@ -5482,6 +5482,7 @@ impl Simulator {
             local_meta_origins: Vec::new(),
             local_meta_origin_ids: HashMap::default(),
             local_meta_cache: HashMap::default(),
+            formal_meta_keys: HashMap::default(),
             local_meta_claims: Vec::new(),
             class_gc_live: 0,
             class_gc_live_signals: 0,

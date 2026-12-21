@@ -51,6 +51,21 @@ impl Simulator {
         self.param_table_rows_copied.get()
     }
 
+    /// The `name.member` keys the packed element-width and dimension tables
+    /// hold under `name`, sorted: what a local's or formal's struct members
+    /// left registered there (§6.21, §13.5).
+    pub fn packed_member_meta_keys(&self, name: &str) -> Vec<String> {
+        let pfx = format!("{name}.");
+        let mut keys: Vec<String> = (self.module.packed_signal_elem_widths.keys())
+            .chain(self.module.packed_full_dims.keys())
+            .filter(|k| k.starts_with(&pfx))
+            .cloned()
+            .collect();
+        keys.sort();
+        keys.dedup();
+        keys
+    }
+
     /// Clone `self.module.parameters` while recording the table size in
     /// [`Self::param_table_rows_copied`].
     pub(super) fn copy_param_table(&self) -> HashMap<String, Value> {

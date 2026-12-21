@@ -62,6 +62,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Swap a caller's struct local back in after a call whose unpacked-struct
+  formal has the same name, such as UVM's `format_row(row)` under
+  `UVM_ENABLE_DEPRECATED_API`, without scanning the design's member and
+  packed-layout tables. The scan ran on each return of a frame that declares
+  the local, so its cost grew with the design (§6.21, §13.5).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

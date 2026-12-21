@@ -6,6 +6,18 @@ use super::*;
 /// subroutine formal wrote (see `Simulator::displace_local_meta`).
 const FORMAL_META_OWNER: u32 = u32::MAX;
 
+/// The entries a swap clears under a name before it installs a
+/// declaration's (`Simulator::apply_local_meta`).
+#[derive(Clone, Copy)]
+enum OutgoingMeta<'a> {
+    /// The installed declaration's, just captured.
+    Captured(&'a LocalMeta),
+    /// A formal's: every dotted key they can be under, whatever the table
+    /// (`Simulator::take_formal_displaced_keys`). A key a table lacks is
+    /// skipped.
+    Keys(&'a HashSet<String>),
+}
+
 impl Simulator {
     /// Resolve a VarDecl's declared `DataType` to the class (or class TYPE
     /// parameter) it names — the same resolution the interpreted VarDecl
@@ -257,11 +269,15 @@ impl Simulator {
     /// declaration scans the tables for them; a later one (`known`, the same
     /// declaration's last capture) reads just the keys that one found, so a
     /// swap costs the local's own entries, not the size of the tables (#943).
-    fn capture_local_meta(&self, name: &str, known: Option<&LocalMeta>) -> LocalMeta {
-        let m = &self.module;
-        let members =
-            m.struct_members.contains_key(name) || m.packed_struct_fields.contains_key(name);
+    /// Every capture that scans is counted in `local_meta_scans`.
+    fn capture_local_meta(&mut self, name: &str, known: Option<&LocalMeta>) -> LocalMeta {
+        let members = self.module.struct_members.contains_key(name)
+            || self.module.packed_struct_fields.contains_key(name);
         let known = known.filter(|k| k.members == members);
+        if members && known.is_none() {
+            self.local_meta_scans += 1;
+        }
+        let m = &self.module;
         let pfx = format!("{name}.");
         fn pick_name_map<V: Clone, W>(
             map: &xezim_core::shared_names::SharedNameMap<V>,
@@ -378,8 +394,8 @@ impl Simulator {
     }
 
     /// Make `meta` the name-keyed metadata of local `name` again, replacing
-    /// `out`, the installed declaration's entries just captured.
-    fn apply_local_meta(&mut self, name: &str, meta: &LocalMeta, out: &LocalMeta) {
+    /// `out`, the installed entries.
+    fn apply_local_meta(&mut self, name: &str, meta: &LocalMeta, out: OutgoingMeta<'_>) {
         macro_rules! restore {
             ($($field:ident).+, $value:expr) => {
                 if let Some(value) = $value {
@@ -413,41 +429,40 @@ impl Simulator {
 
         // Clear the outgoing shape, then install the saved shape.
         macro_rules! replace_members {
-            ($field:ident, $old:expr, $new:expr, $insert:ident) => {
+            ($field:ident, $old:ident, $new:expr, $insert:ident) => {
                 class_metadata!(self.module.$field, remove(name));
-                for (key, _) in $old {
-                    class_metadata!(self.module.$field, remove(key.as_str()));
+                match out {
+                    OutgoingMeta::Captured(out) => {
+                        for (key, _) in &out.$old {
+                            class_metadata!(self.module.$field, remove(key.as_str()));
+                        }
+                    }
+                    OutgoingMeta::Keys(keys) => {
+                        for key in keys {
+                            class_metadata!(self.module.$field, remove(key.as_str()));
+                        }
+                    }
                 }
                 for (key, value) in $new {
                     class_metadata!(self.module.$field, $insert(key.clone(), value.clone()));
                 }
             };
         }
-        replace_members!(
-            var_decl_types,
-            &out.decl_types,
-            &meta.decl_types,
-            insert_shared
-        );
-        replace_members!(
-            struct_members,
-            &out.struct_members,
-            &meta.struct_members,
-            insert
-        );
+        replace_members!(var_decl_types, decl_types, &meta.decl_types, insert_shared);
+        replace_members!(struct_members, struct_members, &meta.struct_members, insert);
         replace_members!(
             packed_struct_fields,
-            &out.packed_fields,
+            packed_fields,
             &meta.packed_fields,
             insert
         );
         replace_members!(
             packed_signal_elem_widths,
-            &out.elem_widths,
+            elem_widths,
             &meta.elem_widths,
             insert
         );
-        replace_members!(packed_full_dims, &out.full_dims, &meta.full_dims, insert);
+        replace_members!(packed_full_dims, full_dims, &meta.full_dims, insert);
     }
 
     /// Capture the installed metadata of `name`, which declaration `origin`
@@ -457,9 +472,6 @@ impl Simulator {
         let at = list.iter().position(|(o, _)| *o == origin);
         let known = at.map(|i| std::mem::take(&mut list[i].1));
         let meta = self.capture_local_meta(name, known.as_ref());
-        if meta.members && known.is_none_or(|k| k.members != meta.members) {
-            self.local_meta_scans += 1;
-        }
         let list = self
             .local_meta_cache
             .get_mut(name)
@@ -558,6 +570,48 @@ impl Simulator {
         }
     }
 
+    /// A formal is writing the dotted key `key` under `name`. When the name's
+    /// local is displaced, record it: the swap that installs the local again
+    /// clears it without scanning the tables (`take_formal_displaced_keys`).
+    pub(super) fn note_formal_meta_key(&mut self, name: &str, key: &str) {
+        if self.local_meta_owner.get(name) != Some(&FORMAL_META_OWNER) {
+            return;
+        }
+        let keys = self.formal_meta_keys.entry(name.to_string()).or_default();
+        if !keys.contains(key) {
+            keys.insert(key.to_string());
+        }
+    }
+
+    /// Every key a formal-displaced `name` can hold besides the bare name, in
+    /// any table: those of the name's declarations the cache knows, which
+    /// their first capture found by scanning, and those formals wrote since a
+    /// local was displaced (`formal_meta_keys`, taken). Only the keys are
+    /// read, once each.
+    fn take_formal_displaced_keys(&mut self, name: &str) -> HashSet<String> {
+        let mut keys = self.formal_meta_keys.remove(name).unwrap_or_default();
+        // No struct is installed: only the bare name holds entries.
+        if !self.module.struct_members.contains_key(name)
+            && !self.module.packed_struct_fields.contains_key(name)
+        {
+            keys.clear();
+            return keys;
+        }
+        for (_, meta) in self.local_meta_cache.get(name).into_iter().flatten() {
+            let cached = (meta.decl_types.iter().map(|(k, _)| k))
+                .chain(meta.struct_members.iter().map(|(k, _)| k))
+                .chain(meta.packed_fields.iter().map(|(k, _)| k))
+                .chain(meta.elem_widths.iter().map(|(k, _)| k))
+                .chain(meta.full_dims.iter().map(|(k, _)| k));
+            for key in cached {
+                if key != name && !keys.contains(key) {
+                    keys.insert(key.clone());
+                }
+            }
+        }
+        keys
+    }
+
     /// The running process's frames may hold locals whose metadata another
     /// process's declaration displaced since: install them again, a later
     /// claim of a name (an inner frame's, or the declaration executed last in
@@ -598,15 +652,22 @@ impl Simulator {
         };
         // A formal's entries are installed (see `displace_local_meta`): they
         // belong to the formal's call, which restores its own on return, so
-        // they are only cleared here, not cached.
+        // they are only cleared here, not captured or cached. Clear just the
+        // keys they can be under (`take_formal_displaced_keys`), not the
+        // tables' `name.*`: a struct formal named like its caller's local
+        // (UVM's `format_row(row)`, §13.5) made every return scan the whole
+        // design.
+        let (keys, captured);
         let out = if cur == FORMAL_META_OWNER {
-            self.capture_local_meta(name, None)
+            keys = self.take_formal_displaced_keys(name);
+            OutgoingMeta::Keys(&keys)
         } else {
-            self.save_installed_meta(name, cur)
+            captured = self.save_installed_meta(name, cur);
+            OutgoingMeta::Captured(&captured)
         };
         let list = self.local_meta_cache.get_mut(name).expect("checked above");
         let meta = std::mem::take(&mut list[at].1);
-        self.apply_local_meta(name, &meta, &out);
+        self.apply_local_meta(name, &meta, out);
         let list = self.local_meta_cache.get_mut(name).expect("checked above");
         list[at].1 = meta;
         if let Some(o) = self.local_meta_owner.get_mut(name) {

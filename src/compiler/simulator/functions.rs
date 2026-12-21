@@ -2388,6 +2388,9 @@ impl Simulator {
         } else {
             self.clear_formal_elem_widths(name);
             for (key, width) in elem_widths {
+                if key != name {
+                    self.note_formal_meta_key(name, &key);
+                }
                 self.note_elem_width_key(&key);
                 class_metadata!(self.module.packed_signal_elem_widths, insert(key, width));
             }
@@ -2556,6 +2559,9 @@ impl Simulator {
                 );
                 for mdecl in &m.declarators {
                     let key = format!("{}.{}", name, mdecl.name.name);
+                    if ew.is_some() || fd.is_some() {
+                        self.note_formal_meta_key(name, &key);
+                    }
                     if let Some(ew) = ew {
                         self.note_elem_width_key(&key);
                         class_metadata!(
