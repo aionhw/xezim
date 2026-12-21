@@ -1,0 +1,5 @@
+mode,runtime_verified_repairs,runtime_verified_clean,median_trial_wall_seconds,input_tokens_reported,output_tokens_reported,cached_input_tokens_reported
+WB,12,2,59.333022188046016,3869497,20383,3361792
+VT,12,2,46.260657106526196,3767508,15963,3258880
+NS,12,2,45.56783506448846,4429668,16238,3786368
+CI,12,2,49.49736615200527,4202261,18597,3667200

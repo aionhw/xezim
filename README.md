@@ -208,6 +208,14 @@ with few, very hot blocks, so measure it on yours.
 | [Building from source](docs/building.md) | Requirements, profile-guided builds, working on xezim-core |
 | [Release notes](NOTES.md) | Changes per release, verified workloads, compliance results |
 
+## Research
+
+### DVCon 2027 — Agentic Observation and Intervention
+
+The reproducibility package demonstrates controlled input intervention and source-hidden diagnosis in synthetic TileLink-UL experiments. It includes SystemVerilog fixtures, deterministic replay, independent reference checks, cross-simulator validation and anonymized grading statistics.
+
+[Reproduce the experiments](research/dvcon_2027/tlul_replay_v35/README.md)
+
 ## Support
 
 Questions, bug reports and feature requests go to

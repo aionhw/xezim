@@ -1,0 +1,49 @@
+name: DVCon TileLink replay
+
+on:
+  pull_request:
+    branches: [dvcon_2027]
+    types: [opened, synchronize, reopened, labeled]
+    paths:
+      - research/dvcon_2027/tlul_replay_v35/**
+      - .github/workflows/dvcon-tlul-replay.yml
+  workflow_dispatch:
+    inputs:
+      paired:
+        description: Build open-source Xezim and run the paired and directed campaigns
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    env:
+      FULL_REPLAY: ${{ inputs.paired || contains(github.event.pull_request.labels.*.name, 'dvcon-full-replay') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - run: make -C research/dvcon_2027/tlul_replay_v35 test
+      - run: sudo apt-get update && sudo apt-get install -y iverilog
+      - if: env.FULL_REPLAY != 'true'
+        run: make -C research/dvcon_2027/tlul_replay_v35 icarus
+      - if: env.FULL_REPLAY == 'true'
+        uses: actions/checkout@v7
+        with:
+          ref: main
+          path: xezim-build
+          persist-credentials: false
+      - if: env.FULL_REPLAY == 'true'
+        uses: dtolnay/rust-toolchain@stable
+      - if: env.FULL_REPLAY == 'true'
+        working-directory: xezim-build
+        run: cargo build --release --bin xezim
+      - if: env.FULL_REPLAY == 'true'
+        run: |
+          export PATH="$GITHUB_WORKSPACE/xezim-build/target/release:$PATH"
+          xezim --version
+          iverilog -V
+          make -C research/dvcon_2027/tlul_replay_v35 paired directed

@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.vvp
+*.vcd
+*.log
+.ruff_cache/
+/.replay-output/

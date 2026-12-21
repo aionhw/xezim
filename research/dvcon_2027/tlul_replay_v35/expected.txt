@@ -1,0 +1,32 @@
+III–IV  Source 7 stalls at 23, withdraws at 24. Repaired transfer at 32.
+V   mode repairs clean median_s input output cached
+    WB 12 2 59.33 3869497 20383 3361792
+    VT 12 2 46.26 3767508 15963 3258880
+    NS 12 2 45.57 4429668 16238 3786368
+    CI 12 2 49.50 4202261 18597 3667200
+VI  mode compile_ms sim_ms invocation_ms peak_KiB bytes
+    none 3.0 4.8 11.964 34516 0
+    vcd 2.9 5.6 12.096 36588 12858
+    value 3.0 8.7 15.505 38540 87124
+    native 3.0 13.0 20.061 34924 1490185
+Matched 451 conditions, 41955 samples. Live engines: none (archived pins + model)
+VII  level tested first by_second exact_family (faulty only)
+     L0 0 ungraded
+     L1 12 6 12 12
+     L2 12 5 11 11
+     L3 12 6 11 11
+     L4 12 12 12 12
+     L5 12 12 12 12
+VIII criterion agreement kappa
+     C 133/133 1.000
+     T 129/133 0.924
+     P 116/133 0.708
+     W 133/133 undefined
+     pass 131/133 0.970
+     F 90/90 1.000
+     E 90/90 1.000
+     B 87/90 0.000
+Forecast acceptance, Claude / Gemini / both: 67 65 65
+L1–L3 | first 17 | eventual 34 | exact 34/36 (94.4%)
+L1–L5 | first 41 | eventual 58 | exact 58/60 (96.7%)
+PASS
