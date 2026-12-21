@@ -977,6 +977,19 @@ impl Simulator {
                 if rhs_is_call {
                     self.pending_ret_collection = None;
                 }
+                // §7.4.6/§7.6/§10.9.1: continuous unpacked part selects use
+                // the same element-wise implementation as procedural writes.
+                // This covers nested row ranges and assignment patterns;
+                // scalar pattern evaluation would otherwise leave them X.
+                if *explicit_delay == 0
+                    && delay_exprs.is_none()
+                    && self.assign_unpacked_slice(lhs, rhs)
+                {
+                    self.timescale_scope_override = saved_ts;
+                    *self.name_resolve_hint.borrow_mut() = saved_hint;
+                    self.prof_ast_ca(&t_entry);
+                    return;
+                }
                 let packed_pattern = self.eval_pattern_for_lvalue(lhs, rhs);
                 let rvalue_unpacked = self.unpacked_pattern(rhs);
                 // §10.9/§10.10: an untyped assignment pattern on an unpacked
