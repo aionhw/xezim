@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// The deepest nesting of `<->` that `csp_bool` translates (§11.4.7). Each
+/// level doubles the nodes of its operands; a deeper item is judged whole by
+/// the evaluator, as before `<->` took part in the joint solve.
+const CSP_EQUIV_DEPTH: u32 = 4;
+
 impl Simulator {
     /// Visit `it` and every item nested in it.
 
@@ -1263,6 +1268,34 @@ impl Simulator {
                         self.csp_if(csp, left, then, Node::True, env)
                     }
                 }
+                // §11.4.7: `a <-> b` is `(a -> b) && (b -> a)`, which is
+                // `if (a) b else !b` (negated: `if (a) !b else b`). Left to
+                // the evaluator, it was judged only once every variable on
+                // both sides was fixed, so a decode table of `<->` rows
+                // (`(op == LD_W) <-> (opcode == 7'h07 && imm == ...)`) was
+                // searched blind and randomize() gave up although every row
+                // is satisfiable. As an `if` it propagates both ways. Each
+                // side is translated twice, once per polarity, so a `<->`
+                // nested in another doubles its operands' nodes; past
+                // `CSP_EQUIV_DEPTH` levels the item goes to the evaluator.
+                BinaryOp::LogEquiv if Self::csp_equiv_depth(e) <= CSP_EQUIV_DEPTH => {
+                    let cenv = env.optional_mask();
+                    let c = self.csp_bool(csp, left, &cenv, false)?;
+                    let nc = self.csp_bool(csp, left, &cenv, true)?;
+                    let then = self.csp_bool(csp, right, &env.guarded(&c), neg)?;
+                    let els = self.csp_bool(csp, right, &env.guarded(&nc), !neg)?;
+                    Some(match c {
+                        Node::True => then,
+                        Node::False => els,
+                        _ if matches!(then, Node::True) && matches!(els, Node::True) => Node::True,
+                        c => Node::If {
+                            cond: Box::new(c),
+                            ncond: Box::new(nc),
+                            then: Box::new(then),
+                            els: Box::new(els),
+                        },
+                    })
+                }
                 BinaryOp::Eq
                 | BinaryOp::Neq
                 | BinaryOp::CaseEq
@@ -1302,6 +1335,29 @@ impl Simulator {
         }
     }
 
+    /// The most `<->` operators on any path from the root of `e` to a leaf.
+    /// `csp_bool` translates both operands of a `<->` twice, so its work
+    /// grows as 2 to this power.
+    fn csp_equiv_depth(e: &Expression) -> u32 {
+        match &e.kind {
+            ExprKind::Binary { op, left, right } => {
+                let d = Self::csp_equiv_depth(left).max(Self::csp_equiv_depth(right));
+                d + u32::from(*op == BinaryOp::LogEquiv)
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
+                Self::csp_equiv_depth(operand)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => Self::csp_equiv_depth(condition)
+                .max(Self::csp_equiv_depth(then_expr))
+                .max(Self::csp_equiv_depth(else_expr)),
+            _ => 0,
+        }
+    }
+
     /// True when `e` is one bit wide by construction: a comparison, an
     /// `inside`, a logical operator, or a bitwise operator whose operands are
     /// both one bit. `a & b` over such operands is exactly `a && b` (§11.4.5),
@@ -1319,7 +1375,8 @@ impl Simulator {
                 | BinaryOp::Geq
                 | BinaryOp::LogAnd
                 | BinaryOp::LogOr
-                | BinaryOp::LogImplies => true,
+                | BinaryOp::LogImplies
+                | BinaryOp::LogEquiv => true,
                 BinaryOp::BitAnd | BinaryOp::BitOr => {
                     Self::csp_one_bit(left) && Self::csp_one_bit(right)
                 }

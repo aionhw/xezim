@@ -524,6 +524,8 @@ mod rand_masked_eq_variable_mask;
 mod randomize_inside_range;
 #[path = "classes/rand_inline_bitand_bool.rs"]
 mod rand_inline_bitand_bool;
+#[path = "classes/rand_logequiv_decode_table.rs"]
+mod rand_logequiv_decode_table;
 #[path = "classes/review_one_bit_logic.rs"]
 mod review_one_bit_logic;
 #[path = "classes/randomize_std_failed_restores_arrays.rs"]

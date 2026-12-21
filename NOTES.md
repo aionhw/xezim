@@ -10,6 +10,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Solve a `<->` constraint jointly, as `if (a) b else !b`, so it
+  propagates both ways. It was judged only once every variable on both
+  sides was fixed, so a decode table of `<->` rows (`(op == LD_W) <->
+  (opcode == LOAD && imm == 32'hCAFE_F00D)`) was searched blind and
+  `randomize()` returned 0 after spending its whole budget. A `<->` nested
+  more than four deep is still judged whole (§11.4.7, §18.5).
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
