@@ -43,7 +43,7 @@ fn seed_computed_edge_value(rhs: &Expression, module: &elaborate::ElaboratedModu
             Number(n) => {
                 // A deterministic constant literal; a real or time literal is
                 // not suitable for a 1-bit edge net.
-                let v = match n {
+                let v = match &**n {
                     NumberLiteral::Integer { size, base, value, .. } => {
                         let radix = match base {
                             crate::ast::expr::NumberBase::Binary => 2,
@@ -393,17 +393,14 @@ impl Simulator {
             let named = scope
                 .type_args
                 .iter()
-                .all(|a| matches!(a.kind, ExprKind::NamedArg { .. }));
+                .all(|a| matches!(a.kind, ExprKind::NamedArg(_)));
             scope
                 .type_args
                 .iter()
                 .enumerate()
                 .all(|(i, a)| match &a.kind {
-                    ExprKind::NamedArg {
-                        name: pn,
-                        expr: Some(inner),
-                    } => named && cd.param_order.contains(&pn.name) && reads(inner, &pn.name),
-                    ExprKind::NamedArg { .. } => false,
+                    ExprKind::NamedArg(bx_named_arg) if bx_named_arg.expr.is_some() => { let Some(inner) = bx_named_arg.expr.as_ref() else { unreachable!() }; let pn = &bx_named_arg.name; named && cd.param_order.contains(&pn.name) && reads(inner, &pn.name) },
+                    ExprKind::NamedArg(_bx_named_arg1) => { false },
                     _ => !named && reads(a, &cd.param_order[i]),
                 })
         }
@@ -1096,7 +1093,7 @@ impl Simulator {
             if let Some(b) = module.static_init_blocks.get_mut(idx) {
                 if let StatementKind::BlockingAssign { lvalue, .. } = &mut b.stmt.kind {
                     *lvalue = Expression::new(
-                        ExprKind::Ident(HierarchicalIdentifier {
+                        ExprKind::Ident(Box::new(HierarchicalIdentifier {
                             root: None,
                             module_scoped: false,
                             path: vec![crate::ast::expr::HierPathSegment {
@@ -1110,7 +1107,7 @@ impl Simulator {
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
                             cached_resolved_name: crate::ast::cache::NameCache::new(),
                             bound: crate::ast::binding::Bound::UNSET,
-                        }),
+                        })),
                         lvalue.span,
                     );
                 }
@@ -1285,29 +1282,32 @@ impl Simulator {
     /// shows up in enum encodings.
     pub(super) fn const_expr_u64(e: &Expression, params: &HashMap<String, Value>) -> Option<u64> {
         match &e.kind {
-            ExprKind::Number(num @ NumberLiteral::Integer {
-                base,
-                value,
-                cached_val,
-                ..
-            }) => {
-                let r = match base {
-                    NumberBase::Binary => 2,
-                    NumberBase::Octal => 8,
-                    NumberBase::Hex => 16,
-                    NumberBase::Decimal => 10,
-                };
-                // §5.7.1 self-determined literal width from the shared oracle
-                // (Part 3.2 ConstEnv consolidation) — identical to
-                // `Value::unsized_integer_width` for unsized literals.
-                let w = super::elaborate::number_literal_width(num);
-                if let Some((vb, xz, cw)) = cached_val.get() {
-                    if cw == w {
-                        return Value::from_inline(vb, xz, w).to_u64();
+            ExprKind::Number(num) => match &**num {
+                NumberLiteral::Integer {
+                    base,
+                    value,
+                    cached_val,
+                    ..
+                } => {
+                    let r = match base {
+                        NumberBase::Binary => 2,
+                        NumberBase::Octal => 8,
+                        NumberBase::Hex => 16,
+                        NumberBase::Decimal => 10,
+                    };
+                    // §5.7.1 self-determined literal width from the shared oracle
+                    // (Part 3.2 ConstEnv consolidation) — identical to
+                    // `Value::unsized_integer_width` for unsized literals.
+                    let w = super::elaborate::number_literal_width(num);
+                    if let Some((vb, xz, cw)) = cached_val.get() {
+                        if cw == w {
+                            return Value::from_inline(vb, xz, w).to_u64();
+                        }
                     }
+                    Value::from_literal_text(value, r, w).to_u64()
                 }
-                Value::from_literal_text(value, r, w).to_u64()
-            }
+                _ => return None,
+            },
             ExprKind::Paren(inner) => Self::const_expr_u64(inner, params),
             ExprKind::Ident(h) => params
                 .get(&h.path.last()?.name.name)
@@ -1440,9 +1440,12 @@ impl Simulator {
                         .join(".");
                     out.insert(name);
                 }
-                ExprKind::Index { expr: base, .. } | ExprKind::RangeSelect { expr: base, .. } => {
+                ExprKind::Index { expr: base, .. } => {
                     collect_lhs_leaves(base, out);
-                }
+                 },
+            ExprKind::RangeSelect(bx_range_select) => {let base = &bx_range_select.expr;
+                    collect_lhs_leaves(base, out);
+                 }
                 ExprKind::Concatenation(items) => {
                     for item in items {
                         collect_lhs_leaves(item, out);
@@ -1615,7 +1618,7 @@ impl Simulator {
             scope: &str,
         ) -> Option<i64> {
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer { value, .. }) => {
+                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() };
                     value.replace('_', "").parse::<i64>().ok()
                 }
                 ExprKind::Paren(inner) => const_index(inner, params, scope),
@@ -1747,7 +1750,7 @@ impl Simulator {
         }
         let mk_ident = |name: &str, span: crate::ast::Span| -> Expression {
             Expression::new(
-                ExprKind::Ident(HierarchicalIdentifier {
+                ExprKind::Ident(Box::new(HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
                     path: vec![HierPathSegment {
@@ -1761,7 +1764,7 @@ impl Simulator {
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
                     cached_resolved_name: crate::ast::cache::NameCache::new(),
                     bound: crate::ast::binding::Bound::UNSET,
-                }),
+                })),
                 span,
             )
         };
@@ -1884,23 +1887,23 @@ impl Simulator {
                     let alias = aliases.entry(canon).or_insert_with(|| {
                         let lit = |v: i64| {
                             Box::new(Expression::new(
-                                ExprKind::Number(NumberLiteral::Integer {
+                                ExprKind::Number(Box::new(NumberLiteral::Integer {
                                     size: None,
                                     signed: false,
                                     base: NumberBase::Decimal,
                                     value: v.to_string(),
                                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                                }),
+                                })),
                                 span,
                             ))
                         };
                         let rhs = Expression::new(
-                            ExprKind::RangeSelect {
+                            ExprKind::RangeSelect(Box::new(RangeSelectData {
                                 expr: Box::new(mk_ident(&vector, span)),
                                 kind: RangeKind::Constant,
                                 left: lit(off + width as i64 - 1),
                                 right: lit(off),
-                            },
+                            })),
                             span,
                         );
                         let alias = allocate_edge_alias();
@@ -2056,13 +2059,13 @@ impl Simulator {
                         ExprKind::Index {
                             expr: Box::new(rhs),
                             index: Box::new(Expression::new(
-                                ExprKind::Number(NumberLiteral::Integer {
+                                ExprKind::Number(Box::new(NumberLiteral::Integer {
                                     size: None,
                                     signed: false,
                                     base: NumberBase::Decimal,
                                     value: ix.to_string(),
                                     cached_val: crate::ast::cache::LiteralCache::new(None),
-                                }),
+                                })),
                                 span,
                             )),
                         },
@@ -2151,7 +2154,7 @@ impl Simulator {
         use edgesel_writers::{base_ident, leaf};
         fn const_val(e: &Expression, params: &HashMap<String, Value>) -> Option<i64> {
             match &e.kind {
-                ExprKind::Number(NumberLiteral::Integer { value, .. }) => {
+                ExprKind::Number(bx_number1) if matches!(&**bx_number1, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number1 else { unreachable!() };
                     value.replace('_', "").parse::<i64>().ok()
                 }
                 ExprKind::Paren(inner) => const_val(inner, params),
@@ -2230,12 +2233,7 @@ impl Simulator {
                         None => writes.push(None),
                     }
                 }
-                ExprKind::RangeSelect {
-                    expr,
-                    kind,
-                    left,
-                    right,
-                } if whole(expr).as_deref() == Some(v) => {
+                ExprKind::RangeSelect(bx_range_select1) if whole(&bx_range_select1.expr).as_deref() == Some(v) => {let (_expr, kind, left, right) = (&bx_range_select1.expr, &bx_range_select1.kind, &bx_range_select1.left, &bx_range_select1.right);
                     let (Some(l), Some(r)) = (const_val(left, params), const_val(right, params))
                     else {
                         writes.push(None);
@@ -2247,7 +2245,7 @@ impl Simulator {
                         RangeKind::IndexedDown => (l - r + 1, l),
                     };
                     let repl = rhs.is_some_and(|rhs| match &rhs.kind {
-                        ExprKind::Replication { count, exprs } => {
+                        ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                             exprs.len() == 1
                                 && const_val(count, params) == Some(hi - lo + 1)
                                 && one_bit(&exprs[0])
@@ -2302,7 +2300,7 @@ impl Simulator {
                 )
             };
             let lhs = p.materialize_lhs();
-            let rhs = matches!(p.rhs_source.kind, ExprKind::Replication { .. })
+            let rhs = matches!(p.rhs_source.kind, ExprKind::Replication(_))
                 .then(|| rw(&p.rhs_source));
             classify(&lhs, rhs.as_ref());
         }
@@ -3089,7 +3087,7 @@ impl Simulator {
             }
             let mk_ident = |nm: &str, span| {
                 Expression::new(
-                    ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
@@ -3103,7 +3101,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     span,
                 )
             };

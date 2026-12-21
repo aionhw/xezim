@@ -366,18 +366,26 @@ pub(super) fn vm_resize_bits(
     if target < width {
         return Some((val & mask, xz & mask));
     }
-    // Widen: sign-extend only for a signed source whose MSB is a KNOWN 1
-    // (an X/Z MSB does not replicate here — that is `resize_for_assign`'s job).
+    // Widen. §11.8.2/§11.8.4: a signed operand extended to a wider context
+    // sign-extends its MSB, and an X/Z MSB fills the extension with the same
+    // X/Z rather than a known zero — mirroring `Value::resize`.
     let mut v = val;
-    if signed
-        && width > 0
-        && width <= 64
-        && (xz >> (width - 1)) & 1 == 0
-        && (val >> (width - 1)) & 1 == 1
-    {
-        v |= mask & !vm_mask(width);
+    let mut nxz = xz;
+    if signed && width > 0 && width <= 64 {
+        let msb = (width as usize) - 1;
+        let msb_val = (val >> msb) & 1;
+        let msb_xz = (xz >> msb) & 1;
+        let ext = mask & !vm_mask(width);
+        if msb_xz == 0 && msb_val == 1 {
+            v |= ext;
+        } else if msb_xz == 1 {
+            if msb_val == 1 {
+                v |= ext;
+            }
+            nxz |= ext;
+        }
     }
-    Some((v, xz))
+    Some((v, nxz))
 }
 
 /// `Value::add` (`sub == false`) / `Value::sub` (`sub == true`).
@@ -387,8 +395,10 @@ pub(super) fn vm_add_sub(a: &Value, b: &Value, sub: bool) -> Option<(u64, u64, u
     let (bv, bx, bw, bsg) = vm_hdr(b)?;
     let w = aw.max(bw);
     if ax != 0 || bx != 0 {
-        // `Value::new(w)`: all-X, unsigned.
-        return Some((0, vm_mask(w), w, false));
+        // `Value::new(w)` is all-X; §11.8.1 keeps the both-signed
+        // signedness on the Arithmetic path (see `Value::add`/`sub`), so a
+        // later width extension X-extends instead of zero-extending.
+        return Some((0, vm_mask(w), w, asg && bsg));
     }
     let signed = asg && bsg;
     let x = vm_operand_bits(av, ax, aw, asg, signed, w);
@@ -401,6 +411,22 @@ pub(super) fn vm_add_sub(a: &Value, b: &Value, sub: bool) -> Option<(u64, u64, u
     Some((r & vm_mask(w), 0, w, signed))
 }
 
+/// The widened `xz` for a sign-spread operand. §11.8.2/§11.8.4: when a
+/// signed operand is spread to a wider width and its MSB is X or Z, the
+/// extension bits fill with that same X/Z (mirroring the `Value::resize` /
+/// `vm_resize_bits` widen rule), not with a known zero.
+#[inline(always)]
+fn vm_operand_xz(xz: u64, w_self: u32, signed_expr: bool, w: u32) -> u64 {
+    let mut out = xz;
+    if signed_expr && w_self < w && w_self > 0 && w_self < 64 {
+        let msb = w_self as usize - 1;
+        if (xz >> msb) & 1 == 1 {
+            out |= vm_mask(w) & !vm_mask(w_self);
+        }
+    }
+    out & vm_mask(w)
+}
+
 /// `Value::bitwise_and` (keeps `is_signed` when both operands are signed and
 /// sign-extends a narrower signed operand to the wider width, §11.8.1).
 #[inline(always)]
@@ -411,6 +437,8 @@ pub(super) fn vm_bitand(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
     let signed = asg && bsg;
     let av = vm_operand_bits(av, ax, aw, asg, signed, w);
     let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
+    let ax = vm_operand_xz(ax, aw, signed, w);
+    let bx = vm_operand_xz(bx, bw, signed, w);
     let any_xz = ax | bx;
     let m = vm_mask(w);
     if any_xz == 0 {
@@ -432,6 +460,8 @@ pub(super) fn vm_bitor(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
     let signed = asg && bsg;
     let av = vm_operand_bits(av, ax, aw, asg, signed, w);
     let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
+    let ax = vm_operand_xz(ax, aw, signed, w);
+    let bx = vm_operand_xz(bx, bw, signed, w);
     let any_xz = ax | bx;
     let m = vm_mask(w);
     if any_xz == 0 {
@@ -454,6 +484,8 @@ pub(super) fn vm_bitxor(a: &Value, b: &Value) -> Option<(u64, u64, u32, bool)> {
     let signed = asg && bsg;
     let av = vm_operand_bits(av, ax, aw, asg, signed, w);
     let bv = vm_operand_bits(bv, bx, bw, bsg, signed, w);
+    let ax = vm_operand_xz(ax, aw, signed, w);
+    let bx = vm_operand_xz(bx, bw, signed, w);
     let any_xz = ax | bx;
     let m = vm_mask(w);
     Some((((av ^ bv) & !any_xz) & m, any_xz & m, w, signed))

@@ -102,10 +102,10 @@ impl Simulator {
     /// object is pinned through the object; a member of module-visible
     /// storage is named by its flattened name. None keeps the copy.
     pub(super) fn ref_leaf_alias_target(&mut self, caller_leaf: &Expression) -> Option<String> {
-        if let ExprKind::MemberAccess { expr, member } = &caller_leaf.kind
+        if let ExprKind::MemberAccess(bx_member_access) = &caller_leaf.kind
             && let Some(ClassAggRef::Unpacked { handle, key, .. }) =
-                self.class_agg_member_parts(expr, &member.name)
-        {
+                self.class_agg_member_parts(&bx_member_access.expr, &bx_member_access.member.name)
+        {let (_expr, _member) = (&bx_member_access.expr, &bx_member_access.member);
             return (handle != 0).then(|| format!("{REF_PIN_PREFIX}{handle}.{key}"));
         }
         let root = Self::expr_root_first_seg(caller_leaf)?;
@@ -333,7 +333,7 @@ impl Simulator {
         }
         match Self::ref_pin_hier(storage, crate::ast::Span::dummy()) {
             Some(h) => {
-                let e = Expression::new(ExprKind::Ident(h), crate::ast::Span::dummy());
+                let e = Expression::new(ExprKind::Ident(Box::new(h)), crate::ast::Span::dummy());
                 Some(self.eval_expr(&e))
             }
             None => self.get_signal_value_by_name(storage),
@@ -382,17 +382,17 @@ impl Simulator {
                 && let Some(hier) = Self::ref_pin_hier(storage, crate::ast::Span::dummy())
             {
                 let pin = Expression::new(
-                    ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         path: hier.path[..1].to_vec(),
                         ..hier.clone()
-                    }),
+                    })),
                     crate::ast::Span::dummy(),
                 );
                 let lhs = Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(pin),
                         member: hier.path[1].name.clone(),
-                    },
+                    })),
                     crate::ast::Span::dummy(),
                 );
                 self.check_condition_waiters_for_write(&lhs);
@@ -403,7 +403,7 @@ impl Simulator {
             .and_then(|_| Self::ref_pin_hier(storage, crate::ast::Span::dummy()))
         {
             let prev = self.ref_alias_peek(storage);
-            let lhs = Expression::new(ExprKind::Ident(hier), crate::ast::Span::dummy());
+            let lhs = Expression::new(ExprKind::Ident(Box::new(hier)), crate::ast::Span::dummy());
             self.assign_value(&lhs, val);
             return prev != self.ref_alias_peek(storage);
         }
@@ -424,10 +424,10 @@ impl Simulator {
             let mut e = e;
             loop {
                 match &e.kind {
-                    ExprKind::Paren(x)
-                    | ExprKind::Index { expr: x, .. }
-                    | ExprKind::RangeSelect { expr: x, .. }
-                    | ExprKind::MemberAccess { expr: x, .. } => e = x,
+                    ExprKind::Paren(x) => { e = x },
+            ExprKind::Index { expr: x, .. } => { e = x },
+            ExprKind::RangeSelect(bx_range_select) => { let x = &bx_range_select.expr; e = x },
+            ExprKind::MemberAccess(bx_member_access1) => { let x = &bx_member_access1.expr; e = x },
                     ExprKind::Ident(h) => {
                         return h
                             .path
@@ -562,7 +562,7 @@ impl Simulator {
             return self.get_signal_value_by_name(&cell).map(|_| cell);
         }
         let (handle, prop): (usize, &str) = match &arg.kind {
-            ExprKind::MemberAccess { expr, member } => match self.eval_handle_expr(expr) {
+            ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); match self.eval_handle_expr(expr) {
                 Some(h) => (h, member.name.as_str()),
                 // A member of an element of an instance array
                 // (`u_ifa[1].iv`) parses as a member access too.
@@ -574,7 +574,7 @@ impl Simulator {
                             || self.has_assoc_entry(flat))
                     });
                 }
-            },
+            } },
             ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
@@ -594,7 +594,7 @@ impl Simulator {
                     let class = h.path[0].name.name.clone();
                     return self.ref_static_alias_target(&class, &h.path[1].name.name);
                 }
-                let prefix = Expression::new(ExprKind::Ident(hier_prefix(h)), arg.span);
+                let prefix = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), arg.span);
                 match self.eval_handle_expr(&prefix).filter(|&x| x != 0) {
                     Some(x) => (x, h.path.last()?.name.name.as_str()),
                     None => return self.ref_hier_alias_target(h),
@@ -955,10 +955,10 @@ impl Simulator {
                             .any(|s| Self::ref_expr_may_name(s, storages, aliases))
                 })
             }
-            ExprKind::Call { .. } => true,
-            ExprKind::SystemCall { args, .. } => args
+            ExprKind::Call(_bx_call) => { true },
+            ExprKind::SystemCall(bx_system_call) => { let args = &bx_system_call.args; args
                 .iter()
-                .any(|a| Self::ref_expr_may_name(a, storages, aliases)),
+                .any(|a| Self::ref_expr_may_name(a, storages, aliases)) },
             ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
                 Self::ref_expr_may_name(operand, storages, aliases)
             }
@@ -978,7 +978,7 @@ impl Simulator {
             ExprKind::Concatenation(items) => items
                 .iter()
                 .any(|x| Self::ref_expr_may_name(x, storages, aliases)),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 Self::ref_expr_may_name(count, storages, aliases)
                     || exprs
                         .iter()
@@ -988,14 +988,12 @@ impl Simulator {
                 Self::ref_expr_may_name(expr, storages, aliases)
                     || Self::ref_expr_may_name(index, storages, aliases)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right);
                 Self::ref_expr_may_name(expr, storages, aliases)
                     || Self::ref_expr_may_name(left, storages, aliases)
                     || Self::ref_expr_may_name(right, storages, aliases)
             }
-            ExprKind::MemberAccess { expr, .. } => Self::ref_expr_may_name(expr, storages, aliases),
+            ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; Self::ref_expr_may_name(expr, storages, aliases) },
             ExprKind::AssignmentPattern(items) => items.iter().any(|it| {
                 Self::ref_expr_may_name(it.expr(), storages, aliases)
                     || matches!(it, AssignmentPatternItem::Keyed(k, _) if Self::ref_expr_may_name(k, storages, aliases))
@@ -1003,15 +1001,13 @@ impl Simulator {
             ExprKind::TypedPattern { pattern, .. } => {
                 Self::ref_expr_may_name(pattern, storages, aliases)
             }
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
                 Self::ref_expr_may_name(expr, storages, aliases)
                     || ranges
                         .iter()
                         .any(|r| Self::ref_expr_may_name(r, storages, aliases))
             }
-            ExprKind::StreamOp {
-                slice_size, exprs, ..
-            } => {
+            ExprKind::StreamOp(bx_stream_op) => {let (slice_size, exprs) = (&bx_stream_op.slice_size, &bx_stream_op.exprs);
                 slice_size
                     .as_ref()
                     .is_some_and(|s| Self::ref_expr_may_name(s, storages, aliases))
@@ -1019,9 +1015,9 @@ impl Simulator {
                         .iter()
                         .any(|x| Self::ref_expr_may_name(x, storages, aliases))
             }
-            ExprKind::NamedArg { expr, .. } => expr
+            ExprKind::NamedArg(bx_named_arg) => { let expr = &bx_named_arg.expr; expr
                 .as_ref()
-                .is_some_and(|x| Self::ref_expr_may_name(x, storages, aliases)),
+                .is_some_and(|x| Self::ref_expr_may_name(x, storages, aliases)) },
             ExprKind::Number(_)
             | ExprKind::StringLiteral(_)
             | ExprKind::Null
