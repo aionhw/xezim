@@ -181,12 +181,7 @@ impl<'a> BytecodeCompiler<'a> {
                     self.multi_dim_unpacked_elem_width(lhs).unwrap_or(32)
                 }
             }
-            ExprKind::RangeSelect {
-                expr: base,
-                left,
-                right,
-                kind,
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (base, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind);
                 let count = match kind {
                     RangeKind::IndexedUp | RangeKind::IndexedDown => self.eval_const_expr(right),
                     RangeKind::Constant => self
@@ -223,7 +218,7 @@ impl<'a> BytecodeCompiler<'a> {
             // width (strings, reals, parameter-sized) stay self-determined
             // (0) and StoreClassMember fits them; a guessed 32-bit context
             // truncated strings and wide values.
-            ExprKind::MemberAccess { expr, member } if self.method_mode => {
+            ExprKind::MemberAccess(bx_member_access) if self.method_mode => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 // class-perf D.5: a bare unpacked-struct instance-property
                 // member store (`p.id = e`) is a struct cell of declared
                 // width `w`; sizing the RHS to that width (not the 32-bit
@@ -268,11 +263,11 @@ impl<'a> BytecodeCompiler<'a> {
             // §7.2, §7.4.2: a member select through constant element selects
             // (`s.e[1].dw[0].value`) is as wide as its layout entry, which
             // sizes the right-hand side before the compiled store.
-            ExprKind::MemberAccess { .. } => self
+            ExprKind::MemberAccess(_bx_member_access1) => { self
                 .packed_const_member_path_target(lhs)
                 .map(|(_, _, _, _, w)| w)
                 .or_else(|| self.packed_elem_member_width(lhs))
-                .unwrap_or(32),
+                .unwrap_or(32) },
             _ => 32,
         }
     }
@@ -286,7 +281,7 @@ impl<'a> BytecodeCompiler<'a> {
     fn packed_elem_member_width(&self, lhs: &Expression) -> Option<u32> {
         let mut path: Vec<&str> = Vec::new();
         let mut cur = lhs;
-        while let ExprKind::MemberAccess { expr, member } = &cur.kind {
+        while let ExprKind::MemberAccess(bx_member_access2) = &cur.kind {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member);
             path.push(member.name.as_str());
             cur = expr;
         }
@@ -363,9 +358,9 @@ impl<'a> BytecodeCompiler<'a> {
         fn chain_root(e: &Expression) -> Option<&crate::ast::expr::HierarchicalIdentifier> {
             match &e.kind {
                 ExprKind::Paren(inner) => chain_root(inner),
-                ExprKind::Index { expr, .. }
-                | ExprKind::RangeSelect { expr, .. }
-                | ExprKind::MemberAccess { expr, .. } => chain_root(expr),
+                ExprKind::Index { expr, .. } => { chain_root(expr) },
+            ExprKind::RangeSelect(bx_range_select1) => { let expr = &bx_range_select1.expr; chain_root(expr) },
+            ExprKind::MemberAccess(bx_member_access3) => { let expr = &bx_member_access3.expr; chain_root(expr) },
                 ExprKind::Ident(h) => Some(h),
                 _ => None,
             }
@@ -387,14 +382,22 @@ impl<'a> BytecodeCompiler<'a> {
         };
         match &e.kind {
             ExprKind::Paren(inner) => self.operand_scrub_is_noop(inner),
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 // Selects are unsigned on every exec path (bit_select /
                 // range_select construct is_signed:false) — regardless of
                 // the base's own flag — unless the "select" is really a
                 // container-element load.
                 !root_is_container(expr)
                     && !(self.method_mode && self.member_coll_elem_target(expr).is_some())
-            }
+             },
+            ExprKind::RangeSelect(bx_range_select2) => {let expr = &bx_range_select2.expr;
+                // Selects are unsigned on every exec path (bit_select /
+                // range_select construct is_signed:false) — regardless of
+                // the base's own flag — unless the "select" is really a
+                // container-element load.
+                !root_is_container(expr)
+                    && !(self.method_mode && self.member_coll_elem_target(expr).is_some())
+             }
             ExprKind::Ident(h) => plain_unsigned_signal(h),
             _ => false,
         }
@@ -416,18 +419,18 @@ impl<'a> BytecodeCompiler<'a> {
             return Some(false);
         }
         match &e.kind {
-            ExprKind::Number(NumberLiteral::Integer { signed, .. }) => Some(*signed),
-            ExprKind::Number(NumberLiteral::UnbasedUnsized(_)) => Some(false),
+            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  signed, ..  } = &**bx_number else { unreachable!() }; Some(*signed) },
+            ExprKind::Number(bx_number1) if matches!(&**bx_number1, NumberLiteral::UnbasedUnsized(_)) => Some(false),
             // §20/§21: an `int`/`integer`-valued system function is SIGNED
             // (`$countones(x) - 8 < 0` is a signed compare); `bit`, `time`
             // and the unsigned-int ones are not; `$past`/`$sampled` carry
             // their operand's signedness.
-            ExprKind::SystemCall { name, args }
-                if matches!(name.as_str(), "$past" | "$sampled") =>
-            {
+            ExprKind::SystemCall(bx_system_call)
+                if matches!(bx_system_call.name.as_str(), "$past" | "$sampled") =>
+            {let (_name, args) = (&bx_system_call.name, &bx_system_call.args);
                 args.first().and_then(|a| self.expr_signedness(a))
             }
-            ExprKind::SystemCall { name, .. } if system_function_result(name).is_some() => {
+            ExprKind::SystemCall(bx_system_call1) if system_function_result(&bx_system_call1.name).is_some() => {let name = &bx_system_call1.name;
                 system_function_result(name).map(|(_, signed)| signed)
             }
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
@@ -470,7 +473,7 @@ impl<'a> BytecodeCompiler<'a> {
                 sign
             }
             // §11.5, §13.4.1: a function call has its return type's sign.
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
                 if let Some((_, signed)) = self
                     .coll_count_return_type(func, args)
                     .or_else(|| self.class_method_return_type(func))
@@ -487,14 +490,14 @@ impl<'a> BytecodeCompiler<'a> {
                 let fd = self.functions.and_then(|f| f.get(&name))?;
                 self.decl_signedness(&fd.return_type, Some(name.as_str()))
             }
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => {
+            ExprKind::MemberAccess(bx_member_access4) if self.method_mode => {let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member);
                 self.handle_member_width(base, &member.name)?;
                 let class = self.method_handle_chain_class(base)?;
                 Some(self.class_field_signed(&class, &member.name))
             }
             // §7.2.1: a member of a packed-structure element (`a[0].f`) has
             // its declared type's sign, as the direct member read gives it.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access5) => {let (base, member) = (&bx_member_access5.expr, &bx_member_access5.member);
                 let mut root = base.as_ref();
                 while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &root.kind {
                     root = &**expr;
@@ -552,7 +555,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 self.operand_scrub_is_noop(e).then_some(false)
             }
-            ExprKind::SystemCall { name, args } => match name.as_str() {
+            ExprKind::SystemCall(bx_system_call2) => { let (name, args) = (&bx_system_call2.name, &bx_system_call2.args); match name.as_str() {
                 // §6.24.1: a SIZE cast preserves the operand's signedness.
                 "$__xz_size_cast" => args.get(1).and_then(|a| self.expr_signedness(a)),
                 // §6.24.1: a type cast (`u8_t'(x)`) has the type's sign; a
@@ -571,7 +574,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // handled by the shared oracle; any other system function is
                 // unsigned or unknown.
                 _ => None,
-            },
+            } },
             _ => None,
         }
     }
@@ -713,7 +716,7 @@ impl<'a> BytecodeCompiler<'a> {
                     })
                     .copied()
             }
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access6) => {let (base, member) = (&bx_member_access6.expr, &bx_member_access6.member);
                 let class = if matches!(&base.kind, ExprKind::Ident(h)
                     if h.path.len() == 1
                         && h.path[0].selects.is_empty()
@@ -792,7 +795,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .and_then(|p| p.get(Self::hier_raw_name(&flat).as_str()).cloned())
                     .or_else(|| self.const_param_member_path(&flat))?
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access7) => {let (expr, member) = (&bx_member_access7.expr, &bx_member_access7.member);
                 self.const_param_member(expr, &member.name)?
             }
             _ => return None,
@@ -838,7 +841,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.clone()),
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access8) => {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member);
                 let ExprKind::Ident(h) = &expr.kind else {
                     return None;
                 };
@@ -897,10 +900,10 @@ impl<'a> BytecodeCompiler<'a> {
                 // both sides) at one bit and truncated the shift.
                 .or_else(|| self.bare_member_width(hier))
                 .unwrap_or(0),
-            ExprKind::MemberAccess { expr: base, member } if self.method_mode => self
+            ExprKind::MemberAccess(bx_member_access9) if self.method_mode => { let (base, member) = (&bx_member_access9.expr, &bx_member_access9.member); self
                 .handle_member_width(base, &member.name)
                 .or_else(|| self.class_scoped_enum(base, &member.name).map(|v| v.width))
-                .unwrap_or(0),
+                .unwrap_or(0) },
             ExprKind::Number(n) => self.eval_number_static(n).map(|v| v.width).unwrap_or(32),
             ExprKind::Binary { op, left, right } => {
                 // Relational, equality, and logical operators always
@@ -935,9 +938,14 @@ impl<'a> BytecodeCompiler<'a> {
                         | BinaryOp::ShiftRight
                         | BinaryOp::ArithShiftLeft
                         | BinaryOp::ArithShiftRight
+                        | BinaryOp::Power
                 ) {
-                    // §11.4.10: a shift result has the left operand's width;
-                    // the self-determined right operand cannot widen it.
+                    // §11.4.10/§11.6.1: a shift result and a `**` result have
+                    // the LEFT operand's width; the self-determined right
+                    // operand (shift amount / exponent) cannot widen it.
+                    // Without the Power case, `a ** e` with a 4-bit base and
+                    // 16-bit exponent probed 16 bits and the comparison
+                    // widened the computed power — issue #2028 #7.
                     self.expr_max_width(left)
                 } else {
                     self.expr_max_width(left).max(self.expr_max_width(right))
@@ -962,7 +970,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             ExprKind::Paren(inner) => self.expr_max_width(inner),
-            ExprKind::Call { func, args } => {
+            ExprKind::Call(bx_call1) => {let (func, args) = (&bx_call1.func, &bx_call1.args);
                 // §11.6.1: a function call is as wide as its return type; its
                 // arguments are sized by the formals, not by the call's
                 // context (`f(16'(a))` with an 8-bit result is 8 bits).
@@ -996,10 +1004,10 @@ impl<'a> BytecodeCompiler<'a> {
             // catch-all returned: `out_step <= $countones(be) >> 3` with a
             // 4-bit target then compiled the shift at the target's width and
             // truncated a count of 24 to 8 before shifting.
-            ExprKind::SystemCall { name, args } => self
+            ExprKind::SystemCall(bx_system_call3) => { let (name, args) = (&bx_system_call3.name, &bx_system_call3.args); self
                 .cast_self_width(name, args)
                 .or_else(|| self.system_function_width(name, args))
-                .unwrap_or(0),
+                .unwrap_or(0) },
             ExprKind::Conditional {
                 then_expr,
                 else_expr,
@@ -1011,13 +1019,7 @@ impl<'a> BytecodeCompiler<'a> {
                     .max(self.expr_max_width(else_expr))
             }
             ExprKind::Concatenation(parts) => parts.iter().map(|p| self.expr_max_width(p)).sum(),
-            ExprKind::RangeSelect {
-                expr: base,
-                left,
-                right,
-                kind,
-                ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select3) => {let (base, left, right, kind) = (&bx_range_select3.expr, &bx_range_select3.left, &bx_range_select3.right, &bx_range_select3.kind);
                 // §7.4.3: a select of whole elements is that many elements wide.
                 // A register-backed local's own shape comes first: the
                 // design's tables describe signals (§7.4.1).
@@ -1129,9 +1131,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // `this.base[i]`: the same width sources as the bare
                 // spelling, in the same order — multi-dim packed dims
                 // first, then the plan element-width fact.
-                ExprKind::MemberAccess { expr: recv, member }
-                    if matches!(recv.kind, ExprKind::This) =>
-                {
+                ExprKind::MemberAccess(bx_member_access10)
+                    if matches!(bx_member_access10.expr.kind, ExprKind::This) =>
+                {let (_recv, member) = (&bx_member_access10.expr, &bx_member_access10.member);
                     self.coll_elem_packed_dims
                         .get(&member.name)
                         .map(|dims| dims.iter().map(|(l, r)| (l - r).abs() as u32 + 1).product())
@@ -1140,17 +1142,17 @@ impl<'a> BytecodeCompiler<'a> {
                 }
                 // A collection reached through a handle has the element
                 // width of the receiver's declared class.
-                ExprKind::MemberAccess { .. } => self.member_coll_elem_width(base).unwrap_or(1),
+                ExprKind::MemberAccess(_bx_member_access11) => { self.member_coll_elem_width(base).unwrap_or(1) },
                 _ => 1,
             },
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 let n = self.eval_const_expr(count).unwrap_or(0);
                 let inner: u32 = exprs.iter().map(|e| self.expr_max_width(e)).sum();
                 n * inner
             }
             // `base.member` in MemberAccess spelling — the same packed-struct
             // member width as the dotted-Ident form above.
-            ExprKind::MemberAccess { expr: base, member } => {
+            ExprKind::MemberAccess(bx_member_access12) => {let (base, member) = (&bx_member_access12.expr, &bx_member_access12.member);
                 let ExprKind::Ident(bh) = &base.kind else {
                     return 0;
                 };

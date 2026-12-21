@@ -327,7 +327,7 @@ impl Simulator {
                     && h.path.iter().all(|s| s.selects.is_empty())
                     && h.path.len() <= 2
             }
-            ExprKind::MemberAccess { member, .. } if row_index.is_none() => member.name == c.prop,
+            ExprKind::MemberAccess(bx_member_access) if row_index.is_none() => { let member = &bx_member_access.member; member.name == c.prop },
             ExprKind::Index { expr, index } => row_index.is_some_and(|(b, i)| {
                 let base_ok = match &Self::unparen(expr).kind {
                     ExprKind::Ident(h) => {
@@ -336,7 +336,7 @@ impl Simulator {
                             && h.path.iter().all(|s| s.selects.is_empty())
                             && h.path.len() <= 2
                     }
-                    ExprKind::MemberAccess { member, .. } => member.name == b,
+                    ExprKind::MemberAccess(bx_member_access1) => { let member = &bx_member_access1.member; member.name == b },
                     _ => false,
                 };
                 let idx_ok = match &Self::unparen(index).kind {
@@ -354,12 +354,12 @@ impl Simulator {
         let mut look = |e: &Expression| {
             Self::walk_operands(e, &mut |x| {
                 let recv = match &x.kind {
-                    ExprKind::Call { func, args } if args.is_empty() => match &func.kind {
-                        ExprKind::MemberAccess { expr, member } if member.name == "size" => {
+                    ExprKind::Call(bx_call) if bx_call.args.is_empty() => { let (func, _args) = (&bx_call.func, &bx_call.args); match &func.kind {
+                        ExprKind::MemberAccess(bx_member_access2) if bx_member_access2.member.name == "size" => {let (expr, _member) = (&bx_member_access2.expr, &bx_member_access2.member);
                             Some(expr)
                         }
                         _ => None,
-                    },
+                    } },
                     _ => None,
                 };
                 if recv.is_some_and(|r| names(r)) {
@@ -529,16 +529,19 @@ impl Simulator {
                 };
                 Some(first.name.name.as_str())
             }
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access3) => {let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member);
                 if matches!(Self::unparen(expr).kind, ExprKind::This) {
                     Some(member.name.as_str())
                 } else {
                     Self::csp_cache_root(expr)
                 }
             }
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => {
+            ExprKind::Index { expr, .. } => {
                 Self::csp_cache_root(expr)
-            }
+             },
+            ExprKind::RangeSelect(bx_range_select) => {let expr = &bx_range_select.expr;
+                Self::csp_cache_root(expr)
+             }
             _ => None,
         }
     }
@@ -574,25 +577,32 @@ impl Simulator {
     fn csp_cache_closed(e: &Expression, solver: &HashSet<String>, locals: &[String]) -> bool {
         let mut ok = true;
         crate::type_lint::visit_expr(e, &mut |x| match &x.kind {
-            ExprKind::Call { .. }
-            | ExprKind::WithClause { .. }
-            | ExprKind::RandomizeWith { .. }
-            | ExprKind::AssignExpr { .. }
-            | ExprKind::Matches { .. }
-            | ExprKind::StreamOp { .. }
-            | ExprKind::AssignmentPattern(_)
-            | ExprKind::TypedPattern { .. }
-            | ExprKind::Tagged { .. }
-            | ExprKind::ShallowCopy { .. }
-            | ExprKind::SvaClocked { .. } => ok = false,
-            ExprKind::SystemCall { name, .. } if !Self::csp_cache_pure_sys(name) => ok = false,
-            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } => {
+            ExprKind::Call(_bx_call1) => ok = false,
+            ExprKind::WithClause { .. } => ok = false,
+            ExprKind::RandomizeWith(_bx_randomize_with) => ok = false,
+            ExprKind::AssignExpr { .. } => ok = false,
+            ExprKind::Matches { .. } => ok = false,
+            ExprKind::StreamOp(_bx_stream_op) => ok = false,
+            ExprKind::AssignmentPattern(_) => ok = false,
+            ExprKind::TypedPattern { .. } => ok = false,
+            ExprKind::Tagged(_bx_tagged) => ok = false,
+            ExprKind::ShallowCopy { .. } => ok = false,
+            ExprKind::SvaClocked(_bx_sva_clocked) => ok = false,
+            ExprKind::SystemCall(bx_system_call) if !Self::csp_cache_pure_sys(&bx_system_call.name) => { let _name = &bx_system_call.name; ok = false },
+            ExprKind::Ident(_) => {
                 if let Some(r) = Self::csp_cache_root(x)
                     && (solver.contains(r) || locals.iter().any(|l| l == r))
                 {
                     ok = false;
                 }
-            }
+             },
+            ExprKind::MemberAccess(_bx_member_access4) => {
+                if let Some(r) = Self::csp_cache_root(x)
+                    && (solver.contains(r) || locals.iter().any(|l| l == r))
+                {
+                    ok = false;
+                }
+             }
             _ => {}
         });
         ok
@@ -723,7 +733,7 @@ impl Simulator {
                 if h.path.len() == 1 && h.path[0].selects.is_empty() && consts(&h.path[0].name.name));
             if set
                 && !constant
-                && matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. })
+                && matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess(_))
             {
                 return false;
             }
@@ -753,7 +763,7 @@ impl Simulator {
                         && locals.iter().any(|l| *l == h.path[0].name.name)
                 }
             }
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access5) => {let expr = &bx_member_access5.expr;
                 in_solver
                     && (matches!(Self::unparen(expr).kind, ExprKind::This)
                         || sub(expr, false, locals))
@@ -764,9 +774,7 @@ impl Simulator {
             ExprKind::Index { expr, index } => {
                 in_solver && sub(expr, false, locals) && sub(index, false, locals)
             }
-            ExprKind::RangeSelect {
-                expr, left, right, ..
-            } => {
+            ExprKind::RangeSelect(bx_range_select1) => {let (expr, left, right) = (&bx_range_select1.expr, &bx_range_select1.left, &bx_range_select1.right);
                 in_solver
                     && sub(expr, false, locals)
                     && sub(left, false, locals)
@@ -786,28 +794,28 @@ impl Simulator {
                     && sub(else_expr, false, locals)
             }
             ExprKind::Concatenation(xs) => xs.iter().all(|x| sub(x, false, locals)),
-            ExprKind::Replication { count, exprs } => {
+            ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
                 sub(count, false, locals) && exprs.iter().all(|x| sub(x, false, locals))
             }
             ExprKind::Range(a, b) => sub(a, false, locals) && sub(b, false, locals),
-            ExprKind::Inside { expr, ranges } => {
+            ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
                 sub(expr, false, locals) && ranges.iter().all(|x| sub(x, true, locals))
             }
-            ExprKind::SystemCall { name, args } if Self::csp_cache_pure_sys(name) => {
+            ExprKind::SystemCall(bx_system_call1) if Self::csp_cache_pure_sys(&bx_system_call1.name) => {let (_name, args) = (&bx_system_call1.name, &bx_system_call1.args);
                 args.iter().all(|x| sub(x, false, locals))
             }
             // A reduction or `size()` of a solver collection.
-            ExprKind::Call { func, args } => match &Self::unparen(func).kind {
-                ExprKind::MemberAccess { expr, member }
+            ExprKind::Call(bx_call2) => { let (func, args) = (&bx_call2.func, &bx_call2.args); match &Self::unparen(func).kind {
+                ExprKind::MemberAccess(bx_member_access6)
                     if matches!(
-                        member.name.as_str(),
+                        bx_member_access6.member.name.as_str(),
                         "size" | "sum" | "product" | "and" | "or" | "xor"
-                    ) && Self::csp_cache_root(expr).is_some_and(|r| solver.contains(r)) =>
-                {
+                    ) && Self::csp_cache_root(&bx_member_access6.expr).is_some_and(|r| solver.contains(r)) =>
+                {let (expr, _member) = (&bx_member_access6.expr, &bx_member_access6.member);
                     sub(expr, false, locals) && args.iter().all(|x| sub(x, false, locals))
                 }
                 _ => false,
-            },
+            } },
             _ => false,
         }
     }

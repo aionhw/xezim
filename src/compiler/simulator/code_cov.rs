@@ -98,20 +98,20 @@ pub fn parse_kinds(spec: &str) -> Result<u8, String> {
 /// The counter a coverage marker's first argument carries.
 pub(crate) fn marker_id(e: &Expression) -> Option<u32> {
     match &e.kind {
-        ExprKind::Number(NumberLiteral::Integer { value, .. }) => value.parse().ok(),
+        ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() }; value.parse().ok() },
         _ => None,
     }
 }
 
 fn number(n: u32, span: Span) -> Expression {
     Expression::new(
-        ExprKind::Number(NumberLiteral::Integer {
+        ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: None,
             signed: false,
             base: NumberBase::Decimal,
             value: n.to_string(),
             cached_val: crate::ast::cache::LiteralCache::new(None),
-        }),
+        })),
         span,
     )
 }
@@ -119,10 +119,10 @@ fn number(n: u32, span: Span) -> Expression {
 fn hit(counter: u32, span: Span) -> Statement {
     Statement::new(
         StatementKind::Expr(Expression::new(
-            ExprKind::SystemCall {
+            ExprKind::SystemCall(Box::new(SystemCallData {
                 name: HIT_TASK.to_string(),
                 args: vec![number(counter, span)],
-            },
+            })),
             span,
         )),
         span,
@@ -577,7 +577,7 @@ impl Instr<'_> {
             StatementKind::Expr(mut e) => {
                 self.count(span, "statement", out);
                 match &mut e.kind {
-                    ExprKind::Call { args, .. } => {
+                    ExprKind::Call(bx_call) => {let args = &mut bx_call.args;
                         for a in args.iter_mut() {
                             self.expr(a);
                         }
@@ -835,10 +835,10 @@ impl Instr<'_> {
                 let cond =
                     std::mem::replace(&mut **condition, Expression::new(ExprKind::Empty, cspan));
                 **condition = Expression::new(
-                    ExprKind::SystemCall {
+                    ExprKind::SystemCall(Box::new(SystemCallData {
                         name: COND_FN.to_string(),
                         args: vec![number(t, cspan), cond],
-                    },
+                    })),
                     cspan,
                 );
             }
@@ -853,7 +853,7 @@ impl Instr<'_> {
                     self.expr(p);
                 }
             }
-            ExprKind::Replication { exprs, .. } => {
+            ExprKind::Replication(bx_replication) => {let exprs = &mut bx_replication.exprs;
                 for p in exprs.iter_mut() {
                     self.expr(p);
                 }
@@ -862,7 +862,7 @@ impl Instr<'_> {
                 self.expr(expr);
                 self.expr(index);
             }
-            ExprKind::Call { args, .. } => {
+            ExprKind::Call(bx_call1) => {let args = &mut bx_call1.args;
                 for a in args.iter_mut() {
                     self.expr(a);
                 }
@@ -1441,10 +1441,10 @@ impl Simulator {
                     .collect::<Vec<_>>()
                     .join("."),
             ),
-            ExprKind::Index { expr, .. }
-            | ExprKind::RangeSelect { expr, .. }
-            | ExprKind::MemberAccess { expr, .. }
-            | ExprKind::Paren(expr) => Self::cov_lhs_base(expr),
+            ExprKind::Index { expr, .. } => { Self::cov_lhs_base(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; Self::cov_lhs_base(expr) },
+            ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; Self::cov_lhs_base(expr) },
+            ExprKind::Paren(expr) => { Self::cov_lhs_base(expr) },
             _ => None,
         }
     }
