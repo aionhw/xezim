@@ -136,3 +136,6 @@ mod queue_delete_row_keys;
 
 #[path = "perf/rooted_member_read.rs"]
 mod rooted_member_read;
+
+#[path = "perf/packed_elem_member_store.rs"]
+mod packed_elem_member_store;

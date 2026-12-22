@@ -304,7 +304,8 @@ thread_local! {}
 // §6.21: a class method's static local with an initializer compiles; the initializer runs once.
 // §6.21, §8.7: a constructor call keeps a method whose static local it writes on the interpreter.
 // §23.3.3, §7.2.1: a member of a parent-rooted port actual reads as a compiled bit range.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d2;
+// §7.4.1, §7.4.6: member stores into packed struct array elements compile.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d3;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -754,7 +755,8 @@ macro_rules! write_sig {
 // XZCMB105: `FmtSeg::Spec` gained the `zero` flag, changing the bincode
 // layout of `Insn::Format` inside persisted prepared-comb programs.
 // §23.3.3, §7.2.1: a member of a parent-rooted port actual reads as a compiled bit range.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB111";
+// §7.4.1, §7.4.6: member stores into packed struct array elements compile.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB112";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

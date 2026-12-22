@@ -55,6 +55,185 @@ impl<'a> BytecodeCompiler<'a> {
         Some((array, idx_reg, hi_reg, lo_reg, resized))
     }
 
+    /// §7.4.1, §7.2.1, §7.4.6: a store to a member of a selected element of
+    /// a packed array of packed structs (`next[i].cause = v`,
+    /// `next[i].n.q <= v`). The elements are structs, so the array's packed
+    /// dimensions stop at the element and `packed_path_dyn_range` cannot
+    /// place the member. Its low bit is the element's place in the declared
+    /// range (either direction, any base) times the element width, plus the
+    /// member's offset in the element. A constant index is one static range;
+    /// a run-time one is checked against the range first, and an index
+    /// outside it, or with an x or z bit, writes nothing (§7.4.6). These
+    /// stores used to send their statement, and any loop around it, to the
+    /// interpreter.
+    ///
+    /// On failure nothing is left behind: the instruction stream, register
+    /// counter and bail reason are restored, as in `try_packed_path`.
+    fn try_packed_elem_member_store(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        nba: bool,
+    ) -> bool {
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let saved_reason = self.bail_reason;
+        if self.packed_elem_member_store(lhs, val_reg, nba).is_some() {
+            return true;
+        }
+        self.truncate_insns(start);
+        self.next_reg = start_reg;
+        self.bail_reason = saved_reason;
+        false
+    }
+
+    fn packed_elem_member_store(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        nba: bool,
+    ) -> Option<()> {
+        let mut members: Vec<&str> = Vec::new();
+        let mut cur = lhs;
+        while let ExprKind::MemberAccess(access) = &cur.kind {
+            members.push(access.member.name.as_str());
+            cur = &access.expr;
+        }
+        let ExprKind::Index { expr: base, index } = &cur.kind else {
+            return None;
+        };
+        let ExprKind::Ident(hier) = &base.kind else {
+            return None;
+        };
+        if members.is_empty()
+            || hier.root.is_some()
+            || hier.path.iter().any(|s| !s.selects.is_empty())
+            || self.frame_bound_target(lhs)
+            || self.names_inlined_local(hier)
+            || self.lookup_array_name(hier).is_some()
+            || self.is_multi_dim_array(hier)
+        {
+            return None;
+        }
+        members.reverse();
+        let member = members.join(".");
+        let id = self.lookup_signal_id(hier)?;
+        // The layout and the declared range must be those of the signal just
+        // resolved, under a key that names that signal: a bare leaf can name
+        // a same-named variable of another scope.
+        let raw = Self::hier_raw_name(hier);
+        let mut keys = Vec::with_capacity(2);
+        if !raw.contains('.')
+            && let Some(scope) = &self.scope_hint
+        {
+            keys.push(cat_dot(scope, &raw));
+        }
+        keys.push(raw);
+        let key = keys
+            .into_iter()
+            .find(|k| self.lookup_signal_id_by_name(k) == Some(id))?;
+        let layout = self
+            .packed_struct_layouts?
+            .get(key.as_str())
+            .filter(|l| !l.is_mixed)?;
+        // The array's declared range, then the element's bits.
+        let dims = self.packed_full_dims?.get(key.as_str())?;
+        let (&dim, elem_dims) = dims.as_slice().split_first()?;
+        let count = dim.0.abs_diff(dim.1) + 1;
+        let ew = layout.total_width;
+        let f = *layout.get(&member)?;
+        let elem_bits: u64 = elem_dims.iter().map(|&(l, r)| l.abs_diff(r) + 1).product();
+        let signal_w = self.signal_widths.get(id).copied().map(u64::from);
+        if ew == 0
+            || f.width == 0
+            || elem_bits != u64::from(ew)
+            || u64::from(ew).checked_mul(count) != signal_w
+        {
+            return None;
+        }
+        let two_state = self.packed_member_store_two_state(id, &key, &member)?;
+        let resized = self.alloc_reg();
+        self.emit(Insn::Move(resized, val_reg));
+        self.emit(Insn::Resize(resized, f.width));
+        if two_state && !self.stored_value_two_state(resized) {
+            self.emit(Insn::DropXz(resized));
+        }
+        let sig = as_sig_id(id);
+        if !self.is_xz_literal(index)
+            && let Some(label) = self.plain_const_index(index)
+        {
+            let phys = Self::label_to_phys(dim, label);
+            if phys >= 0 && (phys as u64) < count {
+                let lo = u32::try_from(phys)
+                    .ok()?
+                    .checked_mul(ew)?
+                    .checked_add(f.offset)?;
+                let hi = lo + f.width - 1;
+                self.emit(if nba {
+                    Insn::NbaAssignRange(NbaAssignRangeData::boxed(sig, hi, lo, resized))
+                } else {
+                    Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(sig, hi, lo, resized))
+                });
+            }
+            return Some(());
+        }
+        if self.lrm_self_width(index) > 64 {
+            return None;
+        }
+        let slot = self.compile_packed_store_slot(index, dim)?;
+        let pos = self.alloc_reg();
+        self.emit(Insn::Move(pos, slot));
+        self.emit(Insn::ClearSigned(pos));
+        let count_reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(
+            count_reg,
+            Box::new(Value::from_u64(count, 64)),
+        ));
+        let valid = self.alloc_reg();
+        self.emit(Insn::Lt(valid, pos, count_reg));
+        let skip = self.insns.len();
+        self.emit(Insn::BranchIfFalse(valid, 0));
+        let ew_reg = self.alloc_reg();
+        self.emit(Insn::LoadConst(
+            ew_reg,
+            Box::new(Value::from_u64(u64::from(ew), 64)),
+        ));
+        let elem_lo = self.alloc_reg();
+        self.emit(Insn::Mul(elem_lo, pos, ew_reg));
+        let lo = if f.offset == 0 {
+            elem_lo
+        } else {
+            let off = self.alloc_reg();
+            self.emit(Insn::LoadConst(
+                off,
+                Box::new(Value::from_u64(u64::from(f.offset), 64)),
+            ));
+            let lo = self.alloc_reg();
+            self.emit(Insn::Add(lo, elem_lo, off));
+            lo
+        };
+        let hi = if f.width == 1 {
+            lo
+        } else {
+            let span = self.alloc_reg();
+            self.emit(Insn::LoadConst(
+                span,
+                Box::new(Value::from_u64(u64::from(f.width - 1), 64)),
+            ));
+            let hi = self.alloc_reg();
+            self.emit(Insn::Add(hi, lo, span));
+            hi
+        };
+        self.emit(if nba {
+            Insn::NbaAssignRangeDyn(NbaAssignRangeDynData::boxed(sig, hi, lo, resized))
+        } else {
+            Insn::BlockingAssignRangeDyn(BlockingAssignRangeDynData::boxed(sig, hi, lo, resized))
+        });
+        let end = self.insns.len() as u32;
+        self.insns[skip] = Insn::BranchIfFalse(valid, end);
+        Some(())
+    }
+
     /// A packed lvalue PATH that mixes several dynamic steps:
     /// `sig[i][j]`, `sig[i].m`, `sig[i][hi:lo]`, `sig[i][b +: w]` and the
     /// dotted-member roots those accept (`s.arr[i].f`).
@@ -636,7 +815,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.truncate_insns(start);
         self.next_reg = start_reg;
         self.bail_reason = saved_reason;
-        false
+        self.try_packed_elem_member_store(lhs, val_reg, nba)
     }
 
     fn try_packed_path_nba(&mut self, lhs: &Expression, val_reg: RegId) -> bool {
@@ -2309,6 +2488,10 @@ impl<'a> BytecodeCompiler<'a> {
                         off,
                         resized,
                     )));
+                    return true;
+                }
+                // `next[i].cause = v` on a packed array of packed structs.
+                if self.try_packed_elem_member_store(lhs, val_reg, false) {
                     return true;
                 }
                 self.bail("blocking_target_member_access");
