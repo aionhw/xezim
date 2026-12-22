@@ -223,6 +223,43 @@ impl Simulator {
         out.push_str(std::str::from_utf8(&buf[k..]).unwrap_or("0"));
     }
 
+    /// The storage of the associative array `base` names, when it is keyed
+    /// by an unpacked struct (§7.8.5): `base` itself, the object's property
+    /// inside a method, or a class member's instance-scoped store, as
+    /// [`Self::flat_member_name`] keys each.
+    fn struct_keyed_assoc_store(&self, base: &str) -> Option<String> {
+        let store = if self.is_associative_array(base) {
+            match self.instance_assoc_member(base) {
+                Some(st)
+                    if self.this_stack.last().copied().flatten().is_some()
+                        && self.is_associative_array(&st) =>
+                {
+                    st
+                }
+                _ => base.to_string(),
+            }
+        } else if base.ends_with(']') && self.assoc_struct_key_type(base).is_some() {
+            // §7.4.5: a declared row no write has made yet (`m[k1]` of
+            // `int m [uk_t][uk_t]` before `m[k1][k2] = v`) is keyed as its
+            // own dimension is declared.
+            base.to_string()
+        } else if !self.no_class_objects()
+            && !self.has_array_entry(base)
+            && !self.has_dynamic_array(base)
+        {
+            let st = self.resolve_locator_storage(base);
+            if st == base || !(self.is_associative_array(&st) || st.ends_with(']')) {
+                return None;
+            }
+            st
+        } else {
+            return None;
+        };
+        self.assoc_struct_key_type(&store)
+            .is_some()
+            .then_some(store)
+    }
+
     pub(in crate::compiler::simulator) fn flat_member_name(
         &mut self,
         e: &Expression,
@@ -330,6 +367,16 @@ impl Simulator {
                         None => self.flat_member_name(expr)?,
                     },
                 };
+                // §7.8.5: an element of an array keyed by an unpacked struct
+                // is named by the key's canonical spelling, as a member write
+                // names it (`resolve_assoc_struct_elem`). The index's value
+                // as one vector names no element of it.
+                if self.may_key_by_struct(&base)
+                    && let Some(store) = self.struct_keyed_assoc_store(&base)
+                {
+                    let key = self.eval_assoc_key(&store, index)?;
+                    return Some(Self::name_with_key(&base, &key.to_canon_string()));
+                }
                 // §7.10.1 (#1809): `$` names the last element of the queue
                 // indexed — resolve class-property queues (`q`, `this.q`,
                 // `h.q`) to their backing storage key before reading size.
@@ -354,13 +401,28 @@ impl Simulator {
                 // format — a STRING key rendered via to_i64 collapsed to its
                 // byte value ("sa[k]" became "sa[107]"), so writes and the
                 // registered read paths disagreed on the element's name.
+                // §7.8.6: an integral key with an X or Z bit names no
+                // element. A write with it is ignored and a read returns the
+                // default, so it names none here (`aa[0]` was named instead).
                 if self.is_associative_array(&base) {
                     if self.this_stack.last().copied().flatten().is_some()
                         && let Some(st) = self.instance_assoc_member(&base)
                         && self.is_associative_array(&st)
                     {
+                        if iv.has_xz()
+                            && self.assoc_key_from_val(&st, &iv).is_none()
+                            && self.xz_key_is_invalid(index)
+                        {
+                            return None;
+                        }
                         let key = self.assoc_key_str(&st, &iv);
                         return Some(format!("{}[{}]", base, key));
+                    }
+                    if iv.has_xz()
+                        && self.assoc_key_from_val(&base, &iv).is_none()
+                        && self.xz_key_is_invalid(index)
+                    {
+                        return None;
                     }
                     let key = self.assoc_key_str(&base, &iv);
                     let mut out = String::with_capacity(base.len() + key.len() + 2);
@@ -380,6 +442,12 @@ impl Simulator {
                 {
                     let st = self.resolve_locator_storage(&base);
                     if st != base && self.is_associative_array(&st) {
+                        if iv.has_xz()
+                            && self.assoc_key_from_val(&st, &iv).is_none()
+                            && self.xz_key_is_invalid(index)
+                        {
+                            return None;
+                        }
                         let key = self.assoc_key_str(&st, &iv);
                         return Some(format!("{}[{}]", base, key));
                     }

@@ -303,6 +303,11 @@ pub(super) struct BlockScopeSave {
     /// A suspend-aware for/foreach loop closes its variable scope at the same sentinel.
     pub(super) loop_vars: Vec<LoopVarSnapshot>,
     pub(super) owns_loop_frame: bool,
+    /// §7.8.5, §12.7.3: the store of a blocking-body `foreach` over an
+    /// array keyed by an unpacked struct. Each iteration binds the loop
+    /// variable's members to its key (`ForeachTail`); `loop_vars` holds
+    /// what they hid.
+    pub(super) struct_key_arr: Option<String>,
     /// Enclosing collection renames (`local_dyn`) the block's collection
     /// declarations shadow, moved aside so the inner declaration cannot
     /// clean the outer storage up.

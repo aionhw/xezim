@@ -232,9 +232,19 @@ impl Simulator {
         // clobbered a[0]. The right-hand side is still evaluated by the caller
         // (its side effects stand); only the store is dropped.
         if let ExprKind::Index { expr: base, index } = &lhs.kind {
-            if !Self::expr_is_stream(base) && self.assoc_struct_key_type_for_expr(base).is_none() {
+            // §7.8.5: a key of a dimension declared with an unpacked struct
+            // type is no vector, and the write path evaluates it once
+            // (`m[k1][f()]` of `int m [uk_t][uk_t]`, before any write made
+            // the row `m[k1]`).
+            if !Self::expr_is_stream(base)
+                && self.assoc_struct_key_type_for_expr(base).is_none()
+                && !(matches!(base.kind, ExprKind::Index { .. })
+                    && self.declared_struct_key_below(base).is_some())
+            {
                 let iv = self.eval_expr(index);
-                if iv.has_xz() && !iv.is_real {
+                // An unpacked-struct key read as one vector has X bits; it
+                // still names an element.
+                if iv.has_xz() && !iv.is_real && self.xz_key_is_invalid(index) {
                     let store = self.expr_assoc_name(base).or_else(|| self.flat_member_name(base));
                     if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
                         self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));

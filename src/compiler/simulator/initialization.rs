@@ -6255,6 +6255,7 @@ impl Simulator {
             instance_event_waiters: InstanceEventWaiters::default(),
             late_resume_epoch: 0,
             fe_trusted_types: HashSet::default(),
+            fe_member_saves: Vec::new(),
             pid_src_file: HashMap::default(),
             cg_event_waiters: Vec::new(),
             cg_named_event_waiters: HashMap::default(),

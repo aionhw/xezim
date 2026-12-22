@@ -2239,8 +2239,7 @@ impl Simulator {
         }
         let mut name = root_name.clone();
         for index in selectors.into_iter().rev() {
-            let value = self.eval_expr(index);
-            let key = self.nested_level_key(&name, &root_name, &value);
+            let key = self.nested_level_key_of(&name, &root_name, index)?;
             name = Self::name_with_key(&name, &key);
         }
         Some(name)
