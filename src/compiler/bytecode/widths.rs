@@ -489,10 +489,11 @@ impl<'a> BytecodeCompiler<'a> {
                 let ExprKind::Ident(h) = &func.kind else {
                     return None;
                 };
-                if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                if h.root.is_some() {
                     return None;
                 }
-                let name = self.scoped_callee_name(h.path[0].name.name.clone())?;
+                // §26.3: `P::name` resolves as the inliner resolves it.
+                let name = self.resolve_sra_callee(func)?;
                 let fd = self.functions.and_then(|f| f.get(&name))?;
                 self.decl_signedness(&fd.return_type, Some(name.as_str()))
             }
@@ -990,11 +991,10 @@ impl<'a> BytecodeCompiler<'a> {
                 {
                     return w;
                 }
+                // §26.3: `P::name` resolves as the inliner resolves it.
                 if let ExprKind::Ident(h) = &func.kind
                     && h.root.is_none()
-                    && h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && let Some(name) = self.scoped_callee_name(h.path[0].name.name.clone())
+                    && let Some(name) = self.resolve_sra_callee(func)
                     && let Some(fd) = self.functions.and_then(|f| f.get(&name))
                     && !matches!(fd.return_type, crate::ast::types::DataType::Void(_))
                 {

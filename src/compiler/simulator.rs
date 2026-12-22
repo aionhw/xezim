@@ -307,7 +307,8 @@ thread_local! {}
 // §7.4.1, §7.4.6: member stores into packed struct array elements compile.
 // §7.4.1, §11.8.1, §12.5: members of packed-array-of-struct formal elements, selects on them
 // and parenthesized case selectors compile.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d4;
+// §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d5;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -760,7 +761,8 @@ macro_rules! write_sig {
 // §7.4.1, §7.4.6: member stores into packed struct array elements compile.
 // §7.4.1, §11.8.1, §12.5: members of packed-array-of-struct formal elements, selects on them
 // and parenthesized case selectors compile.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB113";
+// §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB114";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

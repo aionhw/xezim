@@ -151,3 +151,9 @@ mod case_paren_selector;
 
 #[path = "perf/formal_struct_elem_selects.rs"]
 mod formal_struct_elem_selects;
+
+#[path = "perf/pkg_call_loop.rs"]
+mod pkg_call_loop;
+
+#[path = "perf/pkg_call_scope.rs"]
+mod pkg_call_scope;

@@ -130,11 +130,15 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
+                // §26.3: `P::name` resolves as the inliner resolves it, not
+                // by its leaf, which may be another scope's subroutine.
                 let raw = Self::hier_raw_name(h);
                 self.functions
-                    .and_then(|f| {
-                        f.get(&raw)
-                            .or_else(|| raw.rsplit('.').next().and_then(|l| f.get(l)))
+                    .and_then(|f| match self.resolve_sra_callee(func) {
+                        Some(name) => f.get(&name),
+                        None => f
+                            .get(&raw)
+                            .or_else(|| raw.rsplit('.').next().and_then(|l| f.get(l))),
                     })
                     .is_some_and(|fd| {
                         matches!(

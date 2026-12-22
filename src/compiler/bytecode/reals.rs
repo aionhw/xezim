@@ -71,14 +71,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// §13.4.1: `func` names a function (or DPI import) declared to return
     /// a real type, so a call of it is real-typed: `fr(x) / 2` divides as
     /// reals instead of truncating the result to an integer first.
+    /// A `P::name` callee resolves as the inliner resolves it (§26.3).
     fn call_returns_real(&self, func: &Expression) -> bool {
-        let ExprKind::Ident(h) = &func.kind else {
-            return false;
-        };
-        if h.path.len() != 1 || !h.path[0].selects.is_empty() {
-            return false;
-        }
-        let Some(name) = self.scoped_callee_name(h.path[0].name.name.clone()) else {
+        let Some(name) = self.resolve_sra_callee(func) else {
             return false;
         };
         let real = |fd: &FunctionDeclaration| self.decl_is_real(&fd.return_type, Some(&name));
@@ -658,13 +653,8 @@ impl<'a> BytecodeCompiler<'a> {
                 _ => true,
             } },
             ExprKind::Call(bx_call3) => {let func = &bx_call3.func;
-                let ExprKind::Ident(h) = &func.kind else {
-                    return true;
-                };
-                if h.path.len() != 1 || !h.path[0].selects.is_empty() {
-                    return true;
-                }
-                let Some(name) = self.scoped_callee_name(h.path[0].name.name.clone()) else {
+                // §26.3: `P::name` resolves as the inliner resolves it.
+                let Some(name) = self.resolve_sra_callee(func) else {
                     return true;
                 };
                 // §13.4.1: a call has its declared return type.
