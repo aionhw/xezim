@@ -160,6 +160,10 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     // Not an array — bit-select on a plain packed signal; width = 1.
                     1
+                } else if let Some(w) = self.local_select_elem_width(expr) {
+                    // §7.4.1: an element below the outer dimension of a
+                    // register-backed packed local (`t3[1][2] = v`).
+                    w
                 } else if self.plain_unpacked_elem(expr).is_some() {
                     // A bit of one unpacked-array element (`arr[i][j]`): the
                     // context width of its RHS is 1 (§11.6.1), not 32.
@@ -195,8 +199,13 @@ impl<'a> BytecodeCompiler<'a> {
                     // dimension. Sizing the target by the label count wrote
                     // 6 of the 48 bits of `assign a[0][5:0] = b` on
                     // `logic [3:0][5:0][7:0] a`.
-                    Some(n) => match self.part_select_elem(base) {
-                        Some((_, ew)) => n.saturating_mul(ew),
+                    // §7.4.1: a register-backed local's own shape first; the
+                    // design's tables describe signals.
+                    Some(n) => match self
+                        .local_select_elem_width(base)
+                        .or_else(|| self.part_select_elem(base).map(|(_, ew)| ew))
+                    {
+                        Some(ew) => n.saturating_mul(ew),
                         None => n,
                     },
                     None => 32,
@@ -1012,7 +1021,12 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Concatenation(parts) => parts.iter().map(|p| self.expr_max_width(p)).sum(),
             ExprKind::RangeSelect(bx_range_select3) => {let (base, left, right, kind) = (&bx_range_select3.expr, &bx_range_select3.left, &bx_range_select3.right, &bx_range_select3.kind);
                 // §7.4.3: a select of whole elements is that many elements wide.
-                let ew = self.part_select_elem(base).map_or(1, |(_, w)| w);
+                // A register-backed local's own shape comes first: the
+                // design's tables describe signals (§7.4.1).
+                let ew = self
+                    .local_select_elem_width(base)
+                    .or_else(|| self.part_select_elem(base).map(|(_, w)| w))
+                    .unwrap_or(1);
                 match kind {
                     RangeKind::Constant => {
                         if let (Some(l), Some(r)) =
@@ -1054,6 +1068,13 @@ impl<'a> BytecodeCompiler<'a> {
                     || self.member_string_coll_elem_base(base) =>
             {
                 8
+            }
+            // §7.4.1: an element select of a register-backed packed local
+            // (`t[2]`, `t3[1][2]`) is the element its dimension holds; the
+            // design's tables below describe signals, and a block local
+            // named like none of them was sized as one bit.
+            ExprKind::Index { expr: base, .. } if self.local_select_elem_width(base).is_some() => {
+                self.local_select_elem_width(base).unwrap_or(1)
             }
             ExprKind::Index { expr: base, .. } => match &base.kind {
                 // An index select is ONE BIT only when the base is a plain

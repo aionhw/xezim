@@ -547,6 +547,21 @@ impl<'a> BytecodeCompiler<'a> {
         crate::compiler::elaborate::packed_full_dims_of(dt, p)
             .or_else(|| crate::compiler::elaborate::packed_full_dims_chained(dt, p, tt))
             .and_then(|d| d.first().copied())
+            // §7.4.1: an array of packed structs or enums (`s_t [4:1] a`)
+            // has its outer dimension in the declaration only.
+            .or_else(|| {
+                use crate::ast::types::{DataType, PackedDimension};
+                let DataType::TypeReference { dimensions, .. } = dt else {
+                    return None;
+                };
+                let PackedDimension::Range { left, right, .. } = dimensions.first()? else {
+                    return None;
+                };
+                let eval = |e: &Expression| {
+                    crate::compiler::elaborate::const_eval_i64_with_params(e, Some(p))
+                };
+                Some((eval(left)?, eval(right)?))
+            })
             .is_some_and(|(l, r)| l < r || l.min(r) != 0)
     }
 
