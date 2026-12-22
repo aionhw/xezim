@@ -1232,6 +1232,8 @@ mod member_new_specialization;
 mod class_param_width_paths;
 #[path = "classes/randc_wide_699.rs"]
 mod randc_wide_699;
+#[path = "classes/static_routine_handle_array_s3.rs"]
+mod static_routine_handle_array_s3;
 
 #[path = "classes/class_string_queue_concatenation.rs"]
 mod class_string_queue_concatenation;
