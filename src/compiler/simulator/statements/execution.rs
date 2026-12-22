@@ -3176,7 +3176,7 @@ impl Simulator {
             if let Some(id) = id_opt
                 && self.nba_behind_queued_partial(id)
             {
-                self.nba_queue.push(NbaEntry {
+                self.queue_slow_nba(NbaEntry {
                     value: val.resize_for_assign(w),
                     resolved_id: Some(id),
                     slow: None,
@@ -3205,7 +3205,7 @@ impl Simulator {
                 let static_key = self.nba_static_key_for_lvalue(lvalue);
                 let this_handle = self.this_stack.last().copied().flatten();
                 let class_context = self.class_context_stack.last().cloned().flatten();
-                self.nba_queue.push(NbaEntry {
+                self.queue_slow_nba(NbaEntry {
                     value: qval,
                     resolved_id: None,
                     slow: Some(Box::new(NbaSlow {

@@ -4991,7 +4991,7 @@ impl Simulator {
     /// merge into the existing pending value in source order.
     pub(super) fn enqueue_context_nba(&mut self, entry: NbaEntry, delay: u64) {
         if delay == 0 {
-            self.nba_queue.push(entry);
+            self.queue_slow_nba(entry);
         } else {
             let seq = self.nba_seq_counter;
             self.nba_seq_counter += 1;
@@ -5000,6 +5000,27 @@ impl Simulator {
                 DelayedNba::Partial(entry),
             );
         }
+    }
+
+    /// §4.6 b), §10.4.2: queue an update that commits through its lvalue. The
+    /// updates scheduled after it go behind it, so they no longer merge into
+    /// the ones already in `nba_fast`: in `v[i +: 4] <= a; v[i] <= 1;` the bit
+    /// store can be compiled code and the slice store interpreted.
+    pub(super) fn queue_slow_nba(&mut self, entry: NbaEntry) {
+        // Native code may still hold updates scheduled before this one.
+        self.drain_jit_nba_side_queue();
+        let len = self.nba_fast.len();
+        self.nba_fast_index.split_at(len);
+        self.nba_queue_after.push(len as u32);
+        self.nba_queue.push(entry);
+    }
+
+    /// The mask of an `nba_fast` entry that writes bit `bit` of signal `id`:
+    /// `None`, which commits the whole value, for a one-bit signal.
+    pub(super) fn nba_one_bit_mask(&self, id: usize, bit: usize) -> Option<Value> {
+        let width = self.signal_widths[id];
+        (width > 1)
+            .then(|| super::bytecode_runtime::nba_range_mask(width, bit as i64, bit as i64))
     }
 
     pub(super) fn try_schedule_static_packed_nba(
@@ -5150,11 +5171,10 @@ impl Simulator {
     }
 
     /// §4.6 b), §10.4.2: nonblocking updates to one variable commit in the
-    /// order they were scheduled. A whole-signal update goes to `nba_fast`,
-    /// which commits before `nba_queue`, so a partial one (a struct member,
-    /// a bit- or part-select, a concatenation piece) queued BEFORE a whole one
-    /// to the same signal used to win over it: `bus.vld <= 1'b0; bus <= PKT;`
-    /// left `vld` at 0. Returns whether a whole or element update of signal
+    /// order they were scheduled. `apply_nba` keeps that order between
+    /// `nba_fast` and `nba_queue`; the interpreter's own updates of a signal
+    /// also stay in one queue, where `supersede_clocking_drives` reads them in
+    /// order. Returns whether a whole or element update of signal
     /// `id` must queue behind one already waiting in `nba_queue`; the queued
     /// update is applied to the value the variable holds when the window
     /// commits, so a blocking write to its other bits in the meantime
@@ -5552,20 +5572,14 @@ impl Simulator {
         self.nba_queue_noted = 0;
         let mut nba = std::mem::take(&mut self.nba_fast);
 
-        for entry in nba.drain(..) {
+        let mut fast = nba.drain(..);
+        if !self.nba_queue.is_empty() {
+            self.apply_slow_nbas(&mut fast);
+        }
+        for entry in fast {
             self.apply_nba_entry(entry);
         }
         self.nba_fast = nba;
-        // Drain nba_queue by-value so the per-entry lhs Expression and value
-        // Value can be moved into the call site instead of cloned. The
-        // previous `for i in 0..self.nba_queue.len() { … self.nba_queue[i].lhs.clone() … }`
-        // pattern existed because we needed to release the borrow on
-        // `self.nba_queue` before calling `self.assign_value(&self, &mut self)`;
-        // mem::take achieves the same release without the clones.
-        let queue = std::mem::take(&mut self.nba_queue);
-        for entry in queue {
-            self.drain_nba_entry(entry);
-        }
         // §15.5.2 deferred `->>` triggers fire with the NBA flush.
         if !self.pending_nba_triggers.is_empty() {
             let evs = std::mem::take(&mut self.pending_nba_triggers);
@@ -5582,6 +5596,25 @@ impl Simulator {
             for key in ievs {
                 self.fire_instance_event(key);
             }
+        }
+    }
+
+    /// §4.6 b), §10.4.2: commit `nba_queue`, each entry after the entries of
+    /// `nba_fast` that were scheduled before it. What `fast` still holds then
+    /// was scheduled after the last one.
+    #[inline(never)]
+    fn apply_slow_nbas(&mut self, fast: &mut std::vec::Drain<'_, NbaFast>) {
+        // By value, so each entry's lvalue and value move into the commit.
+        let queue = std::mem::take(&mut self.nba_queue);
+        let after = std::mem::take(&mut self.nba_queue_after);
+        debug_assert_eq!(queue.len(), after.len());
+        let mut done = 0;
+        for (entry, after) in queue.into_iter().zip(after) {
+            for f in fast.by_ref().take((after - done) as usize) {
+                self.apply_nba_entry(f);
+            }
+            done = after;
+            self.drain_nba_entry(entry);
         }
     }
 

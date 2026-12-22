@@ -178,6 +178,7 @@ impl Simulator {
                 if *ov == val_bits & mask
                     && *ox == xz_bits & mask
                     && self.nba_fast_index.get(id).is_none()
+                    && self.nba_queue.is_empty()
                 {
                     return;
                 }
@@ -185,6 +186,7 @@ impl Simulator {
                 if ov == val_bits & mask
                     && ox == xz_bits & mask
                     && self.nba_fast_index.get(id).is_none()
+                    && self.nba_queue.is_empty()
                 {
                     return;
                 }
