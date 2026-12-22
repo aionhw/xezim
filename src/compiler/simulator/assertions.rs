@@ -2248,8 +2248,10 @@ impl Simulator {
                     sub.ever[0] = true;
                     sub.runs[0] = SvaRun::with_env(env.clone());
                     if !alive_r {
-                        sub.runs[1] = SvaRun::with_env(env);
+                        sub.runs[1] = SvaRun::with_env(env.clone());
                     }
+                    // §16.10: the local variables last as long as the attempt.
+                    sub.env = env;
                     return (out, true);
                 }
                 // `left` failed before `right` matched: the compound is
@@ -5597,6 +5599,11 @@ impl Simulator {
             ExprKind::Binary { left, right, .. } => {
                 self.collect_past_arg_names(left, out);
                 self.collect_past_arg_names(right, out);
+            }
+            // §16.10: a match item, `(e, v = $past(x))`.
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                self.collect_past_arg_names(lvalue, out);
+                self.collect_past_arg_names(rvalue, out);
             }
             ExprKind::Unary { operand, .. } => {
                 self.collect_past_arg_names(operand, out);

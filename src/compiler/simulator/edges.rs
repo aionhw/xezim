@@ -1562,6 +1562,11 @@ impl Simulator {
             ExprKind::SvaClocked(bx_sva_clocked2) => {let body = &bx_sva_clocked2.body;
                 Self::collect_sampled_sites_expr(body, out);
             }
+            // §16.10: a match item, `(e, v = $past(x))`.
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                Self::collect_sampled_sites_expr(lvalue, out);
+                Self::collect_sampled_sites_expr(rvalue, out);
+            }
             ExprKind::Inside(bx_inside) => {let (expr, ranges) = (&bx_inside.expr, &bx_inside.ranges);
                 Self::collect_sampled_sites_expr(expr, out);
                 for r in ranges {
@@ -1710,6 +1715,10 @@ impl Simulator {
                 self.scan_sampled_expr(operand)
             }
             ExprKind::SvaClocked(bx_sva_clocked3) => { let body = &bx_sva_clocked3.body; self.scan_sampled_expr(body) },
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                self.scan_sampled_expr(lvalue);
+                self.scan_sampled_expr(rvalue);
+            }
             ExprKind::Inside(bx_inside1) => {let (expr, ranges) = (&bx_inside1.expr, &bx_inside1.ranges);
                 self.scan_sampled_expr(expr);
                 for r in ranges {
