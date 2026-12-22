@@ -3129,6 +3129,17 @@ impl<'a> BytecodeCompiler<'a> {
         }
         if h.root.is_none() && h.path.len() == 1 {
             let bare = h.path[0].name.name.as_str();
+            // #2250 / §12.7.3, §7.4, §7.5: a `foreach` over a formal declared
+            // through a typedef of an unpacked array, queue or dynamic array
+            // visits its elements at run time, like the control `int q[$]`.
+            // The formal's placeholder register is sized by the ELEMENT type,
+            // so walking its bits below would visit `elem_width` zeros (for a
+            // `typedef int qi_t[$]`, 32 zeros) instead of the actual elements.
+            if self.local_var_regs.contains_key(bare)
+                && self.is_typedef_inferred_collection_formal(bare)
+            {
+                return None;
+            }
             if let Some(ab) = self.local_var_array.get(bare) {
                 let lo = ab.lo;
                 let hi = ab.lo + ab.regs.len() as i64 - 1;
@@ -3263,6 +3274,29 @@ impl<'a> BytecodeCompiler<'a> {
         }
 
         (!dims.is_empty()).then_some(dims)
+    }
+
+    /// Is `name` a formal declared through a typedef that carries unpacked
+    /// collection dimensions (`typedef int qi_t[$]`, `typedef byte bq_t[]`)?
+    /// The compiled binding sizes such a formal's placeholder register by the
+    /// element type, so `fixed_foreach_dims` must NOT walk its bits as fixed
+    /// packed dims; a `foreach` over it falls back to the interpreter, the
+    /// same as over a formal declared with the unpacked dimension itself
+    /// (`int q[$]`). Mirrors the `unpacked_alias` test in the class-method
+    /// formal binder (class_methods.rs).
+    pub(super) fn is_typedef_inferred_collection_formal(&self, name: &str) -> bool {
+        let Some(ports) = self.method_formal_types else {
+            return false;
+        };
+        let Some(i) = ports.iter().position(|p| p.name.name == name) else {
+            return false;
+        };
+        let dt = Self::port_effective_type(ports, i);
+        matches!(dt,
+            crate::ast::types::DataType::TypeReference { name: tn, .. }
+            if self
+                .typedef_entry(&self.typedef_coll_dims, tn, None)
+                .is_some_and(|(_, dims)| !dims.is_empty()))
     }
 
     /// Compile a `foreach (arr[i, j, ...])` over fixed-bounds dimensions into
