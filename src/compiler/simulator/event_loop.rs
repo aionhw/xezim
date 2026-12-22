@@ -3332,6 +3332,10 @@ impl Simulator {
         chatter!("[PROF] vm_direct_calls={}", self.vm_direct_calls);
         chatter!("[PROF] queue_elem_moves={}", self.queue_elem_moves);
         chatter!(
+            "[PROF] row_clear_keys={}",
+            super::statements::ROW_CLEAR_KEYS.load(std::sync::atomic::Ordering::Relaxed)
+        );
+        chatter!(
             "[PROF] delayed_queue_visits={}",
             self.delayed_updates.visits()
         );

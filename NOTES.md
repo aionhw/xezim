@@ -87,6 +87,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Look only at a queue's or dynamic array's own rows of the declared-type
+  table on `delete()`, through its ordered index of dotted names, instead of
+  scanning every variable of the design at each call (§7.10.2.3, §7.5.3). The
+  `row_clear_keys` profile counter counts the keys the deletes visit.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
