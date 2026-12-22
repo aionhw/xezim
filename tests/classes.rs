@@ -1735,3 +1735,6 @@ mod class_param_hides_module_constant;
 
 #[path = "classes/anon_enum_class_property.rs"]
 mod anon_enum_class_property;
+
+#[path = "classes/extern_method_class_only.rs"]
+mod extern_method_class_only;
