@@ -4294,6 +4294,11 @@ impl Simulator {
                     Self::collect_select_operands(p, out);
                 }
              }
+            ExprKind::Replication(rep) => {
+                for p in &rep.exprs {
+                    Self::collect_select_operands(p, out);
+                }
+            }
             _ => {}
         }
     }
@@ -4697,6 +4702,11 @@ impl Simulator {
                         collect_ident_names(p, out);
                     }
                  }
+                ExprKind::Replication(rep) => {
+                    for p in &rep.exprs {
+                        collect_ident_names(p, out);
+                    }
+                }
                 // §9.4.2: an ARBITRARY expression is a legal event control —
                 // `always @(a + 1)` must fire on every change of `a`. These
                 // shapes collected NO identifiers, so the block armed on an
@@ -5876,6 +5886,7 @@ impl Simulator {
                     || self.expr_reads_frame_local(else_expr)
             }
             ExprKind::Concatenation(parts) => parts.iter().any(|p| self.expr_reads_frame_local(p)),
+            ExprKind::Replication(rep) => rep.exprs.iter().any(|p| self.expr_reads_frame_local(p)),
             _ => false,
         }
     }
@@ -5937,6 +5948,11 @@ impl Simulator {
             }
             ExprKind::Concatenation(parts) => {
                 for p in parts {
+                    self.freeze_frame_locals(p);
+                }
+            }
+            ExprKind::Replication(rep) => {
+                for p in &mut rep.exprs {
                     self.freeze_frame_locals(p);
                 }
             }
@@ -6086,6 +6102,7 @@ impl Simulator {
                     || self.expr_selects_array_cell(else_expr)
             }
             ExprKind::Concatenation(parts) => parts.iter().any(|p| self.expr_selects_array_cell(p)),
+            ExprKind::Replication(rep) => rep.exprs.iter().any(|p| self.expr_selects_array_cell(p)),
             _ => false,
         }
     }
@@ -6174,6 +6191,11 @@ impl Simulator {
                     self.collect_selected_cells(p, out);
                 }
              }
+            ExprKind::Replication(rep) => {
+                for p in &rep.exprs {
+                    self.collect_selected_cells(p, out);
+                }
+            }
             _ => {}
         }
     }
@@ -6395,6 +6417,11 @@ impl Simulator {
             }
             ExprKind::Concatenation(parts) => {
                 for p in parts {
+                    Self::collect_condition_read_names(p, out);
+                }
+            }
+            ExprKind::Replication(rep) => {
+                for p in &rep.exprs {
                     Self::collect_condition_read_names(p, out);
                 }
             }
