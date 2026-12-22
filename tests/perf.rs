@@ -133,3 +133,6 @@ mod runtime_delay_ca_compiled;
 
 #[path = "perf/queue_delete_row_keys.rs"]
 mod queue_delete_row_keys;
+
+#[path = "perf/rooted_member_read.rs"]
+mod rooted_member_read;

@@ -1220,7 +1220,20 @@ impl<'a> BytecodeCompiler<'a> {
         hier: &HierarchicalIdentifier,
     ) -> Option<(usize, String, String, u32, u32)> {
         let fields_tbl = self.packed_struct_layouts?;
-        if hier.root.is_some() || hier.path.iter().any(|s| !s.selects.is_empty()) {
+        // §23.3.3, §23.6: an expression port actual substituted into the
+        // child's body (core's `mark_actual_rooted`) is `$root`-marked and
+        // spelt with the parent's absolute flattened name, so its base is
+        // found as `lookup_signal_id` finds a rooted name: as written, or
+        // without the top module's prefix, and never under the child's
+        // scope, where a same-named variable of the child would capture it.
+        // A member of such an actual used to go to the interpreter
+        // (`ident_lookup`) on every read.
+        let rooted = match hier.root {
+            None => false,
+            Some(crate::ast::expr::HierRoot::Root) => true,
+            Some(_) => return None,
+        };
+        if hier.path.iter().any(|s| !s.selects.is_empty()) {
             return None;
         }
         let raw = Self::hier_raw_name(hier);
@@ -1229,12 +1242,21 @@ impl<'a> BytecodeCompiler<'a> {
             let scoped = self
                 .scope_hint
                 .as_ref()
+                .filter(|_| !rooted)
                 .map(|scope| format!("{}.{}", scope, base))
                 .and_then(|q| Some((*self.signal_name_to_id.get(q.as_str())?, q)));
-            let Some((base_id, key)) = scoped.or_else(|| {
-                let id = *self.signal_name_to_id.get(base)?;
-                Some((id, base.to_string()))
-            }) else {
+            let top_rest = || {
+                let top = self.top_module_name.as_ref().filter(|_| rooted)?;
+                let rest = base.strip_prefix(top.as_str())?.strip_prefix('.')?;
+                Some((*self.signal_name_to_id.get(rest)?, rest.to_string()))
+            };
+            let Some((base_id, key)) = scoped
+                .or_else(|| {
+                    let id = *self.signal_name_to_id.get(base)?;
+                    Some((id, base.to_string()))
+                })
+                .or_else(top_rest)
+            else {
                 continue;
             };
             let Some(layout) = fields_tbl
