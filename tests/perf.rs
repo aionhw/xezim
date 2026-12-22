@@ -125,3 +125,6 @@ mod sva_packed_member_clocks;
 
 #[path = "perf/class_param_dims_sharing.rs"]
 mod class_param_dims_sharing;
+
+#[path = "perf/runtime_delay_ca_compiled.rs"]
+mod runtime_delay_ca_compiled;

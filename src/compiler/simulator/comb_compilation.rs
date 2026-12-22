@@ -549,6 +549,107 @@ impl Simulator {
         entries
     }
 
+    /// §20.3: the scope whose module authored a continuous assignment's
+    /// right-hand side and delays: its origin, else the owner of its first
+    /// target. For synthesized input connections the expression belongs to
+    /// the port's parent; a synthesized resolver runs in its net's own scope.
+    fn cont_assign_time_scope(
+        &self,
+        origin: Option<Arc<str>>,
+        first_wid: Option<usize>,
+        rhs_parent_scoped: bool,
+    ) -> Option<Arc<str>> {
+        origin.or_else(|| {
+            let name = self.name_opt(first_wid?)?;
+            let (owner, _) = name.rsplit_once('.')?;
+            let input_port = rhs_parent_scoped
+                && matches!(
+                    self.vpi_port_directions.get(name),
+                    Some(PortDirection::Input | PortDirection::Inout)
+                );
+            let scope = if input_port {
+                self.instance_by_path(owner)
+                    .map_or(owner, |inst| inst.parent.as_str())
+            } else {
+                owner
+            };
+            Some(Arc::from(scope))
+        })
+    }
+
+    /// §5.7.1, §11.5.1: the value of a literal select index as
+    /// `drive_select_bits` evaluates it: at the literal's own width and
+    /// signedness, so `2'sb11` is -1 and `2'd6` is 2. None for anything else,
+    /// and for a literal with x or z bits or a value that does not fit an
+    /// `i64`, which stay on the interpreter.
+    fn const_select_index(&self, e: &Expression) -> Option<i64> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.const_select_index(inner),
+            ExprKind::Number(n) if matches!(**n, NumberLiteral::Integer { .. }) => {
+                let v = self.eval_number(n);
+                if v.has_xz() || v.width > 64 {
+                    return None;
+                }
+                let i = v.to_i64()?;
+                (v.is_signed || i >= 0).then_some(i)
+            }
+            _ => None,
+        }
+    }
+
+    /// §7.4.1, §11.5.1: the physical bits `(lo, width)` of signal `id` that
+    /// the constant bit- or part-select `lhs` drives, when `id` is a plain
+    /// vector: the bits the interpreter's `drive_select_bits` finds for it.
+    /// None for any other select (an element of a packed array, a select of
+    /// a select, a non-literal index).
+    fn const_vector_select(&self, lhs: &Expression, id: usize) -> Option<(u16, u16)> {
+        let lit = |e: &Expression| self.const_select_index(e);
+        let (base, a, b) = match &lhs.kind {
+            ExprKind::Index { expr, index } => {
+                let i = lit(index)?;
+                (expr, i, i)
+            }
+            ExprKind::RangeSelect(sel) => {
+                let (expr, l, r) = (&sel.expr, lit(&sel.left)?, lit(&sel.right)?);
+                match sel.kind {
+                    crate::ast::expr::RangeKind::Constant => (expr, l, r),
+                    crate::ast::expr::RangeKind::IndexedUp if r > 0 => (expr, l, l + r - 1),
+                    crate::ast::expr::RangeKind::IndexedDown if r > 0 => (expr, l, l - r + 1),
+                    _ => return None,
+                }
+            }
+            _ => return None,
+        };
+        let ExprKind::Ident(h) = &base.kind else {
+            return None;
+        };
+        if h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let width = self.signal_widths[id];
+        let dim = super::event_bits::vector_decl_dim(&self.module, self.name_for_id(id), width)?;
+        let pa = super::event_bits::label_to_phys(dim, a);
+        let pb = super::event_bits::label_to_phys(dim, b);
+        let (lo, hi) = (pa.min(pb), pa.max(pb));
+        if lo < 0 || hi >= i64::from(width) {
+            return None;
+        }
+        Some((u16::try_from(lo).ok()?, u16::try_from(hi - lo + 1).ok()?))
+    }
+
+    /// §3.14.3: a delay evaluated in `scope` rounds to its module's
+    /// precision, `10^n` ticks; this is that `n`, as `eval_delay_ticks`
+    /// finds it for an interpreted continuous assignment, whose entry runs
+    /// its delays with the time scope installed (`None` is the top).
+    fn delay_precision_diff_in(&mut self, scope: Option<&str>) -> i32 {
+        let saved = self
+            .timescale_scope_override
+            .replace(scope.unwrap_or_default().to_owned());
+        let (_, prec_exp) = self.current_timescale_exp();
+        self.timescale_scope_override = saved;
+        prec_exp - Self::secs_to_exp(self.tick_s)
+    }
+
     fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
         if std::mem::discriminant(&a.kind) != std::mem::discriminant(&b.kind) {
             return false;
@@ -3041,23 +3142,48 @@ impl Simulator {
                 && self.module_paths.as_ref().is_some_and(|paths| {
                     wids.iter().any(|&id| paths.is_path_net(id))
                 });
-            // A pure explicit-`#N` whole-net continuous assignment (no
-            // rise/fall/off, no delay_exprs, no select / part-select target,
-            // no SDF or gate per-driver maps, no vector-net coalescing stage)
-            // can drive its destination through the `BlockingAssignDelayed`
-            // bytecode store instead of the AST interpreter: the RHS is
-            // compiled exactly as for the immediate form and the run-time
-            // handler schedules the write through the delayed-update
-            // scheduler (inertial cancellation + transition selection).
+            // A whole-net continuous assignment with one delay value (no
+            // fall/off, no select / part-select target, no SDF or gate
+            // per-driver maps, no vector-net coalescing stage) can drive its
+            // destination through the `BlockingAssignDelayed` bytecode store
+            // instead of the AST interpreter: the RHS is compiled exactly as
+            // for the immediate form and the run-time handler schedules the
+            // write through the delayed-update scheduler (inertial
+            // cancellation + transition selection). The delay is the
+            // explicit `#N`, or one run-time expression (`#(d)`, §10.3.3)
+            // that `BlockingAssignDelayedReg` evaluates on every execution.
             // Everything else keeps the correct AST delayed path.
-            let simple_delayed = explicit_delay > 0
-                && !matches!(std::env::var("XEZIM_DELAYED_CA_BYTECODE").as_deref(), Ok("0"))
+            let runtime_rise = match ca.delay_exprs().map(|e| &**e) {
+                Some([Some(rise), None, None]) => Some(rise),
+                _ => None,
+            };
+            // §10.3.3, §28.16: with one delay value every transition takes
+            // it (`transition_delay`), so a delay target that names the
+            // whole net selects nothing. Designs read with SDF keep the
+            // interpreter, which also applies interconnect delays.
+            let whole_net_target = match &delay_target {
+                None => true,
+                Some(t) => {
+                    !self.preserve_sdf_wiring
+                        && t.select_delays.is_none()
+                        && t.lo == 0
+                        && wids.len() == 1
+                        && t.width == self.signal_widths[wids[0]]
+                }
+            };
+            let delayed_ca_bytecode =
+                !matches!(std::env::var("XEZIM_DELAYED_CA_BYTECODE").as_deref(), Ok("0"));
+            let simple_delayed = (if ca.delay_exprs().is_some() {
+                runtime_rise.is_some() && !self.preserve_sdf_wiring
+            } else {
+                explicit_delay > 0
+            })
+                && delayed_ca_bytecode
                 && !primitive_fall
                 && ca.delay_fall().is_none()
                 && ca.delay_off().is_none()
-                && ca.delay_exprs().is_none()
                 && !select_target
-                && delay_target.is_none()
+                && whole_net_target
                 && !annotatable_path
                 && !annotatable_vector_input
                 && !packed_array_copy
@@ -3068,6 +3194,41 @@ impl Simulator {
                 && !self.gate_fall_delay_by_id.contains_key(&wids[0])
                 && !self.gate_off_delay_by_id.contains_key(&wids[0])
                 && !self.name_for_id(wids[0]).contains("$netbit");
+            // §10.3.3: a constant bit- or part-select of a plain vector with
+            // one run-time delay (`assign #(d) v[3] = rhs;`) schedules its
+            // bits through the delayed-slice scheduler, as the interpreter's
+            // `schedule_delayed_cont_lhs` does: with one delay value every
+            // transition takes it, so the select's fall and turn-off rules
+            // never apply.
+            let delayed_slice = if runtime_rise.is_some()
+                && delayed_ca_bytecode
+                && !self.preserve_sdf_wiring
+                && select_target
+                && !primitive_fall
+                && ca.delay_fall().is_none()
+                && ca.delay_off().is_none()
+                && delay_target.is_some_and(|t| t.select_delays == Some((None, None)))
+                && !annotatable_path
+                && !annotatable_vector_input
+                && !packed_array_copy
+                && wids.len() == 1
+                && struct_member_base_id.is_none()
+                && !self.name_for_id(wids[0]).contains("$netbit")
+            {
+                self.const_vector_select(&ca.lhs, wids[0])
+            } else {
+                None
+            };
+            let runtime_precision_diff = if (simple_delayed && runtime_rise.is_some()) || delayed_slice.is_some() {
+                let scope = self.cont_assign_time_scope(
+                    origin_scope_preset.clone(),
+                    wids.first().copied(),
+                    rhs_parent_scoped,
+                );
+                Some(self.delay_precision_diff_in(scope.as_deref()))
+            } else {
+                None
+            };
             // Shared bytecode-compiler construction for the immediate and
             // simple-delayed whole-net paths. Captures `&self` immutably;
             // `scope_hint`/`cov_counter` are cloned/copied into it.
@@ -3121,14 +3282,34 @@ impl Simulator {
                 }
                 compiler
             };
-            let item = if simple_delayed {
+            let item = if simple_delayed || delayed_slice.is_some() {
                 let dst_id = wids[0];
                 let width = self.signal_widths[dst_id];
                 let mut compiler = new_compiler();
                 let comp_delay = explicit_delay as u64;
-                if compiler
-                    .compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, comp_delay)
-                {
+                let compiled = match (runtime_rise, runtime_precision_diff, delayed_slice) {
+                    (Some(rise), Some(precision_diff), Some((lo, sel_width))) => {
+                        compiler.compile_cont_assign_delay_slice_reg(
+                            &ca.lhs,
+                            &ca.rhs,
+                            dst_id,
+                            lo,
+                            sel_width,
+                            rise,
+                            precision_diff,
+                        )
+                    }
+                    (Some(rise), Some(precision_diff), None) => compiler.compile_cont_assign_delay_reg(
+                        &ca.lhs,
+                        &ca.rhs,
+                        dst_id,
+                        width,
+                        rise,
+                        precision_diff,
+                    ),
+                    _ => compiler.compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, comp_delay),
+                };
+                if compiled {
                     CombItem::CompiledContAssign {
                         compiled: compiler.finish(),
                     }
@@ -3684,22 +3865,11 @@ impl Simulator {
             let rhs_time_scope = if matches!(&item, CombItem::ContAssign { .. })
                 || matches!(&item, CombItem::CompiledContAssign { compiled } if compiled.has_fallback)
             {
-                origin_scope_preset.or_else(|| {
-                    let name = self.name_opt(*wids.first()?)?;
-                    let (owner, _) = name.rsplit_once('.')?;
-                    let input_port = rhs_parent_scoped
-                        && matches!(
-                            self.vpi_port_directions.get(name),
-                            Some(PortDirection::Input | PortDirection::Inout)
-                        );
-                    let scope = if input_port {
-                        self.instance_by_path(owner)
-                            .map_or(owner, |inst| inst.parent.as_str())
-                    } else {
-                        owner
-                    };
-                    Some(Arc::from(scope))
-                })
+                self.cont_assign_time_scope(
+                    origin_scope_preset,
+                    wids.first().copied(),
+                    rhs_parent_scoped,
+                )
             } else {
                 None
             };
@@ -4749,6 +4919,10 @@ impl Simulator {
                                         // fused chain would drop the linking
                                         // write and mis-schedule it.
                                         super::bytecode::Insn::BlockingAssignDelayed(..)
+                                            | super::bytecode::Insn::BlockingAssignDelayedReg(..)
+                                            | super::bytecode::Insn::BlockingAssignDelayedSliceReg(
+                                                ..
+                                            )
                                     )
                                 })
                         }
@@ -6417,6 +6591,8 @@ impl Simulator {
                             | RIns::CaseMaskJump(..)
                             | RIns::NbaAssign(..)
                             | RIns::BlockingAssignDelayed(..)
+                            | RIns::BlockingAssignDelayedReg(..)
+                            | RIns::BlockingAssignDelayedSliceReg(..)
                             | RIns::NbaAssignConst(..)
                             | RIns::NbaAssignRange(..)
                             | RIns::NbaAssignRangeDyn(..)

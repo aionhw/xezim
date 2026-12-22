@@ -384,7 +384,9 @@ fn instruction<const COUNT: bool>(
         | NbaAssignArrayRead(..)
         | NbaAssignArray(..)
         | NbaAssignArrayRange(..)
-        | BlockingAssignDelayed(..) => return Err(Reason::Scheduled),
+        | BlockingAssignDelayed(..)
+        | BlockingAssignDelayedReg(..)
+        | BlockingAssignDelayedSliceReg(..) => return Err(Reason::Scheduled),
         LoadArrayElem(..)
         | BlockingAssignArray(..)
         | BlockingAssignArrayRange(..)

@@ -1217,6 +1217,10 @@ impl Simulator {
                                 w.push(whole(*dst as usize));
                                 r.push(whole(*src as usize));
                             }
+                            Insn::BlockingAssignDelayedReg(d) => w.push(whole(d.signal_id as usize)),
+                            Insn::BlockingAssignDelayedSliceReg(d) => {
+                                w.push(whole(d.signal_id as usize))
+                            }
                             Insn::BlockingAssign(s, _, _) => w.push(whole(*s as usize)), Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (s, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); w.push(whole(*s as usize)) }, Insn::NbaAssign(s, _, _) => w.push(whole(*s as usize)), Insn::NbaAssignConst(b_nba_assign_const3) => { let (s, _, _) = (&b_nba_assign_const3.signal_id, &b_nba_assign_const3.val, &b_nba_assign_const3.width); w.push(whole(*s as usize)) }, Insn::BlockingAssignString(s, _) => w.push(whole(*s as usize)), Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (s, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); w.push(whole(*s as usize)) }, Insn::NbaAssignBitDyn(s, _, _) => w.push(whole(*s as usize)), Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (s, _, _, _) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); w.push(whole(*s as usize)) }, Insn::BlockingAssignBitDyn(s, _, _) => w.push(whole(*s as usize)),
                             Insn::BlockingAssignRange(b_blocking_assign_range) => { let (s, hi, lo, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); {
                                 w.push((*s as usize, (*lo).min(*hi), (*lo).max(*hi)))
@@ -4945,6 +4949,8 @@ impl Simulator {
             Insn::NbaAssignBitDyn(..) => "NbaAssignBitDyn",
             Insn::BlockingAssign(..) => "BlockingAssign",
             Insn::BlockingAssignDelayed(..) => "BlockingAssignDelayed",
+            Insn::BlockingAssignDelayedReg(..) => "BlockingAssignDelayedReg",
+            Insn::BlockingAssignDelayedSliceReg(..) => "BlockingAssignDelayedSliceReg",
             Insn::BlockingAssignRange(..) => "BlockingAssignRange",
             Insn::BlockingAssignRangeDyn(..) => "BlockingAssignRangeDyn",
             Insn::BlockingAssignBitDyn(..) => "BlockingAssignBitDyn",

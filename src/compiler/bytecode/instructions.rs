@@ -855,6 +855,19 @@ pub enum Insn {
     /// Rust store target only — every other executor/optimizer treats it
     /// as unsupported (falls back to the AST `ContAssign` path).
     BlockingAssignDelayed(Box<BlockingAssignDelayedData>), // (signal_id, value_reg, delay)
+    /// `BlockingAssignDelayed` for a continuous assignment with one run-time
+    /// delay (`assign #(d) sig = expr;`, §10.3.3): the delay is the value in
+    /// the second register, converted to ticks when the store executes, as
+    /// the interpreter converts it (§3.14.3: rounded to the module
+    /// precision, `10^precision_diff` ticks; §9.4.1: x/z is zero). Kept last
+    /// for the same reason. (signal_id, value_reg, delay_reg, precision_diff)
+    BlockingAssignDelayedReg(Box<BlockingAssignDelayedRegData>),
+    /// `BlockingAssignDelayedReg` for a constant bit- or part-select target
+    /// of a plain vector (`assign #(d) v[3] = expr;`): the value register
+    /// holds the select's bits, scheduled into bits `lo .. lo + width` of the
+    /// signal by the delayed-slice scheduler. Kept last for the same reason.
+    /// (signal_id, value_reg, delay_reg, lo, width, precision_diff)
+    BlockingAssignDelayedSliceReg(Box<BlockingAssignDelayedSliceRegData>),
 }
 
 /// The element a `StoreDynElem` writes.
@@ -1638,6 +1651,50 @@ impl BlockingAssignDelayedData {
     }
 }
 
+/// Payload of `Insn::BlockingAssignDelayedReg`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignDelayedRegData {
+    pub signal_id: SigId,
+    pub value_reg: RegId,
+    pub delay_reg: RegId,
+    pub precision_diff: i32,
+}
+impl BlockingAssignDelayedRegData {
+    #[inline]
+    pub fn boxed(
+        signal_id: SigId,
+        value_reg: RegId,
+        delay_reg: RegId,
+        precision_diff: i32,
+    ) -> Box<Self> {
+        Box::new(Self { signal_id, value_reg, delay_reg, precision_diff })
+    }
+}
+
+/// Payload of `Insn::BlockingAssignDelayedSliceReg`: bits `lo .. lo + width`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BlockingAssignDelayedSliceRegData {
+    pub signal_id: SigId,
+    pub value_reg: RegId,
+    pub delay_reg: RegId,
+    pub lo: u16,
+    pub width: u16,
+    pub precision_diff: i32,
+}
+impl BlockingAssignDelayedSliceRegData {
+    #[inline]
+    pub fn boxed(
+        signal_id: SigId,
+        value_reg: RegId,
+        delay_reg: RegId,
+        lo: u16,
+        width: u16,
+        precision_diff: i32,
+    ) -> Box<Self> {
+        Box::new(Self { signal_id, value_reg, delay_reg, lo, width, precision_diff })
+    }
+}
+
 /// Pre-resolved unpacked-array addressing embedded in bytecode. The name is
 /// retained for diagnostics and the rare unresolved fallback, while normal
 /// execution uses only the dense base/range fields.
@@ -1778,6 +1835,8 @@ impl Insn {
                 | NbaAssignBitDyn(..)
                 | BlockingAssign(..)
                 | BlockingAssignDelayed(..)
+                | BlockingAssignDelayedReg(..)
+                | BlockingAssignDelayedSliceReg(..)
                 | BlockingAssignRange(..)
                 | BlockingAssignRangeDyn(..)
                 | BlockingAssignBitDyn(..)
@@ -1896,6 +1955,14 @@ impl Insn {
             | LoadSignalBit(a, _, _)
             | BlockingAssign(_, a, _)
             | BlockingAssignString(_, a) => *a += rb,
+            BlockingAssignDelayedReg(d) => {
+                d.value_reg += rb;
+                d.delay_reg += rb;
+            }
+            BlockingAssignDelayedSliceReg(d) => {
+                d.value_reg += rb;
+                d.delay_reg += rb;
+            }
             LoadSignalRange(d) => {
                 d.dest += rb;
             }
@@ -2207,6 +2274,8 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::LoadDynElem(..) => "LoadDynElem",
         Insn::BlockingAssign(..) => "Assign",
         Insn::BlockingAssignDelayed(..) => "AssignDly",
+        Insn::BlockingAssignDelayedReg(..) => "AssignDlyReg",
+        Insn::BlockingAssignDelayedSliceReg(..) => "AssignDlySliceReg",
         Insn::BlockingAssignRange(..) => "AssignRng",
         Insn::BlockingAssignRangeDyn(..) => "AssignRngDyn",
         Insn::BlockingAssignBitDyn(..) => "AssignBitDyn",

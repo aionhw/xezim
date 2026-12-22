@@ -245,3 +245,46 @@ endmodule
         &[],
     );
 }
+
+/// §10.3.3, §3.14.3, §9.4.1: continuous assignments whose delay is a
+/// variable. A real delay rounds to its own module's precision, a pulse
+/// shorter than the delay is swallowed, a new delay value applies from the
+/// next change of the right-hand side, an x delay is zero, a real drives an
+/// integral net rounded, and bit- and part-select targets each take their
+/// own delay. A select's literal index keeps its own width and sign
+/// (§11.5.1, §5.7.1): `2'sb11` is -1 and `2'd5` is 1. Expected lines are
+/// Icarus 13's.
+#[test]
+fn continuous_assign_runtime_delays() {
+    check(
+        "10.3.3_runtime_delay",
+        include_str!("sv/10.3.3_runtime_delay.sv"),
+        "rtd",
+        Order::Exact,
+        &[
+            "T|prec|a|yc=1 yf=0",
+            "T|prec|b|yc=1 yf=1",
+            "T|inertial|a|yp=0 yh=0",
+            "T|inertial|b|yp=0 yh=1",
+            "T|inertial|c|yp=1 yh=1",
+            "T|newdelay|a|yq=0",
+            "T|newdelay|b|yq=1",
+            "T|newdelay|c|yq=1",
+            "T|newdelay|d|yq=0",
+            "T|xdelay|yr=1",
+            "T|vector|a|yv=01",
+            "T|vector|b|yv=06",
+            "T|real|a|yrr=1",
+            "T|real|b|yrr=4",
+            "T|slice|a|sv=1zzz01z0 rv=0_10",
+            "T|slice|b|sv=0zzz01z1 rv=1_10",
+            "T|slice|c|sv=0zzz10z1 rv=1_01",
+            "T|slice|d|sv=0zzz10z1 rv=1_01",
+            "T|slice|e|sv=1zzz10z0 rv=0_01",
+            "T|lit|a|nb=zzzzzzzz0zzz ni=zzzzzzzzz01z nd=zzzzzz10zzzz nr=zzzzzz010zzz",
+            "T|lit|b|nb=zzzzzzzz0zzz ni=zzzzzzzzz01z nd=zzzzzz10zzzz nr=zzzzzz010zzz",
+            "T|lit|c|nb=zzzzzzzz1zzz ni=zzzzzzzzz10z nd=zzzzzz01zzzz nr=zzzzzz101zzz",
+        ],
+        &[],
+    );
+}

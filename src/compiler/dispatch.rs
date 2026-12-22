@@ -179,6 +179,8 @@ impl Opcode {
             Insn::NbaAssignBitDyn(_, _, _) => Self::NbaAssignBitDyn,
             Insn::BlockingAssign(_, _, _) => Self::BlockingAssign,
             Insn::BlockingAssignDelayed(..) => Self::BlockingAssign, // census counts the store; isolated exec guards it
+            Insn::BlockingAssignDelayedReg(..) => Self::BlockingAssign,
+            Insn::BlockingAssignDelayedSliceReg(..) => Self::BlockingAssign,
             Insn::BlockingAssignRange(b_blocking_assign_range) => { let (_, _, _, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); Self::BlockingAssignRange},
             Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (_, _, _, _) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); Self::BlockingAssignRangeDyn},
             Insn::BlockingAssignBitDyn(_, _, _) => Self::BlockingAssignBitDyn,

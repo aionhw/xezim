@@ -53,13 +53,7 @@ impl Simulator {
                     .span_file_line_in(d.span, None)
                     .map(|l| format!(" at {}", l))
                     .unwrap_or_default();
-                eprintln!(
-                    "[xezim][warning] a #delay evaluated to a pathological real value {:.4e}{} \
-                         at time {} — the process is parked far in the future, so a clock driven \
-                         by it will appear to stop. This usually means the delay expression \
-                         produced NaN/inf or IEEE-754 bit garbage.",
-                    f, loc, self.time
-                );
+                self.warn_delay_spike(f, &loc);
             }
             if f.is_finite() && f > 0.0 { f } else { 0.0 }
         } else {
@@ -78,6 +72,43 @@ impl Simulator {
         // arithmetic (10^n is exact in f64 for small n; dividing seconds
         // values is not), and `round_time_units` keeps a half-grid delay
         // that arrived as x.49999999999996 from rounding the wrong way.
+        Self::quantize_delay_ticks(raw, precision_diff)
+    }
+
+    fn warn_delay_spike(&self, f: f64, loc: &str) {
+        eprintln!(
+            "[xezim][warning] a #delay evaluated to a pathological real value {:.4e}{} \
+                 at time {} — the process is parked far in the future, so a clock driven \
+                 by it will appear to stop. This usually means the delay expression \
+                 produced NaN/inf or IEEE-754 bit garbage.",
+            f, loc, self.time
+        );
+    }
+
+    /// Ticks of the run-time delay `v` of a compiled continuous assignment
+    /// to signal `id` (`BlockingAssignDelayedReg`), converted as
+    /// [`Self::delay_value_to_ticks`] converts the interpreter's: §3.14.3
+    /// rounds a real to the module precision, `10^precision_diff` ticks, and
+    /// §9.4.1 makes an x/z delay zero. A pathological real warns once per
+    /// net, since the compiled store carries no source span.
+    pub(in crate::compiler::simulator) fn compiled_delay_ticks(
+        &mut self,
+        v: &Value,
+        id: usize,
+        precision_diff: i32,
+    ) -> u64 {
+        if !v.is_real {
+            if v.has_xz() {
+                return 0;
+            }
+            return Self::quantize_integral_delay_ticks(v.to_u64().unwrap_or(0), precision_diff);
+        }
+        let f = v.to_f64();
+        if (!f.is_finite() || f >= 1e15) && self.warned_delay_spikes.insert(usize::MAX - id) {
+            let loc = format!(" for `{}`", self.name_for_id(id));
+            self.warn_delay_spike(f, &loc);
+        }
+        let raw = if f.is_finite() && f > 0.0 { f } else { 0.0 };
         Self::quantize_delay_ticks(raw, precision_diff)
     }
 

@@ -4725,6 +4725,14 @@ impl Simulator {
                         } }, Insn::NbaAssignRange(b_nba_assign_range2) => { let (sg, hi, lo, _) = (&b_nba_assign_range2.signal_id, &b_nba_assign_range2.hi, &b_nba_assign_range2.lo, &b_nba_assign_range2.value_reg); {
                             w.push((*sg as usize, (*lo).min(*hi), (*lo).max(*hi)))
                         } }
+                        Insn::BlockingAssignDelayedReg(d) => {
+                            w.push((d.signal_id as usize, 0, u32::MAX))
+                        }
+                        Insn::BlockingAssignDelayedSliceReg(d) => w.push((
+                            d.signal_id as usize,
+                            u32::from(d.lo),
+                            u32::from(d.lo) + u32::from(d.width) - 1,
+                        )),
                         Insn::BlockingAssign(sg, _, _) => {
                             w.push((*sg as usize, 0, u32::MAX))
                         }, Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (sg, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); {
