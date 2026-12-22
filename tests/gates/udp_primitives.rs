@@ -181,6 +181,50 @@ endmodule
     );
 }
 
+// 2b. Constant-pin folding of a wide sequential UDP (clause-29 perf P5). A
+// sequential UDP with 6 input terminals where one is tied to a constant folds
+// the dense transition cube to the 5-variable subspace (3^11 = 177147 fits the
+// LUT; an unfolded 6-input cube would be 3^13 = 1.59M and fall back to row
+// matching). The constant value participates in row matching, so the folded
+// path must produce the same trace as a reference simulator. Expectations:
+// byte-matched against a reference simulator.
+#[test]
+fn wide_sequential_udp_with_constant_pin_folds_the_lut() {
+    let src = r#"
+primitive udp_d6 (q, clk, j, p2, p3, p4, c6);
+    output q; reg q;
+    input clk, j, p2, p3, p4, c6;
+    initial q = 1'bx;
+    table
+        0 1 ? ? ? ? : ? : 1;
+        1 0 ? ? ? ? : ? : 0;
+        1 1 0 0 0 0 : ? : -;
+    endtable
+endprimitive
+module top;
+    reg clk = 0, j = 0, p2 = 0, p3 = 0, p4 = 0;
+    wire q;
+    udp_d6 u (q, clk, j, p2, p3, p4, 1'b1);
+    initial begin
+        $monitor("t=%0t clk=%b j=%b q=%b", $time, clk, j, q);
+        j = 1; clk = 1; #1 j = 0; clk = 0;
+        #1 clk = 1; #1 clk = 0; #1 $finish;
+    end
+endmodule
+"#;
+    assert_trace(
+        "folded-d6",
+        src,
+        &[],
+        &[
+            "t=0 clk=1 j=1 q=x",
+            "t=1 clk=0 j=0 q=x",
+            "t=2 clk=1 j=0 q=0",
+            "t=3 clk=0 j=0 q=x",
+        ],
+    );
+}
+
 // 3. Level-sensitive latch (§29.4, `-` hold).
 #[test]
 fn level_latch() {

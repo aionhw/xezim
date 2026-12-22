@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve UDP terminal indices using SystemVerilog expression widths.
+- Resolve each continuous unpacked-slice driver per element and model trireg
+  charge decay.
+- Evaluate independent UPF supply handles and voltage-specific PST states.
+  Apply isolation exclusions per lane.
 - Run an interpreted `for`, `while` or `do-while` loop until its condition
   is false (§12.7). It stopped after 10,000,000 passes and went on as if the
   loop had ended, so a loop that clears a memory of more than 10M words left
@@ -90,8 +95,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
+**Command line**
+
+- Recompile artifacts and regenerate checkpoints for the updated format.
+
 **Performance**
 
+- Share UDP definitions and compact UDP lookup tables.
+- Avoid mirroring the full signal table for each `$monitor` time slot.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

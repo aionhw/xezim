@@ -227,6 +227,8 @@ mod method_call_chaining;
 mod min_typ_max_delays;
 #[path = "misc/monitor_on_change.rs"]
 mod monitor_on_change;
+#[path = "misc/monitor_large_array_perf.rs"]
+mod monitor_large_array_perf;
 #[path = "misc/monitor_percent_m_scope.rs"]
 mod monitor_percent_m_scope;
 #[path = "misc/named_block_hierarchical_name.rs"]
@@ -781,3 +783,5 @@ mod percent_t_default_units;
 mod sdf_receiver_bits_hdl_delay;
 #[path = "misc/continuous_assign_time_scope.rs"]
 mod continuous_assign_time_scope;
+#[path = "misc/lifetime_virtual_interface.rs"]
+mod lifetime_virtual_interface;
