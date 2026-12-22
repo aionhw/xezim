@@ -885,6 +885,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Parse: read `@this.ev` as `@(this.ev)` (1 enables)",
     ),
     (
+        "XEZIM_RELAX_FORMAT_ZERO_PAD",
+        "Format: zero-pad a leading-zero decimal field width (%02d -> 00) instead of the §21.2.1.3 space-pad (1 enables)",
+    ),
+    (
         "XEZIM_RELAX_MACRO_SPACE",
         "Preprocess: read white space after a backtick as none (1 enables)",
     ),

@@ -150,13 +150,18 @@ pub struct CaseJumpData {
 pub enum FmtSeg {
     Lit(String),
     /// `width`: None = spec's default width, Some(0) = minimal (`%0d`),
-    /// Some(n) = explicit field width. `str_valued` applies to `%s` only:
-    /// render the packed bytes as text (string variable/literal) rather
-    /// than the §21.2.1.3 packed-operand byte dump.
+    /// Some(n) = explicit field width. `zero`: the width was written with
+    /// a leading zero (`%06d`); for `%d` the padding is zeros only under
+    /// `--relax-format-zero-pad` (§21.2.1.2/.3 space-pads by default),
+    /// for `%s`/`%c` it is zeros either way.
+    /// `str_valued` applies to `%s` only: render the packed bytes as text
+    /// (string variable/literal) rather than the §21.2.1.3 packed-operand
+    /// byte dump.
     Spec {
         spec: char,
         width: Option<u32>,
         left: bool,
+        zero: bool,
         str_valued: bool,
     },
 }

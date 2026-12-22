@@ -109,6 +109,26 @@ pub fn always_rerun_late_inputs() -> bool {
         })
 }
 
+/// `--relax-format-zero-pad`: a leading zero in a decimal field width
+/// (`%02d`) zero-pads as in C. Off by default: IEEE 1800-2023
+/// §21.2.1.2/.3 makes the width a plain decimal number (`02` is 2, no
+/// zero-fill flag) and decimals space-pad, so the zero-fill is an opt-in
+/// divergence, never the default.
+static RELAX_FORMAT_ZERO_PAD: AtomicBool = AtomicBool::new(false);
+
+pub fn set_relax_format_zero_pad(enabled: bool) {
+    RELAX_FORMAT_ZERO_PAD.store(enabled, Ordering::Relaxed);
+}
+
+/// `--relax-format-zero-pad` or `XEZIM_RELAX_FORMAT_ZERO_PAD=1`.
+pub fn relax_format_zero_pad() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    RELAX_FORMAT_ZERO_PAD.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| {
+            std::env::var("XEZIM_RELAX_FORMAT_ZERO_PAD").is_ok_and(|v| v == "1")
+        })
+}
+
 /// XTrace header knobs that only the CLI sets: `--xtrace-profile` (the §6.5
 /// `@profile` token) and `--xtrace-compress` (the §6.8 `@compression` token).
 ///

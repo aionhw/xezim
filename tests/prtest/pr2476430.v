@@ -97,9 +97,9 @@ module top;
     end
 
     // Check the %d conversion.
-    // (Zero-fill expectations updated to reference-simulator behavior: a
-    // leading zero in a %d width is part of the WIDTH; decimals space-pad.
-    // The %+08d C-style sign+zero-fill form is kept as an extension.)
+    // (Reference-simulator behavior: a leading zero in a %d width is part
+    // of the WIDTH; decimals space-pad, IEEE 1800-2023 21.2.1.2/.3. The
+    // C-style zero-fill is opt-in: --relax-format-zero-pad.)
     dval = 123;
     cmp = "     123";
     $sformat(str, "%08d", dval);
@@ -108,7 +108,7 @@ module top;
       pass = 1'b0;
     end
 
-    cmp = "+0000123";
+    cmp = "    +123";
     $sformat(str, "%+08d", dval);
     if (str != cmp) begin
       $display("FAILED: %%+08d, expected %0s, got %0s", cmp, str);
@@ -144,7 +144,7 @@ module top;
       pass = 1'b0;
     end
 
-    cmp = "-0000123";
+    cmp = "    -123";
     $sformat(str, "%+08d", dval);
     if (str != cmp) begin
       $display("FAILED: %%+08d, expected %0s, got %0s", cmp, str);

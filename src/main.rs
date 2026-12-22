@@ -245,6 +245,10 @@ fn print_usage() {
                    an always_comb/always_latch/always_ff variable written by
                    another process; §6.5, §9.2.2) as a warning instead of an
                    error. Also enabled by XEZIM_RELAX_DRIVER_CONFLICTS=1.
+  --relax-format-zero-pad  Zero-pad a leading-zero decimal field width
+                   (`%02d` of 0 is `00`, as in C and UVM env naming) instead
+                   of the §21.2.1.3 space-pad (` 0`). Also enabled by
+                   XEZIM_RELAX_FORMAT_ZERO_PAD=1.
   --compat         Other simulators' defaults in one flag: no time cap (an
                    explicit --max-time or -do run time still sets one),
                    --relax-implicit-static, --relax-driver-conflicts and
@@ -1286,6 +1290,9 @@ fn process_command_file(
                 }
                 "--relax-driver-conflicts" => {
                     xezim_core::elaborate::set_relax_driver_conflicts(true);
+                }
+                "--relax-format-zero-pad" => {
+                    xezim::compiler::simulator::set_relax_format_zero_pad(true);
                 }
                 _ if t.starts_with("+define+") => {
                     push_plus_define(t, defines);
@@ -2901,6 +2908,13 @@ fn run_main() -> i32 {
             // accept them.
             "--relax-driver-conflicts" => {
                 xezim_core::elaborate::set_relax_driver_conflicts(true);
+            }
+            // §21.2.1.3: opt-in C-style zero-fill for a leading-zero
+            // decimal field width (`%02d` -> `00`); the default is the
+            // LRM space-pad. For flows whose UVM env naming relies on
+            // the zero-filled shape (`master_agent[00]`).
+            "--relax-format-zero-pad" => {
+                xezim::compiler::simulator::set_relax_format_zero_pad(true);
             }
             // The end-of-run [PROF] report (edge-block, settle and timing
             // counters). The CLI flag and environment share the same check.

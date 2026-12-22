@@ -72,6 +72,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `-wave_suppress_file <file>` (also `--wave-suppress-file`, `=` form) | Exclusions from a file, one or more per line, separated by spaces or commas, with `#` or `//` comments. Each adds a `--wave-suppress`. Works in `-f`/`-F` files, where a relative path resolves as given, else next to the args file |
 | `--relax-implicit-static` | Accept `int x = ...;` inside a static task/function (§6.21) with a warning instead of an error — for third-party sources you cannot edit |
 | `--relax-driver-conflicts` | Report a variable with conflicting drivers — two continuous assigns, a continuous assign plus procedural writes, or an `always_comb`/`always_latch`/`always_ff` variable also written by another process (§6.5, §9.2.2) — as a warning instead of an error, so existing designs (e.g. an `initial` block that initializes an `always_ff` register) still run |
+| `--relax-format-zero-pad` | Zero-pad a leading-zero decimal field width (`%02d` of 0 is `00`, as in C and in UVM env naming such as `master_agent[00]`) instead of the §21.2.1.3 space-pad (` 0`). Works in `-f`/`-F` files too |
 | `--relax-duplicate-decls` | Ignore a second declaration of a name in a task, function, class method or `begin`/`fork` block, keeping the first's type and initializer (§3.13), with a warning — for sources written against tools that accept it |
 | `--relax-enum-no-base` | Read `enum [N:0] {...}`, a packed dimension with no base type, as `enum bit [N:0]` (§6.19), with a warning — for sources written against tools that accept it |
 | `--relax-static-const` | Read `static const` / `automatic const` in a task, function or block as `const static` (§6.20.6), with a warning — for sources written against tools that accept it |
@@ -130,6 +131,7 @@ unless noted.
 | `XEZIM_ALLOW_IMPLICIT_STATIC=1` | Same as `--relax-implicit-static` |
 | `XEZIM_RELAX_DRIVER_CONFLICTS=1` | Same as `--relax-driver-conflicts` |
 | `XEZIM_COMPAT=1` | Same as `--compat` |
+| `XEZIM_RELAX_FORMAT_ZERO_PAD=1` | Same as `--relax-format-zero-pad` |
 | `XEZIM_RELAX_DUPLICATE_DECLS=1` | Same as `--relax-duplicate-decls` |
 | `XEZIM_RELAX_ENUM_NO_BASE=1` | Same as `--relax-enum-no-base` |
 | `XEZIM_RELAX_STATIC_CONST=1` | Same as `--relax-static-const` |

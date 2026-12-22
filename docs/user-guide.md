@@ -551,6 +551,7 @@ relaxed run's design. Every switch also has an environment variable,
 | `--relax-library-packages` | a package declared in a `-v` library file, which supplies only modules, interfaces, programs and primitives (#937) | a package compiled as if the file were also a source file |
 | `--relax-implicit-static` | `int x = ...;` in a static subroutine (§6.21) | a static variable with that initializer |
 | `--relax-driver-conflicts` | a variable written by conflicting drivers (§6.5, §9.2.2) | a warning instead of an error |
+| `--relax-format-zero-pad` | a leading-zero decimal field width, `%02d` (§21.2.1.3) | C-style zero-fill (`00`) instead of the space-pad (` 0`) |
 
 Code written before IEEE 1364-2001 may use later keywords as names (`instance`,
 `cell`, `use`, `generate`, `signed`, ...). `` `begin_keywords `` regions in the

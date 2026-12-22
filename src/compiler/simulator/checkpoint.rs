@@ -80,7 +80,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21, §13.3.1: Simulator::static_frame_copies.
 // §12.7.1, §12.7.3: LoopVarSnapshot keeps the class type of the variable a loop's hides.
 // §9.4.2.2: CombEntryCold::self_latch, Simulator::self_latch.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x42";
+// §21.2.1.3: compiled `$sformatf` template segments carry a zero-pad flag.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x43";
 
 #[derive(Default)]
 struct Session {

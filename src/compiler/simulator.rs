@@ -300,7 +300,8 @@ thread_local! {}
 // §15.4.2, §6.16: mailbox delivery into a string keeps the whole message.
 // §6.18, §8.23: a class-local typedef resolves in its declaring class.
 // §8.10, §12.7.3: static-method lint scopes foreach/for-init shadows.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31cf;
+// Compiled `$sformatf` templates carry the leading-zero width flag.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -747,7 +748,9 @@ macro_rules! write_sig {
 // §9.4.2.2, §29: literal port wakes, sized select dependencies and UDP LUTs.
 // §9.4.2.2: CombEntryCold::self_latch.
 // §9.4.2: real-valued port expressions start at 0.0.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB10F";
+// XZCMB105: `FmtSeg::Spec` gained the `zero` flag, changing the bincode
+// layout of `Insn::Format` inside persisted prepared-comb programs.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB110";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

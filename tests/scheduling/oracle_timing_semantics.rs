@@ -276,7 +276,8 @@ endmodule
 #[test]
 fn decimal_width_zero_flag_space_pads() {
     // Reference-simulator behavior: `%06d` treats the leading 0 as width,
-    // decimals always space-pad.
+    // decimals always space-pad (IEEE 1800-2023 §21.2.1.2/.3). The C-style
+    // zero-fill is opt-in only (`--relax-format-zero-pad`).
     expect(
         r#"
 `timescale 1ns/1ps
