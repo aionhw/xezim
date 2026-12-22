@@ -2283,6 +2283,11 @@ pub struct Simulator {
     local_meta_origins: Vec<MetaOrigin>,
     local_meta_origin_ids: HashMap<MetaOrigin, u32>,
     local_meta_cache: HashMap<String, Vec<(u32, LocalMeta)>>,
+    /// The `name.member` keys a formal's registration or restore wrote
+    /// under a name whose local it displaced (see `displace_local_meta`).
+    /// With the cached declarations' keys, they are every dotted key the
+    /// name can hold, so installing the local again clears just those.
+    formal_meta_keys: HashMap<String, HashSet<String>>,
     /// The frame-local declarations the running process's live frames
     /// executed, outermost first (see `MetaClaim`); part of its context.
     local_meta_claims: Vec<MetaClaim>,
@@ -3978,7 +3983,8 @@ pub struct Simulator {
     /// (`reapply_local_meta`, `[PROF] local_meta_reapplies`), the displaced
     /// declarations installed again (`[PROF] local_meta_swaps`), and the
     /// captures that scanned the tables for a struct local's `name.member`
-    /// keys (`[PROF] local_meta_scans`, one per declaration at most).
+    /// keys, a swap's included (`[PROF] local_meta_scans`, one per
+    /// declaration at most).
     local_meta_reapplies: u64,
     local_meta_swaps: u64,
     local_meta_scans: u64,
