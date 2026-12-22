@@ -2363,7 +2363,16 @@ impl Simulator {
                     })
                     .collect();
                 let v = if let Some(cd) = self.module.classes.get(class).cloned() {
-                    self.instantiate_class(&cd, &args)
+                    let v = self.instantiate_class(&cd, &args);
+                    // §8.21: constructing an abstract/interface class is a
+                    // run-time fatal that aborts the run. Stop here rather
+                    // than letting later instructions execute on the null
+                    // handle it returned (the VM loop also breaks on
+                    // `finished` after this opcode group).
+                    if self.finished {
+                        return local_count + 1;
+                    }
+                    v
                 } else if let Some(kind) = self.builtin_container_kind(class) {
                     let typed = class.contains('#');
                     let h = self.alloc_typed_container(kind, &args, typed);

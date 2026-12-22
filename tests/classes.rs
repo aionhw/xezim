@@ -1741,3 +1741,6 @@ mod extern_method_class_only;
 
 #[path = "classes/bare_param_class_scope_default_spec.rs"]
 mod bare_param_class_scope_default_spec;
+
+#[path = "classes/abstract_factory_registration.rs"]
+mod abstract_factory_registration;
