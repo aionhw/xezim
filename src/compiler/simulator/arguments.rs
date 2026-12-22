@@ -676,6 +676,116 @@ impl Simulator {
             .and_then(|n| u32::try_from(n).ok())
     }
 
+    /// The width of a PARAMETERIZED-class-scoped integral typedef target
+    /// (`db::T`, `pkg::db::T`). The stored type still carries the class
+    /// parameter in its dimensions (`logic [W-1:0]`), which the design
+    /// parameter table cannot size, so sizing the type directly collapses
+    /// to one bit. Inside a specialization of the class or of a subclass
+    /// of it (`C::T` in `C#(32)`, or in `D#(32) extends C#(W)`) the scope
+    /// is the CURRENT specialization (§8.25.1), mapped through the extends
+    /// clause, and the width follows it; anywhere else a bare scope binds
+    /// the default specialization (a compatibility divergence from
+    /// §8.25.1, which forbids the bare form — see
+    /// `check_unspecialized_class_scopes`), whose width the typedefs
+    /// table holds. The lexical class context decides: an argument
+    /// evaluated in a caller's scope (§13.5) takes the caller's
+    /// specialization, and a bare scope in module code the default, even
+    /// while a callee specialization is bound.
+    ///
+    /// `None` for every other target — a package typedef (`pkg::r_t`), a
+    /// non-parameterized class's typedef, and a real, string, or unpacked
+    /// aggregate target, whose cast operand stays self-determined
+    /// (§6.24.1): the typedefs table records a storage width for those
+    /// too, and imposing it as the operand context silently widened
+    /// `pkg::r_t'(4'd15 + 4'd1)` to a 64-bit integer addition.
+    pub(super) fn scoped_typedef_width(&mut self, name: &str) -> Option<u32> {
+        let (scope, _leaf) = name.rsplit_once("::")?;
+        let dt = self.module.typedef_types.get(name)?.clone();
+        if self.cast_context_width(&dt) == 0 || self.type_is_unpacked_collection_name(name) {
+            return None;
+        }
+        // The scope must resolve to a parameterized class: the scope
+        // itself (`db`, `Outer::Inner`), or a suffix of it when a package
+        // qualifier precedes the class (`pkg::db`, `pkg::Outer::Inner`).
+        let mut cand = scope;
+        let class = loop {
+            if self.module.classes.contains_key(cand) {
+                break cand.to_string();
+            }
+            cand = cand.split_once("::")?.1;
+        };
+        if !self.class_is_parameterized(&class) {
+            return None;
+        }
+        // §8.25.1: inside `C#(32)` — or a subclass specialization that
+        // binds `C`'s parameters through its extends clause (`D#(8)
+        // extends C#(X*4)`) — `C::T` is that specialization's typedef.
+        // The candidate is the specialization of the lexical scope: the
+        // caller's while an argument is evaluated (§13.5), else the
+        // active one. Outside the class's own declaration (module code,
+        // an unrelated class) there is no candidate and the bare scope
+        // binds the default specialization below.
+        let lexical_ok = self.lexical_context_is_a(&class)
+            || self
+                .class_context_stack
+                .last()
+                .and_then(|c| c.as_deref())
+                .is_some_and(|ctx| {
+                    ctx.strip_prefix(class.as_str())
+                        .is_some_and(|rest| rest.starts_with("::"))
+                });
+        if lexical_ok {
+            let relates = |sim: &Self, b: &str, s: &str| {
+                b == class || sim.class_extends(&sim.spec_entry_cow(b, s), &class)
+            };
+            let candidate = self
+                .arg_scope_caller_spec()
+                .filter(|(b, s)| relates(self, b, s))
+                .or_else(|| {
+                    self.current_spec
+                        .clone()
+                        .filter(|(b, s)| relates(self, b, s))
+                })
+                .or_else(|| {
+                    self.spec_scope_stack
+                        .iter()
+                        .rev()
+                        .find(|(b, s)| relates(self, b, s))
+                        .cloned()
+                });
+            if let Some((base, sig)) = candidate {
+                // Map the candidate to `class`'s own specialization
+                // (`D#(8)` -> `C#(32)`), then size the stored type with
+                // that specialization's parameters bound.
+                let entry = self.spec_entry_cow(&base, &sig).into_owned();
+                let anc_sig = self
+                    .ancestor_spec(&base, &sig, &class)
+                    .or_else(|| self.ancestor_spec(&entry, &sig, &class));
+                if let Some(anc_sig) = anc_sig {
+                    let saved = self.current_spec.replace((class.clone(), anc_sig));
+                    let resolved = self.resolve_dt(&dt);
+                    let bound = self
+                        .bind_type_params_in(&resolved, &|n| {
+                            self.resolve_type_param_binding(n)
+                        })
+                        .unwrap_or(resolved);
+                    let spec_params = self.class_spec_value_params();
+                    let env = self.spec_param_env(&spec_params);
+                    let w = super::elaborate::resolve_type_width_env(
+                        &bound,
+                        Some(&env),
+                        Some(&self.module.typedefs),
+                    );
+                    self.current_spec = saved;
+                    if w > 0 {
+                        return Some(w);
+                    }
+                }
+            }
+        }
+        self.module.typedefs.get(name).copied().filter(|&w| w > 0)
+    }
+
     /// The table key of a parser-lowered named cast's target (`T'(v)`,
     /// `pkg::T'(v)`, `pkg::cls::T'(v)`). A scoped name prefers its
     /// qualified registration (`pkg::T`, `pkg::cls::T`), so a same-named

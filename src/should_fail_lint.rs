@@ -8324,10 +8324,21 @@ fn check_forward_typedefs(
     }
 }
 
-/// §8.25.1 & §6.25: outside its own declaration, a parameterized class is named
-/// with a parameter value list (`par_cls#()::member`), never bare, across both
-/// type references (`PC::T`, `pkg::PC::T`) and scoped expressions (`PC::K`,
+/// §8.25.1 & §6.25: outside its own declaration, a parameterized class
+/// whose parameters do not all have defaults is named with a parameter
+/// value list (`par_cls#(...)::member`), never bare, across both type
+/// references (`PC::T`, `pkg::PC::T`) and scoped expressions (`PC::K`,
 /// `PC::T'(x)`, `pkg::PC::K`).
+///
+/// Compatibility divergence: §8.25.1 forbids the bare form even when every
+/// parameter has a default — its own example makes `C::p` illegal and
+/// `C#()::p` legal for `class C #(int p = 1)`. Widely used library code
+/// nevertheless writes the bare form (`uvm_config_db::exists(...)`), and
+/// some reference simulators accept it, so when every parameter has a
+/// default the bare name is accepted here and binds the default
+/// specialization, resolving exactly like `PC#()::K` — same static
+/// storage, same parameter bindings. Inside the class's own declaration
+/// the bare name is the current specialization, as §8.25.1 specifies.
 fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<String>) {
     use std::collections::{HashMap, HashSet};
     use xezim_core::ast::decl::{
@@ -8351,6 +8362,20 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
             }
             _ => {}
         }
+    }
+
+    /// True when a bare `Cls::` scope cannot denote a specialization:
+    /// the class is parameterized and at least one parameter has no
+    /// default for §8.25 to supply.
+    fn needs_param_value_list(c: &ClassDeclaration) -> bool {
+        c.params.iter().any(|p| match &p.kind {
+            ParameterKind::Data { assignments, .. } => {
+                assignments.iter().any(|a| a.init.is_none())
+            }
+            ParameterKind::Type { assignments } => {
+                assignments.iter().any(|a| a.init.is_none())
+            }
+        })
     }
 
     struct ScopeEnv<'a> {
@@ -8463,7 +8488,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                             .get(&(s0, name.scopes[1].name.name.as_str()))
                     {
                         let l1 = &name.scopes[1];
-                        if !c.params.is_empty()
+                        if needs_param_value_list(c)
                             && l1.type_args.is_empty()
                             && !name.bound.has_explicit_empty_spec(1)
                             && !enclosing.contains(&c.name.name.as_str())
@@ -8476,7 +8501,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                         && let Some(&c) = env.visible.get(s0)
                     {
                         let l0 = &name.scopes[0];
-                        if !c.params.is_empty()
+                        if needs_param_value_list(c)
                             && l0.type_args.is_empty()
                             && !name.bound.has_explicit_empty_spec(0)
                             && !enclosing.contains(&c.name.name.as_str())
@@ -8494,7 +8519,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                             _ => None,
                         });
                         if let Some(ic) = next {
-                            if !ic.params.is_empty()
+                            if needs_param_value_list(ic)
                                 && link.type_args.is_empty()
                                 && !name.bound.has_explicit_empty_spec(idx)
                                 && !enclosing.contains(&ic.name.name.as_str())
@@ -8644,7 +8669,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                             && h.path[0].selects.is_empty() =>
                     {
                         let n = h.path[0].name.name.as_str();
-                        if env.visible.get(n).is_some_and(|c| !c.params.is_empty())
+                        if env.visible.get(n).is_some_and(|c| needs_param_value_list(c))
                             && !env.own.contains(n)
                             && !enclosing.contains(&n)
                         {
@@ -8666,20 +8691,20 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                             && !env.local_classes.contains(pkg)
                             && let Some(&c) = env.pkg_classes.get(&(pkg, cls))
                         {
-                            if in_type_ctx && !c.params.is_empty() && !enclosing.contains(&cls) {
+                            if in_type_ctx && needs_param_value_list(c) && !enclosing.contains(&cls) {
                                 hits.push(cls.to_string());
                             }
                         } else if !env.own.contains(pkg)
                             && let Some(&outer) = env.visible.get(pkg)
                         {
-                            if !outer.params.is_empty() && !enclosing.contains(&pkg) {
+                            if needs_param_value_list(outer) && !enclosing.contains(&pkg) {
                                 hits.push(pkg.to_string());
                             }
                             if outer.items.iter().any(|it| {
                                 matches!(
                                     it,
                                     ClassItem::Class(ic)
-                                        if ic.name.name == cls && !ic.params.is_empty()
+                                        if ic.name.name == cls && needs_param_value_list(ic)
                                 )
                             }) && !enclosing.contains(&cls)
                             {
@@ -8699,7 +8724,7 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
             {
                 let first = h.path[0].name.name.as_str();
                 if matches!(h.root, Some(xezim_core::ast::expr::HierRoot::Unit)) {
-                    if env.unit_classes.get(first).is_some_and(|c| !c.params.is_empty())
+                    if env.unit_classes.get(first).is_some_and(|c| needs_param_value_list(c))
                         && !enclosing.contains(&first)
                     {
                         hits.push(first.to_string());
@@ -8709,10 +8734,10 @@ fn check_unspecialized_class_scopes(defs: &[&SourceDefinition], errs: &mut Vec<S
                     if !env.local_classes.contains(first)
                         && let Some(&c) = env.pkg_classes.get(&(first, second))
                     {
-                        if in_type_ctx && !c.params.is_empty() && !enclosing.contains(&second) {
+                        if in_type_ctx && needs_param_value_list(c) && !enclosing.contains(&second) {
                             hits.push(second.to_string());
                         }
-                    } else if env.visible.get(first).is_some_and(|c| !c.params.is_empty())
+                    } else if env.visible.get(first).is_some_and(|c| needs_param_value_list(c))
                         && !enclosing.contains(&first)
                     {
                         hits.push(first.to_string());

@@ -1,6 +1,9 @@
-//! §8.25.1: outside its declaration, a parameterized class is named with a
-//! parameter value list before `::`. The reference simulator rejects the bare
-//! `par_cls::b` and runs the specialized forms with the same output.
+//! A bare `par_cls::b` binds the default specialization, like
+//! `par_cls#()::b`, when every parameter has a default. This is a
+//! compatibility divergence: §8.25.1 forbids the bare form outside the
+//! class's own declaration even with defaults (and the reference
+//! simulator rejects it), but widely used library code writes it. A
+//! parameter without a default still requires the list.
 
 use xezim::simulate;
 
@@ -16,6 +19,24 @@ module class_tb ();
     inst = new;
     $display(par_cls::b);
   end
+endmodule
+"#;
+    let sim = simulate(src, 10).expect("bare scope with defaults binds the default specialization");
+    assert!(
+        sim.output.iter().any(|o| o.message.trim() == "23"),
+        "{:?}",
+        sim.output
+    );
+}
+
+#[test]
+fn bare_parameterized_class_scope_without_default() {
+    let src = r#"
+module class_tb ();
+  class par_cls #(int a);
+    parameter int b = 23;
+  endclass
+  initial $display(par_cls::b);
 endmodule
 "#;
     assert!(simulate(src, 10).is_err());

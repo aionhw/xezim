@@ -810,7 +810,70 @@ impl Simulator {
     /// inside a `Mk#(Base)` method), else None (so a plain class name passes
     /// through unchanged at the call site).
     pub(super) fn resolve_type_param_binding(&self, tn: &str) -> Option<String> {
+        // §13.5: an actual argument is evaluated in the CALLER's scope.
+        // The callee specialization is already bound while its arguments
+        // are evaluated (`db::f(T'(x))` inside `seq#(logic [63:0])`), so
+        // a type parameter the caller class declares resolves against
+        // the caller's specialization on the scope stack, not against
+        // a same-named parameter of the callee (`db`'s `T = int`
+        // truncated the argument to 32 bits).
+        if let Some(caller) = self.arg_scope_caller_spec() {
+            let declares = {
+                let entry = self.spec_entry_cow(&caller.0, &caller.1).into_owned();
+                let mut cur = Some(entry.as_str());
+                let mut found = false;
+                for _ in 0..64 {
+                    let Some(cd) = cur.and_then(|c| self.module.classes.get(c)) else {
+                        break;
+                    };
+                    if cd.type_param_names.iter().any(|t| t == tn) {
+                        found = true;
+                        break;
+                    }
+                    cur = cd.extends.as_deref();
+                }
+                found
+            };
+            if declares
+                && let Some(v) = self.resolve_type_param_with(tn, &Some(caller))
+            {
+                return Some(v);
+            }
+        }
         self.resolve_type_param_with(tn, &self.current_spec)
+    }
+
+    /// The caller specialization whose scope an expression is being
+    /// evaluated in, when that is not the active specialization's own
+    /// body: while a call's actual arguments are evaluated the callee
+    /// specialization is already bound as `current_spec`, the caller's
+    /// sits on `spec_scope_stack`, and the lexical class context is
+    /// still the caller's class (§13.5). Inside the callee's body the
+    /// lexical context is the callee's defining class — the active
+    /// specialization's class or an ancestor of it (an inherited
+    /// method) — and this returns None, so the active specialization
+    /// governs. A nested class's lexical context is inside its outer
+    /// class's scope.
+    pub(super) fn arg_scope_caller_spec(&self) -> Option<(String, String)> {
+        let ctx = self.class_context_stack.last().and_then(|c| c.as_deref())?;
+        let (base, sig) = self.current_spec.as_ref()?;
+        let entry = self.spec_entry_cow(base, sig);
+        if entry.as_ref() == ctx || self.class_is_a(&entry, ctx) {
+            return None;
+        }
+        self.spec_scope_stack
+            .iter()
+            .rev()
+            .find(|(cb, cs)| {
+                let ce = self.spec_entry_cow(cb, cs);
+                ce.as_ref() == ctx
+                    || self.class_is_a(&ce, ctx)
+                    || self.class_is_a(ctx, &ce)
+                    || ctx
+                        .strip_prefix(ce.as_ref())
+                        .is_some_and(|rest| rest.starts_with("::"))
+            })
+            .cloned()
     }
 
     /// Resolve a class VALUE parameter `name` from the active specialization

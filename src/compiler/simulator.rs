@@ -293,7 +293,9 @@ thread_local! {}
 // §22.14: a `.v` file lexes with the Verilog-2005 keyword set; `-sv`/`--v2001` force a mode.
 // §6.19, §8.23: anonymous-enum class property members resolve as class constants.
 // §8.24: linked extern bodies change compiled methods for the same source.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c8;
+// §6.24.1: a cast to a real or unpacked aggregate typedef imposes no operand
+// context width in compiled code.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c9;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

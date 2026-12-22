@@ -1738,3 +1738,6 @@ mod anon_enum_class_property;
 
 #[path = "classes/extern_method_class_only.rs"]
 mod extern_method_class_only;
+
+#[path = "classes/bare_param_class_scope_default_spec.rs"]
+mod bare_param_class_scope_default_spec;
