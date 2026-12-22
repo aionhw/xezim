@@ -6431,8 +6431,9 @@ fn design_declared_names(defs: &[&SourceDefinition]) -> HashSet<String> {
 
 fn note_param_names(pd: &ParameterDeclaration, out: &mut HashSet<String>) {
     match &pd.kind {
-        ParameterKind::Data { assignments, .. } => {
-            out.extend(assignments.iter().map(|a| a.name.name.clone()))
+        ParameterKind::Data { data_type, assignments } => {
+            out.extend(assignments.iter().map(|a| a.name.name.clone()));
+            note_data_type_names(data_type, out);
         }
         ParameterKind::Type { assignments } => {
             out.extend(assignments.iter().map(|a| a.name.name.clone()))
@@ -6461,7 +6462,11 @@ fn note_data_type_names(dt: &DataType, out: &mut HashSet<String>) {
             }
         }
         DataType::Enum(et) => {
-            out.extend(et.members.iter().map(|m| m.name.name.clone()));
+            if let Some(members) =
+                xezim_core::elaborate::anon_enum_members_ordered(dt, &ParamMap::default())
+            {
+                out.extend(members.into_iter().map(|(name, _)| name));
+            }
             if let Some(b) = &et.base_type {
                 note_data_type_names(b, out);
             }
