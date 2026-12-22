@@ -1826,6 +1826,17 @@ impl Simulator {
         None
     }
 
+    /// The instance scope `%m` names the running statement after: a comb or edge
+    /// block's, else the process's. `current_scope` alone is the last process's
+    /// while such a block runs.
+    pub(super) fn running_instance_scope(&self) -> &str {
+        if self.m_block_active || self.current_scope.is_empty() {
+            &self.m_block_scope
+        } else {
+            &self.current_scope
+        }
+    }
+
     pub(super) fn active_instance_scope(&self) -> String {
         if !self.m_block_scope.is_empty() {
             self.m_block_scope.clone()

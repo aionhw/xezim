@@ -106,8 +106,8 @@ pub(super) struct SvaClockedSite {
     /// Key of the site's `assertion_stats` tally, and its location.
     pub(super) stat_key: usize,
     pub(super) stat_loc: (Option<u32>, usize),
-    /// Instance scope of the registering process: every instance of a
-    /// module or interface shares the assertion's span.
+    /// Instance scope the statement executed in (`running_instance_scope`):
+    /// every instance of a module or interface shares the assertion's span.
     pub(super) dedup_scope: String,
     /// 0 assert, 1 assume, 2 cover (§16.5): a cover miss is not a failure
     /// and fires no else-action; a cover match fires the pass action.

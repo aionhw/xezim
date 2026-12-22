@@ -1997,8 +1997,9 @@ impl Simulator {
                     }
                     if let Some((events, body)) = clocked {
                         let span_key = a.span.start as usize;
+                        let here = self.running_instance_scope();
                         let existing = self.sva_sites.iter().position(|s| {
-                            s.span_key == span_key && s.dedup_scope == self.current_scope
+                            s.span_key == span_key && s.dedup_scope == here
                         });
                         let idx = match existing {
                             Some(i) => i,
