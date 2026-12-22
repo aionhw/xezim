@@ -5326,6 +5326,7 @@ impl Simulator {
             seq_monitor_wake: false,
             seq_endpoint_leaves: HashSet::default(),
             sva_lv: Vec::new(),
+            sva_consts: Vec::new(),
             sva_lv_types: Vec::new(),
             sva_proc_pending: Vec::new(),
             sva_default_disable: HashMap::default(),

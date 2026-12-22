@@ -844,7 +844,7 @@ impl Instr<'_> {
                     | BinaryOp::Gt
                     | BinaryOp::Geq
             ),
-            ExprKind::Inside { .. } | ExprKind::Matches { .. } => true,
+            ExprKind::Inside(_) | ExprKind::Matches { .. } => true,
             _ => false,
         }
     }

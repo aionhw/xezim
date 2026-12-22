@@ -1607,6 +1607,7 @@ impl Simulator {
             let was_finished = self.finished;
             self.finished = false;
             let disabled = self.sva_site_disabled(i);
+            self.sva_end_deferred(i);
             let node = self.sva_sites[i].node.clone();
             let span_key = self.sva_sites[i].stat_key;
             let attempts = std::mem::take(&mut self.sva_sites[i].attempts);
@@ -1748,22 +1749,29 @@ impl Simulator {
 
     pub(super) fn sva_cancel_disabled(&mut self, i: usize) -> bool {
         let disabled = self.sva_site_disabled(i);
-        if disabled {
-            // IEEE 1800-2017 Clause 39: each attempt `disable iff` discards
-            // is a cbAssertionDisabledEvaluation.
-            if self.vpi_assert_on && !self.sva_sites[i].attempts.is_empty() {
-                let n = self.sva_sites[i].attempts.len();
-                let metas = self.sva_take_meta(i, n);
-                self.sva_sites[i].attempts.clear();
-                for meta in metas {
-                    self.vpi_assert_fire(i, vpi_assert::CB_DISABLED_EVALUATION, meta.start_time);
-                }
-            }
-            self.sva_sites[i].attempts.clear();
-            self.sva_sites[i].attempt_meta.clear();
+        if disabled && self.sva_defer_cancel(i, sva_future::SvaDeferred::Disable) {
+            self.sva_sites[i].matured.clear();
+        } else if disabled {
+            self.sva_drop_attempts(i);
             self.sva_sites[i].matured.clear();
         }
         disabled
+    }
+
+    /// Drop the attempts in flight a `disable iff` disables.
+    pub(super) fn sva_drop_attempts(&mut self, i: usize) {
+        // IEEE 1800-2017 Clause 39: each attempt `disable iff` discards
+        // is a cbAssertionDisabledEvaluation.
+        if self.vpi_assert_on && !self.sva_sites[i].attempts.is_empty() {
+            let n = self.sva_sites[i].attempts.len();
+            let metas = self.sva_take_meta(i, n);
+            self.sva_sites[i].attempts.clear();
+            for meta in metas {
+                self.vpi_assert_fire(i, vpi_assert::CB_DISABLED_EVALUATION, meta.start_time);
+            }
+        }
+        self.sva_sites[i].attempts.clear();
+        self.sva_sites[i].attempt_meta.clear();
     }
 
     /// Does the expression contain a property-only operator (implication,
@@ -2916,7 +2924,7 @@ impl Simulator {
 
     /// The clock events of a site, each with the value it is compared with
     /// at the next edge.
-    fn sva_clock_events(
+    pub(super) fn sva_clock_events(
         &mut self,
         events: Vec<EventExpr>,
         procedural: bool,
@@ -3115,6 +3123,7 @@ impl Simulator {
         // sampled-value calls reference it.
         past_names.sort_unstable();
         past_names.dedup();
+        let future = self.sva_future_clock(&body_expanded);
         // §16.13: a sequence that changes clock part way runs each part on
         // its own clock. Other uses of an inner clock keep the leading one.
         let multiclock = !procedural
@@ -3234,6 +3243,7 @@ impl Simulator {
             ctl,
             seq_endpoint: None,
             seq_reads,
+            future,
         });
         // §16.9.3: the assertion's leading clock also clocks sampled calls
         // used only in its action blocks; history starts before the first tick.
@@ -3476,6 +3486,7 @@ impl Simulator {
                 disable_scope: String::new(),
                 seq_endpoint,
                 seq_reads: Vec::new(),
+                future: None,
                 ctl: assert_ctl::CtlSite::new(assert_ctl::CtlIdent::default()),
             });
             let stat_key_for_event = self.sva_sites.last().unwrap().stat_key;
@@ -4640,6 +4651,9 @@ impl Simulator {
     pub(super) fn sva_note_edges(&mut self) {
         self.sva_edge_counts[0] += self.sva_sites.len() as u64;
         for i in 0..self.sva_sites.len() {
+            if self.sva_sites[i].future.is_some() {
+                self.sva_note_future_edge(i);
+            }
             // §16.5: no clock event without a clock that moved. A scalar
             // clock cell whose bit is the one the site saw last cannot have
             // an edge or a change, and its `iff` is not looked at (#1654).
@@ -4650,7 +4664,7 @@ impl Simulator {
                 .chain(site.sub_clocks.iter().flatten())
                 .all(|e| self.sva_clock_cell_unmoved(e))
             {
-                if !site.quiet_disable || !site.attempts.is_empty() || !site.matured.is_empty() {
+                if !site.quiet_disable || !site.idle() {
                     self.sva_cancel_disabled(i);
                 }
                 continue;
@@ -4673,7 +4687,7 @@ impl Simulator {
             let fired = mask != 0;
             if !fired {
                 let site = &self.sva_sites[i];
-                if !site.quiet_disable || !site.attempts.is_empty() || !site.matured.is_empty() {
+                if !site.quiet_disable || !site.idle() {
                     self.sva_cancel_disabled(i);
                 }
                 continue;
@@ -4705,6 +4719,12 @@ impl Simulator {
             if self.finished {
                 break;
             }
+            if self.sva_sites[i].future.is_some() {
+                self.sva_run_deferred(i);
+                if self.finished {
+                    break;
+                }
+            }
             // Only the sites whose clock event was recorded tick. The others
             // check their asynchronous abort conditions (§16.12.14).
             let fired = std::mem::take(&mut self.sva_sites[i].fired);
@@ -4720,7 +4740,10 @@ impl Simulator {
                 && !self.sva_sites[i].matured.is_empty()
                 && self.sva_sites[i].tick_time == Some(self.time);
             if !fired && !late {
-                if self.sva_sites[i].async_abort && !self.sva_sites[i].attempts.is_empty() {
+                if self.sva_sites[i].async_abort
+                    && !self.sva_sites[i].attempts.is_empty()
+                    && self.sva_sites[i].future.is_none()
+                {
                     self.sva_abort_step_site(i);
                 }
                 continue;
@@ -4760,6 +4783,15 @@ impl Simulator {
                 self.sva_sites[i].sampled_ids = sampled_ids;
                 self.sva_sites[i].sampled_names = sampled_names;
                 self.sva_report_outcomes(i, settled, settled_meta);
+                self.active_sva_site = prev_active;
+                *self.activation_scope.borrow_mut() = prev_activation_scope;
+                continue;
+            }
+            if self.sva_sites[i].future.is_some() {
+                let mask = multiclock.then_some(clk_mask);
+                self.sva_defer_tick(i, &sampled_ids, &sampled_names, mask, lead, late);
+                self.sva_sites[i].sampled_ids = sampled_ids;
+                self.sva_sites[i].sampled_names = sampled_names;
                 self.active_sva_site = prev_active;
                 *self.activation_scope.borrow_mut() = prev_activation_scope;
                 continue;
@@ -4808,68 +4840,20 @@ impl Simulator {
             }
             let saved = self.install_preponed(&sampled_ids);
             let saved_names = self.install_preponed_names(&sampled_names);
-            if multiclock {
-                self.sva_clk_mask = clk_mask;
-            }
-            let mut attempts = std::mem::take(&mut self.sva_sites[i].attempts);
-            let mut metas = self.sva_take_meta(i, attempts.len());
             // A late start steps only the attempts it started (the last ones;
             // a Kill or Reset from a start callback may have dropped them):
             // the older ones took this tick's step already, and stay where
             // assertion controls reach them.
             let skip = if late {
-                attempts.len().saturating_sub(started)
+                self.sva_sites[i].attempts.len().saturating_sub(started)
             } else {
                 0
             };
             let mut results: Vec<SvaOutcome> = settled;
             let mut result_meta: Vec<SvaAttemptMeta> = settled_meta;
             result_meta.resize(results.len(), new_meta);
-            let mut live: Vec<SvaState> = Vec::with_capacity(attempts.len());
-            let mut live_meta: Vec<SvaAttemptMeta> = Vec::with_capacity(attempts.len());
-            let all_matches = self.sva_sites[i].all_matches;
-            for (k, (mut st, mut meta)) in attempts.drain(..).zip(metas.drain(..)).enumerate() {
-                if k < skip {
-                    live.push(st);
-                    live_meta.push(meta);
-                    continue;
-                }
-                meta.clock_steps += 1;
-                if all_matches {
-                    let step = match (&*node, &mut st) {
-                        (SvaNode::Seq(nfa, _), SvaState::Seq(run)) => {
-                            Some(self.sva_run_advance(nfa, run, false))
-                        }
-                        _ => None,
-                    };
-                    if let Some((matched, alive)) = step {
-                        if !matched.is_empty() {
-                            results.push(SvaOutcome::Pass);
-                            result_meta.push(meta);
-                        }
-                        if alive {
-                            live.push(st);
-                            live_meta.push(meta);
-                        }
-                        continue;
-                    }
-                }
-                match self.sva_advance(&node, &mut st) {
-                    Some(r) => {
-                        results.push(r);
-                        result_meta.push(meta);
-                    }
-                    None => {
-                        live.push(st);
-                        live_meta.push(meta);
-                    }
-                }
-            }
-            // §16.7: an attempt with a long legal delay remains live;
-            // dropping it at a fixed queue depth changes assertion results.
-            self.sva_clk_mask = u64::MAX;
-            self.sva_sites[i].attempts = live;
-            self.sva_sites[i].attempt_meta = live_meta;
+            let mask = multiclock.then_some(clk_mask);
+            self.sva_step_attempts(i, &node, mask, skip, &mut results, &mut result_meta);
             self.restore_preponed_names(saved_names);
             self.restore_preponed(saved);
             self.sva_sites[i].sampled_ids = sampled_ids;
@@ -4911,6 +4895,71 @@ impl Simulator {
         }
     }
 
+    /// Advance the attempts of site `i` by one tick: those that end go to
+    /// `results` and `result_meta`, the others stay in flight. `clk_mask`:
+    /// the clocks that ticked, for a multiclocked sequence. The first `skip`
+    /// attempts took this tick's step already.
+    pub(super) fn sva_step_attempts(
+        &mut self,
+        i: usize,
+        node: &SvaNode,
+        clk_mask: Option<u64>,
+        skip: usize,
+        results: &mut Vec<SvaOutcome>,
+        result_meta: &mut Vec<SvaAttemptMeta>,
+    ) {
+        if let Some(mask) = clk_mask {
+            self.sva_clk_mask = mask;
+        }
+        let mut attempts = std::mem::take(&mut self.sva_sites[i].attempts);
+        let mut metas = self.sva_take_meta(i, attempts.len());
+        let mut live: Vec<SvaState> = Vec::with_capacity(attempts.len());
+        let mut live_meta: Vec<SvaAttemptMeta> = Vec::with_capacity(attempts.len());
+        let all_matches = self.sva_sites[i].all_matches;
+        for (k, (mut st, mut meta)) in attempts.drain(..).zip(metas.drain(..)).enumerate() {
+            if k < skip {
+                live.push(st);
+                live_meta.push(meta);
+                continue;
+            }
+            meta.clock_steps += 1;
+            if all_matches {
+                let step = match (node, &mut st) {
+                    (SvaNode::Seq(nfa, _), SvaState::Seq(run)) => {
+                        Some(self.sva_run_advance(nfa, run, false))
+                    }
+                    _ => None,
+                };
+                if let Some((matched, alive)) = step {
+                    if !matched.is_empty() {
+                        results.push(SvaOutcome::Pass);
+                        result_meta.push(meta);
+                    }
+                    if alive {
+                        live.push(st);
+                        live_meta.push(meta);
+                    }
+                    continue;
+                }
+            }
+            match self.sva_advance(node, &mut st) {
+                Some(r) => {
+                    results.push(r);
+                    result_meta.push(meta);
+                }
+                None => {
+                    live.push(st);
+                    live_meta.push(meta);
+                }
+            }
+        }
+        // §16.7: an attempt with a long legal delay remains live;
+        // dropping it at a fixed queue depth changes assertion results.
+        self.sva_clk_mask = u64::MAX;
+        self.sva_sites[i].attempts = live;
+        self.sva_sites[i].attempt_meta = live_meta;
+    }
+
     /// The assertion API data (IEEE 1800-2017 Clause 39) of the `n` attempts
     /// in flight at site `i`, taken out of the site. An attempt without any
     /// (one restored from a checkpoint) starts now.
@@ -4929,7 +4978,7 @@ impl Simulator {
     /// Tally the attempts of site `i` that ended, and run their actions.
     /// `metas` holds the attempts' assertion API data (IEEE 1800-2017
     /// Clause 39), in step with `results`.
-    fn sva_report_outcomes(
+    pub(super) fn sva_report_outcomes(
         &mut self,
         i: usize,
         results: Vec<SvaOutcome>,
@@ -5120,10 +5169,13 @@ impl Simulator {
         if args.len() == 2 {
             return self.sva_lv_read(args);
         }
+        if args.len() == 3 {
+            return self.sva_const_read(args);
+        }
         self.sva_signal_value(Self::sva_signal_marker_id(args).unwrap_or(usize::MAX))
     }
 
-    fn sva_signal_marker_id(args: &[Expression]) -> Option<usize> {
+    pub(super) fn sva_signal_marker_id(args: &[Expression]) -> Option<usize> {
         match &args.first()?.kind {
             ExprKind::Number(bx_number2) if matches!(&**bx_number2, NumberLiteral::Integer { .. }) => { let NumberLiteral::Integer {  value, ..  } = &**bx_number2 else { unreachable!() }; value.parse().ok() },
             _ => None,
@@ -5155,6 +5207,9 @@ impl Simulator {
         };
         if args.len() == 2 {
             return self.sva_lv.get(k).map(|v| v.width);
+        }
+        if args.len() == 3 {
+            return self.sva_consts.get(k).map(|v| v.width);
         }
         self.signal_widths.get(k).copied()
     }

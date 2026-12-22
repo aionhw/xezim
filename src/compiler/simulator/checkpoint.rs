@@ -76,7 +76,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §16.4: deferred reports retain their process and action scope.
 // §9.6.2: task frames and adopted forks retain their fork origins.
 // §29: UDP state retains folded input ranks and the cached event trit.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3b";
+// §16.9.4: SvaClockedSite::future, the ticks waiting for a future global clock sample.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3c";
 
 #[derive(Default)]
 struct Session {
