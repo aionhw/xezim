@@ -1041,6 +1041,17 @@ impl<'a> BytecodeCompiler<'a> {
                 // to the interpreter's §10.7 fit. Admission is the same
                 // receiver matrix as the read; a rejection falls through to
                 // the ordinary AST path (all-or-nothing statement).
+                // `aa[k] = new(..)` on an associative member whose element
+                // class is known (and not parameterized): construct, then a
+                // plain element store of the handle (aionhw/xezim#2460).
+                let new_elem_cls = match &lvalue.kind {
+                    ExprKind::Index { expr, .. }
+                        if Self::is_new_shape(rvalue) && !Self::is_dyn_new_shape(rvalue) =>
+                    {
+                        self.new_elem_target_for(expr)
+                    }
+                    _ => None,
+                };
                 if self.method_mode
                     && let ExprKind::Index { expr, index } = &lvalue.kind
                     && self.member_coll_elem_target(expr).is_some()
@@ -1048,8 +1059,9 @@ impl<'a> BytecodeCompiler<'a> {
                     // its member-element arm) for an aggregate-pattern RHS
                     // (`aa[k] = '{...}` spreads) and for a `new` RHS
                     // (`mb[i] = new(...)` allocates / constructs) — neither
-                    // is a plain element store. Keep both shapes AST.
-                    && !match &rvalue.kind {
+                    // is a plain element store. Keep both shapes AST, except
+                    // a `new` whose class is known (above).
+                    && (new_elem_cls.is_some() || !match &rvalue.kind {
                         ExprKind::AssignmentPattern(..) | ExprKind::TypedPattern { .. } => true,
                         ExprKind::Call(bx_call1) => { let func = &bx_call1.func; matches!(
                             &func.kind,
@@ -1060,14 +1072,18 @@ impl<'a> BytecodeCompiler<'a> {
                             h.path.len() == 1 && h.path[0].name.name == "new"
                         }
                         _ => false,
-                    }
+                    })
                 {
                     let start = self.insns.len();
                     let start_reg = self.next_reg;
                     // §11.6.1: the element's declared width is the context
                     // (`d[i] = d[i] & ((1 << w) - 1)` on `bit [1023:0] d[]`).
                     let ctx = self.member_coll_elem_width(expr).unwrap_or(0);
-                    if let Some(val_reg) = self.compile_expr(rvalue, ctx)
+                    let val = match &new_elem_cls {
+                        Some(cls) => self.compile_new_construct(rvalue, cls),
+                        None => self.compile_expr(rvalue, ctx),
+                    };
+                    if let Some(val_reg) = val
                         && self.compile_member_coll_elem_store(expr, index, val_reg)
                     {
                         return true;
@@ -2962,6 +2978,36 @@ impl<'a> BytecodeCompiler<'a> {
             && h.path[0].selects.is_empty()
         {
             return self.new_type_map.get(h.path[0].name.name.as_str()).cloned();
+        }
+        None
+    }
+
+    /// `new[n]` / `new[n](src)` (§7.5.1): a dynamic-array constructor, which
+    /// parses as the `new` identifier with a select.
+    fn is_dyn_new_shape(e: &Expression) -> bool {
+        let id = match &e.kind {
+            ExprKind::Ident(h) => Some(h),
+            ExprKind::Call(c) => match &c.func.kind {
+                ExprKind::Ident(h) => Some(h),
+                _ => None,
+            },
+            _ => None,
+        };
+        id.is_some_and(|h| h.path.iter().any(|s| !s.selects.is_empty()))
+    }
+
+    /// The element class of an associative class member `m` for
+    /// `m[key] = new(..)` (§7.8, §8.8), recorded as `m[]` when admitted.
+    fn new_elem_target_for(&self, coll: &Expression) -> Option<String> {
+        if !self.method_mode {
+            return None;
+        }
+        if let ExprKind::Ident(h) = &coll.kind
+            && h.root.is_none()
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+        {
+            return self.new_type_map.get(&format!("{}[]", h.path[0].name.name)).cloned();
         }
         None
     }
