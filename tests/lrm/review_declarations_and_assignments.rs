@@ -224,3 +224,84 @@ endmodule
         assert!(!stdout.contains("early observer"), "{stdout}");
     }
 }
+
+/// §14.14: the nested interface owns its clock, independently of its module.
+#[test]
+fn nested_interface_global_clock_is_lexically_scoped() {
+    assert_eq!(output(r#"
+module top;
+  bit outer_clk;
+  interface nested;
+    bit inner_clk;
+    global clocking inner_g @(posedge inner_clk); endclocking
+    initial #1 inner_clk = 1;
+    initial begin
+      @($global_clock);
+      $display("inner at %0t", $time);
+    end
+  endinterface
+  nested n();
+  global clocking outer_g @(posedge outer_clk); endclocking
+  initial #2 outer_clk = 1;
+  initial begin
+    @($global_clock);
+    $display("outer at %0t", $time);
+  end
+  initial #3 $finish;
+endmodule
+"#), ["inner at 1", "outer at 2"]);
+}
+
+/// §7.2.1, §13.4.3: same-named constant functions can return different packed layouts.
+#[test]
+fn constant_call_member_uses_the_local_return_type() {
+    assert_eq!(output(r#"
+module first(output logic [7:0] value);
+  typedef struct packed { logic [7:0] field; logic [7:0] pad; } first_result_t;
+  function automatic first_result_t make_value();
+    return 16'h1234;
+  endfunction
+  localparam logic [7:0] FIELD = make_value().field;
+  assign value = FIELD;
+endmodule
+module second(output logic [7:0] value);
+  typedef struct packed { logic [7:0] pad; logic [7:0] field; } second_result_t;
+  function automatic second_result_t make_value();
+    return 16'h5678;
+  endfunction
+  localparam logic [7:0] FIELD = make_value().field;
+  assign value = FIELD;
+endmodule
+module top;
+  wire [7:0] a, b;
+  first f(a);
+  second s(b);
+  initial #1 begin
+    $display("fields=%h %h", a, b);
+    $finish;
+  end
+endmodule
+"#), ["fields=12 78"]);
+}
+
+/// §7.6, §10.3, §11.4.11: a continuous assignment drives each destination
+/// element. In the ambiguous case a differing element takes its default.
+#[test]
+fn continuous_array_conditional_drives_whole_elements() {
+    assert_eq!(output(r#"
+module top;
+  logic sel = 0;
+  logic [7:0] a[2] = '{1, 2}, b[2] = '{3, 2};
+  wire [7:0] result[2];
+  assign result = sel ? a : b;
+  initial begin
+    #1 $display("%h %h", result[0], result[1]);
+    sel = 1;
+    #1 $display("%h %h", result[0], result[1]);
+    sel = 1'bx;
+    #1 $display("%h %h", result[0], result[1]);
+    $finish;
+  end
+endmodule
+"#), ["03 02", "01 02", "xx 02"]);
+}
