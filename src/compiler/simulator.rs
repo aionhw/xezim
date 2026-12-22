@@ -2576,6 +2576,13 @@ pub struct Simulator {
     /// per-pid hint so $time/%t scale to the BLOCK's module timescale, not
     /// the last scheduled process's.
     timescale_scope_override: Option<String>,
+    /// Timeunit / precision exponents by instance scope, filled on demand by
+    /// `current_timescale_exp` (instances and their timescales are fixed
+    /// after elaboration).
+    timescale_exp_by_scope: RefCell<HashMap<String, (i32, i32)>>,
+    /// Scopes resolved to their enclosing instance's module definition, for
+    /// the profile (`[PROF] timescale_scope_walks`).
+    timescale_scope_walks: Cell<u64>,
     /// Collection name a `return <collection>` recorded (§13.4: functions may
     /// return arrays/queues). The caller's assign-from-call consumes it with
     /// a whole-collection copy; a plain value return leaves it None.
