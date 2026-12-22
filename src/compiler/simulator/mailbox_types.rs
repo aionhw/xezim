@@ -164,14 +164,34 @@ impl Simulator {
     }
 
     pub(super) fn mbx_dequeue(&mut self, handle: usize) -> Option<Value> {
+        self.mbx_dequeue_kind(handle).map(|(value, _)| value)
+    }
+
+    /// §15.4.2, §6.16: dequeue with the queued message's type, which
+    /// delivery needs: an integral message delivered into a `string`
+    /// drops its NUL bytes, a `string` message keeps them.
+    pub(super) fn mbx_dequeue_kind(
+        &mut self,
+        handle: usize,
+    ) -> Option<(Value, MbxMsgKind)> {
         let value = self.mailboxes.get_mut(&handle)?.pop_front()?;
+        let mut kind = MbxMsgKind::Unknown;
         if let Some(kinds) = self.mbx_msg_kinds.get_mut(&handle) {
-            kinds.pop_front();
+            kind = kinds.pop_front().unwrap_or(MbxMsgKind::Unknown);
             if kinds.is_empty() {
                 self.mbx_msg_kinds.remove(&handle);
             }
         }
-        Some(value)
+        Some((value, kind))
+    }
+
+    /// The type of the front message, for `peek` delivery (see
+    /// `mbx_dequeue_kind`).
+    pub(super) fn mbx_front_kind(&self, handle: usize) -> MbxMsgKind {
+        self.mbx_msg_kinds
+            .get(&handle)
+            .and_then(|kinds| kinds.front().cloned())
+            .unwrap_or(MbxMsgKind::Unknown)
     }
 
     /// §15.4.6, §15.4.8: whether the front message of `handle`'s box is of

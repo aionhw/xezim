@@ -340,6 +340,7 @@ impl Simulator {
                 Some(v) => v,
                 None => break,
             };
+            let kind = self.mbx_front_kind(handle);
             let waiter = self.mailbox_get_waiters.pop_front(handle);
             let Some(w) = waiter else { break };
             let MailboxGetWaiter {
@@ -359,7 +360,7 @@ impl Simulator {
                     self.time, pid, is_peek, handle
                 );
             }
-            self.deliver_to_mailbox_waiter(pid, &lvalue, front, cont, !is_peek);
+            self.deliver_to_mailbox_waiter(pid, &lvalue, front, cont, !is_peek, &kind);
         }
     }
 
@@ -556,7 +557,13 @@ impl Simulator {
     /// name resolves to that process's storage. A `consume`d (`get`, not
     /// `peek`) struct message frees its stash id; only a struct destination
     /// says the value IS one — a scalar message's value is not an id.
-    pub(super) fn mbx_assign_delivered(&mut self, lvalue: &Expression, v: &Value, consume: bool) {
+    pub(super) fn mbx_assign_delivered(
+        &mut self,
+        lvalue: &Expression,
+        v: &Value,
+        consume: bool,
+        kind: &mailbox_types::MbxMsgKind,
+    ) {
         let folded = Self::lvalue_has_incdec_index(lvalue)
             .then(|| self.rewrite_lvalue_index_side_effects(lvalue))
             .flatten();
@@ -571,6 +578,29 @@ impl Simulator {
             }
             return;
         }
+        // §6.16, §15.4.2: a `string` destination is dynamically sized, so
+        // the delivered message must not be resized to a destination width:
+        // `infer_lhs_width` reports the CURRENT contents' width for a
+        // subroutine local (an empty local resized the message to one bit,
+        // silently delivering ""), a 32-bit default for a class property
+        // (only the last four characters survived), and the fixed signal
+        // width for a module variable. Integral destinations keep the
+        // resize, so an untyped mailbox still truncates/extends per
+        // assignment semantics.
+        if self.lvalue_is_string_target(lvalue) {
+            // §6.16: assigning an integral value to a `string` drops
+            // every NUL byte, embedded and trailing included — the same
+            // conversion a blocking assignment makes. A message that
+            // was put as a `string` keeps its NULs (they are content,
+            // e.g. from %u), so the queued type decides.
+            if *kind != mailbox_types::MbxMsgKind::String && !v.is_real {
+                let stripped = v.sv_string_strip_nul();
+                self.assign_value(lvalue, &stripped);
+            } else {
+                self.assign_value(lvalue, v);
+            }
+            return;
+        }
         let width = self.infer_lhs_width(lvalue);
         self.assign_value(lvalue, &v.resize(width));
     }
@@ -582,16 +612,17 @@ impl Simulator {
         v: Value,
         cont: ProcCont,
         consume: bool,
+        kind: &mailbox_types::MbxMsgKind,
     ) {
         if let Some(ctx) = self.process_contexts.remove(&pid) {
             let saved = self.take_process_context();
             self.restore_process_context(ctx);
-            self.mbx_assign_delivered(lvalue, &v, consume);
+            self.mbx_assign_delivered(lvalue, &v, consume, kind);
             let ctx = self.take_process_context();
             self.process_contexts.insert(pid, ctx);
             self.restore_process_context(saved);
         } else {
-            self.mbx_assign_delivered(lvalue, &v, consume);
+            self.mbx_assign_delivered(lvalue, &v, consume, kind);
         }
         if !cont.is_empty() {
             self.event_queue.schedule(self.time, pid, cont);

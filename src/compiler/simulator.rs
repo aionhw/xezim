@@ -297,7 +297,8 @@ thread_local! {}
 // context width in compiled code.
 // §8.21: compiled abstract-class creation fatals and stops execution.
 // §8.26.6.2: an interface-class typedef redeclaration resolves against the bases' type parameters.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31cc;
+// §15.4.2, §6.16: mailbox delivery into a string keeps the whole message.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31cd;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
