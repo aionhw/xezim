@@ -3419,6 +3419,11 @@ impl Simulator {
                             }
                         }
                     }
+                    // §9.4.3: wake a `wait` on this property now, as the
+                    // interpreter's `assign_value` does (#2444).
+                    if !self.condition_waiters.is_empty() {
+                        self.check_condition_waiters_for_member_write(mref.field.as_ref());
+                    }
                 }
                 Insn::CallMethod(..)
                 | Insn::CallScopedMethod(..)
