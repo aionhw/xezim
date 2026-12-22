@@ -4548,7 +4548,7 @@ impl Simulator {
             }
             let changed_id: Option<usize> = match &self.comb_entries[e].item {
                 CombItem::FusedGate { op } => {
-                    let op = *op;
+                    let op = op.clone();
                     let (dst, new_bit) = self.fused_gate_eval(&op);
                     if self.fused_bit_commit(dst, new_bit, sdf_any) {
                         Some(dst.sig_id as usize)
@@ -4564,7 +4564,7 @@ impl Simulator {
                     // so evaluating would commit nothing. The live test
                     // covers a controlling input written but not yet
                     // settled, which this eager pass must still see.
-                    let g = self.ctl_gates[slot as usize];
+                    let g = self.ctl_gates[slot as usize].clone();
                     let masked = self
                         .comb_dep_edges
                         .get(g.pos as usize)
@@ -4648,7 +4648,7 @@ impl Simulator {
         let item = match &entry.item {
             CombItem::CtlGate { slot } => match ctl_gates.get(*slot as usize) {
                 Some(g) => {
-                    ctl_item = CombItem::FusedGate { op: g.op };
+                    ctl_item = CombItem::FusedGate { op: g.op.clone() };
                     &ctl_item
                 }
                 None => &entry.item,
@@ -4685,6 +4685,14 @@ impl Simulator {
                             inputs[i].bit,
                             inputs[i].bit,
                         );
+                    }
+                    w.push((dst.sig_id as usize, dst.bit, dst.bit));
+                }
+                FusedGate::UdpCombLut {
+                    dst, inputs, ..
+                } => {
+                    for input in inputs.iter() {
+                        add(&mut r, input.sig_id as usize, input.bit, input.bit);
                     }
                     w.push((dst.sig_id as usize, dst.bit, dst.bit));
                 }
