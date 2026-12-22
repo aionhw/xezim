@@ -264,6 +264,38 @@ endmodule
     let _ = std::fs::remove_dir_all(&d);
 }
 
+/// §16.9.4: an assertion tick that waits for a future global clock sample
+/// when the checkpoint is taken is decided after the restore, on the operand
+/// values it had.
+#[test]
+fn a_restored_run_decides_the_assertion_ticks_waiting_for_a_future_sample() {
+    let d = dir("future_gclk");
+    let f = d.join("tb.sv");
+    std::fs::write(
+        &f,
+        r#"module tb;
+  bit g = 0;
+  bit [7:0] v = 1;
+  global clocking gck @(posedge g); endclocking
+  initial repeat (4) begin #10 g = 1; #5 g = 0; end
+  initial begin #12 v = 2; #8 v = 4; #15 v = 8; #15 $finish; end
+  cover property (@($global_clock) v + $future_gclk(v) == 5) $display("R five %0t", $time);
+  cover property (@($global_clock) v + $future_gclk(v) == 12) $display("R twelve %0t", $time);
+endmodule
+"#,
+    )
+    .unwrap();
+    let ck = d.join("future.ckpt");
+    // Samples: 1 at 10, 4 at 25, 8 at 40. The tick of 10 waits at 13.
+    let spec = format!("13,{}", ck.display());
+    let expected = ["R five 25", "R twelve 40"];
+    let (saved, err) = run(&f, &["--save-at", &spec], &[]);
+    assert_eq!(saved, expected, "{err}");
+    let (restored, err) = run(&f, &["--restore", ck.to_str().unwrap()], &[]);
+    assert_eq!(restored, expected, "{err}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
 #[test]
 fn save_and_restart_from_the_design() {
     let d = dir("restart");
