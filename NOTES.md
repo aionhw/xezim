@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Read a character from an index into a `string` parameter in a constant
+  expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
+  the text (#2272).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.
