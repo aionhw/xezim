@@ -127,6 +127,12 @@ of the slicer). The 128 fail on this machine without the branch: most are
 DPI/VPI tests whose C test libraries do not link here, and
 `interrupt_fst_tail` also fails intermittently at 5b13f04.
 
+With `--features jit` and `XEZIM_JIT=1`: every bench case prints the same
+sums, the correctness designs used during the work match 5b13f04 line for
+line, and the new tests plus the resolver, nettype, class-property and
+pattern tests that guard the fast paths pass (78 tests). `cargo clippy
+--tests` reports nothing on any line this branch changes.
+
 ## Semantics
 
 - §6.6.7 calls the resolution function whenever a driver changes and uses
@@ -167,7 +173,6 @@ DPI/VPI tests whose C test libraries do not link here, and
   value to real by multiplying by 1.0 and resizes each sum; a peephole pass
   over real arithmetic would shorten it, and it would help every compiled
   real expression, so it belongs in its own change.
-- The JIT backend (`XEZIM_JIT=1`) was not run.
 - The brief's runtime test of a driver added and then removed: a continuous
   driver of a struct nettype cannot be driven to `z` (§6.6.7 nettypes take
   no strength or `z`), and xezim has no other way to disconnect one, so the
