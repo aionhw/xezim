@@ -5615,6 +5615,10 @@ impl Simulator {
                                 {
                                     o.write_prop(field.as_ref(), fitted);
                                 }
+                                // §9.4.3: as `StoreClassMember` (#2444).
+                                if !self.condition_waiters.is_empty() {
+                                    self.check_condition_waiters_for_member_write(field.as_ref());
+                                }
                                 return Some(Value::zero(32));
                             }
                             FastAccessor::None => {}
