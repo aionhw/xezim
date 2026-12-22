@@ -267,6 +267,10 @@ fn design_cache_key_for(
     hash.text("omitted-port-warning-constant-inside-v1");
     // Discard entries that may have been built with unkeyed power intent.
     hash.text("upf-cache-exclusion-v1");
+    // §8.10: the static-method lint runs only on a cache miss, and it now
+    // scopes foreach/for-init loop variables (and scans case patterns), so
+    // it rejects some designs an older entry accepted — re-lint them.
+    hash.text("static-method-loop-shadow-lint-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());
