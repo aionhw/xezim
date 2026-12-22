@@ -114,3 +114,7 @@ mod struct_operand_type_probe;
 mod struct_member_read_copies;
 #[path = "perf/queue_delete_row_keys.rs"]
 mod queue_delete_row_keys;
+#[path = "perf/array_elem_dyn_bit_store.rs"]
+mod array_elem_dyn_bit_store;
+#[path = "perf/sva_packed_member_clocks.rs"]
+mod sva_packed_member_clocks;
