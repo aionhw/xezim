@@ -1366,6 +1366,10 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     return r;
                 }
+                if self.unnormalized_struct_formal_base(expr, false) {
+                    self.bail("formal_packed_outer_dim");
+                    return None;
+                }
                 // §7.4.5: a local handle's array member can name an
                 // unpacked row. The generic second-index path assumes a
                 // packed selection and can read the wrong member cell.
@@ -2024,7 +2028,12 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::RangeSelect(rs) if self.local_packed_range_shape(&rs.expr).is_some() => {
                 self.compile_local_packed_range(&rs.expr, &rs.left, &rs.right, rs.kind)
             }
-            ExprKind::RangeSelect(bx_range_select2) => { let (expr, left, right, kind) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right, &bx_range_select2.kind); match kind {
+            ExprKind::RangeSelect(bx_range_select2) => { let (expr, left, right, kind) = (&bx_range_select2.expr, &bx_range_select2.left, &bx_range_select2.right, &bx_range_select2.kind);
+                if self.unnormalized_struct_formal_base(expr, false) {
+                    self.bail("formal_packed_outer_dim");
+                    return None;
+                }
+                match kind {
                 RangeKind::Constant => {
                     if self.sel_base_needs_ast(expr) && self.sel_base_dim(expr).is_none() {
                         self.bail("range_sel_base_maps");

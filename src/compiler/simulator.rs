@@ -311,7 +311,8 @@ thread_local! {}
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
 // §11.6.1, §26.3: a package constant counts in an expression's width.
 // §12.6, §19: condition coverage retains pattern bindings in guarded statements.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d8;
+// §7.4.1: inline member reads with the formal array's declared bounds.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d9;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -766,7 +767,7 @@ macro_rules! write_sig {
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB117";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB118";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

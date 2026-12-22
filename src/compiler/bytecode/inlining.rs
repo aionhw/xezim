@@ -1510,19 +1510,24 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
-            if let Some(elems) =
-                self.packed_formal_elem_layout(Self::port_effective_type(&fd.ports, i), w)
-            {
-                elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
-            }
+            let formal_elems =
+                self.packed_formal_elem_layout(Self::port_effective_type(&fd.ports, i), w);
             if let Some(ew) = self.decl_elem_width_in(&p.data_type, Some(&name)) {
                 if ew > 0 && w >= ew && w % ew == 0 {
                     if self.decl_outer_dim_unnormalized(&p.data_type) {
-                        self.bail("Expr_Call_packed_outer_dim");
-                        return None;
+                        // The member path carries the declared range. Keep the
+                        // legacy zero-based element path disabled for this formal.
+                        if formal_elems.is_none() || p.direction != PortDirection::Input {
+                            self.bail("Expr_Call_packed_outer_dim");
+                            return None;
+                        }
+                    } else {
+                        elem_binds.push((p.name.name.clone(), ew));
                     }
-                    elem_binds.push((p.name.name.clone(), ew));
                 }
+            }
+            if let Some(elems) = formal_elems {
+                elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
             }
             if matches!(p.direction, PortDirection::Ref | PortDirection::Output) {
                 ref_writes.push((a.clone(), slot, w));

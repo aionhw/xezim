@@ -1111,6 +1111,12 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        if matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_))
+            && self.unnormalized_struct_formal_base(lhs, true)
+        {
+            self.bail("formal_packed_outer_dim_target");
+            return false;
+        }
         if self.frame_bound_target(lhs) {
             self.bail("nba_frame_target");
             return false;
@@ -2270,6 +2276,12 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        if matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_))
+            && self.unnormalized_struct_formal_base(lhs, true)
+        {
+            self.bail("formal_packed_outer_dim_target");
+            return false;
+        }
         if self.inst_array_multidim_elem(lhs) {
             self.bail("inst_array_member");
             return false;

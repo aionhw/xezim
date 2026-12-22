@@ -523,6 +523,33 @@ impl<'a> BytecodeCompiler<'a> {
         Some((*slot, layout.dim, layout.elem_w, m, index))
     }
 
+    /// The legacy index paths cannot apply a zero-based element offset to
+    /// a register-bound struct array with an ascending or displaced range.
+    pub(super) fn unnormalized_struct_formal_base(
+        &self,
+        mut base: &Expression,
+        through_members: bool,
+    ) -> bool {
+        if self.local_var_struct_elems.is_empty() {
+            return false;
+        }
+        let hier = loop {
+            match &base.kind {
+                ExprKind::Paren(inner) | ExprKind::Index { expr: inner, .. } => base = inner,
+                ExprKind::RangeSelect(sel) => base = &sel.expr,
+                ExprKind::MemberAccess(member) if through_members => base = &member.expr,
+                ExprKind::Ident(hier) if hier.root.is_none() => break hier,
+                _ => return false,
+            }
+        };
+        let name = Self::hier_raw_name(hier);
+        self.local_var_struct_elems.get(&name).is_some_and(|(slot, layout)| {
+            let (left, right) = layout.dim;
+            (left < right || right != 0)
+                && self.local_var_regs.get(&name).map(|binding| binding.0) == Some(*slot)
+        })
+    }
+
     /// The member of a register-bound packed-struct formal (`c.arr`) or of
     /// an element of a packed-array-of-struct formal (`a[i].arr`) that `expr`
     /// names, with where its bits are. The select helpers below map labels
