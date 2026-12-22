@@ -490,10 +490,10 @@ impl Simulator {
     /// is evaluated in (`$sampled`), and on the operand's value now.
     fn sva_fold_future(&mut self, e: &Expression, consts: &mut Vec<Value>) -> Option<Expression> {
         future_clock_arg(e)?;
-        let ExprKind::SystemCall(call) = &e.kind else {
+        let ExprKind::SystemCall(sample) = &e.kind else {
             return None;
         };
-        let (name, args) = (&call.name, &call.args);
+        let (name, args) = (&sample.name, &sample.args);
         let span = e.span;
         let next = call("$sampled", vec![args[0].clone()], span);
         if name == "$future_gclk" {

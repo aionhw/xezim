@@ -3644,9 +3644,9 @@ impl Simulator {
         // `C#(8)`'s and reading the ancestor's default width. Size the
         // named type from the typedef tables, with the earlier
         // parameters bound for a dimension that names one.
-        if let ExprKind::SystemCall { name, args } = &init.kind
-            && name == "$bits"
-            && let Some(arg) = args.first()
+        if let ExprKind::SystemCall(call) = &init.kind
+            && call.name == "$bits"
+            && let Some(arg) = call.args.first()
         {
             let width = match &arg.kind {
                 ExprKind::TypeLiteral(dt) => {
@@ -3679,9 +3679,9 @@ impl Simulator {
                 ExprKind::MemberAccess { .. } => {
                     let mut links: Vec<&str> = Vec::new();
                     let mut cur = arg;
-                    while let ExprKind::MemberAccess { expr, member } = &cur.kind {
-                        links.push(member.name.as_str());
-                        cur = expr;
+                    while let ExprKind::MemberAccess(access) = &cur.kind {
+                        links.push(access.member.name.as_str());
+                        cur = &access.expr;
                     }
                     match &cur.kind {
                         ExprKind::Ident(h)
