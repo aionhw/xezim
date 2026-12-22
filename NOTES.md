@@ -10,6 +10,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Store an x or z written to a bit or part-select of an element of a 2-state
+  unpacked array (`byte b [0:1]; b[1][j] = 1'bx`) as 0, as into a 2-state
+  vector (§6.11.2). Compiled code kept the x.
+- Keep the value of a forced element of an unpacked array under a store to
+  some of its bits by a run-time element index (`force a[1] = 8'h80;` then
+  `a[i][2] = 1'b1`) until it is released (§10.6.2).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
@@ -87,6 +93,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a blocking store to one bit of an unpacked array element whose bit
+  index is known only at run time (`a[i][j] = v`), instead of running it on
+  the interpreter once per bit (§11.5.1). An x/z, negative or too large
+  index writes nothing, including a wide one whose low 32 bits are in range.
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
