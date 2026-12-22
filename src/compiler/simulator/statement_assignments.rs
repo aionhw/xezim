@@ -1560,6 +1560,70 @@ impl Simulator {
         None
     }
 
+    /// §7.2.2, §7.8.6, §10.9.2: a class associative element or a
+    /// fixed-array member below it takes its declared unpacked struct type.
+    /// These elements have member storage, including unequal-width fields.
+    fn try_assign_class_assoc_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        if self.no_class_objects()
+            || !matches!(lhs.kind, ExprKind::Index { .. })
+            || !Self::cond_expr_is_effect_free(lhs, false)
+            || !Self::cond_expr_is_effect_free(rhs, false)
+        {
+            return false;
+        }
+        let rhs = self.unpacked_pattern(Self::unparen(rhs));
+        if !matches!(
+            rhs.kind,
+            ExprKind::AssignmentPattern(_) | ExprKind::Ident(_) | ExprKind::MemberAccess(_)
+                | ExprKind::Index { .. }
+        ) {
+            return false;
+        }
+        let Some(target) = self.class_struct_element_path(lhs) else {
+            return false;
+        };
+        let Some((base, _)) = target.split_once('[') else {
+            return false;
+        };
+        if !self.is_associative_array(base) {
+            return false;
+        }
+        let su = if let Some((dt, dims, nidx)) = self.struct_member_path_decl(&target) {
+            if dims.len() != nidx {
+                return false;
+            }
+            self.unpacked_struct_of(&dt)
+        } else {
+            let fully_indexed = self.coll_shape_at(&target).map_or_else(
+                || Self::select_count(&target[base.len()..]) == Some(1),
+                |(shape, depth)| shape.dims.len() == depth,
+            );
+            if !fully_indexed {
+                return false;
+            }
+            self.queue_elem_struct(base)
+        };
+        let Some(su) = su else {
+            return false;
+        };
+        if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+            self.assign_pattern_into_struct(&target, &su, items);
+            return true;
+        }
+        let src = self
+            .class_prop_receiver(rhs)
+            .filter(|(h, prop)| self.class_prop_struct(*h, prop).is_some())
+            .map(|(h, prop)| Self::handle_member_key(h, &prop))
+            .or_else(|| self.flat_member_name(rhs));
+        if let Some(src) = src
+            && self.struct_storage_exists(&src, &su)
+        {
+            self.copy_unpacked_struct(&target, &src, &su);
+            return true;
+        }
+        false
+    }
+
     /// Borrowed view of [`Self::struct_copy_target`] for predicate callers
     /// that only need to inspect whether `dst` spreads member by member
     /// without cloning the struct type (§7.2, §11.4.11, #1765).
@@ -2782,6 +2846,10 @@ impl Simulator {
         if matches!(rvalue.kind, ExprKind::Concatenation(_))
             && self.assign_unpacked_concat_elems(lvalue, rvalue)
         {
+            self.settle_after_proc_write();
+            return;
+        }
+        if self.try_assign_class_assoc_struct_value(lvalue, rvalue) {
             self.settle_after_proc_write();
             return;
         }

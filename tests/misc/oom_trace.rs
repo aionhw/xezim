@@ -134,6 +134,30 @@ fn count(record: &serde_json::Value, name: &str) -> Option<u64> {
         .and_then(|c| c[1].as_u64())
 }
 
+/// IEEE 1800 §23.10.1, §23.11. An uninstantiated definition cannot
+/// insert a parameter override or require a second elaboration walk.
+#[test]
+fn unused_definition_does_not_block_single_pass_bind() {
+    let (records, _) = redacted_trace(
+        "unused_defparam",
+        &[(
+            "top.sv",
+            r#"
+module leaf #(parameter int N = 1); endmodule
+module monitor; endmodule
+module unrelated;
+  leaf u();
+  defparam u.N = 2;
+endmodule
+module top; leaf u(); endmodule
+bind leaf monitor m();
+"#,
+        )],
+        true,
+    );
+    assert!(records.iter().any(|r| r["phase"] == "bind.single_pass"));
+    assert!(!records.iter().any(|r| r["phase"] == "bind.rebuild"));
+}
 #[test]
 fn memory_trace_summarizes_phases_definitions_binds_and_includes() {
     let (records, text) = redacted_trace(

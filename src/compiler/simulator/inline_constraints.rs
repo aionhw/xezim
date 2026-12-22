@@ -1233,6 +1233,54 @@ impl Simulator {
         }
     }
 
+    /// [`Self::nested_level_key`] of index `idx`, evaluated once, or `None`
+    /// when it names no element of `level`. §7.8.6: an integral key with an
+    /// X or Z bit is invalid, and a write with it is ignored. §7.8.5: a key
+    /// of a level keyed by an unpacked struct is spelled canonically, as a
+    /// member write spells it.
+    pub(super) fn nested_level_key_of(
+        &mut self,
+        level: &str,
+        root: &str,
+        idx: &Expression,
+    ) -> Option<String> {
+        // Only a level keyed by its own declaration: an inner level with no
+        // declared shape (a static property's) is not keyed by the root's
+        // struct type, which it does not share.
+        if let Some(n) = self.nested_level_assoc(level, root)
+            && n == level
+            && (level == root || self.declared_dim(level).is_some())
+            && self.may_key_by_struct(n)
+            && self.assoc_struct_key_type(n).is_some()
+        {
+            let n = n.to_string();
+            return Some(self.eval_assoc_key(&n, idx)?.to_canon_string());
+        }
+        let kv = self.eval_expr(idx);
+        if kv.has_xz()
+            && self
+                .nested_level_assoc(level, root)
+                .is_some_and(|n| self.assoc_key_from_val(n, &kv).is_none())
+            && self.xz_key_is_invalid(idx)
+        {
+            return None;
+        }
+        Some(self.nested_level_key(level, root, &kv))
+    }
+
+    /// The associative array whose key type keys `level` of the nested
+    /// array rooted at `root`, as [`Self::nested_level_key`] picks it; `None`
+    /// for a level an element index selects into.
+    fn nested_level_assoc<'a>(&self, level: &'a str, root: &'a str) -> Option<&'a str> {
+        match self.declared_dim(level) {
+            Some(Dim::Assoc(_)) => Some(level),
+            Some(_) => None,
+            None if level != root && self.has_dynamic_array(level) => None,
+            None if self.has_assoc_entry(level) => Some(level),
+            None => Some(root),
+        }
+    }
+
     pub(super) fn nested_index_name(&mut self, expr: &Expression) -> Option<String> {
         // Peel every Index level: `expr` is `Index(...Index(base, k1),...,kn)`.
         // Collect indices leaf-first, then resolve the root `Ident` to its
@@ -1281,8 +1329,7 @@ impl Simulator {
                 };
                 let mut name = bn.clone();
                 for idx in rev.iter().rev() {
-                    let kv = self.eval_expr(idx);
-                    let ks = self.nested_level_key(&name, &bn, &kv);
+                    let ks = self.nested_level_key_of(&name, &bn, idx)?;
                     name = format!("{}[{}]", name, ks);
                 }
                 return Some(name);
@@ -1326,8 +1373,7 @@ impl Simulator {
         // declared one; an unregistered level (a row a whole copy made, say)
         // is keyed like the root.
         for idx in rev.iter().rev() {
-            let kv = self.eval_expr(idx);
-            let ks = self.nested_level_key(&name, &bn, &kv);
+            let ks = self.nested_level_key_of(&name, &bn, idx)?;
             name = format!("{}[{}]", name, ks);
         }
         Some(name)
@@ -1408,9 +1454,8 @@ impl Simulator {
         // Distinguish a true multidim assoc from an assoc-of-queue/
         // dynamic-array (`m[k1][i]`): if the first-level element `m[K1]` is a
         // registered queue/dynamic collection, defer to the collection paths.
-        let k0 = self.eval_expr(rev[rev.len() - 1]);
-        let k0s = self.assoc_key_str(&base_name, &k0);
-        let first_elem = format!("{}[{}]", base_name, k0s);
+        let first_key = self.nested_level_key_of(&base_name, &base_name, rev[rev.len() - 1])?;
+        let first_elem = format!("{}[{}]", base_name, first_key);
         if self.has_dynamic_array(&first_elem)
             || self.has_array_entry(&first_elem)
         {
@@ -1422,11 +1467,9 @@ impl Simulator {
         // root). Below a queue row (`q["x"][5][0]` of
         // `int q[string][int][$]`) the last key is the element index, and
         // the compound key is that row's element name.
-        let first_key = self.nested_level_key(&base_name, &base_name, &k0);
-        let mut key = format!("{base_name}[{first_key}]");
+        let mut key = first_elem;
         for idx in rev.iter().rev().skip(1) {
-            let kv = self.eval_expr(idx);
-            let ks = self.nested_level_key(&key, &base_name, &kv);
+            let ks = self.nested_level_key_of(&key, &base_name, idx)?;
             key = format!("{}[{}]", key, ks);
         }
         Some((base_name, key))

@@ -56,3 +56,34 @@ endmodule
     );
     assert_eq!(out, ["R p=St0 q=St1"]);
 }
+
+/// IEEE 1800 §28.8, §28.14. Every terminal receives an original driver's
+/// strength reduced by the fewest resistive switches on any path.
+#[test]
+fn resistive_chains_preserve_the_strongest_path_in_either_order() {
+    let out = lines(
+        r#"
+module top;
+  wire a, b, c, d, e, f;
+  assign c = 1'b1;
+  assign f = 1'b1;
+  rtran (a,b), (b,c);
+  rtran (e,f), (d,e);
+  initial #1 $display("R %v %v %v %v %v %v", a, b, c, d, e, f);
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R We1 Pu1 St1 We1 Pu1 St1"]);
+    let out = lines(
+        r#"
+module top;
+  wire a, b, c;
+  assign a = 1'b1;
+  rtran (a,b), (b,c);
+  tran (a,c);
+  initial #1 $display("R %v %v %v", a, b, c);
+endmodule
+"#,
+    );
+    assert_eq!(out, ["R St1 Pu1 St1"]);
+}

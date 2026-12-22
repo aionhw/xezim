@@ -274,6 +274,11 @@ fn design_cache_key_for(
     hash.text("static-method-loop-shadow-lint-v1");
     // §21.2.1.3: prepared bytecode's `$sformatf` segments carry a zero-pad flag.
     hash.text("format-template-zero-pad-v1");
+    // Refresh nested definitions, named generate ports, array defaults and
+    // the driver strengths of static resistive switch networks.
+    hash.text("nested-definitions-array-ports-resistive-drivers-v1");
+    hash.text("nested-interface-clocks-constant-members-array-conditionals-v1");
+    hash.text("constant-arithmetic-and-associative-keys-v1");
     // §7.4.2, §8.9: a static class array records the direction of every dimension.
     hash.text("static-class-array-declared-bounds-v1");
     hash.text(env!("CARGO_PKG_VERSION"));

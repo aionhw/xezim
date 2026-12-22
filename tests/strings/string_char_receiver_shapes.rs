@@ -149,3 +149,37 @@ endmodule
         ],
     );
 }
+
+/// §6.16 and §7.4: a class collection and a scalar struct member may have
+/// the same name. Resolve the selected receiver before choosing its rank.
+#[test]
+fn class_collection_keeps_its_shape_when_struct_member_has_same_name() {
+    assert_t_lines(
+        r#"
+typedef struct { string s; string d; string q; } text_t;
+class bucket;
+  string s[2];
+  string d[];
+  string q[$];
+endclass
+module top;
+  text_t text;
+  bucket b;
+  initial begin
+    b = new();
+    text.s = "struct";
+    b.s[1] = "fixed";
+    b.d = new[1];
+    b.d[0] = "dynamic";
+    b.q.push_back("old");
+    b.q[0] = "queue";
+    b.s[1][0] = "F";
+    b.d[0][0] = "D";
+    b.q[0][0] = "Q";
+    $display("T|%s %s %s %s", b.s[1], b.d[0], b.q[0], text.s);
+  end
+endmodule
+"#,
+        &["T|Fixed Dynamic Queue struct"],
+    );
+}

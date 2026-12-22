@@ -13,6 +13,10 @@ const REF_PIN_PREFIX: &str = "__xz_ref_obj";
 /// the class-scope name reaches the one shared cell from any scope (§8.9).
 const REF_STATIC_PREFIX: &str = "__xz_ref_static:";
 
+/// A scalar ref into an automatic frame, identified by activation and
+/// lexical scope so forked processes address the same variable (§13.5.2).
+const REF_FRAME_PREFIX: &str = "__xz_ref_frame:";
+
 /// Alias storage prefix for a queue/dynamic-array element (`__xz_qref:<qname>\x1f<id>`),
 /// preserving `ref` element identity across `push_front`/`insert`/`pop`/`delete` (§7.10.3).
 pub(super) const REF_QELEM_PREFIX: &str = "__xz_qref:";
@@ -296,9 +300,145 @@ impl Simulator {
         Some(format!("{}[{}]", qname, pos))
     }
 
+    pub(super) fn ref_frame_parts(storage: &str) -> Option<(u64, Option<u64>, &str)> {
+        let (generation, tail) = storage.strip_prefix(REF_FRAME_PREFIX)?.split_once(':')?;
+        let (scope, name) = tail.split_once(':')?;
+        let scope = if scope.is_empty() {
+            None
+        } else {
+            Some(scope.parse().ok()?)
+        };
+        Some((generation.parse().ok()?, scope, name))
+    }
+
+    pub(super) fn ref_frame_alias_target(&self, frame: usize, name: &str) -> Option<String> {
+        if self.static_local_names.contains(name) {
+            return None;
+        }
+        let generation = *self.local_gen_stack.get(frame)?;
+        let scope = Self::lookup_fork_local_scope(
+            self.fork_local_scopes.get(&self.current_pid),
+            &self.block_scope_saves,
+            generation,
+            name,
+        )
+        .map(|s| s.to_string())
+        .unwrap_or_default();
+        Some(format!("{REF_FRAME_PREFIX}{generation}:{scope}:{name}"))
+    }
+
+    fn ref_live_frame_index(&self, generation: u64, scope: Option<u64>, name: &str) -> Option<usize> {
+        let frame = self.local_gen_stack.iter().position(|&g| g == generation)?;
+        let actual_scope = Self::lookup_fork_local_scope(
+            self.fork_local_scopes.get(&self.current_pid),
+            &self.block_scope_saves,
+            generation,
+            name,
+        );
+        (actual_scope == scope).then_some(frame)
+    }
+
+    fn ref_write_frame(
+        &mut self,
+        generation: u64,
+        scope: Option<u64>,
+        name: &str,
+        value: &Value,
+    ) -> bool {
+        let Some(i) = self.ref_live_frame_index(generation, scope, name) else {
+            return false;
+        };
+        let is_string = self
+            .task_frame_string_flag_at(i, name)
+            .unwrap_or_else(|| self.p_local_is_string(name));
+        let is_shortreal = !is_string && self.name_is_shortreal(name);
+        let Some(slot) = self.local_stack[i].make_mut().get_mut(name) else {
+            return false;
+        };
+        let fitted = if is_string {
+            value.clone()
+        } else if slot.is_real && is_shortreal {
+            Value::from_f64(value.to_f64() as f32 as f64)
+        } else if slot.is_real {
+            Value::from_f64(value.to_f64())
+        } else {
+            let mut fitted = if value.is_real {
+                Self::real_to_int(value.to_f64(), slot.width.max(1))
+            } else {
+                value.resize_for_assign(slot.width)
+            };
+            fitted.is_signed = slot.is_signed;
+            fitted
+        };
+        if *slot == fitted {
+            return false;
+        }
+        *slot = fitted.clone();
+
+        // A suspended parent and its fork children hold copies of the same
+        // frame generation. Publish through that identity at the write, so
+        // a wait can see the new value before the ref task returns.
+        if let Some(fork_pids) = self.fork_gen_pids.get(&generation) {
+            let mut peers = fork_pids.clone();
+            let mut pid = self.current_pid;
+            while let Some(&parent) = self.process_parents.get(&pid) {
+                if parent == pid {
+                    break;
+                }
+                peers.insert(parent);
+                pid = parent;
+            }
+            let mut published = false;
+            for pid in peers {
+                if pid == self.current_pid {
+                    continue;
+                }
+                let Some(ctx) = self.process_contexts.get_mut(&pid) else {
+                    continue;
+                };
+                let Some(j) = ctx.local_gen_stack.iter().position(|&g| g == generation) else {
+                    continue;
+                };
+                let peer_scope = Self::lookup_fork_local_scope(
+                    self.fork_local_scopes.get(&pid),
+                    &ctx.block_scope_saves,
+                    generation,
+                    name,
+                );
+                if peer_scope != scope {
+                    continue;
+                }
+                if let Some(peer) = ctx.local_stack[j].make_mut().get_mut(name) {
+                    *peer = fitted.clone();
+                    published = true;
+                    if let Some(base) = self.fork_baselines.get_mut(&pid)
+                        && let Some(slot) = Arc::make_mut(base).get_mut(j)
+                            .and_then(|frame| frame.make_mut().get_mut(name))
+                    {
+                        *slot = fitted.clone();
+                    }
+                }
+            }
+            if let Some(base) = self.fork_baselines.get_mut(&self.current_pid)
+                && let Some(slot) = Arc::make_mut(base).get_mut(i)
+                    .and_then(|frame| frame.make_mut().get_mut(name))
+            {
+                *slot = fitted;
+            }
+            if published && !self.condition_waiters.is_empty() {
+                self.promote_condition_waiters_for_names(&[name.to_owned()]);
+            }
+        }
+        true
+    }
+
     /// Current value of an aliased formal's storage, read without running
     /// any code (`&self` paths: a method receiver, a member write's handle).
     pub(super) fn ref_alias_peek(&self, storage: &str) -> Option<Value> {
+        if let Some((generation, scope, name)) = Self::ref_frame_parts(storage) {
+            let frame = self.ref_live_frame_index(generation, scope, name)?;
+            return self.local_stack[frame].get(name).cloned();
+        }
         if let Some((qname, id)) = Self::qref_parts(storage) {
             if let Some(cell) = self.qref_live_cell(qname, id) {
                 return self.get_signal_value_by_name(&cell);
@@ -324,7 +464,10 @@ impl Simulator {
 
     /// §13.5.2: read the storage an aliased `ref` formal names.
     pub(super) fn ref_alias_read(&mut self, storage: &str) -> Option<Value> {
-        if Self::qref_parts(storage).is_some() || Self::aref_parts(storage).is_some() {
+        if Self::qref_parts(storage).is_some()
+            || Self::aref_parts(storage).is_some()
+            || Self::ref_frame_parts(storage).is_some()
+        {
             return self.ref_alias_peek(storage);
         }
         // A pinned instance property is read straight from its object.
@@ -343,6 +486,9 @@ impl Simulator {
     /// §13.5.2: write the storage an aliased `ref` formal names; true when
     /// the value changed.
     pub(super) fn ref_alias_write(&mut self, storage: &str, val: &Value) -> bool {
+        if let Some((generation, scope, name)) = Self::ref_frame_parts(storage) {
+            return self.ref_write_frame(generation, scope, name, val);
+        }
         if let Some((qname, id)) = Self::qref_parts(storage) {
             if let Some(cell) = self.qref_live_cell(qname, id) {
                 let prev = self.get_signal_value_by_name(&cell);

@@ -232,9 +232,19 @@ impl Simulator {
         // clobbered a[0]. The right-hand side is still evaluated by the caller
         // (its side effects stand); only the store is dropped.
         if let ExprKind::Index { expr: base, index } = &lhs.kind {
-            if !Self::expr_is_stream(base) && self.assoc_struct_key_type_for_expr(base).is_none() {
+            // §7.8.5: a key of a dimension declared with an unpacked struct
+            // type is no vector, and the write path evaluates it once
+            // (`m[k1][f()]` of `int m [uk_t][uk_t]`, before any write made
+            // the row `m[k1]`).
+            if !Self::expr_is_stream(base)
+                && self.assoc_struct_key_type_for_expr(base).is_none()
+                && !(matches!(base.kind, ExprKind::Index { .. })
+                    && self.declared_struct_key_below(base).is_some())
+            {
                 let iv = self.eval_expr(index);
-                if iv.has_xz() && !iv.is_real {
+                // An unpacked-struct key read as one vector has X bits; it
+                // still names an element.
+                if iv.has_xz() && !iv.is_real && self.xz_key_is_invalid(index) {
                     let store = self.expr_assoc_name(base).or_else(|| self.flat_member_name(base));
                     if let Some(name) = store.filter(|n| self.is_queue_store(n)) {
                         self.warn_invalid_queue_write(&name, None, self.get_queue_size(&name));
@@ -2924,6 +2934,9 @@ impl Simulator {
                             self.init_assoc_struct_elem_defaults(&base_name, key, &elem, &su);
                         }
                         let target = format!("{}.{}", elem, member.name);
+                        if elem.contains("].") {
+                            self.mark_assoc_struct_entry(&target);
+                        }
                         let prev = self.get_signal_value_by_name(&target);
                         let (w, is_signed, is_two_state, is_real, is_string) = su
                             .members
@@ -3192,17 +3205,18 @@ impl Simulator {
                     // slot. The generalised resolver handles any index arity via
                     // the compound key `nested_index_name`.
                     if let Some((elem, su)) = self.coll_assoc_struct_elem(expr) {
-                        if self.coll_field_width(&su, &member.name).is_some() {
+                        if let Some((dt, dims)) = Self::struct_member_decl(&su, &member.name)
+                            && self.member_dims(&dt, &dims).is_empty()
+                        {
                             let target = format!("{}.{}", elem, member.name);
                             let prev = self.get_signal_value_by_name(&target);
-                            let w = prev.as_ref().map(|v| v.width).unwrap_or(val.width);
-                            let resized = val.resize_for_assign(w);
-                            let changed = prev.as_ref() != Some(&resized);
-                            self.set_signal_value_by_name(&target, resized);
+                            let fitted = self.fit_value_for_decl_dt(&dt, &target, val);
+                            let changed = prev.as_ref() != Some(&fitted);
+                            self.mark_assoc_struct_entry(&target);
+                            self.set_signal_value_by_name(&target, fitted);
                             if self.get_signal_value_by_name(&elem).is_none() {
                                 self.set_signal_value_by_name(&elem, Value::zero(1));
                             }
-                            self.mark_struct_coll_owner_present(&target);
                             return changed;
                         }
                     }

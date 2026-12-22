@@ -40,7 +40,7 @@ module top;
   if (0) begin : h
     m u2 (.a(a), .y(y), .nosuch(z));
   end else begin : e
-    m u3 (.a(a), .y(y));
+    m u2 (.a(a), .y(y));
   end
   initial #1 $display("T|y=%b", y);
 endmodule
