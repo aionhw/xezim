@@ -3687,6 +3687,28 @@ impl Simulator {
         self.module.classes.contains_key(&cls).then_some(cls)
     }
 
+    /// The object holding the collection property a `foreach` target
+    /// names: `c` in `foreach (c.data[k])`, `e.cfg` in
+    /// `foreach (e.cfg.files[k])`, `objs[i]` in `foreach (objs[i].q[k])`.
+    /// None for a bare collection name. §12.7.3: the loop variable has the
+    /// type of the collection's index, which the property's declaring class
+    /// records, so the anchor is the WHOLE prefix; its head alone (`e`) is a
+    /// different class, the key type was missed, and an enum key's `name()`
+    /// fell to the design-wide by-value scan (§6.19.5.6).
+    pub(super) fn foreach_receiver_handle(&self, array: &Expression) -> Option<usize> {
+        let recv = match &array.kind {
+            ExprKind::Index { expr: b, .. } => &**b,
+            _ => array,
+        };
+        match &recv.kind {
+            ExprKind::MemberAccess(access) => self.eval_handle_expr(&access.expr),
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                self.eval_handle_expr(&Self::hier_receiver_expr(h, recv.span))
+            }
+            _ => None,
+        }
+    }
+
     /// Like [`Self::assoc_key_class_of_arr`], but falls back to the
     /// receiver-relative class walk — for a loop inside a class method the
     /// key type lives on the property's declaring class
@@ -3699,22 +3721,39 @@ impl Simulator {
         arr: &str,
         array: &Expression,
     ) -> Option<String> {
-        if let Some(cls) = self.assoc_key_class_of_arr(arr) {
-            return Some(cls);
-        }
-        let recv = match &array.kind {
-            ExprKind::Index { expr: b, .. } => &**b,
-            _ => array,
+        // §12.7.3: a target reached through a handle names that object's
+        // property, so its declared key type comes first; a same-named
+        // local or module-scope array is a different collection.
+        let receiver = self.foreach_receiver_handle(array);
+        let kt = match receiver.and_then(|h| self.property_assoc_key_type(h, arr, true)) {
+            Some(kt) => kt,
+            None => {
+                if let Some(cls) = self.assoc_key_class_of_arr(arr) {
+                    return Some(cls);
+                }
+                if receiver.is_some() {
+                    return None;
+                }
+                self.property_assoc_key_type(self.this_stack.last().copied().flatten()?, arr, true)?
+            }
         };
-        let recv_handle = match &recv.kind {
-            ExprKind::MemberAccess(bx_member_access12) => { let inner = &bx_member_access12.expr; self.eval_handle_expr(inner) },
-            ExprKind::Ident(h) if h.path.len() >= 2 => self.eval_ident_handle(&h.path[0].name.name),
-            _ => None,
+        let cls = if self.module.classes.contains_key(&kt) {
+            kt
+        } else {
+            self.resolve_typeref_class_name_str(&kt)?
         };
-        let handle = match recv_handle {
-            Some(h) => h,
-            None => self.this_stack.last().copied().flatten()?,
-        };
+        self.module.classes.contains_key(&cls).then_some(cls)
+    }
+
+    /// The key type that the class of the object `handle` refers to, or a
+    /// class it extends, declares for its associative-array property `arr`
+    /// (§7.8); `statics` also consults its static properties.
+    pub(super) fn property_assoc_key_type(
+        &self,
+        handle: usize,
+        arr: &str,
+        statics: bool,
+    ) -> Option<String> {
         let mut cur = self
             .heap
             .get(handle)
@@ -3725,23 +3764,10 @@ impl Simulator {
             if !seen.insert(cn.clone()) {
                 break;
             }
-            let Some(cd) = self.module.classes.get(&cn) else {
-                break;
-            };
-            if let Some(kt) = cd
-                .assoc_key_types
-                .get(arr)
-                .or_else(|| cd.static_assoc_key_types.get(arr))
-            {
-                let cls = if self.module.classes.contains_key(kt) {
-                    kt.clone()
-                } else {
-                    match self.resolve_typeref_class_name_str(kt) {
-                        Some(c) => c,
-                        None => return None,
-                    }
-                };
-                return self.module.classes.contains_key(&cls).then_some(cls);
+            let cd = self.module.classes.get(&cn)?;
+            let statics = statics.then_some(&cd.static_assoc_key_types);
+            if let Some(kt) = cd.assoc_key_types.get(arr).or_else(|| statics?.get(arr)) {
+                return Some(kt.clone());
             }
             cur = cd.extends.clone();
         }
