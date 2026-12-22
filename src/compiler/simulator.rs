@@ -735,6 +735,7 @@ macro_rules! write_sig {
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
 // §9.4.2.2, §29: literal port wakes, sized select dependencies and UDP LUTs.
 // §9.4.2.2: CombEntryCold::self_latch.
+// §9.4.2: real-valued port expressions start at 0.0.
 const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB10F";
 
 // Register the actual names written to each table, including dynamically

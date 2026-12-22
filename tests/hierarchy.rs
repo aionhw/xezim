@@ -650,3 +650,6 @@ mod generate_instance_bad_named_port;
 
 #[path = "hierarchy/qualified_collection_selects.rs"]
 mod qualified_collection_selects;
+
+#[path = "hierarchy/wreal_port_time0_no_change_2285.rs"]
+mod wreal_port_time0_no_change_2285;
