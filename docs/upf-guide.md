@@ -43,7 +43,7 @@ end
 | `supply_partial_on(path, volts)` | Supply port goes PARTIAL_ON at the given voltage. |
 | `get_supply_on_state(path)` | 1 while the net is FULL_ON. With `set_partial_on_translation FULL_ON`, PARTIAL_ON also returns 1. |
 | `get_supply_voltage(path)` | The net's voltage as a real. |
-| `get_power_state(domain)` | The name of the first `add_power_state` state whose expression holds — a supply expression over the domain supplies, or a system-level `-logic_expr` over other power states — or `UNDETERMINED`. An unknown domain is an error. |
+| `get_power_state(domain)` | The current state of a domain, supply set or `<domain>.<slot>` handle, resolved as IEEE 1801 §9.3 defines it (see *Power states* below): the single active state, the most refined one when the active states form a refinement chain, `OFF` for a supply set and `UNDEFINED` for a domain with no active state, and `ERROR` for unrelated states active at once. An unknown object is an error. |
 
 Paths are `/top/inst/.../NET`, the dotted form, or a net name relative to the
 UPF scope.
@@ -62,7 +62,7 @@ Simulated:
 | `set_isolation -clamp_value latch` | A keeper register samples each isolated lane while isolation is active and the port holds that value, so the port keeps the pre-power-down value instead of `x`. Dynamic storage keeps the corruption behaviour and is reported, because a keeper needs a static lane shape. |
 | `set_retention` (+ `set_retention_control`) | Retained elements keep their values through power-down, and a selected queue or array is exempt from the power-down emptying. Explicit save and restore events capture and restore the saved state. `-save_condition` and `-restore_condition` gate one event, `-retention_condition` gates both. A save with the domain unpowered or a restore without a saved value is reported. `-no_retention` overrides a retention selection and `-exclude_elements` removes children or signals from its strategy. |
 | `add_port_state`, `create_pst`, `add_pst_state` | Port states give a supply net its named states and voltages. A PST advances from the supply nets, and `UPF::get_pst_state(pst)` reports the matching state in declaration order. A PST state whose supply cannot be resolved stays report-only, and an unknown supply set is reported. |
-| `add_power_state` | The object may be a power domain, a supply set or a `<domain>.<slot>` handle. A domain state compiles into a predicate over the domain supplies (`power`/`ground` resolve through the primary supply set, `PD.primary.power` through the domain handle) or, with `-logic_expr`, into a conjunction of `<object> == <state>` terms over the states already declared; `-logic_expr` wins when a state carries both. A supply-set state is the predicate its own nets satisfy. States are matched in declaration order, the current state is logged on every supply change and exposed through `UPF::get_power_state`. `-illegal` states are reported and never selected, `-simstate` is accepted on a supply-set state (it qualifies the supply, not the domain) and reported when it is written on a domain state, and `-complete` is reported as not part of the command. A state expression that names an unresolvable supply or state stays report-only. |
+| `add_power_state` | The object may be a power domain, a supply set or a `<domain>.<slot>` handle, and its state list, `-complete` flag and illegal set belong to that object. A domain state compiles into a predicate over the domain supplies (`power`/`ground` resolve through the primary supply set, `PD.primary.power` through the domain handle) or, with `-logic_expr`, into a conjunction of `<object> == <state>` terms over the states already declared; `-logic_expr` wins when a state carries both. A supply-set state is the predicate its own nets satisfy. The current state is resolved as IEEE 1801 §9.3 defines it (see *Power states* below), logged on every supply change and exposed through `UPF::get_power_state`. `-simstate` belongs to supply-set states and is rejected on a domain state, `-supply_expr` is reported there, `-illegal` states are reported when they become active, `-complete` makes "no state matches" an error and forbids a later fundamental state, and `-update` may not change a declared simstate. A state expression that names an unresolvable supply or state stays report-only. |
 | `set_level_shifter` | `-domain`, `-elements`, `-input_supply`, `-output_supply`, `-internal_supply`, `-applies_to`, `-applies_to_boundary` and `-location` are kept and reported. The rail options take a supply set reference (`PD.primary`, `SS`), so the comparison reads the power nets those sets provide. Shifting stays transparent, but an input rail above its output rail is reported while both supplies are on. An unknown domain, or a rail that is neither a supply set nor a supply net, is reported. |
 | `create_logic_net`, `create_logic_port`, `connect_logic_net` | Logic nets and ports are modelled as metadata, so `connect_logic_net` reports a net or port that was never created. |
 | `load_upf [-scope {inst ...}]` | Nested files load relative to the loading file; with `-scope` their commands run separately in each named instance, and a `set_design_top` inside them names that instance's module. |
@@ -83,6 +83,48 @@ arrays that no retention strategy selects, including those in fixed array
 rows; a selected collection keeps its elements. A write to a collection during
 the off interval can populate it again.
 
+## Power states
+
+`add_power_state` declares the states of an object, and IEEE 1801 §9.3 defines
+which one is current. Declaration order is not a priority:
+
+* exactly one active state is the current state;
+* several active states are only resolved when they form a refinement chain —
+  `A.B` refines `A`, and `A.B` holds when the object is in `A` **and** its own
+  expression holds (§6.5.1) — and the most refined state is current;
+* unrelated active states make the predefined `ERROR` state current and raise an
+  error naming them;
+* no active state leaves a supply set `OFF` (§4.7.4) and a power domain
+  `UNDEFINED`, which is an error under `-complete`, because §6.5.6 n) requires
+  every reachable combination to match a declared state.
+
+A state declared with `-illegal` is reported when it becomes active, and `-complete`
+is part of the published syntax (`add_power_state ... [-state {...}]* [-complete]`,
+§6.5.1): after it, a further fundamental state of the same object is reported
+(rule o), and a mismatch is an error (rule n). The option rules of §6.5.6 that
+apply to the state itself are enforced too: `-supply_expr` and `-simstate` belong
+to supply-set states (e, f), and `-update` may not change a declared simstate (g3).
+
+Both published spellings parse the same way, `-state {NAME -supply_expr {...}}`
+and `-state NAME -supply_expr {...}`, and a supply value written as
+`{STATE, VOLTAGE}` (`{...}` in older UPF 2.x files) selects the written state.
+
+## Option checking
+
+Each command is checked against the options its clause publishes. An option the
+syntax does not list is reported with the clause, so a misspelled `-element`
+instead of `-elements` no longer disappears:
+
+```
+'create_power_domain' PD: -element is not an option of the command in IEEE 1801-2015 (§6.20)
+```
+
+An option that is part of the syntax but not acted on by this subset
+(`set_level_shifter -rule`, `-threshold`, `-no_shift`, `-force_shift`,
+`set_isolation -applies_to_clamp`, `-no_isolation`, `set_retention
+-use_retention_as_primary`, ...) is reported once as parsed but without effect,
+rather than being accepted as if it had been applied.
+
 ## IEEE 1801 revisions
 
 The `upf_version` value names the revision the file is written against
@@ -102,7 +144,14 @@ silently:
 Both spellings of a renamed option are parsed, so a file that mixes them still
 loads; only the diagnostic depends on the revision. A file without
 `upf_version` is parsed with the newest spelling of each option and is not
-revision-checked.
+revision-checked; the per-command option lists of *Option checking* apply to it
+regardless.
+
+The standard is explicit that it does not define what mixing commands of
+different UPF versions means, and does not define how a tool uses the version
+argument (§6.54). These diagnostics are therefore a convenience of this
+implementation, built on the per-revision syntax tables — not a behaviour the
+standard mandates.
 
 ## Reporting
 
