@@ -39,6 +39,25 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bind_relational_constants(then_expr, bindings)?;
                 self.bind_relational_constants(else_expr, bindings)
             }
+            ExprKind::SystemCall(call) if call.name == "$__xz_type_cast" => {
+                use crate::ast::types::{DataType, PackedDimension};
+                let [target, operand] = call.args.as_slice() else { return None };
+                let ExprKind::TypeLiteral(target) = &target.kind else { return None };
+                match target.as_ref() {
+                    DataType::IntegerAtom { .. } => {}
+                    DataType::IntegerVector { dimensions, .. } => {
+                        for dimension in dimensions {
+                            let PackedDimension::Range { left, right, .. } = dimension else {
+                                return None;
+                            };
+                            self.bind_relational_constants(left, bindings)?;
+                            self.bind_relational_constants(right, bindings)?;
+                        }
+                    }
+                    _ => return None,
+                }
+                self.bind_relational_constants(operand, bindings)
+            }
             _ => None,
         }
     }
@@ -131,6 +150,13 @@ impl<'a> BytecodeCompiler<'a> {
                 let mut r = Value::from_u64(u64::from(log), 32);
                 r.is_signed = true;
                 r
+            }
+            // §6.24.1: evaluate the operand in the target's width, then
+            // apply the target's signedness using the elaborator's evaluator.
+            ExprKind::SystemCall(call) if call.name == "$__xz_type_cast" => {
+                let mut bindings = HashMap::default();
+                self.bind_relational_constants(e, &mut bindings)?;
+                crate::compiler::elaborate::eval_const_expr_val_env(e, &bindings)
             }
             _ => return None,
         };
@@ -317,10 +343,13 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::SystemCall(bx_system_call3) if bx_system_call3.name.as_str() == "$unsigned" && bx_system_call3.args.len() == 1 => {
                 self.eval_const_bound(&bx_system_call3.args[0]).filter(|&v| v >= 0)
             }
-            ExprKind::SystemCall(bx_system_call4) if bx_system_call4.name.as_str() == "$__xz_type_cast" && bx_system_call4.args.len() == 2 => {
-                let bits = cast_target_int_bits(&bx_system_call4.args[0])?;
-                let v = self.eval_const_bound(&bx_system_call4.args[1])?;
-                (v >= 0 && (bits >= 64 || v < (1i64 << (bits - 1)))).then_some(v)
+            ExprKind::SystemCall(call) if call.name == "$__xz_type_cast" => {
+                let value = self.fold_const(e)?;
+                if value.is_signed {
+                    value.to_i64()
+                } else {
+                    i64::try_from(value.to_u64()?).ok()
+                }
             }
             _ => self.eval_const_expr(e).map(|v| v as i64),
         }
@@ -523,10 +552,8 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 self.eval_const_expr(&bx_system_call5.args[0])
             }
-            ExprKind::SystemCall(bx_system_call6) if bx_system_call6.name.as_str() == "$__xz_type_cast" && bx_system_call6.args.len() == 2 => {
-                let bits = cast_target_int_bits(&bx_system_call6.args[0])?;
-                let v = self.eval_const_expr(&bx_system_call6.args[1])?;
-                Some(if bits >= 32 { v } else { v & ((1u32 << bits) - 1) })
+            ExprKind::SystemCall(call) if call.name == "$__xz_type_cast" => {
+                self.fold_const(e)?.to_i64().map(|value| value as u32)
             }
             _ => None,
         }
@@ -591,23 +618,5 @@ impl<'a> BytecodeCompiler<'a> {
             // binary ops and resize replicate it to the consuming context.
             NumberLiteral::UnbasedUnsized(c) => Some(Value::fill_of(*c)),
         }
-    }
-}
-
-/// §6.11, §6.24.1: the width of the integer atom type a cast names
-/// (`int'(e)`, `byte'(e)`); `None` for any other cast target.
-fn cast_target_int_bits(t: &Expression) -> Option<u32> {
-    use crate::ast::types::{DataType, IntegerAtomType};
-    let ExprKind::TypeLiteral(dt) = &t.kind else {
-        return None;
-    };
-    match &**dt {
-        DataType::IntegerAtom { kind, .. } => Some(match kind {
-            IntegerAtomType::Byte => 8,
-            IntegerAtomType::ShortInt => 16,
-            IntegerAtomType::Int | IntegerAtomType::Integer => 32,
-            IntegerAtomType::LongInt | IntegerAtomType::Time => 64,
-        }),
-        _ => None,
     }
 }
