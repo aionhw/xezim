@@ -1232,6 +1232,8 @@ mod member_new_specialization;
 mod class_param_width_paths;
 #[path = "classes/randc_wide_699.rs"]
 mod randc_wide_699;
+#[path = "classes/type_param_elem_new_binding_cbc10.rs"]
+mod type_param_elem_new_binding_cbc10;
 
 #[path = "classes/class_string_queue_concatenation.rs"]
 mod class_string_queue_concatenation;
