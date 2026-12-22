@@ -484,6 +484,11 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- Build `pool[key] = new` with the class its type-parameter element type
+  binds (`T pool[KEY]` in `pool_c #(string, queue_c #(item_c))`), not with the
+  type arguments of another scope's variable of the same name; the element got
+  the wrong type binding and the class-object collector freed objects it still
+  held (§8.25, §8.7).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of
