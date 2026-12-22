@@ -2789,6 +2789,7 @@ impl Simulator {
             } else {
                 Value::ones(1)
             };
+            self.note_event_toggle(signal_id);
             self.fast_signal_write_id(signal_id, &new_val);
         }
     }
@@ -2876,6 +2877,8 @@ impl Simulator {
                 new_val,
                 self.time
             );
+            // §15.5.2: a second toggle before a drain must not hide the first.
+            self.note_event_toggle(target.signal_id);
             self.fast_signal_write_id(target.signal_id, &new_val);
             self.event_triggered_time.mark(target.stamp, self.time);
             if !self.cg_named_event_waiters.is_empty() {

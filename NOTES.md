@@ -90,6 +90,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Read a character from an index into a `string` parameter in a constant
   expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
   the text (#2272).
+- Wake a process parked on `@(e)` when `e` is triggered twice in one time
+  slot before the waiter is examined; the second trigger toggled the event
+  back and the waiter stayed parked, so an `always @(e)` whose own forked
+  children triggered `e` could stop for good (§15.5.2, §9.4.2).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.
