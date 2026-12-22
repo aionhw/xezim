@@ -1563,35 +1563,44 @@ impl Simulator {
                 // (`struct packed {..} arr [2];`, or a struct named through a
                 // class specialization) has no type name; its declared type
                 // is the struct.
-                let dt = match cd.properties.get(&member)?.type_name.as_deref() {
-                    Some(tn) => {
-                        let mut tn = tn.clone();
-                        // §8.25: an element typed by a class type parameter
-                        // has the type this object bound to it (not a row of
-                        // the memo above, which keys value parameters only).
-                        if cd.type_param_names.contains(&tn) {
-                            memo_type_param = true;
-                            tn = self.class_prop_type_name(handle, &member)?;
-                            self.module.typedef_types.get(tn.as_str())?
-                        } else {
-                            // §6.18: a typedef of the class (or an ancestor)
-                            // before a design typedef of the same name.
-                            match self.class_prop_decl_type(cd, &member) {
-                                Some(dt @ DataType::Struct(_)) => dt,
-                                _ => self.module.typedef_types.get(tn.as_str())?,
+                let specialized = self.instance_scoped_property_type(cd, &member, inst);
+                let dt = if let Some(dt) = specialized.as_ref() {
+                    dt
+                } else {
+                    match cd.properties.get(&member)?.type_name.as_deref() {
+                        Some(tn) => {
+                            let mut tn = tn.clone();
+                            // §8.25: an element typed by a class type parameter
+                            // has the type this object bound to it (not a row of
+                            // the memo above, which keys value parameters only).
+                            if cd.type_param_names.contains(&tn) {
+                                memo_type_param = true;
+                                tn = self.class_prop_type_name(handle, &member)?;
+                                self.module.typedef_types.get(tn.as_str())?
+                            } else {
+                                // §6.18: a typedef of the class (or an ancestor)
+                                // before a design typedef of the same name.
+                                match self.class_prop_decl_type(cd, &member) {
+                                    Some(dt @ DataType::Struct(_)) => dt,
+                                    _ => self.module.typedef_types.get(tn.as_str())?,
+                                }
                             }
                         }
+                        None => match cd.property_types.get(&member)? {
+                            dt @ DataType::Struct(_) => dt,
+                            _ => return None,
+                        },
                     }
-                    None => match cd.property_types.get(&member)? {
-                        dt @ DataType::Struct(_) => dt,
-                        _ => return None,
-                    },
                 };
                 if let DataType::Struct(su) = Self::resolve_type_ref(dt, &self.module.typedef_types)
                 {
                     if !Self::spreads_member_wise(&su) {
                         // §7.2.1, §8.25: laid out with this object's values.
-                        let su = self.struct_for_object(handle, su);
+                        let su = if specialized.is_some() {
+                            su
+                        } else {
+                            self.struct_for_object(handle, su)
+                        };
                         if memo_values && !memo_type_param {
                             const ELEM_STRUCT_MEMO_WAYS: usize = 16;
                             let values = self.instance_value_params(handle);
@@ -7516,6 +7525,9 @@ impl Simulator {
             }
             let cd = self.module.classes.get(&cn)?;
             if let Some(dt) = cd.property_types.get(prop).cloned() {
+                if let Some(DataType::Struct(su)) = self.instance_scoped_property_type(cd, prop, inst) {
+                    return Some(su);
+                }
                 if let DataType::Struct(su) = self.resolve_dt(&dt) {
                     return Some(su.clone());
                 }
