@@ -484,6 +484,10 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- A subroutine called from a sequence match item runs in the scope of the
+  assertion evaluating it, as its action block does: `%m` there names the
+  instance and the assertion's label (`t.u1.ap`) instead of the hierarchy
+  root or whatever process ran last (§21.2.1.7, §16.11).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of

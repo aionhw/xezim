@@ -1938,9 +1938,32 @@ impl Simulator {
                 }
                 None => {
                     let stmt = Statement::new(StatementKind::Expr(it.expr.clone()), it.expr.span);
+                    // §21.2.1.7: the call runs in the assertion's scope, as
+                    // its action block does, so `%m` names the instance
+                    // (and the assertion's label), not the root.
+                    let site = self
+                        .active_sva_site
+                        .and_then(|i| self.sva_sites.get(i))
+                        .map(|s| (s.action_pid, s.scope.clone(), s.m_chain.clone()));
+                    let saved = site.map(|(pid, scope, m_chain)| {
+                        (
+                            std::mem::replace(&mut self.current_pid, pid),
+                            std::mem::replace(&mut self.current_scope, scope),
+                            std::mem::take(&mut self.m_block_scope),
+                            std::mem::replace(&mut self.m_block_active, false),
+                            std::mem::replace(&mut self.m_scope_stack, m_chain),
+                        )
+                    });
                     std::mem::swap(&mut self.sva_lv, &mut env);
                     self.exec_statement(&stmt);
                     std::mem::swap(&mut self.sva_lv, &mut env);
+                    if let Some((pid, scope, block_scope, block_active, m_scope)) = saved {
+                        self.current_pid = pid;
+                        self.current_scope = scope;
+                        self.m_block_scope = block_scope;
+                        self.m_block_active = block_active;
+                        self.m_scope_stack = m_scope;
+                    }
                 }
             }
         }
