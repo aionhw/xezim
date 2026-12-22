@@ -2389,6 +2389,25 @@ fn main() {
         .and_then(|v| v.parse().ok())
         .unwrap_or(1024);
     if stack_mb > 0 {
+        // Only the worker runs simulation. Keep terminal signals blocked on
+        // the joining thread so it cannot take a group signal just before
+        // the worker decides the exit status (#2380).
+        let previous_mask = unsafe {
+            let mut blocked: libc::sigset_t = std::mem::zeroed();
+            let mut previous: libc::sigset_t = std::mem::zeroed();
+            libc::sigemptyset(&mut blocked);
+            libc::sigaddset(&mut blocked, libc::SIGINT);
+            libc::sigaddset(&mut blocked, libc::SIGTERM);
+            (libc::pthread_sigmask(libc::SIG_BLOCK, &blocked, &mut previous) == 0)
+                .then_some(previous)
+        };
+        let restore_mask = move || {
+            if let Some(mask) = &previous_mask {
+                unsafe {
+                    libc::pthread_sigmask(libc::SIG_SETMASK, mask, std::ptr::null_mut());
+                }
+            }
+        };
         let mut first_error = None;
         for size_mb in std::iter::once(stack_mb).chain(smaller_worker_stacks(stack_mb)) {
             let Some(stack_bytes) = size_mb
@@ -2415,15 +2434,22 @@ fn main() {
                     if let Some(warning) = warning {
                         eprintln!("{warning}");
                     }
+                    // The watchdog inherits the blocked terminal signals.
                     spawn_memory_watchdog();
+                    restore_mask();
                     run_main()
                 }) {
-                Ok(worker) => std::process::exit(worker.join().unwrap_or(101)),
+                Ok(worker) => {
+                    let code = worker.join().unwrap_or(101);
+                    restore_mask();
+                    std::process::exit(xezim::compiler::interrupted_exit_status().unwrap_or(code));
+                }
                 Err(e) => {
                     first_error.get_or_insert(e);
                 }
             }
         }
+        restore_mask();
         eprintln!(
             "Warning: cannot spawn the simulation thread with a {stack_mb} MiB stack ({}); running on the current thread (set XEZIM_STACK_MB to a size that fits, or raise `ulimit -s`)",
             first_error.unwrap()

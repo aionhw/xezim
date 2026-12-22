@@ -2086,23 +2086,16 @@ impl Simulator {
         Some((handle, field))
     }
 
-    /// §13.5.2: decide whether a `ref` actual can be TRULY ALIASED — reads of
-    /// the formal re-read it, writes write through, no return copy-out. Only
-    /// module-visible plain variables qualify (their resolution is caller-
-    /// frame-independent, so the frozen expression evaluates identically from
-    /// inside the callee). A chained ref (the actual is itself a ref formal of
-    /// the caller) resolves through the CALLER's alias frame to the original
-    /// storage. Caller-frame locals, aggregate elements, class properties and
-    /// events return None and keep the legacy copy-in/copy-out path.
-    ///
-    /// NOTE: called AFTER the callee's local frame is pushed, so the caller's
-    /// frames are second-from-top.
     /// §5 diagnosability: (settle-cap hit count, last hit time). Nonzero
     /// hits mean some time steps may not have fully converged.
     pub fn settle_limit_report(&self) -> (u64, u64) {
         (self.settle_limit_hits, self.settle_limit_last_time)
     }
 
+    /// IEEE 1800 §13.5.2: identify the caller's storage for direct reads and
+    /// writes through a `ref` formal. A chained ref keeps its original alias,
+    /// and a simple automatic local is identified by its frame generation.
+    /// The callee's local frame is already on top when this is called.
     pub(super) fn ref_alias_target(&mut self, arg: &Expression) -> Option<String> {
         self.ref_alias_target_at(arg, 1)
     }
@@ -2203,10 +2196,14 @@ impl Simulator {
         if let Some(frozen) = self.ref_alias_stack.last().and_then(|m| m.get(name)) {
             return Some(frozen.clone());
         }
-        // A caller-frame local (including a non-aliased ref formal) is not
-        // module-visible — the callee cannot reach its storage by name.
-        if is_caller_local(self, name) {
-            return None;
+        // A caller-frame local is named by its frame generation, not by
+        // resolving its spelling in the callee's scope.
+        let frame_end = self.local_stack.len().saturating_sub(caller_depth);
+        let frame_start = self.method_local_base.last().copied().unwrap_or(0);
+        if let Some(local) = self.local_stack.get(frame_start..frame_end)
+            .and_then(|frames| frames.iter().rposition(|f| f.contains_key(name)))
+        {
+            return self.ref_frame_alias_target(frame_start + local, name);
         }
         if self
             .ref_binding_stack

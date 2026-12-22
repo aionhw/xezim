@@ -1158,6 +1158,11 @@ impl Simulator {
                     return Some(w);
                 }
                 if let Some(h) = handle {
+                    if let Some(instance) = self.heap.get(h).and_then(Option::as_deref)
+                        && let Some(width) = self.instance_scoped_property_width(cd, prop, instance)
+                    {
+                        return Some(width);
+                    }
                     // §8.25/§7.2: a packed struct or enum whose members name
                     // a type parameter is sized by this object's bindings.
                     if Self::agg_names_type_param(cd, prop)
@@ -1218,6 +1223,9 @@ impl Simulator {
         }
         let raw_dt = cd.property_types.get(prop);
         let decl_dt = self.class_prop_decl_type(cd, prop);
+        if Self::property_type_names_specialization(decl_dt) {
+            return None;
+        }
         let resolved_typedef = matches!(raw_dt, Some(DataType::TypeReference { dimensions, type_args, .. }) if dimensions.is_empty() && type_args.is_empty())
             && decl_dt.is_some_and(|resolved| !std::ptr::eq(resolved, raw_dt.unwrap()));
         let dims = match decl_dt {

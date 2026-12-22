@@ -382,7 +382,7 @@ impl Simulator {
         ctx_width: u32,
     ) -> Value {
         if self.is_associative_array(name) {
-            let Some(key) = self.assoc_key_from_val(name, &idx_val) else {
+            let Some(key) = self.assoc_key_from_packed_val(name, &idx_val) else {
                 self.warn_invalid_assoc_index(name);
                 return self.assoc_type_default(name, ctx_width);
             };

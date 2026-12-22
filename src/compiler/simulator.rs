@@ -313,6 +313,8 @@ thread_local! {}
 // §12.6, §19: condition coverage retains pattern bindings in guarded statements.
 // §7.4.1: inline member reads with the formal array's declared bounds.
 // §6.19: compile with enum constants from their declaring scope.
+// §12.7.3: an unpacked collection formal never supplies packed foreach bounds.
+// §7.8.5, §8.7, §12.7.3: compile typed associative keys and preserve constructor execution.
 // §7.4.1, §11.5.1: selects of ascending-range array elements compile to bytecode.
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31dd;
@@ -3932,6 +3934,11 @@ pub struct Simulator {
     /// active `foreach` key-type binding (§6.19.6/§12.7.3) and restored by
     /// `restore_loop_vars`. Consulted before every other type source.
     fe_trusted_types: HashSet<String>,
+    /// Per active interpreted `foreach`, innermost last: each member of a
+    /// loop variable bound to a struct key, with where it lived and its
+    /// value before the loop (`(name, in a frame, value)`), restored when
+    /// the loop ends (§12.7.3).
+    fe_member_saves: Vec<Vec<(String, bool, Option<Value>)>>,
     /// `wait(expr)` whose condition references no signals — it depends on class
     /// members / locals another same-time process mutates.
     /// Such a process parks here

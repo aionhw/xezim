@@ -10,6 +10,42 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve signed and wide bit-select indices, including driver targets,
+  event controls, and array element writes. Avoid overflowing signed
+  constant division and remainder during elaboration (§5.7.1, §11.4.3,
+  §11.5.1).
+- Keep the unreleased bits of a forced net driven by its forcing expression
+  after a partial release (§10.6.2).
+- Construct class handles in event-controlled assignments and clear the
+  old rows when a dynamic collection is replaced (§7.5.1, §8.7).
+- Record associative-array entries created by struct writes and preserve
+  unpacked struct keys through nested rows and `foreach` loops
+  (§7.8.5, §7.8.6, §12.7.3).
+- Read and write hierarchical multidimensional arrays from subroutines.
+  Wake waiters on an automatic variable when it changes in a parent frame
+  or through a `ref` formal (§7.4.5, §9.4.3, §13.5.2, §23.6).
+- Resolve string collection writes by the selected class property, even
+  when a struct field has the same name (§6.16, §7.4).
+- Keep nested interface global clocks in their declaring scope, resolve
+  constant-function fields using the local declaration, and lower fixed
+  unpacked array conditionals element by element (§7.6, §11.4.11, §13.4.3,
+  §14.14).
+- Preserve packed typedef widths in UPF retention, exclude continuously
+  driven signals from snapshot writeback, and resolve isolation lane
+  indices in the instantiating generate scope. Declare supply nets by
+  their own names even when a port has the same name (IEEE 1801 §6.21,
+  §6.41, §6.49, §9.7).
+- Retain the packed shape of struct members selected through unpacked
+  subroutine formals and traverse typedef-declared collections by their
+  unpacked bounds in compiled `foreach` loops (§7.2, §12.7.3, §13.5.1).
+- Resolve static class constants and packed property types using the
+  declaring specialization, including collection elements (§8.25).
+- Validate named ports in selected generate branches, retain lexical names
+  for nested definitions, and apply the declared element type to unpacked
+  input defaults (§7.6, §10.9.1, §23.2.2.4, §23.4, §27.4).
+- Propagate driver strengths across chained resistive switches and corrupt
+  parameter-sized unpacked arrays when their UPF domain turns off
+  (IEEE 1800 §28.8, §28.14 and IEEE 1801 §9.4).
 - Keep anonymous class enum members in their class scope and preserve X/Z
   bits in enum values. Require integral numbers in enum name ranges
   (§6.19, §8.23, Annex A.2.4).
@@ -148,6 +184,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Keep compilation-unit binds in one elaboration pass when their only
+  blockers are in definitions outside the selected design (§23.10.1,
+  §23.11, #721).
+- Answer `vpiSize` for whole packed signals from elaboration metadata
+  without building the VPI object model (§37.17, #1723).
 - Order supported fixed-bit driver chains using their packed-bit dependencies,
   with compact joins for high fan-in whole-vector readers.
 - Compile single-delay continuous drivers, more packed-member reads and stores,
@@ -165,6 +206,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- Preserve the terminating signal's exit status when saving the transcript
+  with `--tee`.
 - Open FST dumps in the optional `xezim-wave` viewer or launch a live view
   with `--gui`. FST scopes identify their design units. The `--control`
   option uses a Unix socket for run control and signal inspection.

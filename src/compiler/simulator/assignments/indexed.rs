@@ -16,6 +16,24 @@ impl Simulator {
         if let Some(r) = self.try_string_index_char_write(expr, index, val) {
             return r;
         }
+        if matches!(expr.kind, ExprKind::MemberAccess(_))
+            && Self::cond_expr_is_effect_free(expr, false)
+            && let Some(member) = self.class_struct_coll_name(expr)
+            && self.is_associative_array(&member)
+        {
+            // §7.8.6, §8.10: a selected collection member owns its key
+            // table. Resolve the object before a shadowed module variable.
+            let Some(key) = self.eval_assoc_key(&member, index) else {
+                self.warn_invalid_assoc_index(&member);
+                return false;
+            };
+            let fitted = self.fit_assoc_elem_val(&member, val.clone());
+            let changed = self.assoc_set_scalar(&member, key, fitted);
+            if changed {
+                self.touch_queue(&member);
+            }
+            return changed;
+        }
         if let Some(r) = self.assoc_elem_bit_write(expr, index, val) {
             return r;
         }
@@ -791,7 +809,7 @@ impl Simulator {
                     }
                     let i = idx_v.to_i64().unwrap_or(0);
                     if let Some(mut cur) = self.get_signal_value_by_name(&base) {
-                        if i >= 0 && (i as u32) < cur.width {
+                        if i >= 0 && i < i64::from(cur.width) {
                             let nb = Self::coerce_bit_two_state(
                                 val.get_bit(0),
                                 self.name_is_two_state(&base),
@@ -926,8 +944,7 @@ impl Simulator {
                 rev_idxs.push(inner_i.as_ref());
                 cur = inner_e.as_ref();
             }
-            if let ExprKind::Ident(hier) = &cur.kind {
-                let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
+            if let Some(base_name) = self.multidim_array_expr_store(cur, |s, n| s.has_array_nd(n)) {
                 if let Some((shape, _w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                     if rev_idxs.len() == shape.len() {
                         // §7.4.6: any X/Z or out-of-bounds index writes nothing.
@@ -983,7 +1000,7 @@ impl Simulator {
                     }
                 } else if rev_idxs.len() >= 3 {
                     // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
-                    let root = self.resolve_hier_name(hier);
+                    let root = &base_name;
                     for split in 1..rev_idxs.len() {
                         let mut pref = root.to_string();
                         let mut oob = false;
@@ -1142,7 +1159,7 @@ impl Simulator {
                             {
                                 let bv = self.eval_expr(index);
                                 if let Some(b) = bv.to_i64().filter(|_| !bv.has_xz()) {
-                                    if b >= 0 && (b as u32) < cur.width {
+                                    if b >= 0 && b < i64::from(cur.width) {
                                         let mut nv = cur.clone();
                                         let nb = Self::coerce_bit_two_state(
                                             val.get_bit(0),
@@ -1233,7 +1250,7 @@ impl Simulator {
                             if let Some(cur) = self.get_signal_value_by_name(&elem) {
                                 let bv = self.eval_expr(index);
                                 if let Some(b) = bv.to_i64().filter(|_| !bv.has_xz()) {
-                                    if b >= 0 && (b as u32) < cur.width {
+                                    if b >= 0 && b < i64::from(cur.width) {
                                         let mut nv = cur.clone();
                                         let nb = Self::coerce_bit_two_state(
                                             val.get_bit(0),
@@ -1263,8 +1280,7 @@ impl Simulator {
             index: inner_idx,
         } = &expr.kind
         {
-            if let ExprKind::Ident(hier) = &inner_expr.kind {
-                let mut name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
+            if let Some(mut name) = self.multidim_array_expr_store(inner_expr, |s, n| s.has_array_2d(n)) {
                 // A bare name written from inside a SUBMODULE — e.g. the
                 // body of a `foreach` in an `always_comb`, evaluated from
                 // the settle path where no scope hint is installed and the

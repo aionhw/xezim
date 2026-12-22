@@ -653,3 +653,6 @@ mod qualified_collection_selects;
 
 #[path = "hierarchy/wreal_port_time0_no_change_2285.rs"]
 mod wreal_port_time0_no_change_2285;
+
+#[path = "hierarchy/typed_array_ports.rs"]
+mod typed_array_ports;

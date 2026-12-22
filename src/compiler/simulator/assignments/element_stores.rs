@@ -22,10 +22,9 @@ impl Simulator {
             return Some(false); // §11.5.1: x/z index writes nothing
         };
         let pos = match self.module.ascending_packed.get(arr).copied() {
-            Some((lo_l, hi_l)) if raw >= lo_l && raw <= hi_l => Some((hi_l - raw) as u32),
+            Some((lo_l, hi_l)) if raw >= lo_l && raw <= hi_l => u32::try_from(hi_l - raw).ok(),
             Some(_) => None,
-            None if raw >= 0 => Some(raw as u32),
-            None => None,
+            None => u32::try_from(raw).ok(),
         };
         let ew = self
             .module

@@ -2134,6 +2134,9 @@ impl Simulator {
         items: &[AssignmentPatternItem],
     ) {
         self.assign_pattern_into_struct_with_types(base, su, items, &[]);
+        if Self::spreads_member_wise(su) {
+            self.mark_assoc_struct_entry(base);
+        }
     }
 
     fn assign_pattern_into_struct_with_types<'a>(
@@ -3872,6 +3875,23 @@ impl Simulator {
         src: &str,
         su: &crate::ast::types::StructUnionType,
     ) {
+        self.copy_unpacked_struct_leaves(dst, src, su);
+        if Self::spreads_member_wise(su) {
+            self.mark_assoc_struct_entry(dst);
+        }
+    }
+
+    /// Copies each member of the unpacked struct `src`, of type `su`, to the
+    /// same member of `dst`: a nested struct member by member, a fixed array
+    /// element by element, a queue, dynamic or associative array with its
+    /// size and entries (§7.2.1, §7.9.9). It records no array entry for
+    /// `dst`; `copy_unpacked_struct` does that once, for the whole struct.
+    fn copy_unpacked_struct_leaves(
+        &mut self,
+        dst: &str,
+        src: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) {
         for m in &su.members {
             for md in &m.declarators {
                 let dims = self.member_dims(&m.data_type, &md.dimensions);
@@ -3880,7 +3900,7 @@ impl Simulator {
                 if dims.is_empty() {
                     if let DataType::Struct(inner) = self.resolve_dt(&m.data_type) {
                         if Self::spreads_member_wise(&inner) {
-                            self.copy_unpacked_struct(&d, &sname, &inner);
+                            self.copy_unpacked_struct_leaves(&d, &sname, &inner);
                             continue;
                         }
                     }
@@ -3948,7 +3968,7 @@ impl Simulator {
                         let sfx = Self::index_suffix(&t);
                         let (di, si) = (format!("{}{}", d, sfx), format!("{}{}", sname, sfx));
                         if let Some(inner) = &elem_su {
-                            self.copy_unpacked_struct(&di, &si, inner);
+                            self.copy_unpacked_struct_leaves(&di, &si, inner);
                         } else if let Some(v) = self.struct_leaf_value(&si) {
                             let is_str = matches!(
                                 self.resolve_dt_ref(&m.data_type),
@@ -8403,12 +8423,31 @@ impl Simulator {
             return false;
         }
         let capture = self.pattern_nba_leaves.take();
-        let iv = self.eval_expr(index);
-        self.pattern_nba_leaves = capture;
-        let key = if self.has_assoc_entry(&*bname) {
-            self.assoc_key_str(&bname, &iv)
+        // §7.8.5: a struct key is spelled canonically, as a member write
+        // spells it. §7.8.6: an integral key with an X or Z bit names no
+        // element; the general path evaluates the pattern and drops the write.
+        let struct_key =
+            self.may_key_by_struct(&bname) && self.assoc_struct_key_type(&bname).is_some();
+        let key = if struct_key {
+            self.eval_assoc_key(&bname, index)
+                .map(|k| k.to_canon_string())
         } else {
-            iv.to_i64().unwrap_or(0).to_string()
+            let iv = self.eval_expr(index);
+            if iv.has_xz()
+                && self.is_associative_array(&bname)
+                && self.assoc_key_from_val(&bname, &iv).is_none()
+                && self.xz_key_is_invalid(index)
+            {
+                None
+            } else if self.has_assoc_entry(&*bname) {
+                Some(self.assoc_key_str(&bname, &iv))
+            } else {
+                Some(iv.to_i64().unwrap_or(0).to_string())
+            }
+        };
+        self.pattern_nba_leaves = capture;
+        let Some(key) = key else {
+            return false;
         };
         self.assign_pattern_into_struct(&format!("{}[{}]", bname, key), &su, items);
         true

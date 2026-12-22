@@ -262,6 +262,7 @@ impl Simulator {
             // `arr.size()` inside the body read 0.
             if let Some(actual) = actual {
                 if let Some((param, caller, prior)) = self.bind_assoc_param(port, actual) {
+                    self.register_formal_type_metadata(&port.name.name, &port.data_type, false);
                     assoc_params.push((param, caller, is_out, prior));
                     continue;
                 }
@@ -329,6 +330,7 @@ impl Simulator {
                     port.direction,
                     None,
                 ) {
+                    self.register_formal_type_metadata(&port.name.name, &port.data_type, false);
                     if is_out && !caller.is_empty() {
                         queue_writebacks.push((store, caller));
                     }
