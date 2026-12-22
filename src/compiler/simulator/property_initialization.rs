@@ -402,7 +402,13 @@ impl Simulator {
                 let (lo, hi) = self.inst_fixed_bounds(cdef, handle, &pname, (lo, hi));
                 let scoped = format!("{}#{}", handle, pname);
                 if let ExprKind::AssignmentPattern(items) = &init.kind {
-                    let indices: Vec<i64> = (lo..=hi).collect();
+                    // §10.9.1: the items start at the declared left bound.
+                    let descending = (self.unpacked_decl_dims_of(&scoped))
+                        .is_some_and(|d| d.first().is_some_and(|&(l, r)| l > r));
+                    let mut indices: Vec<i64> = (lo..=hi).collect();
+                    if descending {
+                        indices.reverse();
+                    }
                     // §7.2/§18.4: an UNPACKED-STRUCT element has no single
                     // cell — its members live as `<prop>[i].<m>` in the
                     // instance property map, which is where the read path

@@ -30,10 +30,15 @@ impl Simulator {
         let Some(scoped) = self.expr_assoc_name(&base_expr) else {
             return false;
         };
-        let row: Vec<i64> = row_selects
+        let indices: Vec<Option<i64>> = row_selects
             .iter()
-            .map(|e| self.eval_expr(e).to_i64().unwrap_or(0))
+            .map(|e| self.eval_expr(e).to_index())
             .collect();
+        // §8.9: a static array has one store in its class.
+        if self.is_static_class_array(&scoped) {
+            return self.assign_static_class_array_pattern(&scoped, &indices, items);
+        }
+        let row: Vec<i64> = indices.iter().map(|i| i.unwrap_or(0)).collect();
         let Some((handle_text, member)) = scoped.split_once('#') else {
             return false;
         };
@@ -92,9 +97,14 @@ impl Simulator {
         if descending.len() != dimensions.len() {
             descending.clear();
         }
+        let data_type = self.array_store_elem_type(&scoped, data_type);
         if !row.is_empty() {
             if row.len() >= dimensions.len() {
                 return false;
+            }
+            // §7.4.6: a write through an x or z index is ignored.
+            if indices.contains(&None) {
+                return true;
             }
             let mut target = scoped.clone();
             for i in &row {
@@ -110,6 +120,49 @@ impl Simulator {
             return true;
         }
         self.assign_pattern_array(&scoped, &dimensions, &data_type, items, &descending);
+        true
+    }
+
+    /// §8.9, §10.9.1: spread a pattern over the static class array stored at
+    /// `key`, or over the row of it that the indices `row` select (§7.4.5).
+    fn assign_static_class_array_pattern(
+        &mut self,
+        key: &str,
+        row: &[Option<i64>],
+        items: &[AssignmentPatternItem],
+    ) -> bool {
+        let Some(declared) = self.static_class_array_dims(key) else {
+            return false;
+        };
+        let Some(dt) = self.static_class_array_elem_type(key) else {
+            return false;
+        };
+        if row.len() > declared.len() {
+            return false;
+        }
+        let member_wise = self.unpacked_struct_of(&dt);
+        if row.len() == declared.len() && member_wise.is_none() {
+            return false;
+        }
+        let mut base = key.to_string();
+        for (index, &(l, r)) in row.iter().zip(&declared) {
+            // §7.4.6: a write through an invalid index is ignored.
+            let Some(i) = index.filter(|i| (l.min(r)..=l.max(r)).contains(i)) else {
+                return true;
+            };
+            base = Self::name_with_index(&base, i);
+        }
+        let declared = &declared[row.len()..];
+        if let (true, Some(su)) = (declared.is_empty(), &member_wise) {
+            self.assign_pattern_into_struct(&base, su, items);
+            return true;
+        }
+        let bounds: Vec<_> = declared
+            .iter()
+            .map(|&(l, r)| (l.min(r), l.max(r)))
+            .collect();
+        let descending: Vec<bool> = declared.iter().map(|&(l, r)| l > r).collect();
+        self.assign_pattern_array(&base, &bounds, &dt, items, &descending);
         true
     }
 
@@ -132,13 +185,19 @@ impl Simulator {
         let Some(name) = self.expr_assoc_name(&base) else {
             return false;
         };
-        if Self::class_storage_owner(&name).is_none() {
+        let is_static = self.is_static_class_array(&name);
+        if Self::class_storage_owner(&name).is_none() && !is_static {
             return false;
         }
         let Some((outer, inner, width)) = self.array_2d_opt(&name) else {
             return false;
         };
-        let Some(dt) = self.class_member_coll_type(&name).cloned() else {
+        let dt = if is_static {
+            self.static_class_array_elem_type(&name)
+        } else {
+            self.class_member_coll_type(&name).cloned()
+        };
+        let Some(dt) = dt else {
             return false;
         };
         if self.unpacked_struct_of(&dt).is_some() {
@@ -7891,12 +7950,26 @@ impl Simulator {
         if cells <= 0 || cells > (1 << 20) {
             return false;
         }
-        let Some(dt) = self.module.var_decl_types.get(&name).cloned() else {
-            return false;
+        // §13.5.2: a `ref` formal bound to a class array names its store,
+        // whose element type the class declares.
+        let dt = match self.module.var_decl_types.get(&name) {
+            Some(dt) => dt.clone(),
+            None => {
+                let class_dt = if self.is_static_class_array(&name) {
+                    self.static_class_array_elem_type(&name)
+                } else {
+                    (self.class_member_coll_type(&name).cloned())
+                        .map(|dt| self.array_store_elem_type(&name, dt))
+                };
+                let Some(dt) = class_dt else {
+                    return false;
+                };
+                dt
+            }
         };
         // Each remaining dimension's direction from its declared bounds.
         let descending: Vec<bool> = match self
-            .unpacked_decl_dims_opt(&name)
+            .unpacked_decl_dims_of(&name)
             .filter(|d| d.len() == dims.len())
         {
             Some(decl) => decl[k..].iter().map(|&(l, r)| l > r).collect(),

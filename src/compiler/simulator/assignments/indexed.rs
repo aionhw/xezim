@@ -944,7 +944,7 @@ impl Simulator {
                 rev_idxs.push(inner_i.as_ref());
                 cur = inner_e.as_ref();
             }
-            if let Some(base_name) = self.multidim_array_expr_store(cur, |s, n| s.has_array_nd(n)) {
+            if let Some(base_name) = self.multidim_root_store(cur, |s, n| s.has_array_nd(n)) {
                 if let Some((shape, _w)) = self.array_nd_opt(&*base_name).map(|(sh, w)| (sh.to_vec(), w)) {
                     if rev_idxs.len() == shape.len() {
                         // §7.4.6: any X/Z or out-of-bounds index writes nothing.
@@ -989,7 +989,10 @@ impl Simulator {
                                 fitted = v;
                                 &fitted
                             }
-                            None => val,
+                            None => {
+                                fitted = self.fit_coll_store_elem(&base_name, val.clone());
+                                &fitted
+                            }
                         };
                         let changed = self.sig_get(&name).is_none_or(|p| *p != *val);
                         if changed {
@@ -998,7 +1001,9 @@ impl Simulator {
                         }
                         return changed;
                     }
-                } else if rev_idxs.len() >= 3 {
+                } else if let ExprKind::Ident(hier) = &cur.kind
+                    && rev_idxs.len() >= 3
+                {
                     // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
                     let root = &base_name;
                     for split in 1..rev_idxs.len() {
@@ -1280,7 +1285,7 @@ impl Simulator {
             index: inner_idx,
         } = &expr.kind
         {
-            if let Some(mut name) = self.multidim_array_expr_store(inner_expr, |s, n| s.has_array_2d(n)) {
+            if let Some(mut name) = self.multidim_root_store(inner_expr, |s, n| s.has_array_2d(n)) {
                 // A bare name written from inside a SUBMODULE — e.g. the
                 // body of a `foreach` in an `always_comb`, evaluated from
                 // the settle path where no scope hint is installed and the
@@ -1363,10 +1368,12 @@ impl Simulator {
                     let fitted = match self.fit_static_class_array_elem(&name, &elem_name, val) {
                         Some(v) => v,
                         None => {
+                            // §10.7: a class property's element takes its
+                            // declared width, sign and state count.
                             let mut fitted = if self.name_is_shortreal(&name) {
                                 Value::from_f64(val.to_f64() as f32 as f64)
                             } else {
-                                val.clone()
+                                self.fit_coll_store_elem(&name, val.clone())
                             };
                             if self.name_is_two_state(&name) && fitted.has_xz() {
                                 fitted = fitted.to_two_state();

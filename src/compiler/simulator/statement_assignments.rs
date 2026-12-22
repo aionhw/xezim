@@ -4103,6 +4103,11 @@ impl Simulator {
         // scoped store.
         if let ExprKind::Index { expr: base, .. } = &lvalue.kind {
             if let Some(an) = self.expr_assoc_name(base) {
+                // §7.6: a row of a multi-dimensional property is an array.
+                if self.has_array_nd(&an) && self.copy_multi_dim_array(lvalue, rvalue) {
+                    self.settle_after_proc_write();
+                    return;
+                }
                 // §11.6.1: the element's declared width is the context of
                 // the right-hand side (`aa[k] = (1 << 70) - 1`).
                 let v = match self.assoc_store_ctx_width(&an) {
@@ -4186,6 +4191,16 @@ impl Simulator {
                 if dst_is_assoc && self.is_associative_array(&src) {
                     self.copy_assoc_entries(&dst, &src);
                     self.touch_queue(&dst);
+                    self.settle_after_proc_write();
+                    return;
+                }
+                // §7.6: fixed arrays pair their elements from the left
+                // bounds, whatever their index ranges.
+                if !dst_is_assoc
+                    && !self.has_dynamic_array(&dst)
+                    && !self.has_dynamic_array(&src)
+                    && self.copy_multi_dim_array(lvalue, rvalue)
+                {
                     self.settle_after_proc_write();
                     return;
                 }
@@ -4286,7 +4301,14 @@ impl Simulator {
             }
             let (lbase, lrev) = unwrap_nd(lvalue);
             let (rbase, rrev) = unwrap_nd(rvalue);
-            if let (ExprKind::Ident(lh), ExprKind::Ident(rh)) = (&lbase.kind, &rbase.kind) {
+            // §23.9: a class property (`h.n`, a bare `n` in a method) is not
+            // the module array of the same name; the copy below takes it.
+            if let (ExprKind::Ident(lh), ExprKind::Ident(rh)) = (&lbase.kind, &rbase.kind)
+                && (self.no_class_objects()
+                    || !self.module.arrays_nd.is_empty()
+                        && self.expr_assoc_name(lbase).is_none()
+                        && self.expr_assoc_name(rbase).is_none())
+            {
                 let lname = self.resolve_hier_name(lh);
                 let rname = self.resolve_hier_name(rh);
                 let lshape = self.array_nd_opt(&*lname).map(|(s, w)| (s.to_vec(), w));
