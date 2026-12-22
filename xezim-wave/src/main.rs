@@ -7313,6 +7313,7 @@ mod ui_tests {
         let first = s.path.clone();
         std::fs::write(std::path::Path::new(&first).with_extension("sock"), b"").ok(); // a stale file to be removed
         let mut app = App::new(s.path, Some(s.child)).unwrap();
+        app.run_dir = Some(s.run_dir);
         (app.launch, app.ctl) = (Some(l), s.ctl);
         let ctx = egui::Context::default();
         app.exec("restart");
@@ -7428,6 +7429,7 @@ mod ui_tests {
         let s = spawn_sim(&l).unwrap();
         let first = s.path.clone();
         let mut app = App::new(s.path, Some(s.child)).unwrap();
+        app.run_dir = Some(s.run_dir);
         app.launch = Some(l);
         app.exec("wave clear");
         app.exec("add wave -color red /t/cnt");
