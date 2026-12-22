@@ -75,6 +75,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: PendingPut retains zero-delay inertial batch membership.
 // §16.4: deferred reports retain their process and action scope.
 // §9.6.2: task frames and adopted forks retain their fork origins.
+// §29: UDP state retains folded input ranks and the cached event trit.
 // §6.21, §13.5: Simulator::formal_meta_keys.
 const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3c";
 

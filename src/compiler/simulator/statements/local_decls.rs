@@ -377,7 +377,7 @@ impl Simulator {
             // constructor form once; consumed by both the
             // class and covergroup branches below.
             let is_new = match &init_expr.kind {
-                ExprKind::Call { func, args } => {
+                ExprKind::Call(bx_call) => {let (func, args) = (&bx_call.func, &bx_call.args);
                     if let ExprKind::Ident(h) = &func.kind {
                         if h.path.last().is_some_and(|s| s.name.name == "new") {
                             Some(args.clone())
@@ -448,7 +448,7 @@ impl Simulator {
                         && matches!(
                             &call_args[0].kind,
                             ExprKind::Ident(_)
-                                | ExprKind::MemberAccess { .. }
+                                | ExprKind::MemberAccess(_)
                                 | ExprKind::Index { .. }
                                 // `new this` in a clone
                                 // method copies the
@@ -685,9 +685,19 @@ impl Simulator {
                     crate::ast::types::DataType::Struct(su) => su.tagged,
                     _ => false,
                 };
-            if via_assign {
+            // §6.21: a `static` virtual-interface local's initializer
+            // runs once. On later calls the persisted binding (restored
+            // below from `static_local_vars`) stands; re-running
+            // `name = init` would rebind it to whatever the initializer
+            // names now.
+            let persisted_vif = is_vif
+                && matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                && self
+                    .static_local_storage_key(&d.name.name)
+                    .is_some_and(|key| self.static_local_vars.contains_key(&key));
+            if via_assign && !persisted_vif {
                 let lvalue = crate::ast::expr::Expression::new(
-                    crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                    crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
                         module_scoped: false,
                         path: vec![crate::ast::expr::HierPathSegment {
@@ -698,7 +708,7 @@ impl Simulator {
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
-                    }),
+                    })),
                     d.name.span,
                 );
                 let assign = crate::ast::stmt::Statement::new(
@@ -2378,6 +2388,20 @@ impl Simulator {
                     continue;
                 };
                 if let Some(pv) = self.static_local_vars.get(&key).cloned() {
+                    // §6.21/§25.9: a static virtual-interface local's
+                    // binding lives in the per-call alias frame, which
+                    // was popped on return; the persisted value is the
+                    // interface token, so rehydrate the binding from it
+                    // or the local reads as unbound (`null`) on call 2+.
+                    if self.is_virtual_iface_type(data_type)
+                        && let Some(bound) = pv
+                            .to_u64()
+                            .and_then(|t| self.iface_by_token(t))
+                            .map(str::to_string)
+                        && let Some(aliases) = self.local_vif_frame_mut()
+                    {
+                        aliases.bindings.insert(nm.clone(), bound);
+                    }
                     if let Some(l) = self.local_stack.last_mut() {
                         l.make_mut().insert(nm.clone(), pv);
                     }
@@ -2700,13 +2724,13 @@ impl Simulator {
         use crate::ast::types::UnpackedDimension as UD;
         fn lit(n: i64, span: crate::ast::Span) -> Box<Expression> {
             Box::new(Expression::new(
-                ExprKind::Number(NumberLiteral::Integer {
+                ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: None,
                     signed: true,
                     base: NumberBase::Decimal,
                     value: n.to_string(),
                     cached_val: Default::default(),
-                }),
+                })),
                 span,
             ))
         }
@@ -2755,7 +2779,7 @@ impl Simulator {
                             && self.resolve_type_param_binding(&name.name.name).is_none() =>
                     {
                         let id = Expression::new(
-                            ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+                            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                                 root: None,
                                 module_scoped: false,
                                 path: vec![crate::ast::expr::HierPathSegment {
@@ -2766,7 +2790,7 @@ impl Simulator {
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                                 bound: crate::ast::binding::Bound::UNSET,
-                            }),
+                            })),
                             name.span,
                         );
                         let v = self.eval_expr(&id);
@@ -2804,7 +2828,7 @@ impl Simulator {
     ) {
         let init_expr = init_expr.clone();
         let lv = crate::ast::expr::Expression::new(
-            crate::ast::expr::ExprKind::Ident(crate::ast::expr::HierarchicalIdentifier {
+            crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                 root: None,
                 module_scoped: false,
                 path: vec![crate::ast::expr::HierPathSegment {
@@ -2818,7 +2842,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             d.name.span,
         );
         if self

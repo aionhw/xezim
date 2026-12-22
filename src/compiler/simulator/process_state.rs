@@ -850,13 +850,13 @@ impl ProcCont {
                 && let StatementKind::Repeat { count, .. } = &mut stmt.kind
             {
                 *count = Expression::new(
-                    ExprKind::Number(NumberLiteral::Integer {
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
                         size: Some(64),
                         signed: false,
                         base: NumberBase::Decimal,
                         value: remaining.to_string(),
                         cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }),
+                    })),
                     count.span,
                 );
             }

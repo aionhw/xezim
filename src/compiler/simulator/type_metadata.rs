@@ -240,12 +240,20 @@ impl Simulator {
     /// declaration (`local_typedef_type_of` starts from the top of
     /// `local_type_stack`, which holds only the ACTIVE call frames).
     pub(super) fn local_typedef_type_of(&self, name: &str) -> Option<String> {
+        self.local_typedef_type_of_ref(name).map(str::to_string)
+    }
+
+    /// Borrowed variant of [`Self::local_typedef_type_of`] avoiding allocation on hot paths.
+    pub(super) fn local_typedef_type_of_ref(&self, name: &str) -> Option<&str> {
         let frames = if let Some(&base) = self.method_local_base.last() {
             self.local_type_stack.get(base..).unwrap_or(&[])
         } else {
             &self.local_type_stack[..]
         };
-        frames.iter().rev().find_map(|(_, t)| t.get(name).cloned())
+        frames
+            .iter()
+            .rev()
+            .find_map(|(_, t)| t.get(name).map(String::as_str))
     }
 
     /// The typedef `name` has in the innermost active frame that declares
@@ -1617,7 +1625,7 @@ impl Simulator {
                     .is_some_and(|c| self.module.classes.contains_key(&c)),
                 _ => true,
             },
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr;
                 // A frame-dotted local member holding a handle
                 // (`stor.handle`, the §4c automatic-struct precedent) or a
                 // registered class-typed composed signal (`mod.h`) — the
@@ -2194,7 +2202,7 @@ impl Simulator {
                 let mut parts = Vec::with_capacity(type_args.len());
                 for a in type_args {
                     let (named, e) = match &a.kind {
-                        ExprKind::NamedArg { name, expr } => (Some(&name.name), expr.as_deref()),
+                        ExprKind::NamedArg(bx_named_arg) => { let (name, expr) = (&bx_named_arg.name, &bx_named_arg.expr); (Some(&name.name), expr.as_deref()) },
                         _ => (None, Some(a)),
                     };
                     let v = match e {
@@ -2445,7 +2453,7 @@ impl Simulator {
                     out.push("this");
                     Some(())
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access1) => {let (expr, member) = (&bx_member_access1.expr, &bx_member_access1.member);
                     path(expr, out)?;
                     out.push(member.name.as_str());
                     Some(())
@@ -2518,7 +2526,7 @@ impl Simulator {
                     steps.push(Step::Select);
                     cur = expr;
                 }
-                ExprKind::MemberAccess { expr, member } => {
+                ExprKind::MemberAccess(bx_member_access2) => {let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member);
                     steps.push(Step::Field(member.name.as_str()));
                     cur = expr;
                 }
@@ -3017,7 +3025,8 @@ impl Simulator {
         dim: usize,
     ) -> Option<Value> {
         match &arg.kind {
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. } => {}
+            ExprKind::Index { .. } => { },
+            ExprKind::MemberAccess(_bx_member_access3) => { }
             ExprKind::Ident(h) if h.path.len() >= 2 => {}
             _ => return None,
         }
@@ -3160,9 +3169,12 @@ impl Simulator {
     pub(crate) fn expr_root_first_seg(e: &Expression) -> Option<&str> {
         match &e.kind {
             ExprKind::Ident(h) => h.path.first().map(|s| s.name.name.as_str()),
-            ExprKind::MemberAccess { expr, .. } | ExprKind::Index { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access4) => {let expr = &bx_member_access4.expr;
                 Self::expr_root_first_seg(expr)
-            }
+             },
+            ExprKind::Index { expr, .. } => {
+                Self::expr_root_first_seg(expr)
+             }
             _ => None,
         }
     }
@@ -3256,7 +3268,7 @@ impl Simulator {
     /// constraint body produces) and a flattened `Ident([a, b])`.
     pub(super) fn split_trailing_member(e: &Expression) -> Option<(Expression, String)> {
         match &e.kind {
-            ExprKind::MemberAccess { expr, member } => {
+            ExprKind::MemberAccess(bx_member_access5) => {let (expr, member) = (&bx_member_access5.expr, &bx_member_access5.member);
                 Some(((**expr).clone(), member.name.clone()))
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -3269,7 +3281,7 @@ impl Simulator {
                 base.cached_resolved_name = crate::ast::cache::NameCache::new();
                 Some((
                     Expression {
-                        kind: ExprKind::Ident(base),
+                        kind: ExprKind::Ident(Box::new(*base)),
                         span: e.span,
                         cached_width: crate::ast::cache::WidthCache::new(None),
                     },

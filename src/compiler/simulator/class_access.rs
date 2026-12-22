@@ -210,7 +210,16 @@ impl Simulator {
             return;
         }
         if let Some((tn, args)) = self.monitor.clone() {
-            self.sync_table_to_hashmap();
+            // No `sync_table_to_hashmap()` here: this runs at the end of
+            // EVERY time slot, and the sync mirrors the whole design
+            // (every signal and array element) into the name-keyed copy
+            // whenever anything was written — O(design) per slot, so a
+            // $monitor beside a 64K-entry memory made simulation ~1000x
+            // slower than the same design without one. Argument reads
+            // consult `signal_table` first (see `lookup_signal_value` /
+            // `get_signal_value_by_name`), exactly as the $strobe drain
+            // already relies on; the mirror is only for dump/inspection
+            // paths, which sync on demand.
             // LRM §21.2.3: $monitor prints once when armed, then again only
             // when one of its monitored arguments changes — EXCLUDING the time
             // functions (otherwise it would print every time step). Snapshot
@@ -324,7 +333,7 @@ impl Simulator {
             cached_resolved_name: crate::ast::cache::NameCache::new(),
             bound: crate::ast::binding::Bound::UNSET,
         };
-        let e = std::rc::Rc::new(Expression::new(ExprKind::Ident(base), hier.span));
+        let e = std::rc::Rc::new(Expression::new(ExprKind::Ident(Box::new(base)), hier.span));
         if cacheable {
             self.method_receiver_cache.insert(key, e.clone());
         }
@@ -388,7 +397,7 @@ impl Simulator {
             return None;
         }
         let head = Expression::new(
-            ExprKind::Ident(HierarchicalIdentifier {
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
                 root: hier.root.clone(),
                 module_scoped: hier.module_scoped,
                 path: hier.path[..hier.path.len() - 2].to_vec(),
@@ -396,7 +405,7 @@ impl Simulator {
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
                 cached_resolved_name: crate::ast::cache::NameCache::new(),
                 bound: crate::ast::binding::Bound::UNSET,
-            }),
+            })),
             hier.span,
         );
         let h = self.eval_expr(&head).to_u64()? as usize;
