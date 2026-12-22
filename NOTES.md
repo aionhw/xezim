@@ -10,6 +10,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve UDP terminal indices using SystemVerilog expression widths.
+- Resolve each continuous unpacked-slice driver per element and model trireg
+  charge decay.
+- Evaluate independent UPF supply handles and voltage-specific PST states.
+  Apply isolation exclusions per lane.
+- Preserve equal strings and handles in unknown conditionals while evaluating
+  both arms. Accept wide positive streaming slice sizes and reject tagged
+  union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
+- Keep division, remainder and power results four-state when their operands
+  alone cannot rule out an unknown result (§11.4.3).
+
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
@@ -59,9 +70,34 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   through shared signal storage (§38.16).
 - Queue worker VPI deposits specified in simulation ticks directly through
   the delayed-write scheduler (§38.34).
+- Streaming concatenation targets a fixed-size unpacked array as a
+  fixed-width target rather than a flexible absorber: its element count is
+  counted toward the target total, so a source too short to fill it is a
+  width error, and a fixed array in a non-final position leaves the bits its
+  own elements do not absorb to the targets after it. A stream wider than
+  the fixed targets is legal and discards the excess low-order bits
+  (§11.4.14.3).
+- Algebraic constant-fold and strength-reduction rewrites (`x + 0`, `x - 0`,
+  `x * 1`, `x * 0`, `x * 2**k`, `x ** 1`, `x / 2**k`, `x % 2**k`) fire only
+  when the operand is provably 2-state; on any x/z bit they leave the
+  all-x result IEEE 1800-2023 §11.4.3 requires. A constant `0 - x` is no
+  longer rewritten to `x`.
+- A signed value plus an unsigned constant zero keeps its signedness, so
+  `(-8'sd5 + 8'd0) < 0` evaluates to `0`, and constant folding drops the
+  folded register from the constant table on every rewrite path.
+- Two-state lowering fixes: a positive `>>>` by an amount at least the width
+  yields `0` (not the all-ones fill), an arithmetic right shift no longer
+  shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
+  Table 11-4 instead of `0`.
+
+**Command line**
+
+- Recompile artifacts and regenerate checkpoints for the updated format.
 
 **Performance**
 
+- Share UDP definitions and compact UDP lookup tables.
+- Avoid mirroring the full signal table for each `$monitor` time slot.
 - Keep element names (`mem[3]`) out of the interface-alias name cache. An
   interpreted loop over a memory, in a design with an interface port, added
   an entry of about 120 bytes for each element it wrote and kept it for the
