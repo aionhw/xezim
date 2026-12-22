@@ -193,6 +193,7 @@ struct ConditionSite {
     kind: &'static str,
     true_counter: u32,
     false_counter: u32,
+    false_includes_true: bool,
 }
 
 /// One 64-bit word of a tracked signal, as toggle coverage last saw it.
@@ -636,25 +637,16 @@ impl Instr<'_> {
     fn if_stmt(
         &mut self,
         unique_priority: Option<UniquePriority>,
-        mut condition: Expression,
+        condition: Expression,
         then_stmt: Box<Statement>,
         else_stmt: Option<Box<Statement>>,
         span: Span,
         out: &mut Vec<Statement>,
     ) {
-        self.condition(&mut condition, "if");
         if self.kinds & KIND_BRANCH == 0 {
             let then_stmt = Box::new(self.wrap(*then_stmt));
             let else_stmt = else_stmt.map(|e| Box::new(self.wrap(*e)));
-            out.push(Statement::new(
-                StatementKind::If {
-                    unique_priority,
-                    condition,
-                    then_stmt,
-                    else_stmt,
-                },
-                span,
-            ));
+            out.push(self.finish_if(unique_priority, condition, then_stmt, else_stmt, span, "if"));
             return;
         }
         let mut has_else = false;
@@ -679,7 +671,6 @@ impl Instr<'_> {
             arms: Vec::new(),
         });
         let mut arms = Vec::new();
-        self.expr(&mut condition);
         let rewritten = self.if_arms(
             unique_priority,
             condition,
@@ -727,12 +718,10 @@ impl Instr<'_> {
             Box::new(match e.kind {
                 StatementKind::If {
                     unique_priority: up,
-                    condition: mut cond,
+                    condition: cond,
                     then_stmt: t,
                     else_stmt: el,
                 } => {
-                    self.condition(&mut cond, "else if");
-                    self.expr(&mut cond);
                     self.if_arms(up, cond, t, el, espan, false, arms)
                 }
                 kind => {
@@ -746,7 +735,34 @@ impl Instr<'_> {
                 }
             })
         });
-        Statement::new(
+        let label = if first { "if" } else { "else if" };
+        self.finish_if(unique_priority, condition, then_stmt, else_stmt, span, label)
+    }
+
+    fn finish_if(
+        &mut self,
+        unique_priority: Option<UniquePriority>,
+        mut condition: Expression,
+        mut then_stmt: Box<Statement>,
+        else_stmt: Option<Box<Statement>>,
+        span: Span,
+        label: &'static str,
+    ) -> Statement {
+        let match_entry = if self.kinds & KIND_CONDITION != 0
+            && matches!(condition.kind, ExprKind::Matches { .. })
+        {
+            // §12.6: keep a match in the if condition so the interpreter
+            // installs its bindings inside the then branch.
+            let (matched, entered) = self.condition_site(condition.span, label, true);
+            let arm_span = then_stmt.span;
+            then_stmt = Box::new(block(vec![hit(matched, arm_span), *then_stmt], arm_span));
+            Some(entered)
+        } else {
+            self.condition(&mut condition, label);
+            self.expr(&mut condition);
+            None
+        };
+        let stmt = Statement::new(
             StatementKind::If {
                 unique_priority,
                 condition,
@@ -754,7 +770,11 @@ impl Instr<'_> {
                 else_stmt,
             },
             span,
-        )
+        );
+        match match_entry {
+            Some(entered) => block(vec![hit(entered, span), stmt], span),
+            None => stmt,
+        }
     }
 
     /// A `case`: one arm per item, plus an implicit `default` when there is
@@ -885,17 +905,22 @@ impl Instr<'_> {
         }
     }
 
-    fn wrap_condition(&mut self, e: &mut Expression, label: &'static str) {
-        let espan = e.span;
+    fn condition_site(&mut self, span: Span, label: &'static str, false_includes_true: bool) -> (u32, u32) {
         let t = self.counter();
         let f = self.counter();
         self.cov.conditions.push(ConditionSite {
             scope: self.scope,
-            span: espan,
+            span,
             kind: label,
             true_counter: t,
             false_counter: f,
+            false_includes_true,
         });
+        (t, f)
+    }
+
+    fn wrap_condition(&mut self, e: &mut Expression, label: &'static str) {
+        let (t, _) = self.condition_site(e.span, label, false);
         let cspan = e.span;
         let cond = std::mem::replace(e, Expression::new(ExprKind::Empty, cspan));
         *e = Expression::new(
@@ -2153,7 +2178,11 @@ impl Simulator {
                 start: c.span.start as usize,
                 kind: c.kind,
                 true_count: count(c.true_counter),
-                false_count: count(c.false_counter),
+                false_count: if c.false_includes_true {
+                    count(c.false_counter).saturating_sub(count(c.true_counter))
+                } else {
+                    count(c.false_counter)
+                },
             });
         }
         if let Some(t) = &cov.toggle {

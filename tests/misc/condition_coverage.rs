@@ -438,3 +438,29 @@ endmodule
     let json2 = results(&d);
     assert_eq!(json1, json2);
 }
+
+/// §12.6: adding condition probes preserves the match's then-branch binding.
+#[test]
+fn match_condition_keeps_the_pattern_binding() {
+    let d = scratch("match_binding");
+    let src = r#"
+module top;
+  typedef union tagged { void Empty; int Data; } item_t;
+  item_t item;
+  initial begin
+    item = tagged Data (42);
+    repeat (2) begin
+      if (item matches tagged Data .n) $display("binding=%0d", n);
+      else $display("miss");
+      item = tagged Empty;
+    end
+    $finish;
+  end
+endmodule
+"#;
+    let out = run(&d, src, &["--code-coverage=condition,branch"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("binding=42") && text.contains("miss"), "{text}");
+    assert_eq!(one_row(&results(&d), "if"), (1, 1));
+}
