@@ -2853,34 +2853,42 @@ impl Simulator {
             // readers re-fire when the member changes.
             let struct_member_base_id: Option<usize> = if let ExprKind::Ident(h) = &ca.lhs.kind {
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) {
-                    let member = h.path.last().unwrap().name.name.as_str();
-                    let base: String = h.path[..h.path.len() - 1]
+                    // §7.2.1: the member may sit any number of levels down
+                    // (`assign s.r.resp = …`). The layout records a nested
+                    // member under its dotted path, so try every split point,
+                    // longest container first, as `packed_leaf_of_hier` does.
+                    // Splitting only at the last dot left a nested target with
+                    // no container, and the interpreted write then fell back
+                    // to the leaf name and drove a same-named signal of the
+                    // top module instead.
+                    let full: String = h
+                        .path
                         .iter()
                         .map(|s| s.name.name.as_str())
                         .collect::<Vec<_>>()
                         .join(".");
-                    let base_id =
-                        self.signal_name_to_id
-                            .get(base.as_str())
-                            .copied()
+                    let container_id = |base: &str, member: &str| -> Option<usize> {
+                        let scoped = scope_hint.as_ref().map(|sc| format!("{}.{}", sc, base));
+                        let has_field = self
+                            .packed_struct_layouts
+                            .get(base)
                             .or_else(|| {
-                                scope_hint.as_ref().and_then(|sc| {
-                                    self.signal_name_to_id
-                                        .get(format!("{}.{}", sc, base).as_str())
-                                        .copied()
-                                })
-                            });
-                    let has_field = self
-                        .packed_struct_layouts
-                        .get(base.as_str())
-                        .or_else(|| {
-                            scope_hint.as_ref().and_then(|sc| {
-                                self.packed_struct_layouts
-                                    .get(&format!("{}.{}", sc, base))
+                                scoped
+                                    .as_ref()
+                                    .and_then(|s| self.packed_struct_layouts.get(s))
                             })
+                            .is_some_and(|l| l.get(member).is_some());
+                        if !has_field {
+                            return None;
+                        }
+                        self.signal_name_to_id.get(base).copied().or_else(|| {
+                            scoped
+                                .as_ref()
+                                .and_then(|s| self.signal_name_to_id.get(s.as_str()).copied())
                         })
-                        .is_some_and(|l| l.get(member).is_some());
-                    base_id.filter(|_| has_field)
+                    };
+                    full.rmatch_indices('.')
+                        .find_map(|(dot, _)| container_id(&full[..dot], &full[dot + 1..]))
                 } else {
                     None
                 }

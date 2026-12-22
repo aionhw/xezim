@@ -1202,9 +1202,23 @@ impl Simulator {
             _ => {}
         }
 
-        let slice = self
-            .packed_struct_member_slice(lhs)
-            .and_then(|(name, lo, width)| Some((self.resolve_signal_id(&name)?, lo, width)))
+        let selected;
+        let (value, member_select) = match self.packed_member_select_bits(lhs) {
+            Some(None) => return,
+            Some(Some(bits)) => {
+                selected = value.resize(bits.value_width).range_select(
+                    (bits.skip + bits.width - 1) as usize,
+                    bits.skip as usize,
+                );
+                (&selected, Some((bits.id, bits.lo, bits.width)))
+            }
+            None => (value, None),
+        };
+        let slice = member_select
+            .or_else(|| {
+                let (name, lo, width) = self.packed_struct_member_slice(lhs)?;
+                Some((self.resolve_signal_id(&name)?, lo, width))
+            })
             .or_else(|| self.drive_select_bits(lhs).map(|(id, lo, width, _)| (id, lo, width)));
         if let Some((id, lo, width)) = slice {
             let value = value.resize(width);
