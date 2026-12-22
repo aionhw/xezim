@@ -64,7 +64,10 @@ fn inlined_package_function_reads_its_own_package_variables() {
 #[test]
 fn package_function_call_has_its_declared_return_type() {
     let text = run();
-    expect(&text, &["ret: a=1693952475 d=10356 q=000067eaa9a7142a"]);
+    expect(
+        &text,
+        &["ret: a=1693952475 d=10356 q=000067eaa9a7142a", "one: e=667"],
+    );
     assert_eq!(
         text.lines()
             .filter(|l| *l == "ret: a=1693952475 d=10356 q=000067eaa9a7142a")
