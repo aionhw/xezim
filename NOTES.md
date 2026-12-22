@@ -201,6 +201,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Avoid mirroring the full signal table for each `$monitor` time slot.
 - Look up the member names `std::randomize(v)` checks for once per run,
   not by scanning every signal name of the design on each call (§18.12).
+- Resolve a struct nettype net with one compiled call per driver change
+  instead of one per member when its resolution function is pure, and only
+  the members whose driver members changed when the function is field-wise
+  (a per-member sum). `XEZIM_NO_UDN_FIELDWISE=1` keeps the one call. An
+  impure resolution function is called as before. Write one member of a
+  module-scope unpacked struct, or all its `real` members from an
+  assignment pattern, by signal id. Four drivers and 1,000,000 updates on a
+  `{real g; real j;}` net cost 0.09 s above an empty loop, from 1.21 s
+  (§6.6.7, §7.2, §10.9.2).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
