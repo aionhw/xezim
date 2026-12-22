@@ -87,6 +87,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a packed-struct member of an expression port actual read in the
+  child (`.w(s.b[3:0])`, which the child reads as the parent's `s.b`) to a
+  bit range of the parent's variable, instead of reading it through the
+  interpreter (§23.3.3, §7.2.1).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

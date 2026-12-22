@@ -112,3 +112,6 @@ mod class_spec_caching;
 mod struct_operand_type_probe;
 #[path = "perf/struct_member_read_copies.rs"]
 mod struct_member_read_copies;
+
+#[path = "perf/rooted_member_read.rs"]
+mod rooted_member_read;
