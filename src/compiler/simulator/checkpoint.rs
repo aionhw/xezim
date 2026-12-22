@@ -83,7 +83,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §21.2.1.3: compiled `$sformatf` template segments carry a zero-pad flag.
 // §6.21, §13.5: Simulator::formal_meta_keys.
 // §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x45";
+// §12.7.3: a foreach whose body waits retains its struct-keyed loop variable.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x46";
 
 #[derive(Default)]
 struct Session {

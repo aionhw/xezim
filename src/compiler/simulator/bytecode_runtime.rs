@@ -2603,7 +2603,7 @@ impl Simulator {
                 if let Some(an) = store {
                     let is_assoc = self.is_associative_array(&an);
                     if is_assoc {
-                        let Some(key) = self.assoc_key_from_val(&an, &idx_val) else {
+                        let Some(key) = self.assoc_key_from_packed_val(&an, &idx_val) else {
                             self.warn_invalid_assoc_index(&an);
                             return 1;
                         };

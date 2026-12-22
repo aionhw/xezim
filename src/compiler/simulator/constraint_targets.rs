@@ -1184,8 +1184,12 @@ impl Simulator {
                 return Some(format!("{}[{}]", row, i));
             }
             // §7.8: a row of a multidimensional associative array
-            // (`o.p["k"][3]` of `int p[string][int][$]`) is keyed by value.
+            // (`o.p["k"][3]` of `int p[string][int][$]`) is keyed by value,
+            // and one keyed by an unpacked struct by the key's spelling.
             if self.is_associative_array(&row) {
+                if let Some(key) = self.struct_assoc_key_name(&row, index) {
+                    return key;
+                }
                 let kv = self.eval_expr(index);
                 return Some(format!("{}[{}]", row, self.assoc_key_str(&row, &kv)));
             }
@@ -1195,6 +1199,11 @@ impl Simulator {
             Some(b) => self.expr_assoc_name(&b)?,
             None => self.expr_assoc_name(base)?,
         };
+        if self.is_associative_array(&bn)
+            && let Some(key) = self.struct_assoc_key_name(&bn, index)
+        {
+            return key;
+        }
         let idx_val = self.eval_expr(index);
         let key = if self.is_associative_array(&bn) {
             self.assoc_key_str(&bn, &idx_val)
@@ -1202,6 +1211,18 @@ impl Simulator {
             idx_val.to_i64().unwrap_or(0).to_string()
         };
         Some(format!("{}[{}]", bn, key))
+    }
+
+    /// §7.8.5: the element of `arr`, an associative array keyed by an
+    /// unpacked struct, that `index` names, spelled canonically as a write
+    /// spells it (`None` within when the key names no element); `None` when
+    /// `arr` has another key type.
+    fn struct_assoc_key_name(&mut self, arr: &str, index: &Expression) -> Option<Option<String>> {
+        if !self.may_key_by_struct(arr) || self.assoc_struct_key_type(arr).is_none() {
+            return None;
+        }
+        let key = self.eval_assoc_key(arr, index);
+        Some(key.map(|k| Self::name_with_key(arr, &k.to_canon_string())))
     }
 
     /// The bits (offset, width) of the packed-struct field `e` names in

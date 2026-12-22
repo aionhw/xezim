@@ -35,6 +35,20 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Read a character from an index into a `string` parameter in a constant
   expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
   the text (#2272).
+- Record every element that a write creates in an associative array of unpacked
+  structures, whether the write is of the whole structure, below the element or
+  into a nested row. The first member write used to hide such elements from
+  `num()`, `foreach`, `exists()` and `delete()` (§7.8, §7.9).
+- Ignore a whole-structure write whose integral key has an X or Z bit. It wrote
+  element 0 (§7.8.6).
+- Key an associative array by the members of its unpacked structure key in
+  whole-structure writes, nested rows, class and static properties, and compiled
+  methods. A key that is a call is evaluated once (§7.8.5, §7.4.5).
+- Give a `foreach` variable over such an array the key's type and keep it local
+  to the loop, also when the loop body waits (§12.7.3).
+- Walk the right row in a nested `foreach` over a static property that is an
+  associative array of associative arrays, and evaluate the row index of a
+  nested `foreach` once (§12.7.3, §8.9).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.

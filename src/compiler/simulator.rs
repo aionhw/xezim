@@ -3928,6 +3928,11 @@ pub struct Simulator {
     /// active `foreach` key-type binding (§6.19.6/§12.7.3) and restored by
     /// `restore_loop_vars`. Consulted before every other type source.
     fe_trusted_types: HashSet<String>,
+    /// Per active interpreted `foreach`, innermost last: each member of a
+    /// loop variable bound to a struct key, with where it lived and its
+    /// value before the loop (`(name, in a frame, value)`), restored when
+    /// the loop ends (§12.7.3).
+    fe_member_saves: Vec<Vec<(String, bool, Option<Value>)>>,
     /// `wait(expr)` whose condition references no signals — it depends on class
     /// members / locals another same-time process mutates.
     /// Such a process parks here

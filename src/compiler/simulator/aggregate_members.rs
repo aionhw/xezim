@@ -6134,7 +6134,7 @@ impl Simulator {
         }
     }
 
-    fn expr_has_call_or_side_effect(e: &Expression) -> bool {
+    pub(super) fn expr_has_call_or_side_effect(e: &Expression) -> bool {
         match &e.kind {
             ExprKind::Call(_bx_call5) => true,
             ExprKind::SystemCall(_bx_system_call) => true,

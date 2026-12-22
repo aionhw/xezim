@@ -492,3 +492,6 @@ mod foreach_index_of_handle_array;
 
 #[path = "collections/queue_delete_rows.rs"]
 mod queue_delete_rows;
+
+#[path = "collections/assoc_struct_whole_write_entry.rs"]
+mod assoc_struct_whole_write_entry;
