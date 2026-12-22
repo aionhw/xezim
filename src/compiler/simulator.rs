@@ -5690,6 +5690,19 @@ pub struct Simulator {
     /// and call a sampled-value function: (body, scope, edge code, clock id),
     /// consumed by `register_sampled_watches` like the edge blocks.
     proc_sampled_blocks: Vec<(Statement, String, u8, usize)>,
+    /// §16.9.3: the operand of each `$sampled` call in an always block,
+    /// with the scope it resolves in, taken as the blocks are classified and
+    /// consumed by `register_procedural_sampled`.
+    #[serde(skip)]
+    proc_sampled_args: Vec<(Expression, String)>,
+    /// §16.9.3, §16.5.1: true when procedural code calls `$sampled`, whose
+    /// operands' cells then hold a slot-entry sample in `sva_preponed` that
+    /// `refresh_sva_preponed` takes at the start of each time slot.
+    proc_sampled: bool,
+    /// The operands of procedural `$sampled` calls over a dynamic array,
+    /// queue or associative array (with their scope): their elements are
+    /// sampled by name, and found again at each slot.
+    proc_sampled_dyn: Vec<(Expression, String)>,
     /// The name segments the concurrent assertions in every always block
     /// spell, taken as the blocks are classified: one that runs as a
     /// process is in no list `capture_sampled_defaults` reads.

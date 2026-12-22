@@ -4416,7 +4416,9 @@ impl Simulator {
 
     pub(super) fn refresh_sva_preponed(&mut self) {
         // Once per slot (§4.4.2.1): a later delta of the slot keeps them.
-        if self.sva_sites.is_empty() || self.sva_preponed_slot == Some(self.time) {
+        if (self.sva_sites.is_empty() && !self.proc_sampled)
+            || self.sva_preponed_slot == Some(self.time)
+        {
             return;
         }
         self.sva_preponed_slot = Some(self.time);
@@ -4465,6 +4467,23 @@ impl Simulator {
                     self.sva_preponed_names.insert(name, v);
                 }
             }
+        }
+        // §16.9.3: the elements a procedural `$sampled` of a dynamic array,
+        // queue or associative array reads are the ones it has now.
+        if !self.proc_sampled_dyn.is_empty() {
+            let saved_scope = self.activation_scope.borrow().clone();
+            for i in 0..self.proc_sampled_dyn.len() {
+                let (e, scope) = self.proc_sampled_dyn[i].clone();
+                *self.activation_scope.borrow_mut() = Some(scope);
+                let (mut ids, mut names) = (Vec::new(), Vec::new());
+                self.sva_all_cells_with_names(&e, &mut ids, &mut names);
+                for name in names {
+                    if let Some(v) = self.get_signal_value_by_name(&name) {
+                        self.sva_preponed_names.insert(name, v);
+                    }
+                }
+            }
+            *self.activation_scope.borrow_mut() = saved_scope;
         }
     }
 
