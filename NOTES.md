@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve UDP terminal indices using SystemVerilog expression widths.
+- Resolve each continuous unpacked-slice driver per element and model trireg
+  charge decay.
+- Evaluate independent UPF supply handles and voltage-specific PST states.
+  Apply isolation exclusions per lane.
 - Wake a `wait` in a method on a `ref` argument that shares its name with a
   property of the object when the caller's variable is written (§13.5.2,
   §9.4.3). It waited for writes to the property instead.
@@ -88,8 +93,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
+**Command line**
+
+- Recompile artifacts and regenerate checkpoints for the updated format.
+
 **Performance**
 
+- Share UDP definitions and compact UDP lookup tables.
+- Avoid mirroring the full signal table for each `$monitor` time slot.
 - Check a parked `wait` that reads an associative-array property of its
   object, or a member of one of the array's struct elements, again only after
   a write to the array, instead of at every time step (§9.4.3, §7.8).
