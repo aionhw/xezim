@@ -543,19 +543,12 @@ impl Simulator {
                         _ => None,
                     })
                     .collect();
-                static LOOP_LIMIT_ENV: std::sync::OnceLock<Option<u64>> =
-                    std::sync::OnceLock::new();
-                let loop_limit: u64 = (*LOOP_LIMIT_ENV.get_or_init(|| {
-                    std::env::var("XEZIM_LOOP_LIMIT")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                }))
-                .unwrap_or(10_000_000);
+                let loop_limit = procedural_loop_limit();
                 let between: Vec<&Expression> = condition.iter().chain(step.iter()).collect();
                 let body_scope = self.loop_scope_open(body, &between, &fv_names);
                 let mut iters: u64 = 0;
                 loop {
-                    if iters > loop_limit || self.finished {
+                    if self.finished {
                         break;
                     }
                     iters += 1;
@@ -568,6 +561,10 @@ impl Simulator {
                         if !self.eval_expr(c).is_true() {
                             break;
                         }
+                    }
+                    if iters > loop_limit {
+                        self.report_loop_limit("for", stmt, loop_limit);
+                        break;
                     }
                     self.break_flag = false;
                     self.continue_flag = false;
@@ -638,18 +635,11 @@ impl Simulator {
                 self.loop_scope_close(body, body_scope);
             }
             StatementKind::While { condition, body } => {
-                static LOOP_LIMIT_ENV: std::sync::OnceLock<Option<u64>> =
-                    std::sync::OnceLock::new();
-                let loop_limit: u64 = (*LOOP_LIMIT_ENV.get_or_init(|| {
-                    std::env::var("XEZIM_LOOP_LIMIT")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                }))
-                .unwrap_or(10_000_000);
+                let loop_limit = procedural_loop_limit();
                 let body_scope = self.loop_scope_open(body, &[condition], &[]);
                 let mut i: u64 = 0;
                 loop {
-                    if i > loop_limit || self.finished {
+                    if self.finished {
                         break;
                     }
                     i += 1;
@@ -658,7 +648,12 @@ impl Simulator {
                         break;
                     }
                     self.reset_hint_to_process_scope();
-                    if !self.eval_expr(condition).is_true() {
+                    let go_on = self.eval_expr(condition).is_true();
+                    if go_on && i > loop_limit {
+                        self.report_loop_limit("while", stmt, loop_limit);
+                        break;
+                    }
+                    if !go_on {
                         // §12.7.2: a `continue` on the FINAL iteration reaches
                         // this exit with the flag still set (the `for` arm
                         // clears it after the body; `while` re-tests the
@@ -690,18 +685,16 @@ impl Simulator {
                 self.record_ast_loop_heat(i);
             }
             StatementKind::DoWhile { body, condition } => {
-                static LOOP_LIMIT_ENV: std::sync::OnceLock<Option<u64>> =
-                    std::sync::OnceLock::new();
-                let loop_limit: u64 = (*LOOP_LIMIT_ENV.get_or_init(|| {
-                    std::env::var("XEZIM_LOOP_LIMIT")
-                        .ok()
-                        .and_then(|s| s.parse().ok())
-                }))
-                .unwrap_or(10_000_000);
+                let loop_limit = procedural_loop_limit();
                 let body_scope = self.loop_scope_open(body, &[condition], &[]);
                 let mut i: u64 = 0;
                 loop {
-                    if i > loop_limit || self.finished {
+                    if self.finished {
+                        break;
+                    }
+                    // The condition held at the end of the previous pass.
+                    if i >= loop_limit {
+                        self.report_loop_limit("do-while", stmt, loop_limit);
                         break;
                     }
                     i += 1;
@@ -3286,5 +3279,42 @@ impl Simulator {
                 d,
             );
         }
+    }
+}
+
+/// §12.7: a `for`, `while` or `do-while` loop runs until its condition is
+/// false, however many passes that takes. `XEZIM_LOOP_LIMIT=<n>` opts into a
+/// guard against a zero-delay loop that never ends; without it there is no
+/// limit. Ctrl-C still stops a loop that never ends.
+fn procedural_loop_limit() -> u64 {
+    static LOOP_LIMIT_ENV: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *LOOP_LIMIT_ENV.get_or_init(|| {
+        std::env::var("XEZIM_LOOP_LIMIT")
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(u64::MAX)
+    })
+}
+
+impl Simulator {
+    /// The `XEZIM_LOOP_LIMIT` guard tripped. Cutting the loop short and
+    /// running on would leave whatever state the unfinished loop had made,
+    /// so end the run with an error that names the loop, as a timing-free
+    /// `forever` that never yields does.
+    #[cold]
+    #[inline(never)]
+    fn report_loop_limit(&mut self, kind: &str, stmt: &Statement, limit: u64) {
+        let at = self
+            .span_file_line_in(stmt.span, None)
+            .map(|loc| format!(" at {loc}"))
+            .unwrap_or_default();
+        eprintln!(
+            "[xezim][error] a `{kind}` loop{at} was still running after XEZIM_LOOP_LIMIT={limit} passes at time {}; stopping the simulation.",
+            self.time
+        );
+        eprintln!(
+            "               Unset XEZIM_LOOP_LIMIT, or raise it, to let the loop run to its end (§12.7)."
+        );
+        self.abort_run();
     }
 }
