@@ -1732,3 +1732,6 @@ mod recycled_handle_property_shape;
 
 #[path = "classes/class_param_hides_module_constant.rs"]
 mod class_param_hides_module_constant;
+
+#[path = "classes/anon_enum_class_property.rs"]
+mod anon_enum_class_property;

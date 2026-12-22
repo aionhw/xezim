@@ -569,7 +569,7 @@ impl Simulator {
     /// are included so `unique {}` / strict checking can see them, but their
     /// element seeding stays with the legacy enum-pool pass.
     pub(super) fn collect_rand_colls(
-        &self,
+        &mut self,
         handle: usize,
         rand_disabled: &HashSet<String>,
         constraints: &[ClassConstraint],
@@ -582,10 +582,10 @@ impl Simulator {
             .and_then(|o| o.as_ref())
             .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
-            let Some(cd) = self.module.classes.get(&cn) else {
+            let Some(cd) = self.module.classes.get(&cn).cloned() else {
                 break;
             };
-            for prop in &self.randomize_members(cd, rand_disabled) {
+            for prop in &self.randomize_members(&cd, rand_disabled) {
                 if !seen.insert(prop.clone()) {
                     continue;
                 }
@@ -602,7 +602,7 @@ impl Simulator {
                 // `rand T beats[]` bound wider than T's default solved its
                 // elements at the default width and a field select of the
                 // bound type fell outside them (#576).
-                let spec_w = self.spec_member_elem_width(cd, handle, prop);
+                let spec_w = self.spec_member_elem_width(&cd, handle, prop);
                 // §18.4 (#519): a multi-dimensional member joins as one row
                 // per prefix of its leading dimensions, each keyed like a
                 // 1-D array (`m[0]`, elements `m[0][j]`), with the base's
@@ -663,7 +663,7 @@ impl Simulator {
                 let struct_members = cd
                     .queue_properties
                     .contains_key(prop)
-                    .then(|| self.unpacked_struct_elem_members(cd, prop))
+                    .then(|| self.unpacked_struct_elem_members(&cd, prop))
                     .flatten()
                     .filter(|_| {
                         let whole = RandColl {
@@ -698,7 +698,7 @@ impl Simulator {
                         });
                     }
                 } else if let Some(&(lo, hi, w)) = cd.array_properties.get(prop) {
-                    let (lo, hi) = self.inst_fixed_bounds(cd, handle, prop, (lo, hi));
+                    let (lo, hi) = self.inst_fixed_bounds(&cd, handle, prop, (lo, hi));
                     out.push(RandColl {
                         prop: prop.clone(),
                         scoped,
@@ -732,7 +732,7 @@ impl Simulator {
                     });
                 } else if let Some(&(w, _cap)) = cd.queue_properties.get(prop) {
                     // §7.4.5: dynamic rows are sized row by row (`nested`).
-                    let row_tail = self.dyn_row_tail(cd, handle, prop);
+                    let row_tail = self.dyn_row_tail(&cd, handle, prop);
                     let nested = matches!(row_tail, Some(RowTail::Dyn))
                         || Self::coll_is_nested(prop, constraints);
                     out.push(RandColl {
@@ -756,15 +756,25 @@ impl Simulator {
     }
 
     /// §18.4: the rand members (with their widths) of the element type of
-    /// collection `prop` when that is an unpacked struct, else None.
+    /// collection `prop` when that is an unpacked struct, else None. The
+    /// element struct may be a typedef or written inline
+    /// (`rand struct { rand enum {S0, S1} mode; } q[$];`); an
+    /// anonymous-enum member's domain is registered under
+    /// `Class::prop.member` in the declaring class's constant scope
+    /// (§6.19), or its elements draw as unconstrained integers.
     fn unpacked_struct_elem_members(
-        &self,
+        &mut self,
         cd: &crate::compiler::elaborate::ElaboratedClass,
         prop: &str,
     ) -> Option<Vec<(StructElemMember, u32)>> {
-        let tn = cd.properties.get(prop)?.type_name.as_ref()?;
-        let dt = self.module.typedef_types.get(tn.as_str())?;
-        let DataType::Struct(su) = Self::resolve_type_ref(dt, &self.module.typedef_types) else {
+        let dt = match cd.property_types.get(prop) {
+            Some(dt @ DataType::Struct(_)) => dt.clone(),
+            _ => {
+                let tn = cd.properties.get(prop)?.type_name.as_ref()?;
+                self.module.typedef_types.get(tn.as_str())?.clone()
+            }
+        };
+        let DataType::Struct(su) = Self::resolve_type_ref(&dt, &self.module.typedef_types) else {
             return None;
         };
         if !Self::spreads_member_wise(&su)
@@ -774,22 +784,32 @@ impl Simulator {
         {
             return None;
         }
+        // Borrow the design table when the class binds no parameters
+        // instead of cloning it per `randomize()` (see
+        // `class_enum_const_scope_owned`).
+        let owned = self.class_enum_const_scope_owned(cd);
+        let scope = owned.as_ref().unwrap_or(&self.module.parameters);
         let mut out = Vec::new();
         for m in su.members.iter().filter(|m| m.rand_qualifier.is_some()) {
-            let w = resolve_type_width(
-                &m.data_type,
-                Some(&self.module.parameters),
-                Some(&self.module.typedefs),
-            )
-            .max(1);
-            let enum_type = self.struct_member_enum_key(&m.data_type);
+            let w = resolve_type_width(&m.data_type, Some(scope), Some(&self.module.typedefs))
+                .max(1);
             let signed =
                 super::elaborate::is_type_signed_resolved(&m.data_type, &self.module.typedef_types);
             for d in &m.declarators {
+                let hint = format!("{}::{}.{}", cd.name, prop, d.name.name);
+                let enum_type = Self::struct_member_enum_key(
+                    &mut self.module.enum_members,
+                    &self.module.typedefs,
+                    &self.module.typedef_types,
+                    &self.module.packages,
+                    &m.data_type,
+                    Some(&hint),
+                    scope,
+                );
                 let member = StructElemMember {
                     name: d.name.name.clone(),
                     signed,
-                    enum_type: enum_type.clone(),
+                    enum_type,
                 };
                 out.push((member, w));
             }

@@ -291,7 +291,8 @@ thread_local! {}
 // §6.21, §13.3.1: locals of static subroutines that wait or fork are static cells.
 // §19.5, §19.6: an unparenthesized covergroup `iff` guard parses and gates sampling.
 // §22.14: a `.v` file lexes with the Verilog-2005 keyword set; `-sv`/`--v2001` force a mode.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c6;
+// §6.19, §8.23: anonymous-enum class property members resolve as class constants.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c7;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

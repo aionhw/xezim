@@ -2428,16 +2428,14 @@ impl Simulator {
                             )
                         })
                         .unwrap_or(32);
-                    let mut next: u64 = 0;
-                    let mut members: Vec<(String, u64)> = Vec::new();
-                    for m in &et.members {
-                        let v = match &m.init {
-                            Some(e) => self.eval_expr(e).to_u64().unwrap_or(next),
-                            None => next,
-                        };
-                        next = v.wrapping_add(1);
-                        self.declare_enum_constant(&m.name.name, Value::from_u64(v, base_w));
-                        members.push((m.name.name.clone(), v));
+                    // §6.19.2: expand name ranges, evaluating
+                    // bounds/seeds in context (a block `localparam`
+                    // may bound the range).
+                    let members = self
+                        .local_enum_members(&td.data_type)
+                        .unwrap_or_default();
+                    for (name, v) in &members {
+                        self.declare_enum_constant(name, Value::from_u64(*v, base_w));
                     }
                     self.module
                         .enum_members

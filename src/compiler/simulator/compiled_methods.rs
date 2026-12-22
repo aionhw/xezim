@@ -832,6 +832,11 @@ impl Simulator {
                         }
                     }
                 }
+                // §6.19: anonymous-enum property members are class-scope
+                // constants too (`Cls::LOW` in compiled code).
+                for (member, v) in self.property_enum_members(cd) {
+                    out.entry(format!("{cn}::{member}")).or_insert(v);
+                }
                 cur = cd.extends.clone();
             }
         }
@@ -3808,6 +3813,18 @@ impl Simulator {
                                 }
                             });
                             local_typedef_types.insert(format!("{cn}::{name}"), dt.clone());
+                        }
+                        // §6.19: bare anonymous-enum property members in a
+                        // compiled method body resolve in the class scope,
+                        // like typedef-enum members above.
+                        for (member, _) in self.property_enum_members(cd) {
+                            if !instance_props.contains(&member)
+                                && !static_members.contains(&member)
+                                && !const_names.contains(&member)
+                                && let Some(value) = self.class_enum_member(cname, &member)
+                            {
+                                method_enum_constants.entry(member).or_insert(value);
+                            }
                         }
                         cur = cd.extends.clone();
                     }

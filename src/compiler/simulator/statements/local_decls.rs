@@ -1085,26 +1085,60 @@ impl Simulator {
                 }
                 // §6.19.6: an inline-enum LOCAL (a typedef'd enum
                 // local arrives here already folded to its enum
-                // type) keys its member list by its own name.
-                if matches!(data_type, crate::ast::types::DataType::Enum(_)) {
-                    if let Some(m) = super::elaborate::anon_enum_members_ordered(
-                        data_type,
-                        &self.module.parameters,
+                // type) keys its member list by its own name. An enum
+                // embedded in a local STRUCT's member installs its
+                // members in the block scope the same way (§6.19):
+                // `struct { enum {U0, U1} u; } loc; ... U1` was
+                // rejected as undeclared, and no constant was declared.
+                {
+                    fn local_enum_types<'a>(
+                        dt: &'a crate::ast::types::DataType,
+                        out: &mut Vec<&'a crate::ast::types::DataType>,
                     ) {
-                        // §6.19: its member names are constants of the block.
-                        let base_w = super::elaborate::resolve_type_width(
-                            data_type,
-                            Some(&self.module.parameters),
-                            Some(&self.module.typedefs),
-                        )
-                        .max(1);
-                        for (n, v) in &m {
-                            self.declare_enum_constant(n, Value::from_u64(*v, base_w));
+                        match dt {
+                            crate::ast::types::DataType::Enum(_) => out.push(dt),
+                            crate::ast::types::DataType::Struct(su) => {
+                                for m in &su.members {
+                                    local_enum_types(&m.data_type, out);
+                                }
+                            }
+                            _ => {}
                         }
-                        self.type_tables_gen += 1;
-                        self.module.enum_members.insert(d.name.name.clone(), m);
-                        if let Some(set) = self.plain_class_types.borrow_mut().as_mut() {
-                            set.remove(&d.name.name);
+                    }
+                    // A typedef'd struct local resolves through its target.
+                    let resolved = self.resolve_dt(data_type);
+                    let mut enum_dts = Vec::new();
+                    local_enum_types(&resolved, &mut enum_dts);
+                    let direct = matches!(data_type, crate::ast::types::DataType::Enum(_));
+                    // §6.19.2: member ranges/seeds are evaluated in
+                    // the current context (`local_enum_members`), so
+                    // a block `localparam` bound resolves.
+                    let enum_dts: Vec<_> = enum_dts.into_iter().cloned().collect();
+                    let mut all_members = Vec::new();
+                    for edt in &enum_dts {
+                        if let Some(m) = self.local_enum_members(edt) {
+                            let base_w = super::elaborate::resolve_type_width(
+                                edt,
+                                Some(&self.module.parameters),
+                                Some(&self.module.typedefs),
+                            )
+                            .max(1);
+                            all_members.push((m, base_w));
+                        }
+                    }
+                    for (m, base_w) in all_members {
+                        {
+                            // §6.19: its member names are constants of the block.
+                            for (n, v) in &m {
+                                self.declare_enum_constant(n, Value::from_u64(*v, base_w));
+                            }
+                            self.type_tables_gen += 1;
+                            if direct {
+                                self.module.enum_members.insert(d.name.name.clone(), m);
+                                if let Some(set) = self.plain_class_types.borrow_mut().as_mut() {
+                                    set.remove(&d.name.name);
+                                }
+                            }
                         }
                     }
                 }

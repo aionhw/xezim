@@ -478,6 +478,282 @@ impl Simulator {
         }
     }
 
+    /// §6.19/§18.4: register every class's anonymous-enum domains
+    /// eagerly, under the synthetic keys the randomizer looks up
+    /// (`Class::prop`, `Class::prop.member` for a struct member,
+    /// `Class::typedef.member`), evaluated in the declaring class's
+    /// constant scope. Lazy registration during a class's own
+    /// `randomize()` left every earlier lookup — a rand sub-object, a
+    /// collection, a struct member — with no domain, so those drew
+    /// unconstrained integers. On-demand registration in
+    /// `prop_enum_type`/`struct_member_enum_key` remains as the
+    /// fallback for classes registered after initialization.
+    pub(super) fn register_anon_enum_domains(module: &mut ElaboratedModule) {
+        // Disjoint fields, so a scope borrowed from
+        // `module.parameters` needs no clone (see
+        // `class_enum_const_scope_owned_in`).
+        #[allow(clippy::too_many_arguments)]
+        fn register(
+            enum_members: &mut HashMap<String, Vec<(String, u64)>>,
+            typedefs: &HashMap<String, u32>,
+            typedef_types: &HashMap<String, DataType>,
+            cd: &crate::compiler::elaborate::ElaboratedClass,
+            key: &str,
+            dt: &DataType,
+            scope: &HashMap<String, Value>,
+            depth: u32,
+        ) {
+            if depth > 8 {
+                return;
+            }
+            match dt {
+                DataType::Enum(et) => {
+                    if enum_members.contains_key(key) {
+                        return;
+                    }
+                    let w = super::elaborate::resolve_type_width(
+                        dt,
+                        Some(scope),
+                        Some(typedefs),
+                    )
+                    .max(1);
+                    let signed =
+                        super::elaborate::is_type_signed_resolved(dt, typedef_types);
+                    let members = super::elaborate::enum_members_values(et, w, signed, scope)
+                        .into_iter()
+                        .map(|(n, v, _)| (n, v))
+                        .collect();
+                    enum_members.insert(key.to_string(), members);
+                }
+                DataType::Struct(su) => {
+                    for m in &su.members {
+                        for d in &m.declarators {
+                            register(
+                                enum_members,
+                                typedefs,
+                                typedef_types,
+                                cd,
+                                &format!("{key}.{}", d.name.name),
+                                &m.data_type,
+                                scope,
+                                depth + 1,
+                            );
+                        }
+                    }
+                }
+                DataType::TypeReference { name, .. } => {
+                    let target = cd
+                        .typedef_targets
+                        .get(&name.name.name)
+                        .or_else(|| typedef_types.get(&name.name.name))
+                        .cloned();
+                    if let Some(target) = target
+                        && matches!(target, DataType::Struct(_))
+                    {
+                        register(enum_members, typedefs, typedef_types, cd, key, &target, scope, depth + 1);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut classes: Vec<String> = module.classes.keys().cloned().collect();
+        classes.sort();
+        for cn in classes {
+            let Some(cd) = module.classes.get(&cn).cloned() else {
+                continue;
+            };
+            let mut entries: Vec<(String, DataType)> = Vec::new();
+            for (prop, dt) in &cd.property_types {
+                entries.push((format!("{cn}::{prop}"), dt.clone()));
+            }
+            for (td, dt) in &cd.typedef_targets {
+                if matches!(dt, DataType::Struct(_)) {
+                    entries.push((format!("{cn}::{td}"), dt.clone()));
+                }
+            }
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+            let has_anon = entries.iter().any(|(_, dt)| {
+                Self::dt_has_anon_enum(dt)
+                    || matches!(dt, DataType::TypeReference { name, .. }
+                        if cd.typedef_targets.get(&name.name.name)
+                            .or_else(|| module.typedef_types.get(&name.name.name))
+                            .is_some_and(Self::dt_has_anon_enum))
+            });
+            if !has_anon {
+                continue;
+            }
+            let owned = Self::class_enum_const_scope_owned_in(module, &cd);
+            let scope = owned.as_ref().unwrap_or(&module.parameters);
+            for (key, dt) in &entries {
+                register(
+                    &mut module.enum_members,
+                    &module.typedefs,
+                    &module.typedef_types,
+                    &cd,
+                    key,
+                    dt,
+                    scope,
+                    0,
+                );
+            }
+        }
+    }
+
+    /// §6.19.2: register procedural-block enum members whose name
+    /// range or seed references a block `localparam`
+    /// (`initial begin localparam int N = 3; enum {R[N]} r; …`).
+    /// A compiled initial/always block never materializes the
+    /// `localparam`, so the runtime declaration expanded the range
+    /// against `module.parameters` alone and kept only `R0` —
+    /// `R1`/`R2` read x. Expanding here, with the block's constant
+    /// scope, puts the members in `module.parameters` before the
+    /// block compiles. A name already bound to a different value
+    /// (another block's member, a module constant) is left alone;
+    /// the runtime declaration still installs its own.
+    pub(super) fn register_block_enum_members(module: &mut ElaboratedModule) {
+        use crate::ast::stmt::StatementKind as K;
+        fn enum_types<'a>(dt: &'a DataType, out: &mut Vec<&'a DataType>) {
+            match dt {
+                DataType::Enum(_) => out.push(dt),
+                DataType::Struct(s) => {
+                    for m in &s.members {
+                        enum_types(&m.data_type, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            stmt: &Statement,
+            scope: &HashMap<String, Value>,
+            typedefs: &HashMap<String, u32>,
+            out: &mut Vec<(String, Value)>,
+        ) {
+            let register = |dt: &DataType,
+                            scope: &HashMap<String, Value>,
+                            out: &mut Vec<(String, Value)>| {
+                let mut dts = Vec::new();
+                enum_types(dt, &mut dts);
+                for edt in dts {
+                    let DataType::Enum(et) = edt else { continue };
+                    if !et
+                        .members
+                        .iter()
+                        .any(|m| m.range.is_some() || m.init.is_some())
+                    {
+                        continue;
+                    }
+                    if let Some(members) =
+                        super::elaborate::anon_enum_members_ordered(edt, scope)
+                    {
+                        let w = super::elaborate::resolve_type_width(
+                            edt,
+                            Some(scope),
+                            Some(typedefs),
+                        )
+                        .max(1);
+                        for (n, v) in members {
+                            out.push((n, Value::from_u64(v, w)));
+                        }
+                    }
+                }
+            };
+            match &stmt.kind {
+                K::VarDecl { data_type, .. } => register(data_type, scope, out),
+                K::Typedef(td) => register(&td.data_type, scope, out),
+                K::SeqBlock { stmts, .. } | K::ParBlock { stmts, .. } => {
+                    // Block `localparam`s bound the ranges below.
+                    let mut inner: Option<HashMap<String, Value>> = None;
+                    for st in stmts {
+                        if let K::ParamDecl { declarators, .. } = &st.kind {
+                            for d in declarators {
+                                if let Some(init) = &d.init {
+                                    let base = inner.as_ref().unwrap_or(scope);
+                                    let v = super::elaborate::eval_const_expr_val_env(
+                                        init, base,
+                                    );
+                                    if !v.has_xz() {
+                                        inner
+                                            .get_or_insert_with(|| scope.clone())
+                                            .insert(d.name.name.clone(), v);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    let inner = inner.as_ref().unwrap_or(scope);
+                    for st in stmts {
+                        walk(st, inner, typedefs, out);
+                    }
+                }
+                K::If {
+                    then_stmt,
+                    else_stmt,
+                    ..
+                } => {
+                    walk(then_stmt, scope, typedefs, out);
+                    if let Some(e) = else_stmt {
+                        walk(e, scope, typedefs, out);
+                    }
+                }
+                K::Case { items, .. } => {
+                    for it in items {
+                        walk(&it.stmt, scope, typedefs, out);
+                    }
+                }
+                K::For { body, .. }
+                | K::Foreach { body, .. }
+                | K::While { body, .. }
+                | K::DoWhile { body, .. }
+                | K::Repeat { body, .. }
+                | K::Forever { body }
+                | K::ForeverTail { body }
+                | K::RsAction { body } => walk(body, scope, typedefs, out),
+                K::TimingControl { stmt, .. } | K::Wait { stmt, .. } => {
+                    walk(stmt, scope, typedefs, out)
+                }
+                K::Assertion(a) => {
+                    if let Some(s) = &a.action {
+                        walk(s, scope, typedefs, out);
+                    }
+                    if let Some(s) = &a.else_action {
+                        walk(s, scope, typedefs, out);
+                    }
+                }
+                K::RandCase { items } => {
+                    for (_, st) in items {
+                        walk(st, scope, typedefs, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut entries = Vec::new();
+        for b in &module.initial_blocks {
+            walk(&b.stmt, &module.parameters, &module.typedefs, &mut entries);
+        }
+        for b in &module.always_blocks {
+            walk(&b.stmt, &module.parameters, &module.typedefs, &mut entries);
+        }
+        for b in &module.final_blocks {
+            walk(&b.stmt, &module.parameters, &module.typedefs, &mut entries);
+        }
+        for p in &module.pending_initial {
+            walk(&p.source, &module.parameters, &module.typedefs, &mut entries);
+        }
+        for p in &module.pending_always {
+            walk(&p.source, &module.parameters, &module.typedefs, &mut entries);
+        }
+        for (n, v) in entries {
+            match module.parameters.get(&n) {
+                Some(old) if old.to_u64() != v.to_u64() => {}
+                _ => {
+                    module.parameters.insert(n, v);
+                }
+            }
+        }
+    }
+
     pub(super) fn hoist_class_local_typedefs(module: &mut ElaboratedModule) {
         // Class iteration order is not source order, so collect first and apply
         // deterministically (by class name) — two classes may declare a
@@ -2631,6 +2907,8 @@ impl Simulator {
             .collect();
         Self::inline_class_member_typedefs(&mut module);
         Self::hoist_class_local_typedefs(&mut module);
+        Self::register_anon_enum_domains(&mut module);
+        Self::register_block_enum_members(&mut module);
         // §6.18/§7.2.1: struct members typed by a collection typedef take
         // the direct `elem m[$]` form every struct-collection path reads.
         Self::inline_struct_member_coll_typedefs(&mut module);
