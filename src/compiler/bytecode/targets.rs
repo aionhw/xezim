@@ -833,8 +833,10 @@ impl<'a> BytecodeCompiler<'a> {
     /// (`bit [15:0] v; v[7:0] = 1 / 0;`) stores x/z bits as 0. The runtime
     /// drops x/z on a whole-signal write by the signal's 2-state mark, but its
     /// range and bit stores splice the bits as given, so the value is made
-    /// 2-state here, as the packed-member stores do. The register returned is
-    /// the one to store.
+    /// 2-state here, as the packed-member stores do. An unpacked array has no
+    /// signal of its own, so a select into one of its elements (`b[i][j]`,
+    /// `b[i][3:2]` of `byte b [0:1]`) takes the mark of its elements. The
+    /// register returned is the one to store.
     fn two_state_select_value(&mut self, lhs: &Expression, val_reg: RegId) -> RegId {
         let Some(marks) = self.signal_two_state else {
             return val_reg;
@@ -861,26 +863,48 @@ impl<'a> BytecodeCompiler<'a> {
         if self.frame_bound_target(root) {
             return val_reg;
         }
-        let id = if h.path.last().is_some_and(|seg| !seg.selects.is_empty()) {
+        let base = if h.path.last().is_some_and(|seg| !seg.selects.is_empty()) {
             let mut base = h.clone();
             if let Some(seg) = base.path.last_mut() {
                 seg.selects.clear();
             }
             selected = true;
-            self.lookup_signal_id(&base)
+            std::borrow::Cow::Owned(base)
         } else {
-            self.lookup_signal_id(h)
+            std::borrow::Cow::Borrowed(h)
         };
-        if !selected
-            || !id.is_some_and(|id| marks.get(id).copied().unwrap_or(false))
-            || self.stored_value_two_state(val_reg)
-        {
+        let two_state = match self.lookup_signal_id(&base) {
+            Some(id) => marks.get(id).copied().unwrap_or(false),
+            None => self.unpacked_array_two_state(&base),
+        };
+        if !selected || !two_state || self.stored_value_two_state(val_reg) {
             return val_reg;
         }
         let r = self.alloc_reg();
         self.emit(Insn::Move(r, val_reg));
         self.emit(Insn::DropXz(r));
         r
+    }
+
+    /// §6.11.2: whether the elements of the unpacked array named `h` are
+    /// 2-state, by the first element's mark as `array_operand` takes it. An
+    /// element in the packed arena has no mark of its own; its declared type
+    /// decides (`array_elem_two_state`). False for a name that is no
+    /// unpacked array.
+    fn unpacked_array_two_state(&self, h: &HierarchicalIdentifier) -> bool {
+        let Some(name) = self.lookup_array_name(h) else {
+            return false;
+        };
+        if let Some(&(first_id, _, _)) = self
+            .array_first_id
+            .and_then(|arrays| arrays.get(name.as_str()))
+        {
+            return self.array_elem_two_state(&name, first_id);
+        }
+        let lo = self.arrays.get(&name).map_or(0, |&(lo, _, _)| lo);
+        self.signal_name_to_id
+            .get(format!("{name}[{lo}]").as_str())
+            .is_some_and(|&id| self.array_elem_two_state(&name, id))
     }
 
     pub(super) fn frame_bound_target(&self, lhs: &Expression) -> bool {
@@ -1499,7 +1523,10 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
     ) -> Option<bool> {
         let target = self.plain_unpacked_elem(elem)?;
-        let b = u32::try_from(self.eval_const_bound(bit)?).ok()?;
+        let Some(b) = self.eval_const_bound(bit) else {
+            return self.compile_unpacked_elem_dyn_bit_store(target, elem, bit, val_reg);
+        };
+        let b = u32::try_from(b).ok()?;
         match target {
             Ok(name) => {
                 let ExprKind::Index {
@@ -1533,6 +1560,74 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit(Insn::BlockingAssignRange(BlockingAssignRangeData::boxed(as_sig_id(id), b, b, resized)));
             }
         }
+        Some(true)
+    }
+
+    /// §11.5.1: `a[i][j] = v` where `a` is a 1-D unpacked array of plain
+    /// vectors and the bit index `j` is known only at run time, as in a loop
+    /// that copies an element bit by bit. The bit index is an offset (the
+    /// element range is `[N-1:0]`; other ranges went to the interpreter
+    /// already), and an x/z, negative or too large index writes nothing, so
+    /// it is tested in full before the store. Both indices are evaluated
+    /// first, the element index before the bit index as the interpreter
+    /// does, so a call in either runs also when the bit index then selects
+    /// nothing. Every other shape returns `None` and keeps the interpreter.
+    fn compile_unpacked_elem_dyn_bit_store(
+        &mut self,
+        target: Result<String, usize>,
+        elem: &Expression,
+        bit: &Expression,
+        val_reg: RegId,
+    ) -> Option<bool> {
+        let Ok(name) = target else {
+            return None;
+        };
+        let ExprKind::Index {
+            index: elem_idx, ..
+        } = &elem.kind
+        else {
+            return None;
+        };
+        let w = self
+            .arrays
+            .get(&name)
+            .map(|&(_, _, w)| w)
+            .filter(|&w| w > 0)?;
+        let signed = self.expr_signedness(bit)?;
+        let Some(idx_reg) = self.compile_expr(elem_idx, 0) else {
+            return Some(false);
+        };
+        let Some(bit_reg) = self.compile_expr(bit, 0) else {
+            return Some(false);
+        };
+        let known = self.alloc_reg();
+        let limit = self.alloc_reg();
+        let mut limit_val = Value::from_u64(u64::from(w), 64);
+        if signed {
+            let zero = self.alloc_reg();
+            let mut zero_val = Value::from_u64(0, 64);
+            zero_val.is_signed = true;
+            limit_val.is_signed = true;
+            self.emit(Insn::LoadConst(zero, Box::new(zero_val)));
+            self.emit(Insn::LoadConst(limit, Box::new(limit_val)));
+            let below_end = self.alloc_reg();
+            self.emit(Insn::Geq(known, bit_reg, zero));
+            self.emit(Insn::Lt(below_end, bit_reg, limit));
+            self.emit(Insn::BitAnd(known, known, below_end));
+        } else {
+            self.emit(Insn::LoadConst(limit, Box::new(limit_val)));
+            self.emit(Insn::Lt(known, bit_reg, limit));
+        }
+        let skip = self.insns.len();
+        self.emit(Insn::BranchIfFalse(known, 0));
+        let Some((array, idx_reg)) = self.array_operand_index(name, idx_reg) else {
+            return Some(false);
+        };
+        self.emit(Insn::BlockingAssignArrayRange(
+            BlockingAssignArrayRangeData::boxed(array, idx_reg, bit_reg, bit_reg, val_reg),
+        ));
+        let end = self.insns.len() as u32;
+        self.insns[skip] = Insn::BranchIfFalse(known, end);
         Some(true)
     }
 
