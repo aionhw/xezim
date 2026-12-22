@@ -575,6 +575,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut real_formal_names: Vec<String> = Vec::new();
         let mut array_binds: Vec<(String, LocalArrayBind)> = Vec::new();
         let mut struct_binds: Vec<(String, (RegId, Vec<(String, FormalMember)>))> = Vec::new();
+        let mut elem_struct_binds: Vec<(String, (RegId, FormalStructElems))> = Vec::new();
         for (i, (p, a)) in sfd.ports.iter().zip(&sargs).enumerate() {
             if is_unsized_dim(p) {
                 let ExprKind::AssignmentPattern(pat_items) = &a.kind else {
@@ -679,6 +680,9 @@ impl<'a> BytecodeCompiler<'a> {
             if let Some(fields) = self.packed_formal_layout(eff_dt, w) {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
+            if let Some(elems) = self.packed_formal_elem_layout(eff_dt, w) {
+                elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
+            }
             binds.push((p.name.name.clone(), (slot, w)));
         }
 
@@ -707,6 +711,7 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_local_arrays = std::mem::take(&mut self.local_var_array);
         let saved_local_elems = std::mem::take(&mut self.local_var_elem);
         let saved_local_structs = std::mem::take(&mut self.local_var_struct);
+        let saved_local_struct_elems = std::mem::take(&mut self.local_var_struct_elems);
         let saved_banks = std::mem::take(&mut self.local_array_regs);
         let saved_consts = std::mem::take(&mut self.local_const_vars);
         let saved_const_kinds = std::mem::take(&mut self.local_const_kinds);
@@ -719,6 +724,13 @@ impl<'a> BytecodeCompiler<'a> {
                     .insert(format!("{pfx}.{n}"), sb.clone());
             }
             self.local_var_struct.insert(n, sb);
+        }
+        for (n, eb) in elem_struct_binds {
+            if let Some(pfx) = &qpfx {
+                self.local_var_struct_elems
+                    .insert(format!("{pfx}.{n}"), eb.clone());
+            }
+            self.local_var_struct_elems.insert(n, eb);
         }
         for (n, ab) in array_binds {
             if let Some(pfx) = &qpfx {
@@ -805,6 +817,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.local_var_array = saved_local_arrays;
         self.local_var_elem = saved_local_elems;
         self.local_var_struct = saved_local_structs;
+        self.local_var_struct_elems = saved_local_struct_elems;
         self.local_array_regs = saved_banks;
         self.local_const_vars = saved_consts;
         self.local_const_kinds = saved_const_kinds;
@@ -1318,6 +1331,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut real_formal_names: Vec<String> = Vec::new();
         let mut array_binds: Vec<(String, LocalArrayBind)> = Vec::new();
         let mut struct_binds: Vec<(String, (RegId, Vec<(String, FormalMember)>))> = Vec::new();
+        let mut elem_struct_binds: Vec<(String, (RegId, FormalStructElems))> = Vec::new();
         let mut output_elements = Vec::new();
         for (i, (p, a)) in fd.ports.iter().zip(args).enumerate() {
             if let Some((_, (bank, lo, descending, element))) =
@@ -1473,6 +1487,11 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
+            if let Some(elems) =
+                self.packed_formal_elem_layout(Self::port_effective_type(&fd.ports, i), w)
+            {
+                elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
+            }
             if let Some(ew) = self.decl_elem_width_in(&p.data_type, Some(&name)) {
                 if ew > 0 && w >= ew && w % ew == 0 {
                     if self.decl_outer_dim_unnormalized(&p.data_type) {
@@ -1498,6 +1517,7 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_local_arrays = std::mem::take(&mut self.local_var_array);
         let saved_local_elems = std::mem::take(&mut self.local_var_elem);
         let saved_local_structs = std::mem::take(&mut self.local_var_struct);
+        let saved_local_struct_elems = std::mem::take(&mut self.local_var_struct_elems);
         // §13.4: the body never sees the caller's unrolled loop constants or
         // register banks, as for an inlined task. An unrolled loop variable
         // shadows every same-named name, so a callee's own `for (int s ...)`
@@ -1514,6 +1534,13 @@ impl<'a> BytecodeCompiler<'a> {
                     .insert(format!("{pfx}.{n}"), sb.clone());
             }
             self.local_var_struct.insert(n, sb);
+        }
+        for (n, eb) in elem_struct_binds {
+            if let Some(pfx) = &qpfx {
+                self.local_var_struct_elems
+                    .insert(format!("{pfx}.{n}"), eb.clone());
+            }
+            self.local_var_struct_elems.insert(n, eb);
         }
         for (n, ab) in array_binds {
             if let Some(pfx) = &qpfx {
@@ -1649,6 +1676,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.local_var_array = saved_local_arrays;
         self.local_var_elem = saved_local_elems;
         self.local_var_struct = saved_local_structs;
+        self.local_var_struct_elems = saved_local_struct_elems;
         self.local_array_regs = saved_banks;
         self.local_const_vars = saved_consts;
         self.local_const_kinds = saved_const_kinds;
@@ -2495,6 +2523,7 @@ impl<'a> BytecodeCompiler<'a> {
         // Evaluate input actuals in the CALLER's scope, before any binding.
         let mut binds: Vec<(String, (RegId, u32))> = Vec::with_capacity(ports.len());
         let mut struct_binds: Vec<(String, (RegId, Vec<(String, FormalMember)>))> = Vec::new();
+        let mut elem_struct_binds: Vec<(String, (RegId, FormalStructElems))> = Vec::new();
         let mut out_writes: Vec<(Expression, RegId, u32)> = Vec::new();
         let mut ok = true;
         let mut string_formals: Vec<String> = Vec::new();
@@ -2562,6 +2591,9 @@ impl<'a> BytecodeCompiler<'a> {
             if let Some(fields) = self.packed_formal_layout(eff_dt, w) {
                 struct_binds.push((p.name.name.clone(), (slot, fields)));
             }
+            if let Some(elems) = self.packed_formal_elem_layout(eff_dt, w) {
+                elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
+            }
             binds.push((p.name.name.clone(), (slot, w)));
         }
 
@@ -2575,6 +2607,7 @@ impl<'a> BytecodeCompiler<'a> {
             let saved_local_reals = std::mem::take(&mut self.local_var_is_real);
             let saved_local_elems = std::mem::take(&mut self.local_var_elem);
             let saved_local_structs = std::mem::take(&mut self.local_var_struct);
+            let saved_local_struct_elems = std::mem::take(&mut self.local_var_struct_elems);
             let saved_local_arrays = std::mem::take(&mut self.local_var_array);
             let saved_banks = std::mem::take(&mut self.local_array_regs);
             let saved_consts = std::mem::take(&mut self.local_const_vars);
@@ -2604,6 +2637,13 @@ impl<'a> BytecodeCompiler<'a> {
                         .insert(format!("{pfx}.{n}"), sb.clone());
                 }
                 self.local_var_struct.insert(n, sb);
+            }
+            for (n, eb) in elem_struct_binds {
+                if let Some(pfx) = &qpfx {
+                    self.local_var_struct_elems
+                        .insert(format!("{pfx}.{n}"), eb.clone());
+                }
+                self.local_var_struct_elems.insert(n, eb);
             }
             for (n, b) in &binds {
                 if let Some(pfx) = &qpfx {
@@ -2685,6 +2725,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.local_var_is_real = saved_local_reals;
             self.local_var_elem = saved_local_elems;
             self.local_var_struct = saved_local_structs;
+            self.local_var_struct_elems = saved_local_struct_elems;
             self.local_var_array = saved_local_arrays;
             self.local_array_regs = saved_banks;
             self.local_const_vars = saved_consts;

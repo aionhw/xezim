@@ -3049,6 +3049,9 @@ impl<'a> BytecodeCompiler<'a> {
                 if let Some(dest) = self.compile_formal_struct_member(expr) {
                     return Some(dest);
                 }
+                if let Some(dest) = self.compile_formal_elem_member(expr) {
+                    return Some(dest);
+                }
                 // §9.7: `p.status` / `p.status()` on a process handle
                 if member.name == "status"
                     && self

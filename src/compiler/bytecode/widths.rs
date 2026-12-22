@@ -15,6 +15,9 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some((_, m)) = self.formal_struct_member(lhs) {
             return m.width;
         }
+        if let Some((.., m, _)) = self.formal_elem_member(lhs) {
+            return m.width;
+        }
         match &lhs.kind {
             ExprKind::Ident(hier) => {
                 // Register-backed locals FIRST — they shadow any same-named
@@ -413,6 +416,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// consumed by the oracle itself and never reach this match).
     pub(super) fn expr_leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
         if let Some((_, m)) = self.formal_struct_member(e) {
+            return Some(m.signed);
+        }
+        if let Some((.., m, _)) = self.formal_elem_member(e) {
             return Some(m.signed);
         }
         if self.formal_member_chain(e).is_some() {
@@ -868,6 +874,9 @@ impl<'a> BytecodeCompiler<'a> {
             return self.expr_max_width(&q);
         }
         if let Some((_, m)) = self.formal_struct_member(expr) {
+            return m.width;
+        }
+        if let Some((.., m, _)) = self.formal_elem_member(expr) {
             return m.width;
         }
         if let Some((_, m, idx)) = self.formal_member_chain(expr)
