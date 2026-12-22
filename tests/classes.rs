@@ -578,6 +578,8 @@ mod scope_randomize_dist_and_foreach;
 mod shadowed_property_storage;
 #[path = "classes/spec_key_class_spelling_542.rs"]
 mod spec_key_class_spelling;
+#[path = "classes/same_named_class_typedef_spec.rs"]
+mod same_named_class_typedef_spec;
 #[path = "classes/static_member_method_collision.rs"]
 mod static_member_method_collision;
 #[path = "classes/std_randomize_struct.rs"]

@@ -2473,7 +2473,8 @@ impl Simulator {
             }
         } else if let Some(t) = self.unpacked_typedef_rep(frag_norm) {
             // §6.22.1: typedefs of the same unpacked array type are one type
-            // argument.
+            // argument; with no design-level typedef spelling the type, the
+            // type's own text (dimensions included) is the key.
             t
         } else if let Some(t) = self.typedef_alias_frag(frag_norm) {
             // §6.18: a typedef stands for its target type.

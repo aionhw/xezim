@@ -298,7 +298,8 @@ thread_local! {}
 // §8.21: compiled abstract-class creation fatals and stops execution.
 // §8.26.6.2: an interface-class typedef redeclaration resolves against the bases' type parameters.
 // §15.4.2, §6.16: mailbox delivery into a string keeps the whole message.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31cd;
+// §6.18, §8.23: a class-local typedef resolves in its declaring class.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ce;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
