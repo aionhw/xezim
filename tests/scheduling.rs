@@ -777,3 +777,6 @@ mod static_task_locals_across_waits;
 mod port_packed_comb_sensitivity;
 #[path = "scheduling/always_star_const_port_time0.rs"]
 mod always_star_const_port_time0;
+
+#[path = "scheduling/self_latching_star.rs"]
+mod self_latching_star;

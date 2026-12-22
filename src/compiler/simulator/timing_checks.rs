@@ -517,6 +517,7 @@ impl Simulator {
                     read_packed_segs: Vec::new(),
                     read_sig_ranges: Vec::new(),
                     always_pid: None,
+                    self_latch: None,
                 }),
                 has_unresolved_reads: false,
                 defer_at_time0: false,

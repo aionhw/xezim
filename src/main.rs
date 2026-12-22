@@ -259,6 +259,11 @@ fn print_usage() {
     eprintln!("                   event-headed always blocks of every top before any");
     eprintln!("                   top's other time-0 processes (§4.7, §9.2).");
     eprintln!("                   Also enabled by XEZIM_TIME0_ARM_ALL_ROOTS_FIRST=1.");
+    eprintln!("  --always-rerun-late-inputs  Run a level-sensitive always block that reads a");
+    eprintln!("                   variable and then overwrites it again when another input");
+    eprintln!("                   changes two or more logic levels later in the same time");
+    eprintln!("                   step, so the second run reads the new value (§4.7, §9.2.2).");
+    eprintln!("                   Also enabled by XEZIM_ALWAYS_RERUN_LATE_INPUTS=1.");
     eprintln!("  --keywords <ver> Keyword set outside `begin_keywords` regions (§22.14):");
     eprintln!("                   1364-1995 ... 1800-2023, each also with -noconfig.");
     eprintln!("                   Also XEZIM_KEYWORDS=<ver>.");
@@ -3433,6 +3438,10 @@ fn run_main() -> i32 {
             // §4.7, §9.2: every top's event-headed always blocks arm first.
             "--time0-arm-all-roots-first" => {
                 xezim::compiler::simulator::set_time0_arm_all_roots_first(true);
+            }
+            // §4.7, §9.2.2: rerun a self-latching always block for a late input.
+            "--always-rerun-late-inputs" => {
+                xezim::compiler::simulator::set_always_rerun_late_inputs(true);
             }
             // Retain source texts, macro line maps, and adopted-library records
             // in `--compile -o` artifacts so artifact runs keep `file:line`

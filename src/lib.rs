@@ -277,6 +277,8 @@ fn design_cache_key_for(
     hash.bytes(&[xezim_core::elaborate::vpi_net_drivers() as u8]);
     // Prepared gate entries bake in the structural delay mode.
     hash.bytes(&[compiler::simulator::delay_mode()]);
+    // ...and whether a self-latching `always` block runs a second time.
+    hash.bytes(&[compiler::simulator::always_rerun_late_inputs() as u8]);
     // A run that downgraded driver conflicts to warnings must not serve one
     // that reports them as errors.
     hash.bytes(&[xezim_core::elaborate::relax_driver_conflicts() as u8]);
