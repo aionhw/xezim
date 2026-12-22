@@ -949,6 +949,14 @@ impl Simulator {
         }
         let id = self.next_class_id.get();
         self.next_class_id.set(id.wrapping_add(1));
+        // Each slot's gate bit is its unqualified member name's, as in
+        // `write_bits`: a `wait(q.size())` is gated on the bare name. The
+        // filters above keep qualified names out of `coll_slots`; the split
+        // holds the rule if one is ever let in.
+        let coll_write_bits = coll_slots
+            .iter()
+            .map(|d| name_bit(d.name.rsplit("::").next().unwrap_or(&d.name)))
+            .collect();
         ClassLayout {
             class_id: ClassId(id),
             class_name: ClassName::new(&chain[0].name),
@@ -957,6 +965,7 @@ impl Simulator {
             write_bits,
             fits,
             coll_slots,
+            coll_write_bits,
             meta_id: std::cell::Cell::new(0),
         }
     }

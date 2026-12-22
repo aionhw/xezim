@@ -7574,6 +7574,116 @@ impl Simulator {
         }
     }
 
+    /// §7.2, §7.8, §7.10: the struct type of `e` when it is an element of a
+    /// collection property whose elements are structs (`aa[k]`, `h.q[i]`),
+    /// or a struct member of one (`aa[k].inner`). Its members live in the
+    /// collection's storage, whose writes the condition-waiter gate sees by
+    /// the property's name, so a `wait` reading them needs no unconditional
+    /// re-check. `None` for anything else.
+    fn cond_coll_elem_struct(
+        &self,
+        e: &Expression,
+        this_h: usize,
+    ) -> Option<&crate::ast::types::StructUnionType> {
+        match &e.kind {
+            ExprKind::Index { expr, .. } => {
+                let (h, prop) = match &expr.kind {
+                    ExprKind::Ident(id)
+                        if id.root.is_none()
+                            && id.path.len() == 1
+                            && id.path[0].selects.is_empty() =>
+                    {
+                        let n = id.path[0].name.name.as_str();
+                        let base = self.method_local_base.last().copied().unwrap_or(0);
+                        // §13.5.2: a `ref` argument is the caller's variable,
+                        // whatever property of the object shares its name.
+                        if self.cond_formal_shadows(n)
+                            || self
+                                .local_stack
+                                .get(base..)
+                                .unwrap_or(&[])
+                                .iter()
+                                .any(|m| m.contains_key(n))
+                        {
+                            return None;
+                        }
+                        (this_h, n)
+                    }
+                    ExprKind::MemberAccess(access) => (
+                        self.eval_handle_expr(&access.expr)?,
+                        access.member.name.as_str(),
+                    ),
+                    _ => return None,
+                };
+                if h == 0
+                    || !self
+                        .heap
+                        .get(h)
+                        .and_then(|o| o.as_ref())
+                        .is_some_and(|i| i.coll_slot_def(prop).is_some())
+                {
+                    return None;
+                }
+                let dt = self.class_member_coll_type(&format!("{h}#{prop}"))?;
+                match self.resolve_dt_ref(dt) {
+                    DataType::Struct(su) => Some(su),
+                    _ => None,
+                }
+            }
+            ExprKind::MemberAccess(access) => {
+                let su = self.cond_coll_elem_struct(&access.expr, this_h)?;
+                let (dt, dims) = Self::struct_member_decl_ref(su, &access.member.name)?;
+                if !dims.is_empty() {
+                    return None;
+                }
+                match self.resolve_dt_ref(dt) {
+                    DataType::Struct(inner) => Some(inner),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Member `name` of `su` holds data, not a handle: a class or interface
+    /// handle reaches storage the gate does not see, and an event or chandle
+    /// is no value it could compare.
+    fn cond_data_member(&self, su: &crate::ast::types::StructUnionType, name: &str) -> bool {
+        use crate::ast::types::SimpleType;
+        let Some((dt, _)) = Self::struct_member_decl_ref(su, name) else {
+            return false;
+        };
+        match self.resolve_dt_ref(dt) {
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Real { .. }
+            | DataType::Enum(_)
+            | DataType::Struct(_)
+            | DataType::Implicit { .. } => true,
+            DataType::Simple { kind, .. } => matches!(kind, SimpleType::String),
+            _ => false,
+        }
+    }
+
+    /// §13.5.2: `n` is a `ref` argument of the running subroutine, or one of
+    /// its collection arguments or locals (bound in its rename table). Either
+    /// is the caller's or the frame's storage, which notes its writes under
+    /// another name than a property of the object that shares `n`.
+    fn cond_formal_shadows(&self, n: &str) -> bool {
+        self.ref_alias_stack
+            .last()
+            .is_some_and(|m| m.contains_key(n))
+            || self
+                .ref_binding_stack
+                .last()
+                .is_some_and(|m| m.contains_key(n))
+            || self
+                .ref_identity_stack
+                .last()
+                .is_some_and(|v| v.iter().any(|f| f == n))
+            || self.dyn_name_lookup(n).is_some()
+    }
+
     /// `cond_gate_for`'s operand check.
     pub(super) fn cond_operand_gated(&self, e: &Expression, this_h: usize, this_cls: &str) -> bool {
         let this_member = |n: &str| {
@@ -7584,16 +7694,14 @@ impl Simulator {
             self.heap
                 .get(this_h)
                 .and_then(|o| o.as_ref())
-                .is_some_and(|i| i.contains_prop(n))
+                .is_some_and(|i| i.contains_prop(n) || i.coll_slot_def(n).is_some())
                 || self.class_prop_type_name(this_h, n).is_some()
                 || self.static_prop_key(this_cls, n).is_some()
         };
+        let ref_formal = |n: &str| self.cond_formal_shadows(n);
         let method_local = |n: &str| {
             let base = self.method_local_base.last().copied().unwrap_or(0);
-            !self
-                .ref_alias_stack
-                .last()
-                .is_some_and(|m| m.contains_key(n))
+            !ref_formal(n)
                 && self
                     .local_stack
                     .get(base..)
@@ -7601,14 +7709,16 @@ impl Simulator {
                     .iter()
                     .any(|m| m.contains_key(n))
         };
-        // A property of the class object `h` (0 when not one).
+        // A property of the class object `h` (0 when not one), a collection
+        // property among them: its storage notes every write by the
+        // property's name (`ClassInstance::coll_at_mut`).
         let obj_prop = |h: usize, n: &str| {
             h != 0
                 && self
                     .heap
                     .get(h)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.contains_prop(n))
+                    .is_some_and(|i| i.contains_prop(n) || i.coll_slot_def(n).is_some())
         };
         // `ev.triggered` re-checks on every trigger (`note_event_trigger`)
         // and on writes to the names reaching the event.
@@ -7622,6 +7732,9 @@ impl Simulator {
                     return false;
                 }
                 let head = h.path[0].name.name.as_str();
+                if ref_formal(head) {
+                    return false;
+                }
                 // `Cls::LIT` / `pkg::LIT` outside a subroutine body.
                 if h.path.len() == 2
                     && h.path.iter().all(|s| s.selects.is_empty())
@@ -7678,7 +7791,10 @@ impl Simulator {
                     return true;
                 }
                 self.cond_operand_gated(expr, this_h, this_cls)
-                    && obj_prop(self.eval_handle_expr(expr).unwrap_or(0), &member.name)
+                    && (obj_prop(self.eval_handle_expr(expr).unwrap_or(0), &member.name)
+                        || self
+                            .cond_coll_elem_struct(expr, this_h)
+                            .is_some_and(|su| self.cond_data_member(su, &member.name)))
             }
             // A collection builtin on a gated operand (`m_q.size()`). A
             // user-defined method with the same name can read other fields;

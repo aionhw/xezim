@@ -82,7 +82,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.4.2.2: CombEntryCold::self_latch, Simulator::self_latch.
 // §21.2.1.3: compiled `$sformatf` template segments carry a zero-pad flag.
 // §6.21, §13.5: Simulator::formal_meta_keys.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x44";
+// §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x45";
 
 #[derive(Default)]
 struct Session {
