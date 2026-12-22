@@ -6337,9 +6337,10 @@ pub(super) fn get_static(prop: c_int, h: &VpiHandle) -> Option<c_int> {
     None
 }
 
-/// Use elaborated metadata for a handle to a directly declared integral
-/// signal. Array, enum, struct, and typedef handles still use the model.
-pub(super) fn flat_integral<'a>(sim: &Simulator, h: &'a VpiHandle) -> Option<&'a str> {
+fn whole_signal_decl<'s, 'h>(
+    sim: &'s Simulator,
+    h: &'h VpiHandle,
+) -> Option<(&'h str, &'s DataType)> {
     if h.kind != VpiKind::Signal {
         return None;
     }
@@ -6349,24 +6350,63 @@ pub(super) fn flat_integral<'a>(sim: &Simulator, h: &'a VpiHandle) -> Option<&'a
         || module.parameters.contains_key(name)
         || module.unpacked_decl_dims.contains_key(name)
         || module.arrays.contains_key(name)
+        || module.arrays_2d.contains_key(name)
         || module.arrays_nd.contains_key(name)
         || module.dynamic_arrays.contains(name)
+        || module.queue_vars.contains(name)
         || module.associative_arrays.contains_key(name)
     {
         return None;
     }
-    match module.var_decl_types.get(name)? {
+    Some((name, module.var_decl_types.get(name)?))
+}
+
+/// Use elaborated metadata for a directly declared integral signal.
+pub(super) fn flat_integral<'a>(sim: &Simulator, h: &'a VpiHandle) -> Option<&'a str> {
+    let (name, dt) = whole_signal_decl(sim, h)?;
+    match dt {
         DataType::Implicit { .. } | DataType::IntegerVector { .. } => Some(name),
-        DataType::IntegerAtom { .. } if !module.nets.contains(name) => Some(name),
+        DataType::IntegerAtom { .. } if !sim.module.nets.contains(name) => Some(name),
         _ => None,
     }
 }
 
+/// IEEE 1800 §37.17: a whole packed object has its elaborated signal width.
+/// An unpacked typedef still needs the model to report its element count.
+fn flat_packed_size(sim: &Simulator, h: &VpiHandle) -> Option<c_int> {
+    let (_, mut dt) = whole_signal_decl(sim, h)?;
+    for _ in 0..64 {
+        match dt {
+            DataType::Implicit { .. }
+            | DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Enum(_) => {}
+            DataType::Struct(su) if su.packed => {}
+            DataType::TypeReference { name, type_args, .. }
+                if type_args.is_empty() && name.scopes.iter().all(|s| s.type_args.is_empty()) =>
+            {
+                if elaborate::lookup_scoped_type(name, &sim.module.typedef_unpacked_dims)
+                    .is_some_and(|dims| !dims.is_empty())
+                {
+                    return None;
+                }
+                dt = elaborate::lookup_scoped_type(name, &sim.module.typedef_types)?;
+                continue;
+            }
+            _ => return None,
+        }
+        return sim.signal_widths.get(h.signal_id).map(|&width| width as c_int);
+    }
+    None
+}
+
 pub(super) fn get(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option<c_int> {
-    if matches!(prop, c::TYPE | c::SIZE | c::SIGNED) && flat_integral(sim, h).is_some() {
+    if prop == c::SIZE && let Some(width) = flat_packed_size(sim, h) {
+        return Some(width);
+    }
+    if matches!(prop, c::TYPE | c::SIGNED) && flat_integral(sim, h).is_some() {
         match prop {
             c::TYPE => return Some(h.type_code),
-            c::SIZE => return sim.signal_widths.get(h.signal_id).map(|&width| width as c_int),
             c::SIGNED => return sim.signal_signed.get(h.signal_id).copied().map(i32::from),
             _ => unreachable!(),
         }

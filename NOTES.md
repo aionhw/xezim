@@ -10,6 +10,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Retain the packed shape of struct members selected through unpacked
+  subroutine formals and traverse typedef-declared collections by their
+  unpacked bounds in compiled `foreach` loops (§7.2, §12.7.3, §13.5.1).
+- Resolve static class constants and packed property types using the
+  declaring specialization, including collection elements (§8.25).
+- Validate named ports in selected generate branches, retain lexical names
+  for nested definitions, and apply the declared element type to unpacked
+  input defaults (§7.6, §10.9.1, §23.2.2.4, §23.4, §27.4).
+- Propagate driver strengths across chained resistive switches and corrupt
+  parameter-sized unpacked arrays when their UPF domain turns off
+  (IEEE 1800 §28.8, §28.14 and IEEE 1801 §9.4).
 - Keep anonymous class enum members in their class scope and preserve X/Z
   bits in enum values. Require integral numbers in enum name ranges
   (§6.19, §8.23, Annex A.2.4).
@@ -132,6 +143,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Keep compilation-unit binds in one elaboration pass when their only
+  blockers are in definitions outside the selected design (§23.10.1,
+  §23.11, #721).
+- Answer `vpiSize` for whole packed signals from elaboration metadata
+  without building the VPI object model (§37.17, #1723).
 - Order supported fixed-bit driver chains using their packed-bit dependencies,
   with compact joins for high fan-in whole-vector readers.
 - Compile single-delay continuous drivers, more packed-member reads and stores,

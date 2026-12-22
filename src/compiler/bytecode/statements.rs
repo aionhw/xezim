@@ -3061,6 +3061,20 @@ impl<'a> BytecodeCompiler<'a> {
                 let pair = if bank.descending { (hi, lo) } else { (lo, hi) };
                 return Some(vec![pair]);
             }
+            // §12.7.3: a formal's argument register is a placeholder for
+            // an unpacked collection, including dimensions on a typedef.
+            if let Some(ports) = self.method_formal_types
+                && let Some(index) = ports.iter().position(|p| p.name.name == bare)
+                && (!ports[index].dimensions.is_empty()
+                    || matches!(
+                        Self::port_effective_type(ports, index),
+                        crate::ast::types::DataType::TypeReference { name, .. }
+                            if self.typedef_entry(&self.typedef_coll_dims, name, None)
+                                .is_some_and(|(_, dims)| !dims.is_empty())
+                    ))
+            {
+                return None;
+            }
             if let Some((_, w)) = self.local_var_regs.get(bare)
                 && *w > 0
             {

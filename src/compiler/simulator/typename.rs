@@ -728,10 +728,20 @@ impl Simulator {
     /// or in its imported package. The value supplies the final width only
     /// when the declaration specifies signing without a range.
     fn tn_parameter(&self, path: &str, qualified: bool) -> Option<TnOperand> {
+        // §20.6.1: a class value parameter has the type in its own
+        // declaration, including when it is read from a static method.
+        let class_param = |class: &str, name: &str| {
+            self.class_param_decl_type(class, name).map(|dt| TnOperand {
+                dt,
+                dims: Vec::new(),
+                packed_member: true,
+                vec_selects: Vec::new(),
+            })
+        };
         if qualified {
             let (pkg, leaf) = path.split_once('.')?;
             if !self.module.packages.contains(pkg) {
-                return None;
+                return class_param(pkg, leaf);
             }
             return self.tn_parameter_decl(&format!("{pkg}::{leaf}"));
         }
@@ -755,8 +765,16 @@ impl Simulator {
                 .last()
                 .and_then(Option::as_deref)
                 .is_some_and(|class| self.class_property_decl_type(class, first).is_some())
-            || self.query_root_decl_type(first).is_some() && !has_type(first)
         {
+            return None;
+        }
+        if !path.contains('.')
+            && let Some(class) = self.class_context_stack.last().and_then(Option::as_deref)
+            && let Some(op) = class_param(class, path)
+        {
+            return Some(op);
+        }
+        if self.query_root_decl_type(first).is_some() && !has_type(first) {
             return None;
         }
         let mut scope = self
@@ -982,9 +1000,66 @@ impl Simulator {
         self.tn_render_operand(e, op)
     }
 
-    pub(super) fn typename_parameter_text(&mut self, e: &Expression, qualified: bool) -> Option<String> {
+    pub(super) fn typename_parameter_text(
+        &mut self,
+        e: &Expression,
+        qualified: bool,
+    ) -> Option<String> {
+        if let ExprKind::MemberAccess(access) = &e.kind
+            && let Some((_, signature)) = Self::extract_call_spec(e)
+            && let Some(class) = Self::class_scope_chain(&access.expr)
+            && let Some(dt) = self.class_param_decl_type(&class, &access.member.name)
+            && self.module.classes.get(&class).is_some_and(|cd| {
+                cd.param_defaults.iter().any(|(name, _)| name == &access.member.name)
+            })
+        {
+            let old = self.current_spec.clone();
+            let signature = self.canonicalize_spec_sig(&class, &signature);
+            self.current_spec = Some((class, signature));
+            let result = self.tn_class_parameter_text(dt);
+            self.current_spec = old;
+            if result.is_some() {
+                return result;
+            }
+        }
         let op = self.tn_parameter_operand(e, qualified)?;
+        if let ExprKind::Ident(hier) = &e.kind
+            && hier.root.is_none()
+            && let [seg] = hier.path.as_slice()
+            && seg.selects.is_empty()
+            && let Some(class) = self.class_context_stack.last().and_then(Option::as_deref)
+            && self.class_param_decl_type(class, &seg.name.name).is_some()
+        {
+            return self.tn_class_parameter_text(op.dt);
+        }
         self.tn_render_operand(e, op)
+    }
+
+    fn tn_class_parameter_text(&mut self, mut dt: DataType) -> Option<String> {
+        let mut scoped = self.class_type_env(&dt);
+        if let Some(handle) = self.this_stack.last().copied().flatten() {
+            for (name, value) in self.instance_value_params(handle) {
+                scoped
+                    .get_or_insert_with(HashMap::default)
+                    .entry(name)
+                    .or_insert(value);
+            }
+        }
+        let params = self.spec_param_env(&scoped);
+        if let DataType::IntegerVector { dimensions, .. } = &mut dt {
+            for dim in dimensions {
+                if let PackedDimension::Range { left, right, span } = dim
+                    && let (Some(l), Some(r)) = (
+                        super::elaborate::const_eval_i64_with_params_env(left, Some(&params)),
+                        super::elaborate::const_eval_i64_with_params_env(right, Some(&params)),
+                    )
+                {
+                    **left = Self::int_lit_expr(l, *span);
+                    **right = Self::int_lit_expr(r, *span);
+                }
+            }
+        }
+        self.tn_base_text(&dt, true)
     }
 
     fn tn_render_operand(&mut self, e: &Expression, op: TnOperand) -> Option<String> {

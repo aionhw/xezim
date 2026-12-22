@@ -851,6 +851,11 @@ impl Simulator {
                     let probe = self.member_read_width_probe(expr);
                     return self.lrm_self_width(&probe);
                 }
+                if let ExprKind::Index { expr: base, .. } = &expr.kind
+                    && let Some((_, width, _)) = self.struct_member_packed_element(base)
+                {
+                    return Some(width);
+                }
                 if let Some(w) = self.select_width(expr) {
                     return Some(w);
                 }
@@ -1158,6 +1163,16 @@ impl Simulator {
     /// Borrow the declared `(DataType, unpacked_dims_count)` of a root name
     /// (local, `this` class property, or module variable) without cloning.
     fn root_dt_and_unpacked_dims<'a>(&'a self, name: &str) -> Option<(&'a DataType, usize)> {
+        // Collection formals live under their per-call storage keys.
+        if let Some(storage) = self.dyn_name_lookup(name)
+            && let Some(dt) = self.p_elem_type_ref(&storage)
+        {
+            let dims = self.array_nd_opt(&storage).map_or_else(
+                || if self.has_array_2d(&storage) { 2 } else { 1 },
+                |(dims, _)| dims.len(),
+            );
+            return Some((dt, dims));
+        }
         let storage_dims = || -> usize {
             if let Some((dims, _)) = self.array_nd_opt(name) {
                 dims.len()
@@ -1240,13 +1255,11 @@ impl Simulator {
         }
         let (dt, dims) = match &cur.kind {
             ExprKind::Ident(h) => {
-                if h.root.is_some()
-                    || h.path.is_empty()
-                    || h.path.iter().any(|s| !s.selects.is_empty())
-                {
+                if h.root.is_some() || h.path.is_empty() {
                     return None;
                 }
                 let (mut dt, mut dims) = self.root_dt_and_unpacked_dims(&h.path[0].name.name)?;
+                dims = dims.checked_sub(h.path[0].selects.len())?;
                 for seg in &h.path[1..] {
                     if dims != 0 {
                         return None;
@@ -1261,7 +1274,7 @@ impl Simulator {
                             .map(|md| (&m.data_type, md.dimensions.len()))
                     })?;
                     dt = mdt;
-                    dims = md_dims;
+                    dims = md_dims.checked_sub(seg.selects.len())?;
                 }
                 (dt, dims)
             }
@@ -1289,6 +1302,40 @@ impl Simulator {
             return Some((dt, 0));
         }
         Some((dt, dims))
+    }
+
+    /// Packed element geometry of a field reached through an unpacked
+    /// struct. It comes from the field declaration, even when the
+    /// collection's runtime element has no signal-table metadata (§7.4.1).
+    pub(super) fn struct_member_packed_element(
+        &self,
+        base: &Expression,
+    ) -> Option<((i64, i64), u32, bool)> {
+        let base = Self::peel_parens(base);
+        if !matches!(&base.kind, ExprKind::MemberAccess(_))
+            && !matches!(&base.kind, ExprKind::Ident(h) if h.path.len() > 1)
+        {
+            return None;
+        }
+        let (dt, dimensions) = self.expr_declared_dt_ref(base)?;
+        if dimensions != 0 {
+            return None;
+        }
+        let dims = super::elaborate::packed_full_dims_chained(
+            dt, &self.module.parameters, &self.module.typedef_types,
+        )?;
+        let [range, inner @ ..] = dims.as_slice() else { return None };
+        if inner.is_empty() {
+            return None;
+        }
+        let width = inner.iter().try_fold(1_u32, |w, &(left, right)| {
+            let size = u32::try_from(left.abs_diff(right).checked_add(1)?).ok()?;
+            w.checked_mul(size)
+        })?;
+        let two_state = super::elaborate::is_type_two_state_resolved(
+            dt, &self.module.typedef_types,
+        );
+        Some((*range, width, two_state))
     }
 
     /// Declared bit width of a scalar struct-member expression (e.g.

@@ -400,18 +400,43 @@ impl Simulator {
             self.aggregate_type_generation.set(self.type_tables_gen);
         }
         let inst = self.heap.get(handle)?.as_ref()?;
-        if let Some(entries) = self.class_prop_struct_cache.borrow().get(inst.class_name.as_str())
-            && let Some((_, props)) = entries
+        let cached = |key: &str| {
+            let cache = self.class_prop_struct_cache.borrow();
+            let (_, props) = cache
+                .get(key)?
                 .iter()
-                .find(|(bindings, _)| bindings == inst.type_bindings())
-            && let Some(su) = props.get(prop)
-        {
-            return Some(Rc::clone(su));
+                .find(|(bindings, _)| bindings == inst.type_bindings())?;
+            props.get(prop).cloned()
+        };
+        if let Some(su) = cached(&inst.class_name) {
+            return Some(su);
         }
-        let su = Rc::new(self.class_prop_struct_uncached(handle, prop)?);
+        let owners = self.prop_owners(&inst.class_name);
+        let mut scoped_key = None;
+        let mut specialized = None;
+        if let Some((_, cd)) = owners.get(prop)
+            && Self::property_type_names_specialization(self.class_prop_decl_type(cd, prop))
+            && !cd.assoc_properties.contains_key(prop)
+            && !cd.queue_properties.contains_key(prop)
+            && !cd.static_collections.iter().any(|(name, ..)| name == prop)
+            && !cd.static_fixed_arrays.iter().any(|(name, ..)| name == prop)
+        {
+            scoped_key = inst.spec().map(|(_, sig)| format!("{}#({sig})", inst.class_name));
+            if let Some(su) = scoped_key.as_deref().and_then(cached) {
+                return Some(su);
+            }
+            if let Some(DataType::Struct(su)) = self.instance_scoped_property_type(cd, prop, inst) {
+                specialized = Some(su);
+            }
+        }
+        let su = Rc::new(match specialized {
+            Some(su) => su,
+            None => self.class_prop_struct_uncached(handle, prop)?,
+        });
+        let key = scoped_key.as_deref().unwrap_or(inst.class_name.as_str());
         self.aggregate_type_work[0].set(self.aggregate_type_work[0].get() + 1);
         let mut cache = self.class_prop_struct_cache.borrow_mut();
-        let entries = cache.entry(inst.class_name.to_string()).or_default();
+        let entries = cache.entry(key.to_string()).or_default();
         let index = entries
             .iter()
             .position(|(bindings, _)| bindings == inst.type_bindings())
@@ -1938,7 +1963,7 @@ impl Simulator {
     /// that so the struct gate sees the declaration.
     pub(super) fn class_param_decl_type(&self, decl_class: &str, name: &str) -> Option<DataType> {
         let cd = self.module.classes.get(decl_class)?;
-        if let Some(dt) = cd.property_types.get(name) {
+        if let Some(dt) = cd.param_types.get(name).or_else(|| cd.property_types.get(name)) {
             return Some(dt.clone());
         }
         let tn = cd.properties.get(name).and_then(|s| s.type_name.as_ref())?;

@@ -273,6 +273,9 @@ fn design_cache_key_for(
     hash.text("static-method-loop-shadow-lint-v1");
     // §21.2.1.3: prepared bytecode's `$sformatf` segments carry a zero-pad flag.
     hash.text("format-template-zero-pad-v1");
+    // Refresh nested definitions, named generate ports, array defaults and
+    // the driver strengths of static resistive switch networks.
+    hash.text("nested-definitions-array-ports-resistive-drivers-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());

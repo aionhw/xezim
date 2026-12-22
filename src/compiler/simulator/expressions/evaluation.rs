@@ -4725,6 +4725,20 @@ impl Simulator {
                         return base_v.range_select(hi, lo);
                     }
                 }
+                if let Some(((left, right), width, two_state)) =
+                    self.struct_member_packed_element(expr)
+                {
+                    let base = self.eval_expr(expr);
+                    let index = self.eval_expr(index).to_index();
+                    if let Some(index) = index.filter(|i| (left.min(right)..=left.max(right)).contains(i))
+                        && let Some(lo) = usize::try_from(index.abs_diff(right)).ok()
+                            .and_then(|i| i.checked_mul(width as usize))
+                        && let Some(hi) = lo.checked_add(width as usize - 1)
+                    {
+                        return base.range_select(hi, lo);
+                    }
+                    return if two_state { Value::zero(width) } else { Value::new(width) };
+                }
                 // §6.16.3 `str[i]` is a CHARACTER select, not a bit select.
                 // That works for a plain `string` variable, whose name is in
                 // `string_signals` — but an ELEMENT of a string collection
