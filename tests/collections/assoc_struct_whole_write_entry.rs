@@ -30,6 +30,106 @@ fn t_lines(design: &str) -> Vec<String> {
         .collect()
 }
 
+/// IEEE 1800 §7.2.2, §7.8, §10.9.2: copies into static and instance
+/// associative rows preserve the declared type of each struct member.
+#[test]
+fn static_and_instance_associative_struct_writes_preserve_member_types() {
+    let design = r#"
+module top;
+  typedef struct { bit flag; int count; byte code; } item_t;
+  class store;
+    item_t entries[int][int];
+    static item_t shared_entries[int][int];
+    static item_t patterns[int];
+    static function void set();
+      patterns[7] = '{1, 500, -3};
+    endfunction
+  endclass
+  store s = new;
+  item_t item = '{1, 700, -5};
+  initial begin
+    s.entries[3][2] = item;
+    store::shared_entries[3][2] = item;
+    store::set();
+    $display("T|%0d %0d %0d", s.entries[3][2].flag, s.entries[3][2].count,
+             s.entries[3][2].code);
+    $display("T|%0d %0d %0d", store::shared_entries[3][2].flag,
+             store::shared_entries[3][2].count, store::shared_entries[3][2].code);
+    $display("T|%0d %0d %0d", store::patterns[7].flag, store::patterns[7].count,
+             store::patterns[7].code);
+  end
+endmodule
+"#;
+    assert_eq!(t_lines(design), ["T|1 700 -5", "T|1 700 -5", "T|1 500 -3"]);
+}
+
+/// IEEE 1800 §7.2.1, §7.8.6: an associative member of a struct element
+/// can create its first entry through a module, instance or static array.
+#[test]
+fn first_write_into_struct_elements_associative_member_creates_entry() {
+    let design = r#"
+module top;
+  typedef struct { int id; int names[string]; } entry_t;
+  class store;
+    entry_t entries[int];
+    static entry_t shared_entries[int];
+    entry_t pending[$];
+  endclass
+  store s = new;
+  entry_t entries[int];
+  entry_t initial_entry;
+  initial begin
+    entries[4].names["entry"] = 11;
+    s.entries[4].names["entry"] = 12;
+    store::shared_entries[4].names["entry"] = 13;
+    s.pending.push_back(initial_entry);
+    s.pending[0].names["entry"] = 14;
+    $display("T|%0d %0d", entries[4].names.exists("entry"), entries[4].names["entry"]);
+    $display("T|%0d %0d", s.entries[4].names.exists("entry"), s.entries[4].names["entry"]);
+    $display("T|%0d %0d", store::shared_entries[4].names.exists("entry"),
+             store::shared_entries[4].names["entry"]);
+    $display("T|%0d %0d", s.pending[0].names.exists("entry"), s.pending[0].names["entry"]);
+  end
+endmodule
+"#;
+    assert_eq!(t_lines(design), ["T|1 11", "T|1 12", "T|1 13", "T|1 14"]);
+}
+
+/// IEEE 1800 §7.2.1, §7.4.5, §7.8.6: copying a fixed-array element or
+/// writing one of its struct leaves creates the outer associative entry.
+#[test]
+fn fixed_struct_member_indices_write_through_associative_elements() {
+    let design = r#"
+module top;
+  typedef struct { int a; int b; } item_t;
+  typedef struct { item_t items[2]; } row_t;
+  class store;
+    row_t rows[int];
+    static row_t shared_rows[int];
+  endclass
+  store s = new;
+  row_t rows[int];
+  item_t item = '{3, 4};
+  initial begin
+    rows[8].items[0] = item;
+    s.rows[8].items[0] = item;
+    store::shared_rows[8].items[0] = item;
+    rows[4].items[1].a = 5;
+    s.rows[4].items[1].a = 6;
+    store::shared_rows[4].items[1].a = 7;
+    $display("T|%0d %0d %0d %0d", rows[8].items[0].a, rows[8].items[0].b,
+             rows[4].items[1].a, rows.num());
+    $display("T|%0d %0d %0d %0d", s.rows[8].items[0].a, s.rows[8].items[0].b,
+             s.rows[4].items[1].a, s.rows.num());
+    $display("T|%0d %0d %0d %0d", store::shared_rows[8].items[0].a,
+             store::shared_rows[8].items[0].b, store::shared_rows[4].items[1].a,
+             store::shared_rows.num());
+  end
+endmodule
+"#;
+    assert_eq!(t_lines(design), ["T|3 4 5 2", "T|3 4 6 2", "T|3 4 7 2"]);
+}
+
 const PATTERN_DESIGN: &str = r#"
 typedef struct { bit expected; bit is_fatal; int max_delay; } exp_t;
 typedef struct { int id; exp_t e; } outer_t;
