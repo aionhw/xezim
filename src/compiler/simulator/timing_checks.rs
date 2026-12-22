@@ -513,6 +513,7 @@ impl Simulator {
                     cov: None,
                     time0_effects: false,
                     alias_t0_reads: None,
+                    time0_const_port_reads: None,
                     read_packed_segs: Vec::new(),
                     read_sig_ranges: Vec::new(),
                     always_pid: None,
