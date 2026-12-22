@@ -489,3 +489,6 @@ mod empty_braces_default_of_handle_queue;
 
 #[path = "collections/foreach_index_of_handle_array.rs"]
 mod foreach_index_of_handle_array;
+
+#[path = "collections/queue_delete_rows.rs"]
+mod queue_delete_rows;

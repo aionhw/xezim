@@ -130,3 +130,6 @@ mod class_param_dims_sharing;
 
 #[path = "perf/runtime_delay_ca_compiled.rs"]
 mod runtime_delay_ca_compiled;
+
+#[path = "perf/queue_delete_row_keys.rs"]
+mod queue_delete_row_keys;

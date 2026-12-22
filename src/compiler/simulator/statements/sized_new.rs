@@ -541,9 +541,11 @@ impl Simulator {
             }
         }
         let metadata = &mut self.class_metadata_keys;
+        let mut visited = 0usize;
         macro_rules! discard_rows {
             ($($kind:ident => $first:ident$(.$field:ident)*),* $(,)?) => {
-                $(self.$first$(.$field)*.retain(|key, _| {
+                $(visited += self.$first$(.$field)*.len();
+                self.$first$(.$field)*.retain(|key, _| {
                     if discard(key) {
                         metadata.forget(ClassMetadataField::$kind, key);
                         false
@@ -558,10 +560,33 @@ impl Simulator {
             ModuleAssocIndexWidths => module.assoc_index_widths,
             ModuleAssocKeyTypeNames => module.assoc_key_type_names,
             ModuleAssocElemWidths => module.assoc_elem_widths,
-            ModuleVarDeclTypes => module.var_decl_types,
             DynamicAssocDims => dynamic_assoc_dims,
             AssocTables => assoc_tables,
         );
+        // §7.5.3, §7.10.2.3: the declared types hold every variable of the
+        // design, not only collection rows, so a scan of the whole table made
+        // each `delete()` cost the size of the design. The rows of a dotted
+        // root are dotted keys, which the table keeps in order: read just
+        // those under `root[`. Remove them one by one, so the ordered index
+        // stays current for the next lookup (`retain` would drop it).
+        let types = &mut self.module.var_decl_types;
+        let doomed: Vec<String> = if prefix.contains('.') {
+            types
+                .with_prefix(&prefix)
+                .inspect(|_| visited += 1)
+                .map(|(key, _)| key)
+                .filter(|key| discard(key))
+                .cloned()
+                .collect()
+        } else {
+            visited += types.len();
+            types.keys().filter(|key| discard(key)).cloned().collect()
+        };
+        for key in doomed {
+            metadata.forget(ClassMetadataField::ModuleVarDeclTypes, &key);
+            types.remove(&key);
+        }
+        super::ROW_CLEAR_KEYS.fetch_add(visited as u64, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// §7.5.1: size the dynamic array stored at `name` to `new[n_expr]`,
