@@ -10,6 +10,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Check procedural assertions per instance, preserve attempt-local values
+  through `until`, and sample `$past` in sequence match items (§16.9.3,
+  §16.10, §16.14.6).
+- Link out-of-block class methods before creating instance copies and validate
+  compilation-unit definitions (§8.24). Resolve class constants and property
+  dimensions in their declaring specialization (§6.19, §8.25).
+- Resolve packed-member and inout port selections at their declared bounds.
+  Deliver time-zero events for pulled nets and concatenated input actuals.
+- Diagnose unsupported switch and supply options in UPF and evaluate declared
+  power states at time zero (IEEE 1801 §6.5, §6.22, §9.3).
 - Give each attempt of a sequence used as an event control (`@(seq)`) its
   own local variables. All attempts, of every sequence with a variable of
   that name, shared one, and initialisers did not run, so events were
@@ -117,12 +127,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
-**Command line**
-
-- Recompile artifacts and regenerate checkpoints for the updated format.
-
 **Performance**
 
+- Order supported fixed-bit driver chains using their packed-bit dependencies,
+  with compact joins for high fan-in whole-vector readers.
+- Compile single-delay continuous drivers, more packed-member reads and stores,
+  and loops that call package functions.
+- Recheck a parked associative-property wait when that collection changes.
 - Share UDP definitions and compact UDP lookup tables.
 - Avoid mirroring the full signal table for each `$monitor` time slot.
 - Look up the member names `std::randomize(v)` checks for once per run,
@@ -131,6 +142,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   even when a local bind is declared in many instances (§23.11, #721).
 
 **Command line**
+
+- Open FST dumps in the optional `xezim-wave` viewer or launch a live view
+  with `--gui`. FST scopes identify their design units. The `--control`
+  option uses a Unix socket for run control and signal inspection.
+- Collect atomic guard outcomes with `--code-coverage=condition`.
+- Use `--relax-format-zero-pad` to enable zero fill for C-style decimal
+  widths such as `%02d`. The default follows IEEE 1800 §21.2.1.3.
+- Use `--always-rerun-late-inputs` to re-evaluate selected level-sensitive
+  blocks after a later input changes in the same settle.
+- Recompile artifacts and regenerate checkpoints for the updated format.
 
 - **BREAKING:** a `.v`/`.vh` file is now read with the Verilog-2005
   keyword set (§22.14), so a name SystemVerilog later reserved (`int`,
@@ -237,7 +258,6 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Initialize packed typedef and packed struct checker free variables with
   an unconstrained draw (§17.7.2, core #513).
 
-- An FST dump's scope now names the module it instantiates (the FST "component"), so a viewer can show `u1  leaf` beside the instance name; every scope's component was empty, and two instances of a module could not be told from the dump apart from their names. A top names itself; a generate or `begin` scope and `$unit` have none (§23.3.2, §23.3.3)
 - Keep an input port's declared packed shape when its actual is a
   multi-dimensional packed element select; the formal keeps its own net
   driven by the connection assign instead of substituting the actual
@@ -1230,8 +1250,6 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Command line**
 
-- `--control <socket>` lets a client pause the simulation at the end of time slots and run it a given time or to the end, read time and signal values, over a Unix socket (`run`, `time`, `examine`); `xezim-wave -i design.sv` uses it for its console. Unix only; the first stop is at the end of the time-0 slot
-- `--gui` runs the design and shows its waveforms live in the separate `xezim-wave` egui viewer (`xezim-wave/`, its own crate); `xezim-wave dump.fst` opens an existing or still-growing FST dump
 - `--tee` keeps the transcript of a run that terminates its own process
   group (`kill(0, SIGTERM)` from a VPI routine): the drain helper is forked
   with the terminal signals blocked and never unblocks them, where a group
