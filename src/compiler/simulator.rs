@@ -286,7 +286,9 @@ thread_local! {}
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
 // §11.8.1: retain unsigned conversions on signed bitwise results.
 // §11.4: typed conditionals, compact instructions, and four-state-safe folds.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31b4;
+// §11.5.1: compiled dynamic stores to bits of unpacked-array elements.
+// §6.21, §25.9: restore a static virtual interface local's binding.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31bf;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -724,7 +726,8 @@ macro_rules! write_sig {
 // §11.8.1 (#1921): constant select conditions retain relational operand signedness.
 // §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB104";
+// §9.4.2.2, §29: literal port wakes, sized select dependencies and UDP LUTs.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB107";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
