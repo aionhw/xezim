@@ -786,7 +786,7 @@ impl Simulator {
         &mut self,
         lv: &Expression,
     ) -> Option<(usize, Expression, u32, u32)> {
-        if matches!(lv.kind, ExprKind::MemberAccess { .. } | ExprKind::Ident(_)) {
+        if matches!(lv.kind, ExprKind::MemberAccess(_) | ExprKind::Ident(_)) {
             return self.force_member_range(lv);
         }
         let (base, a, b) = match &lv.kind {
@@ -794,12 +794,7 @@ impl Simulator {
                 let l = self.eval_expr(index).to_i64()?;
                 (expr, l, l)
             }
-            ExprKind::RangeSelect {
-                expr,
-                kind,
-                left,
-                right,
-            } => {
+            ExprKind::RangeSelect(bx_range_select) => {let (expr, kind, left, right) = (&bx_range_select.expr, &bx_range_select.kind, &bx_range_select.left, &bx_range_select.right);
                 let l = self.eval_expr(left).to_i64()?;
                 let r = self.eval_expr(right).to_i64()?;
                 match kind {
@@ -889,7 +884,7 @@ impl Simulator {
     /// dotted identifier) that names the storage `base_name`.
     fn member_chain_base(&mut self, lv: &Expression, base_name: &str) -> Option<Expression> {
         match &lv.kind {
-            ExprKind::MemberAccess { expr, .. } => {
+            ExprKind::MemberAccess(bx_member_access) => {let expr = &bx_member_access.expr;
                 if self.flat_member_name(expr).as_deref() == Some(base_name) {
                     Some((**expr).clone())
                 } else {
@@ -909,7 +904,7 @@ impl Simulator {
                         cached_resolved_name: crate::ast::cache::NameCache::new(),
                         bound: crate::ast::binding::Bound::UNSET,
                     };
-                    let prefix = Expression::new(ExprKind::Ident(ph), lv.span);
+                    let prefix = Expression::new(ExprKind::Ident(Box::new(ph)), lv.span);
                     if self.flat_member_name(&prefix).as_deref() == Some(base_name) {
                         return Some(prefix);
                     }
@@ -1293,10 +1288,10 @@ impl Simulator {
                     span: lval_span(base_lval),
                 };
                 let leaf_lval = Expression::new(
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(base_lval.clone()),
                         member: member_ident.clone(),
-                    },
+                    })),
                     base_lval.span,
                 );
                 let mrhs = if let Some(items) = pattern_items {
@@ -1321,19 +1316,19 @@ impl Simulator {
                         e.clone()
                     } else {
                         Expression::new(
-                            ExprKind::MemberAccess {
+                            ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(rhs.clone()),
                                 member: member_ident.clone(),
-                            },
+                            })),
                             rhs.span,
                         )
                     }
                 } else {
                     Expression::new(
-                        ExprKind::MemberAccess {
+                        ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(rhs.clone()),
                             member: member_ident.clone(),
-                        },
+                        })),
                         rhs.span,
                     )
                 };
@@ -1364,13 +1359,13 @@ impl Simulator {
                             for (offset, idx) in (a..=b).enumerate() {
                                 let elem_name = format!("{leaf_name}[{idx}]");
                                 let idx_expr = Expression::new(
-                                    ExprKind::Number(crate::ast::expr::NumberLiteral::Integer {
+                                    ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                                         size: None,
                                         signed: false,
                                         base: crate::ast::expr::NumberBase::Decimal,
                                         value: idx.to_string(),
                                         cached_val: Default::default(),
-                                    }),
+                                    })),
                                     base_lval.span,
                                 );
                                 let elem_lval = Expression::new(

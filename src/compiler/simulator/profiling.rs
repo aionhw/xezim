@@ -94,13 +94,19 @@ impl Simulator {
                             .and_then(|c| c.as_ref())
                             .is_some_and(|cb| {
                                 cb.instructions.iter().any(|i| match i {
-                                    super::bytecode::Insn::NbaAssign(s, _, _)
-                                    | super::bytecode::Insn::NbaAssignConst(s, _, _)
-                                    | super::bytecode::Insn::NbaAssignArrayRead(s, _, _, _)
-                                    | super::bytecode::Insn::NbaAssignRange(s, _, _, _) => {
+                                    super::bytecode::Insn::NbaAssign(s, _, _) => {
                                         let s = &(*s as usize);
                                         *s == sid
-                                    }
+                                    }, super::bytecode::Insn::NbaAssignConst(b_nba_assign_const) => { let (s, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); {
+                                        let s = &(*s as usize);
+                                        *s == sid
+                                    } }, super::bytecode::Insn::NbaAssignArrayRead(b_nba_assign_array_read) => { let (s, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); {
+                                        let s = &(*s as usize);
+                                        *s == sid
+                                    } }, super::bytecode::Insn::NbaAssignRange(b_nba_assign_range) => { let (s, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); {
+                                        let s = &(*s as usize);
+                                        *s == sid
+                                    } }
                                     _ => false,
                                 })
                             })
@@ -114,14 +120,20 @@ impl Simulator {
                             .get(bi)
                             .and_then(|c| c.as_ref())
                             .is_some_and(|cb| {
-                                cb.instructions.iter().any(|i| {
-                                    matches!(i,
+                                cb.instructions.iter().any(|i| match i {
                                     super::bytecode::Insn::LoadSignal(_, s)
                                     | super::bytecode::Insn::LoadSignalSigned(_, s)
-                                    | super::bytecode::Insn::LoadSignalRange(_, s, _, _)
                                     | super::bytecode::Insn::LoadSignalBit(_, s, _)
-                                    | super::bytecode::Insn::NbaAssignArrayRead(_, _, s, _)
-                                    | super::bytecode::Insn::BranchIfSignalFalse(s, _, _) if *s as usize == sid)
+                                    | super::bytecode::Insn::BranchIfSignalFalse(s, _, _) => {
+                                        *s as usize == sid
+                                    }
+                                    super::bytecode::Insn::LoadSignalRange(bx) => {
+                                        bx.signal_id as usize == sid
+                                    }
+                                    super::bytecode::Insn::NbaAssignArrayRead(bx) => {
+                                        bx.idx_sig as usize == sid
+                                    }
+                                    _ => false,
                                 })
                             })
                     })
@@ -264,7 +276,7 @@ impl Simulator {
                     // The fused array-read NBA both READS its index signal and
                     // WRITES its destination, so it has to land in BOTH sets —
                     // the alternations below are mutually exclusive per insn.
-                    super::bytecode::Insn::NbaAssignArrayRead(wsid, _, rsid, _) => {
+                    super::bytecode::Insn::NbaAssignArrayRead(b_nba_assign_array_read1) => {let (wsid, _, rsid, _) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width);
                         let (w, r) = (*wsid as usize, *rsid as usize);
                         if !reads_of[bi].contains(&r) {
                             reads_of[bi].push(r);
@@ -275,24 +287,32 @@ impl Simulator {
                             writers_of_sig.entry(w).or_default().push(bi);
                         }
                     }
-                    super::bytecode::Insn::LoadSignal(_, sid)
-                    | super::bytecode::Insn::LoadSignalSigned(_, sid)
-                    | super::bytecode::Insn::LoadSignalRange(_, sid, _, _)
-                    | super::bytecode::Insn::LoadSignalBit(_, sid, _)
-                    | super::bytecode::Insn::BranchIfSignalFalse(sid, _, _)
-                        if !reads_of[bi].contains(&(*sid as usize)) =>
-                    {
+                    super::bytecode::Insn::LoadSignal(_, sid) if !reads_of[bi].contains(&(*sid as usize)) => {
+                        reads_of[bi].push(*sid as usize);
+                        readers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    }, super::bytecode::Insn::LoadSignalSigned(_, sid) if !reads_of[bi].contains(&(*sid as usize)) => {
+                        reads_of[bi].push(*sid as usize);
+                        readers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    }, super::bytecode::Insn::LoadSignalRange(b_load_signal_range) if !reads_of[bi].contains(&(b_load_signal_range.signal_id as usize)) => { let (_, sid, _, _) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); {
+                        reads_of[bi].push(*sid as usize);
+                        readers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    } }, super::bytecode::Insn::LoadSignalBit(_, sid, _) if !reads_of[bi].contains(&(*sid as usize)) => {
+                        reads_of[bi].push(*sid as usize);
+                        readers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    }, super::bytecode::Insn::BranchIfSignalFalse(sid, _, _) if !reads_of[bi].contains(&(*sid as usize)) => {
                         reads_of[bi].push(*sid as usize);
                         readers_of_sig.entry(*sid as usize).or_default().push(bi);
                     }
-                    super::bytecode::Insn::NbaAssign(sid, _, _)
-                    | super::bytecode::Insn::NbaAssignConst(sid, _, _)
-                    | super::bytecode::Insn::NbaAssignRange(sid, _, _, _)
-                        if !writes_of[bi].contains(&(*sid as usize)) =>
-                    {
+                    super::bytecode::Insn::NbaAssign(sid, _, _) if !writes_of[bi].contains(&(*sid as usize)) => {
                         writes_of[bi].push(*sid as usize);
                         writers_of_sig.entry(*sid as usize).or_default().push(bi);
-                    }
+                    }, super::bytecode::Insn::NbaAssignConst(b_nba_assign_const1) if !writes_of[bi].contains(&(b_nba_assign_const1.signal_id as usize)) => { let (sid, _, _) = (&b_nba_assign_const1.signal_id, &b_nba_assign_const1.val, &b_nba_assign_const1.width); {
+                        writes_of[bi].push(*sid as usize);
+                        writers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    } }, super::bytecode::Insn::NbaAssignRange(b_nba_assign_range1) if !writes_of[bi].contains(&(b_nba_assign_range1.signal_id as usize)) => { let (sid, _, _, _) = (&b_nba_assign_range1.signal_id, &b_nba_assign_range1.hi, &b_nba_assign_range1.lo, &b_nba_assign_range1.value_reg); {
+                        writes_of[bi].push(*sid as usize);
+                        writers_of_sig.entry(*sid as usize).or_default().push(bi);
+                    } }
                     _ => {}
                 }
             }
@@ -503,17 +523,11 @@ impl Simulator {
             let mut seen: Vec<usize> = Vec::with_capacity(16);
             for insn in cb.instructions.iter() {
                 let sid = match insn {
-                    super::bytecode::Insn::LoadSignal(_, sid)
-                    | super::bytecode::Insn::LoadSignalSigned(_, sid)
-                    | super::bytecode::Insn::LoadSignalRange(_, sid, _, _)
-                    | super::bytecode::Insn::LoadSignalBit(_, sid, _)
-                    | super::bytecode::Insn::BranchIfSignalFalse(sid, _, _) => *sid,
-                    super::bytecode::Insn::NbaAssign(sid, _, _)
-                    | super::bytecode::Insn::NbaAssignConst(sid, _, _)
-                    | super::bytecode::Insn::NbaAssignRange(sid, _, _, _) => *sid,
+                    super::bytecode::Insn::LoadSignal(_, sid) => *sid, super::bytecode::Insn::LoadSignalSigned(_, sid) => *sid, super::bytecode::Insn::LoadSignalRange(b_load_signal_range1) => { let (_, sid, _, _) = (&b_load_signal_range1.dest, &b_load_signal_range1.signal_id, &b_load_signal_range1.left, &b_load_signal_range1.right); *sid }, super::bytecode::Insn::LoadSignalBit(_, sid, _) => *sid, super::bytecode::Insn::BranchIfSignalFalse(sid, _, _) => *sid,
+                    super::bytecode::Insn::NbaAssign(sid, _, _) => *sid, super::bytecode::Insn::NbaAssignConst(b_nba_assign_const2) => { let (sid, _, _) = (&b_nba_assign_const2.signal_id, &b_nba_assign_const2.val, &b_nba_assign_const2.width); *sid }, super::bytecode::Insn::NbaAssignRange(b_nba_assign_range2) => { let (sid, _, _, _) = (&b_nba_assign_range2.signal_id, &b_nba_assign_range2.hi, &b_nba_assign_range2.lo, &b_nba_assign_range2.value_reg); *sid },
                     // Fused array-read NBA touches TWO signals: the index it
                     // reads and the destination it writes.
-                    super::bytecode::Insn::NbaAssignArrayRead(wsid, _, rsid, _) => {
+                    super::bytecode::Insn::NbaAssignArrayRead(b_nba_assign_array_read2) => {let (wsid, _, rsid, _) = (&b_nba_assign_array_read2.dst_sig, &b_nba_assign_array_read2.array, &b_nba_assign_array_read2.idx_sig, &b_nba_assign_array_read2.width);
                         for s in [*wsid as usize, *rsid as usize] {
                             if !seen.contains(&s) {
                                 seen.push(s);
@@ -1167,6 +1181,12 @@ impl Simulator {
                                 r.push(bref(&inputs[i]));
                             }
                         }
+                        FusedGate::UdpCombLut { dst, inputs, .. } => {
+                            w.push(bref(dst));
+                            for b in inputs.iter() {
+                                r.push(bref(b));
+                            }
+                        }
                         #[allow(unreachable_patterns)]
                         _ => {
                             ranged = false;
@@ -1187,30 +1207,21 @@ impl Simulator {
                     // whole-signal loads/stores of a signal override its ranged forms
                     for insn in &compiled.instructions {
                         match insn {
-                            Insn::LoadSignal(_, s)
-                            | Insn::LoadSignalSigned(_, s)
-                            | Insn::BranchIfSignalFalse(s, _, _) => r.push(whole(*s as usize)),
-                            Insn::LoadSignalRange(_, s, l, rr) => {
+                            Insn::LoadSignal(_, s) => r.push(whole(*s as usize)), Insn::LoadSignalSigned(_, s) => r.push(whole(*s as usize)), Insn::BranchIfSignalFalse(s, _, _) => r.push(whole(*s as usize)),
+                            Insn::LoadSignalRange(b_load_signal_range2) => {let (_, s, l, rr) = (&b_load_signal_range2.dest, &b_load_signal_range2.signal_id, &b_load_signal_range2.left, &b_load_signal_range2.right);
                                 r.push((*s as usize, (*l).min(*rr), (*l).max(*rr)))
                             }
                             Insn::LoadSignalBit(_, s, bit) => r.push((*s as usize, *bit, *bit)),
-                            Insn::NbaAssignArrayRead(dst, _, src, _) => {
+                            Insn::NbaAssignArrayRead(b_nba_assign_array_read3) => {let (dst, _, src, _) = (&b_nba_assign_array_read3.dst_sig, &b_nba_assign_array_read3.array, &b_nba_assign_array_read3.idx_sig, &b_nba_assign_array_read3.width);
                                 w.push(whole(*dst as usize));
                                 r.push(whole(*src as usize));
                             }
-                            Insn::BlockingAssign(s, _, _)
-                            | Insn::BlockingAssignDelayed(s, _, _)
-                            | Insn::NbaAssign(s, _, _)
-                            | Insn::NbaAssignConst(s, _, _)
-                            | Insn::BlockingAssignString(s, _)
-                            | Insn::NbaAssignRangeDyn(s, _, _, _)
-                            | Insn::NbaAssignBitDyn(s, _, _)
-                            | Insn::BlockingAssignRangeDyn(s, _, _, _)
-                            | Insn::BlockingAssignBitDyn(s, _, _) => w.push(whole(*s as usize)),
-                            Insn::BlockingAssignRange(s, hi, lo, _)
-                            | Insn::NbaAssignRange(s, hi, lo, _) => {
+                            Insn::BlockingAssign(s, _, _) => w.push(whole(*s as usize)), Insn::BlockingAssignDelayed(b_blocking_assign_delayed) => { let (s, _, _) = (&b_blocking_assign_delayed.signal_id, &b_blocking_assign_delayed.value_reg, &b_blocking_assign_delayed.delay); w.push(whole(*s as usize)) }, Insn::NbaAssign(s, _, _) => w.push(whole(*s as usize)), Insn::NbaAssignConst(b_nba_assign_const3) => { let (s, _, _) = (&b_nba_assign_const3.signal_id, &b_nba_assign_const3.val, &b_nba_assign_const3.width); w.push(whole(*s as usize)) }, Insn::BlockingAssignString(s, _) => w.push(whole(*s as usize)), Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (s, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); w.push(whole(*s as usize)) }, Insn::NbaAssignBitDyn(s, _, _) => w.push(whole(*s as usize)), Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => { let (s, _, _, _) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg); w.push(whole(*s as usize)) }, Insn::BlockingAssignBitDyn(s, _, _) => w.push(whole(*s as usize)),
+                            Insn::BlockingAssignRange(b_blocking_assign_range) => { let (s, hi, lo, _) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); {
                                 w.push((*s as usize, (*lo).min(*hi), (*lo).max(*hi)))
-                            }
+                            } }, Insn::NbaAssignRange(b_nba_assign_range3) => { let (s, hi, lo, _) = (&b_nba_assign_range3.signal_id, &b_nba_assign_range3.hi, &b_nba_assign_range3.lo, &b_nba_assign_range3.value_reg); {
+                                w.push((*s as usize, (*lo).min(*hi), (*lo).max(*hi)))
+                            } }
                             _ => {}
                         }
                     }
@@ -1558,15 +1569,39 @@ impl Simulator {
             use super::bytecode::Insn as I;
             for insn in cb.instructions.iter() {
                 match insn {
-                    I::BlockingAssign(s, ..)
-                    | I::NbaAssign(s, ..)
-                    | I::NbaAssignConst(s, ..)
-                    | I::BlockingAssignRange(s, ..)
-                    | I::NbaAssignRange(s, ..)
-                    | I::BlockingAssignRangeDyn(s, ..)
-                    | I::NbaAssignRangeDyn(s, ..)
-                    | I::BlockingAssignBitDyn(s, ..)
-                    | I::NbaAssignBitDyn(s, ..) => {
+                    I::BlockingAssign(s, ..) => {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    }, I::NbaAssign(s, ..) => {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    }, I::NbaAssignConst(b_nba_assign_const4) => { let (s, _, _) = (&b_nba_assign_const4.signal_id, &b_nba_assign_const4.val, &b_nba_assign_const4.width); {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    } }, I::BlockingAssignRange(b_blocking_assign_range1) => { let (s, _, _, _) = (&b_blocking_assign_range1.signal_id, &b_blocking_assign_range1.hi, &b_blocking_assign_range1.lo, &b_blocking_assign_range1.value_reg); {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    } }, I::NbaAssignRange(b_nba_assign_range4) => { let (s, _, _, _) = (&b_nba_assign_range4.signal_id, &b_nba_assign_range4.hi, &b_nba_assign_range4.lo, &b_nba_assign_range4.value_reg); {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    } }, I::BlockingAssignRangeDyn(b_blocking_assign_range_dyn1) => { let (s, _, _, _) = (&b_blocking_assign_range_dyn1.signal_id, &b_blocking_assign_range_dyn1.hi_reg, &b_blocking_assign_range_dyn1.lo_reg, &b_blocking_assign_range_dyn1.value_reg); {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    } }, I::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (s, _, _, _) = (&b_nba_assign_range_dyn1.signal_id, &b_nba_assign_range_dyn1.hi_reg, &b_nba_assign_range_dyn1.lo_reg, &b_nba_assign_range_dyn1.value_reg); {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    } }, I::BlockingAssignBitDyn(s, ..) => {
+                        if (*s as usize) < num_signals {
+                            flop_out[*s as usize] = true;
+                        }
+                    }, I::NbaAssignBitDyn(s, ..) => {
                         if (*s as usize) < num_signals {
                             flop_out[*s as usize] = true;
                         }
@@ -2072,6 +2107,11 @@ impl Simulator {
                     add_bit(out, *b);
                 }
             }
+            FusedGate::UdpCombLut { inputs, .. } => {
+                for b in inputs.iter() {
+                    add_bit(out, *b);
+                }
+            }
         };
         // A delayed (SDF) gate re-schedules its output on every evaluation;
         // keep such designs on whole-signal edges.
@@ -2217,14 +2257,22 @@ impl Simulator {
             };
             let [
                 Insn::LoadSignal(cond, selector) | Insn::LoadSignalSigned(cond, selector),
-                Insn::LoadSignalRange(yes, yes_id, yes_hi, yes_lo),
-                Insn::LoadSignalRange(no, no_id, no_hi, no_lo),
-                Insn::Select(result, test, when_true, when_false),
-                Insn::BlockingAssignRange(dst, dst_hi, dst_lo, src),
+                Insn::LoadSignalRange(bx_yes),
+                Insn::LoadSignalRange(bx_no),
+                Insn::Select(bx_sel),
+                Insn::BlockingAssignRange(bx_ba),
             ] = compiled.instructions.as_slice()
             else {
                 continue;
             };
+            let (result, test, when_true, when_false) =
+                (&bx_sel.dest, &bx_sel.cond, &bx_sel.r#then, &bx_sel.r#else);
+            let (yes, yes_id, yes_hi, yes_lo) =
+                (&bx_yes.dest, &bx_yes.signal_id, &bx_yes.left, &bx_yes.right);
+            let (no, no_id, no_hi, no_lo) =
+                (&bx_no.dest, &bx_no.signal_id, &bx_no.left, &bx_no.right);
+            let (dst, dst_hi, dst_lo, src) =
+                (&bx_ba.signal_id, &bx_ba.hi, &bx_ba.lo, &bx_ba.value_reg);
             let (selector, yes_id, no_id, dst) = (
                 *selector as usize,
                 *yes_id as usize,
@@ -2350,7 +2398,7 @@ impl Simulator {
             for e in self.comb_entries.iter_mut() {
                 if let CombItem::CtlGate { slot } = e.item {
                     e.item = CombItem::FusedGate {
-                        op: self.ctl_gates[slot as usize].op,
+                        op: self.ctl_gates[slot as usize].op.clone(),
                     };
                 }
             }
@@ -2538,7 +2586,7 @@ impl Simulator {
             picked.push((
                 eidx,
                 CtlGate {
-                    op: *op,
+                    op: op.clone(),
                     other,
                     hot: hot.sig_id,
                     pos: k as u32,
@@ -2584,7 +2632,7 @@ impl Simulator {
         edges: &mut [DepEdge],
         in_settle: bool,
     ) -> Option<BitRef> {
-        let g = self.ctl_gates[slot as usize];
+        let g = self.ctl_gates[slot as usize].clone();
         let o = self.signal_table[g.other.sig_id as usize].get_bit_code(g.other.bit as usize);
         let controlled = o == g.ctl;
         let (dst, new_bit) = match g.op {
@@ -2689,8 +2737,12 @@ impl Simulator {
             return;
         }
         let mut root = target;
-        while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &root.kind {
-            root = expr;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } => root = expr,
+                ExprKind::RangeSelect(__z) => root = &__z.expr,
+                _ => break,
+            }
         }
         match self.get_lhs_signal_id(root) {
             Some(id) => self.ctl_note_external_write(id),
@@ -2710,7 +2762,7 @@ impl Simulator {
     }
 
     pub(super) fn ctl_rearm(&mut self, slot: u32) {
-        let g = self.ctl_gates[slot as usize];
+        let g = &self.ctl_gates[slot as usize];
         let (lo, hi) = (g.pos as usize, (g.pos + g.npos) as usize);
         if let Some(es) = self.comb_dep_edges.get_mut(lo..hi) {
             for e in es {
@@ -2832,14 +2884,23 @@ impl Simulator {
                             return None;
                         }
                     }
-                    Insn::BranchIfFalse(_, t)
-                    | Insn::BranchUnlessZero(_, t)
-                    | Insn::CmpBranch(_, _, _, _, t)
-                    | Insn::CmpBranchConst(_, _, _, _, t) => {
+                    Insn::BranchIfFalse(_, t) => {
                         if !check_tgt(*t) {
                             return None;
                         }
-                    }
+                    }, Insn::BranchUnlessZero(_, t) => {
+                        if !check_tgt(*t) {
+                            return None;
+                        }
+                    }, Insn::CmpBranch(b_cmp_branch) => { let (_, _, _, _, t) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target); {
+                        if !check_tgt(*t) {
+                            return None;
+                        }
+                    } }, Insn::CmpBranchConst(b_cmp_branch_const) => { let (_, _, _, _, t) = (&b_cmp_branch_const.kind, &b_cmp_branch_const.src, &b_cmp_branch_const.val, &b_cmp_branch_const.tmp, &b_cmp_branch_const.target); {
+                        if !check_tgt(*t) {
+                            return None;
+                        }
+                    } }
                     Insn::BranchIfSignalFalse(s, t, _) => {
                         if !check_tgt(*t) {
                             return None;
@@ -2849,13 +2910,17 @@ impl Simulator {
                     Insn::CaseJump(..) | Insn::CaseMaskJump(..) | Insn::LoadArrayElem(..) => {
                         return None;
                     }
-                    Insn::LoadSignal(_, s)
-                    | Insn::LoadSignalSigned(_, s)
-                    | Insn::LoadSignalBit(_, s, _)
-                    | Insn::LoadSignalRange(_, s, _, _)
-                    | Insn::LoadSignalRangeDyn(_, s, _, _) => {
+                    Insn::LoadSignal(_, s) => {
                         reads.insert(*s);
-                    }
+                    }, Insn::LoadSignalSigned(_, s) => {
+                        reads.insert(*s);
+                    }, Insn::LoadSignalBit(_, s, _) => {
+                        reads.insert(*s);
+                    }, Insn::LoadSignalRange(b_load_signal_range3) => { let (_, s, _, _) = (&b_load_signal_range3.dest, &b_load_signal_range3.signal_id, &b_load_signal_range3.left, &b_load_signal_range3.right); {
+                        reads.insert(*s);
+                    } }, Insn::LoadSignalRangeDyn(b_load_signal_range_dyn) => { let (_, s, _, _) = (&b_load_signal_range_dyn.dest, &b_load_signal_range_dyn.signal_id, &b_load_signal_range_dyn.lo_reg, &b_load_signal_range_dyn.width); {
+                        reads.insert(*s);
+                    } }
                     _ => {}
                 }
             }
@@ -2966,9 +3031,10 @@ impl Simulator {
                         {
                             Some((*rc, s1, b1, 1u16, s0, b0, 3usize))
                         }
-                        [Insn::LoadSignal(r0, sig), Insn::RangeSelectConst(r1, r0b, hi, lo), ..]
-                            if r0 == r0b =>
+                        [Insn::LoadSignal(r0, sig), Insn::RangeSelectConst(bx_rsc), ..]
+                            if r0 == &bx_rsc.base =>
                         {
+                            let (r1, hi, lo) = (&bx_rsc.dest, &bx_rsc.left, &bx_rsc.right);
                             let s = *sig as usize;
                             if s < nsig
                                 && hi >= lo
@@ -2991,9 +3057,10 @@ impl Simulator {
                         }
                         [
                             Insn::LoadConst(ri, k),
-                            Insn::LoadArrayElem(re, arr, rib),
+                            Insn::LoadArrayElem(bx_le),
                             rest @ ..,
-                        ] if ri == rib => {
+                        ] if ri == &bx_le.index_reg => {
+                            let (re, arr, _rib) = (&bx_le.dest, &bx_le.array, &bx_le.index_reg);
                             let elem_sig = match arr.as_ref() {
                                 super::bytecode::ArrayOperand::Dense {
                                     first_id,
@@ -3014,12 +3081,14 @@ impl Simulator {
                                 {
                                     return None;
                                 }
-                                if let [Insn::RangeSelectConst(r1, reb, hi, lo), ..] = rest
-                                    && reb == re
-                                    && hi >= lo
-                                    && (*hi - *lo) < 64
-                                    && (*hi) < sw
+                                if let [Insn::RangeSelectConst(bx_rsc2), ..] = rest
+                                    && bx_rsc2.base == *re
+                                    && bx_rsc2.left >= bx_rsc2.right
+                                    && (bx_rsc2.left - bx_rsc2.right) < 64
+                                    && bx_rsc2.left < sw
                                 {
+                                    let (r1, hi, lo) =
+                                        (&bx_rsc2.dest, &bx_rsc2.left, &bx_rsc2.right);
                                     Some((
                                         *r1,
                                         sig,
@@ -3053,7 +3122,9 @@ impl Simulator {
                                 None
                             }
                         }
-                        [Insn::LoadSignalRange(r, sig, hi, lo), ..] => {
+                        [Insn::LoadSignalRange(bx_lsr2), ..] => {
+                            let (r, sig, hi, lo) =
+                                (&bx_lsr2.dest, &bx_lsr2.signal_id, &bx_lsr2.left, &bx_lsr2.right);
                             let s = *sig as usize;
                             if s < nsig
                                 && hi >= lo
@@ -3120,23 +3191,21 @@ impl Simulator {
                                     arm_reads,
                                 ))
                             }
-                            Insn::CmpBranchConst(BinOpConstKind::CaseEq, r_s, _, _, _)
-                                if *r_s == r_sel =>
-                            {
+                            Insn::CmpBranchConst(b_cmp_branch_const1)
+                                if b_cmp_branch_const1.src == r_sel =>
+                            {let (_, _r_s, _, _, _) = (&b_cmp_branch_const1.kind, &b_cmp_branch_const1.src, &b_cmp_branch_const1.val, &b_cmp_branch_const1.tmp, &b_cmp_branch_const1.target);
                                 let mut pc = sel_end;
                                 let mut arm_pats: Vec<(u64, HashSet<u32>)> = Vec::new();
                                 let mut max_v = 0u64;
                                 while pc < end {
-                                    let Insn::CmpBranchConst(
-                                        BinOpConstKind::CaseEq,
-                                        rs,
-                                        pat,
-                                        _,
-                                        next_pc,
-                                    ) = &insns[pc]
-                                    else {
+                                    let Insn::CmpBranchConst(bx_cbc) = &insns[pc] else {
                                         break;
                                     };
+                                    if bx_cbc.kind != BinOpConstKind::CaseEq {
+                                        break;
+                                    }
+                                    let (rs, pat, next_pc) =
+                                        (&bx_cbc.src, &bx_cbc.val, &bx_cbc.target);
                                     if *rs != r_sel
                                         || pat.has_xz()
                                         || pat.is_real
@@ -3315,26 +3384,63 @@ impl Simulator {
                 }
                 for ins in &cb.instructions {
                     match ins {
-                        Insn::BlockingAssign(s, _, _)
-                        | Insn::BlockingAssignRange(s, _, _, _)
-                        | Insn::BlockingAssignRangeDyn(s, _, _, _)
-                        | Insn::BlockingAssignBitDyn(s, _, _)
-                        | Insn::BlockingAssignString(s, _)
-                        | Insn::NbaAssign(s, _, _)
-                        | Insn::NbaAssignConst(s, _, _)
-                        | Insn::NbaAssignRange(s, _, _, _)
-                        | Insn::NbaAssignRangeDyn(s, _, _, _)
-                        | Insn::NbaAssignBitDyn(s, _, _)
-                        | Insn::NbaAssignArrayRead(s, _, _, _) => {
+                        Insn::BlockingAssign(s, _, _) => {
                             let su = *s as usize;
                             if cand_dst_ids.contains(&su) {
                                 disqualified_ids.insert(su);
                             }
-                        }
-                        Insn::BlockingAssignArray(arr, _, _, _)
-                        | Insn::BlockingAssignArrayRange(arr, _, _, _, _)
-                        | Insn::NbaAssignArray(arr, _, _, _)
-                        | Insn::NbaAssignArrayRange(arr, _, _, _, _) => match arr.as_ref() {
+                        }, Insn::BlockingAssignRange(b_blocking_assign_range2) => { let (s, _, _, _) = (&b_blocking_assign_range2.signal_id, &b_blocking_assign_range2.hi, &b_blocking_assign_range2.lo, &b_blocking_assign_range2.value_reg); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn2) => { let (s, _, _, _) = (&b_blocking_assign_range_dyn2.signal_id, &b_blocking_assign_range_dyn2.hi_reg, &b_blocking_assign_range_dyn2.lo_reg, &b_blocking_assign_range_dyn2.value_reg); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }, Insn::BlockingAssignBitDyn(s, _, _) => {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        }, Insn::BlockingAssignString(s, _) => {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        }, Insn::NbaAssign(s, _, _) => {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        }, Insn::NbaAssignConst(b_nba_assign_const5) => { let (s, _, _) = (&b_nba_assign_const5.signal_id, &b_nba_assign_const5.val, &b_nba_assign_const5.width); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }, Insn::NbaAssignRange(b_nba_assign_range5) => { let (s, _, _, _) = (&b_nba_assign_range5.signal_id, &b_nba_assign_range5.hi, &b_nba_assign_range5.lo, &b_nba_assign_range5.value_reg); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn2) => { let (s, _, _, _) = (&b_nba_assign_range_dyn2.signal_id, &b_nba_assign_range_dyn2.hi_reg, &b_nba_assign_range_dyn2.lo_reg, &b_nba_assign_range_dyn2.value_reg); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }, Insn::NbaAssignBitDyn(s, _, _) => {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        }, Insn::NbaAssignArrayRead(b_nba_assign_array_read4) => { let (s, _, _, _) = (&b_nba_assign_array_read4.dst_sig, &b_nba_assign_array_read4.array, &b_nba_assign_array_read4.idx_sig, &b_nba_assign_array_read4.width); {
+                            let su = *s as usize;
+                            if cand_dst_ids.contains(&su) {
+                                disqualified_ids.insert(su);
+                            }
+                        } }
+                        Insn::BlockingAssignArray(b_blocking_assign_array) => { let (arr, _, _, _) = (&b_blocking_assign_array.array, &b_blocking_assign_array.index_reg, &b_blocking_assign_array.value_reg, &b_blocking_assign_array.width); match arr.as_ref() {
                             super::bytecode::ArrayOperand::Dense {
                                 first_id, lo, hi, ..
                             } if hi >= lo => {
@@ -3344,7 +3450,37 @@ impl Simulator {
                             _ => {
                                 need_ast = true;
                             }
-                        },
+                        } }, Insn::BlockingAssignArrayRange(b_blocking_assign_array_range) => { let (arr, _, _, _, _) = (&b_blocking_assign_array_range.array, &b_blocking_assign_array_range.index_reg, &b_blocking_assign_array_range.hi_reg, &b_blocking_assign_array_range.lo_reg, &b_blocking_assign_array_range.value_reg); match arr.as_ref() {
+                            super::bytecode::ArrayOperand::Dense {
+                                first_id, lo, hi, ..
+                            } if hi >= lo => {
+                                dense_array_spans
+                                    .push((*first_id, *first_id + (*hi - *lo) as usize + 1));
+                            }
+                            _ => {
+                                need_ast = true;
+                            }
+                        } }, Insn::NbaAssignArray(b_nba_assign_array) => { let (arr, _, _, _) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); match arr.as_ref() {
+                            super::bytecode::ArrayOperand::Dense {
+                                first_id, lo, hi, ..
+                            } if hi >= lo => {
+                                dense_array_spans
+                                    .push((*first_id, *first_id + (*hi - *lo) as usize + 1));
+                            }
+                            _ => {
+                                need_ast = true;
+                            }
+                        } }, Insn::NbaAssignArrayRange(b_nba_assign_array_range) => { let (arr, _, _, _, _) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); match arr.as_ref() {
+                            super::bytecode::ArrayOperand::Dense {
+                                first_id, lo, hi, ..
+                            } if hi >= lo => {
+                                dense_array_spans
+                                    .push((*first_id, *first_id + (*hi - *lo) as usize + 1));
+                            }
+                            _ => {
+                                need_ast = true;
+                            }
+                        } },
                         Insn::StmtFallback(..)
                         | Insn::StoreDynElem(..)
                         | Insn::CallMethod(..)
@@ -4291,7 +4427,8 @@ impl Simulator {
                     FusedGate::Buf1 { dst, .. }
                     | FusedGate::Bin2 { dst, .. }
                     | FusedGate::Mux2 { dst, .. }
-                    | FusedGate::UdpLut3 { dst, .. } => *dst,
+                    | FusedGate::UdpLut3 { dst, .. }
+                    | FusedGate::UdpCombLut { dst, .. } => *dst,
                 };
                 let id = dst.sig_id as usize;
                 if self.signal_widths.get(id).copied().unwrap_or(1) > 1 {
@@ -4834,7 +4971,7 @@ impl Simulator {
             // Split by kind: the pair census is only useful if the three
             // fused ALU ops stay distinguishable.
             Insn::BinOpConstAdd2(..) => "AddC2",
-            Insn::BinOpConst(_, _, _, k) => match k {
+            Insn::BinOpConst(b_bin_op_const) => { let (_, _, _, k) = (&b_bin_op_const.dest, &b_bin_op_const.src, &b_bin_op_const.val, &b_bin_op_const.kind); match k {
                 super::bytecode::BinOpConstKind::Add => "BinOpConstAdd",
                 super::bytecode::BinOpConstKind::Eq => "BinOpConstEq",
                 super::bytecode::BinOpConstKind::CaseEq => "BinOpConstCaseEq",
@@ -4843,28 +4980,14 @@ impl Simulator {
                 super::bytecode::BinOpConstKind::Or => "BinOpConstOr",
                 super::bytecode::BinOpConstKind::Mul => "BinOpConstMul",
                 super::bytecode::BinOpConstKind::Sub => "BinOpConstSub",
-            },
+            }},
         }
     }
 
     pub(super) fn edge_insn_signal_id(insn: &super::bytecode::Insn) -> Option<usize> {
         use super::bytecode::Insn;
         match insn {
-            Insn::LoadSignal(_, id)
-            | Insn::LoadSignalSigned(_, id)
-            | Insn::LoadSignalRange(_, id, _, _)
-            | Insn::LoadSignalBit(_, id, _)
-            | Insn::NbaAssign(id, _, _)
-            | Insn::NbaAssignConst(id, _, _)
-            | Insn::BranchIfSignalFalse(id, _, _)
-            | Insn::NbaAssignRange(id, _, _, _)
-            | Insn::NbaAssignRangeDyn(id, _, _, _)
-            | Insn::NbaAssignBitDyn(id, _, _)
-            | Insn::BlockingAssign(id, _, _)
-            | Insn::BlockingAssignRange(id, _, _, _)
-            | Insn::BlockingAssignRangeDyn(id, _, _, _)
-            | Insn::BlockingAssignBitDyn(id, _, _)
-            | Insn::NbaAssignArrayRead(id, _, _, _) => Some(*id as usize),
+            Insn::LoadSignal(_, id) => Some(*id as usize), Insn::LoadSignalSigned(_, id) => Some(*id as usize), Insn::LoadSignalRange(b_load_signal_range4) => { let (_, id, _, _) = (&b_load_signal_range4.dest, &b_load_signal_range4.signal_id, &b_load_signal_range4.left, &b_load_signal_range4.right); Some(*id as usize) }, Insn::LoadSignalBit(_, id, _) => Some(*id as usize), Insn::NbaAssign(id, _, _) => Some(*id as usize), Insn::NbaAssignConst(b_nba_assign_const6) => { let (id, _, _) = (&b_nba_assign_const6.signal_id, &b_nba_assign_const6.val, &b_nba_assign_const6.width); Some(*id as usize) }, Insn::BranchIfSignalFalse(id, _, _) => Some(*id as usize), Insn::NbaAssignRange(b_nba_assign_range6) => { let (id, _, _, _) = (&b_nba_assign_range6.signal_id, &b_nba_assign_range6.hi, &b_nba_assign_range6.lo, &b_nba_assign_range6.value_reg); Some(*id as usize) }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn3) => { let (id, _, _, _) = (&b_nba_assign_range_dyn3.signal_id, &b_nba_assign_range_dyn3.hi_reg, &b_nba_assign_range_dyn3.lo_reg, &b_nba_assign_range_dyn3.value_reg); Some(*id as usize) }, Insn::NbaAssignBitDyn(id, _, _) => Some(*id as usize), Insn::BlockingAssign(id, _, _) => Some(*id as usize), Insn::BlockingAssignRange(b_blocking_assign_range3) => { let (id, _, _, _) = (&b_blocking_assign_range3.signal_id, &b_blocking_assign_range3.hi, &b_blocking_assign_range3.lo, &b_blocking_assign_range3.value_reg); Some(*id as usize) }, Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn3) => { let (id, _, _, _) = (&b_blocking_assign_range_dyn3.signal_id, &b_blocking_assign_range_dyn3.hi_reg, &b_blocking_assign_range_dyn3.lo_reg, &b_blocking_assign_range_dyn3.value_reg); Some(*id as usize) }, Insn::BlockingAssignBitDyn(id, _, _) => Some(*id as usize), Insn::NbaAssignArrayRead(b_nba_assign_array_read5) => { let (id, _, _, _) = (&b_nba_assign_array_read5.dst_sig, &b_nba_assign_array_read5.array, &b_nba_assign_array_read5.idx_sig, &b_nba_assign_array_read5.width); Some(*id as usize) },
             _ => None,
         }
     }
@@ -5047,7 +5170,8 @@ impl Simulator {
                                 FusedGate::Buf1 { dst, .. }
                                 | FusedGate::Bin2 { dst, .. }
                                 | FusedGate::Mux2 { dst, .. }
-                                | FusedGate::UdpLut3 { dst, .. },
+                                | FusedGate::UdpLut3 { dst, .. }
+                                | FusedGate::UdpCombLut { dst, .. },
                             ) => dst.sig_id as usize,
                             None => 0,
                         };
@@ -5058,7 +5182,8 @@ impl Simulator {
                             FusedGate::Buf1 { dst, .. }
                             | FusedGate::Bin2 { dst, .. }
                             | FusedGate::Mux2 { dst, .. }
-                            | FusedGate::UdpLut3 { dst, .. } => dst.sig_id as usize,
+                            | FusedGate::UdpLut3 { dst, .. }
+                            | FusedGate::UdpCombLut { dst, .. } => dst.sig_id as usize,
                         };
                         self.name_for_id(id)
                     }

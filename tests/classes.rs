@@ -772,6 +772,8 @@ mod compiled_bare_member_store_width;
 
 #[path = "classes/compiled_short_circuit.rs"]
 mod compiled_short_circuit;
+#[path = "classes/conditional_x_class_null.rs"]
+mod conditional_x_class_null;
 #[path = "classes/stale_enum_local_name.rs"]
 mod stale_enum_local_name;
 #[path = "classes/compiled_method_stmt_fallback.rs"]
