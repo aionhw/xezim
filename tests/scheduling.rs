@@ -784,3 +784,5 @@ mod always_star_const_port_time0;
 mod self_latching_star;
 #[path = "scheduling/compiled_prop_store_wakes_waiter.rs"]
 mod compiled_prop_store_wakes_waiter;
+#[path = "scheduling/event_double_trigger_wakeup.rs"]
+mod event_double_trigger_wakeup;
