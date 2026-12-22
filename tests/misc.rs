@@ -789,3 +789,6 @@ mod sdf_receiver_bits_hdl_delay;
 mod continuous_assign_time_scope;
 #[path = "misc/lifetime_virtual_interface.rs"]
 mod lifetime_virtual_interface;
+
+#[path = "misc/non_ascii_source.rs"]
+mod non_ascii_source;
