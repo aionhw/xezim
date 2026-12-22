@@ -6039,7 +6039,9 @@ impl Simulator {
         match spec {
             Some(spec) => {
                 let saved = std::mem::replace(&mut self.current_spec, Some(spec));
-                let v = self.exec_static_method(class_name, method_name, args);
+                // §8.25.1: the receiver already selected the declaring
+                // class's specialization, even when it is an ancestor.
+                let v = self.exec_static_method_inner(class_name, method_name, args);
                 self.current_spec = saved;
                 v
             }

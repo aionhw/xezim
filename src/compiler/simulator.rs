@@ -312,7 +312,8 @@ thread_local! {}
 // §11.6.1, §26.3: a package constant counts in an expression's width.
 // §12.6, §19: condition coverage retains pattern bindings in guarded statements.
 // §7.4.1: inline member reads with the formal array's declared bounds.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d9;
+// §6.19: compile with enum constants from their declaring scope.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31da;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

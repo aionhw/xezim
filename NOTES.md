@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep anonymous class enum members in their class scope and preserve X/Z
+  bits in enum values. Require integral numbers in enum name ranges
+  (§6.19, §8.23, Annex A.2.4).
 - Check procedural assertions per instance, preserve attempt-local values
   through `until`, and sample `$past` in sequence match items (§16.9.3,
   §16.10, §16.14.6).
