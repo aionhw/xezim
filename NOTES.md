@@ -17,7 +17,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   unpacked array conditionals element by element (§7.6, §11.4.11, §13.4.3,
   §14.14).
 - Preserve packed typedef widths in UPF retention, exclude continuously
-  driven signals from retained storage, and resolve isolation lane
+  driven signals from snapshot writeback, and resolve isolation lane
   indices in the instantiating generate scope. Declare supply nets by
   their own names even when a port has the same name (IEEE 1801 §6.21,
   §6.41, §6.49, §9.7).
