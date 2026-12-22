@@ -4,33 +4,56 @@ Apple M4 Max (macOS), release profile as committed (thin LTO,
 codegen-units 1). `python3 run.py --runs N`; each cell is the median wall
 time of `xezim CASE.sv --no-cache`, then its cost above b_none. Every case
 ends with the same sums (g = 10, j = 3.99999e+06) in every build.
-See BASELINE.md for the cases and the baseline profile.
+See BASELINE.md for the cases and the baseline profile, taken at 5b13f04.
+The branch is rebased onto f6e5cedb (main, 2026-12-21); the before/after
+numbers below compare against f6e5cedb.
 
 ## Before and after
 
-| case | 5b13f04 (5 runs) | branch (5 runs) | x b_pair before | x b_pair after |
+Wall time, 5 runs, s (median / above b_none):
+
+| case | f6e5cedb | branch | x b_pair before | x b_pair after |
 |---|---|---|---|---|
-| b_none | 1.228 | 1.224 | - | - |
-| b_wreal | 1.498 / 0.270 | 1.419 / 0.195 | 0.64 | 0.58 |
-| b_pair | 1.650 / 0.422 | 1.561 / 0.337 | 1.00 | 1.00 |
-| b_struct | 2.481 / 1.253 | 1.353 / 0.128 | 2.97 | 0.38 |
-| b_structwhole | 2.894 / 1.666 | 1.394 / 0.170 | 3.95 | 0.50 |
-| b_struct6 | 6.199 / 4.971 | 2.469 / 1.245 | 11.78 | 3.69 |
+| b_none | 1.224 | 1.241 | - | - |
+| b_wreal | 1.417 / 0.193 | 1.449 / 0.208 | 0.53 | 0.55 |
+| b_pair | 1.585 / 0.361 | 1.615 / 0.374 | 1.00 | 1.00 |
+| b_struct | 2.433 / 1.209 | 1.329 / 0.088 | 3.35 | 0.24 |
+| b_structwhole | 2.857 / 1.633 | 1.366 / 0.126 | 4.53 | 0.34 |
+| b_struct6 | 6.397 / 5.173 | 2.370 / 1.129 | 14.35 | 3.02 |
 
-Targets: b_struct within 1.3x of b_pair (0.38x), b_structwhole within
-1.5x (0.50x), b_pair no slower than before (0.337 s against 0.422 s).
+Instructions retired (`run.py --instructions`, which reads
+`/usr/bin/time -l` on macOS and `perf stat -e instructions` on Linux;
+parsing and elaboration included), above b_none, in millions:
 
-b_struct now costs less than b_pair. Part of that is the benchmark, not
-the net: b_pair's drivers are scalar writes, which still take the general
+| case | f6e5cedb | branch | change | x b_pair after |
+|---|---|---|---|---|
+| b_none (total) | 27,124 | 27,176 | +0.19% | - |
+| b_wreal | 3,959 | 3,969 | +0.25% | 0.63 |
+| b_pair | 6,282 | 6,292 | +0.16% | 1.00 |
+| b_struct | 23,787 | 2,077 | -91.3% | 0.33 |
+| b_structwhole | 31,489 | 3,056 | -90.3% | 0.49 |
+| b_struct6 | 118,595 | 23,864 | -79.9% | 3.79 |
+
+Targets: b_struct within 1.3x of b_pair (0.24x by time, 0.33x by
+instructions), b_structwhole within 1.5x (0.34x, 0.49x), b_pair no slower
+than before.
+
+b_pair and everything else this branch does not speed up pay for the new
+checks at the start of an assignment: +0.19% instructions on b_none (52M
+over 1,000,000 updates) and +0.6% cycles (median of 3, 5.325G to 5.357G).
+In wall time the branch binary is 1-2% slower on b_none and b_pair; run
+interleaved with the base (9 rounds), b_pair's cost above b_none is the
+same (0.363 s against 0.368 s), so the rest of the wall-time gap is the
+whole binary, not b_pair's path.
+
+b_struct costs less than b_pair. Part of that is the benchmark, not the
+net: b_pair's drivers are scalar writes, which still take the general
 statement path in the interpreted driver loop, while a struct field write
-now takes the early path described under step 1.
-
-b_pair's and b_wreal's drop came with the first rebuilt binary (step 1),
-which changed nothing on their paths: scalar writes, scalar nets and wreal
-are untouched by this branch. Treat it as code layout, not as a gain from
-any step here.
+now takes the early path described under step 4.
 
 ## By step (cost above b_none, s)
+
+Measured before the rebase, on 5b13f04 and the steps built on it.
 
 | build | runs | b_pair | b_struct | b_structwhole | b_struct6 |
 |---|---|---|---|---|---|
@@ -120,18 +143,22 @@ drivers write `j`.
 ## Tests
 
 `cargo test --release --no-fail-fast` (LTO off, codegen-units 16 to keep
-the build short) at 5b13f04 and on the branch, on this Mac: 9812 passed and
-128 failed before, 9824 passed and the same 128 failed after (the 12 new
-passes are the 8 tests in `tests/misc/udn_struct_fast.rs` and 4 unit tests
-of the slicer). The 128 fail on this machine without the branch: most are
-DPI/VPI tests whose C test libraries do not link here, and
-`interrupt_fst_tail` also fails intermittently at 5b13f04.
+the build short) at f6e5cedb and on the rebased branch, on this Mac: 9908
+passed and 128 failed before, 9920 passed and the same 128 failed after
+(the 12 new passes are the 8 tests in `tests/misc/udn_struct_fast.rs` and 4
+unit tests of the slicer). The 128 fail on this machine without the branch:
+most are DPI/VPI tests whose C test libraries do not link here. The same
+held before the rebase, at 5b13f04 (9812/128 against 9824/128).
 
-With `--features jit` and `XEZIM_JIT=1`: every bench case prints the same
-sums, the correctness designs used during the work match 5b13f04 line for
-line, and the new tests plus the resolver, nettype, class-property and
-pattern tests that guard the fast paths pass (78 tests). `cargo clippy
---tests` reports nothing on any line this branch changes.
+With `--features jit` and `XEZIM_JIT=1`: CI's two JIT smoke tests pass;
+the new tests plus the resolver, nettype, class-property and pattern tests
+that guard the fast paths pass (78 tests); and every bench case prints the
+same sums as the interpreter build. The JIT compiles none of the bench
+cases' continuous assigns (`XEZIM_JIT_VERBOSE=1`: comb entries compiled
+0/2, real-valued), so those runs check the JIT build's interpreter paths,
+not native code for the resolver. `cargo clippy --tests` reports nothing on
+any line this branch changes (checked before the rebase; the rebase changed
+only the slicer's match on the now boxed `BinOpConst`).
 
 ## Semantics
 
@@ -169,7 +196,7 @@ pattern tests that guard the fast paths pass (78 tests). `cargo clippy
   register code with no per-call allocation, and every change in these
   cases is a real change, so neither would show here. The targets were met
   without them.
-- b_struct6 is still 3.7x b_pair. Its compiled resolver converts every
+- b_struct6 is still 3.0x b_pair (3.8x by instructions). Its compiled resolver converts every
   value to real by multiplying by 1.0 and resizes each sum; a peephole pass
   over real arithmetic would shorten it, and it would help every compiled
   real expression, so it belongs in its own change.
