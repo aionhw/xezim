@@ -629,3 +629,88 @@ endmodule
     }
     assert!(!text.contains("[FALLBACK]"), "{text}");
 }
+
+/// §11.5.1: under the JIT a blocking store through a bit index past 32
+/// bits writes nothing, as in the interpreter. The range bridge it goes
+/// through once cut its bounds to 32 bits, so `w[big]` on `logic [-10:20] w`
+/// with `big` 32'hffff_fff7, a 64-bit slot of 2^32 + 1, wrote bit 1, and
+/// `c[u]` with a 33-bit `u` and `d[k3 - P4]` wrote too. The values match
+/// Icarus Verilog 13.0.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_bit_stores_past_32_bit_indices_write_nothing() {
+    let text = run(
+        r#"
+module top;
+  localparam logic [31:0] P4 = 32'd4;
+  logic clk = 0;
+  longint li = -9;
+  logic [31:0] big = 32'hffff_fff7;
+  logic [32:0] u = 33'h1_ffff_fffe;
+  logic [2:0] k3 = 3'd2;
+  logic [-10:-3] v = '0, bv = '0;
+  logic [-10:20] w = '0;
+  logic [-4:3] c = '0, d = '0;
+  always @(posedge clk) begin
+    v[li] = 1'b1;
+    bv[big] = 1'b1;
+    w[big] = 1'b1;
+    c[u] = 1'b1;
+    d[k3 - P4] = 1'b1;
+  end
+  initial begin
+    #1 clk = 1;
+    #1 $display("J %b %b %b %b %b", v, bv, w, c, d);
+    $finish;
+  end
+endmodule
+"#,
+        ("XEZIM_JIT", "1"),
+    );
+    assert!(!text.contains("init failed"), "{text}");
+    let want = "J 01000000 00000000 0000000000000000000000000000000 00000000 00000000";
+    assert!(text.lines().any(|l| l == want), "{text}");
+}
+
+/// §11.6.1, §11.8.2: an index is as wide as its widest operand, so a sum,
+/// difference or product that wraps at that width names the bit it wraps
+/// to. A native register holds 64 bits; each result is cut to its width
+/// before the check for an index past 32 bits, which drops only `big`. The
+/// values match Icarus Verilog 13.0.
+#[cfg(feature = "jit")]
+#[test]
+fn jit_bit_stores_through_wrapped_indices_write_their_bit() {
+    let text = run(
+        r#"
+module top;
+  logic clk = 0;
+  logic [31:0] i = 32'hffff_fffe, i2 = 32'd5, j = 32'd3;
+  logic [15:0] k = 16'hffff;
+  logic [7:0] m = 8'hff;
+  logic sel = 1;
+  logic [39:0] big = 40'h1_0000_0001;
+  logic [7:0] a = '0, b = '0, c = '0, d = '0, e = '0, f = '0, g = '0;
+  logic [0:7] p = '0;
+  always @(posedge clk) begin
+    a[i + j] = 1'b1;
+    b[j - 32'd2] = 1'b1;
+    c[i * 32'd3 + 32'd8] = 1'b1;
+    d[k + 16'd2] = 1'b1;
+    e[m + 8'd3] = 1'b1;
+    f[(sel ? i : i2) + j] = 1'b1;
+    p[i + j] = 1'b1;
+    g[big] = 1'b1;
+  end
+  initial begin
+    #1 clk = 1;
+    #1 $display("W %b %b %b %b %b %b %b %b", a, b, c, d, e, f, p, g);
+    $finish;
+  end
+endmodule
+"#,
+        ("XEZIM_JIT", "1"),
+    );
+    assert!(!text.contains("init failed"), "{text}");
+    let want = "W 00000010 00000010 00000100 00000010 00000100 00000010 01000000 00000000";
+    assert!(text.lines().any(|l| l == want), "{text}");
+}
