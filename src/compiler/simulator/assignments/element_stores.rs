@@ -110,7 +110,7 @@ impl Simulator {
         // vs. the MemberAccess shape `this.s` gets inside a method). A
         // single-segment bare Ident in `string_signals` already lands in the
         // flat-name block.
-        let is_member = matches!(&expr.kind, ExprKind::MemberAccess { .. });
+        let is_member = matches!(&expr.kind, ExprKind::MemberAccess(_));
         let is_elem = matches!(&expr.kind, ExprKind::Index { .. });
         let is_dotted_ident = matches!(&expr.kind, ExprKind::Ident(h) if h.path.len() >= 2);
         if !is_member && !is_elem && !is_dotted_ident {

@@ -34,21 +34,21 @@ impl Simulator {
         self.next_pid += 1;
         let span = crate::ast::Span::dummy();
         let arg = Expression::new(
-            ExprKind::Number(NumberLiteral::Integer {
+            ExprKind::Number(Box::new(NumberLiteral::Integer {
                 size: Some(64),
                 signed: false,
                 base: NumberBase::Decimal,
                 value: id.to_string(),
                 cached_val: crate::ast::cache::LiteralCache::new(Some((id, 0u64, 64u32))),
-            }),
+            })),
             span,
         );
         let stmt = Statement::new(
             StatementKind::Expr(Expression::new(
-                ExprKind::SystemCall {
+                ExprKind::SystemCall(Box::new(SystemCallData {
                     name: SYNC_WAKE_MARKER.to_string(),
                     args: vec![arg],
-                },
+                })),
                 span,
             )),
             span,

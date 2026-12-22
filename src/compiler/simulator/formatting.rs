@@ -463,9 +463,24 @@ impl Simulator {
                 );
                 self.strength_resolve_scratch = scratch;
                 let wired_and = self.strength_resolution_mode(&canon);
-                let (lo, hi) =
-                    Self::resolve_strength_bit(&self.strength_resolve_scratch, 0, wired_and)
-                        .unwrap_or((0, 0));
+                // §6.6.4: a trireg shows its drivers' strength while one
+                // drives it. Its charge, the last entry, counts only where
+                // they leave the bit at z or may do so (`L`, `H`).
+                let drivers = match self.module.resolved_net_kinds.get(&canon) {
+                    Some(super::elaborate::ResolvedNetKind::ChargeStorage(_)) => {
+                        self.strength_resolve_scratch.len().saturating_sub(1)
+                    }
+                    _ => self.strength_resolve_scratch.len(),
+                };
+                let (lo, hi) = match Self::resolve_strength_bit(
+                    &self.strength_resolve_scratch[..drivers],
+                    0,
+                    wired_and,
+                ) {
+                    Some((lo, hi)) if lo != 0 && hi != 0 => (lo, hi),
+                    _ => Self::resolve_strength_bit(&self.strength_resolve_scratch, 0, wired_and)
+                        .unwrap_or((0, 0)),
+                };
                 return Self::strength_text(lo, hi);
             }
             // §6.6.6: a supply net drives at supply strength.
@@ -1286,10 +1301,7 @@ impl Simulator {
     /// and assignment paths of `this.<member>` reach that declaration.
     pub(super) fn class_qualified_canon(&self, expr: &Expression) -> Option<Expression> {
         let rebuilt = match &expr.kind {
-            ExprKind::MemberAccess {
-                expr: inner,
-                member,
-            } => {
+            ExprKind::MemberAccess(bx_member_access) => {let (inner, member) = (&bx_member_access.expr, &bx_member_access.member);
                 if let ExprKind::Ident(h) = &inner.kind {
                     if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
                         return None;
@@ -1301,18 +1313,18 @@ impl Simulator {
                         return None;
                     }
                     let (_, key) = self.class_qualified_instance_key(scope, &member.name)?;
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(Expression::new(ExprKind::This, inner.span)),
                         member: crate::ast::Identifier {
                             name: key,
                             span: member.span,
                         },
-                    }
+                    }))
                 } else {
-                    ExprKind::MemberAccess {
+                    ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(self.class_qualified_canon(inner)?),
                         member: member.clone(),
-                    }
+                    }))
                 }
             }
             ExprKind::Index { expr: inner, index } => ExprKind::Index {

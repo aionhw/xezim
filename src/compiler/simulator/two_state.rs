@@ -2828,6 +2828,55 @@ impl Simulator {
                     }
                     regs[*d as usize] = (regs[*a as usize] % rhs) & mask;
                 }
+                TsInsn::Div { d, a, b, mask } => {
+                    let rhs = regs[*b as usize];
+                    if rhs == 0 {
+                        // §11.4.3: divide-by-zero yields all-X in 4-state,
+                        // which the two-state pipeline cannot produce.
+                        bail!();
+                    }
+                    regs[*d as usize] = (regs[*a as usize] / rhs) & mask;
+                }
+                TsInsn::Negate { d, s, mask } => {
+                    regs[*d as usize] = ((!regs[*s as usize]).wrapping_add(1)) & mask;
+                }
+                TsInsn::AShr { d, s, amt, w } => {
+                    let x = regs[*s as usize];
+                    let n = regs[*amt as usize];
+                    let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                    let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
+                    regs[*d as usize] = if n >= *w as u64 {
+                        if sign { m } else { 0 }
+                    } else {
+                        let sh = x >> n;
+                        let vac = (*w as u64) - n;
+                        let fill = if sign && vac < 64 {
+                            // Arithmetic fill: the top `n` bits (positions
+                            // [w-n, w)) shift in the sign. `vac >= 64` can only
+                            // mean `n == 0` on a wide register, whose fill is
+                            // zero (avoiding a `0u64 << 64` debug panic).
+                            ((1u64 << n).wrapping_sub(1)) << vac
+                        } else {
+                            0
+                        };
+                        (sh | fill) & m
+                    };
+                }
+                TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                    let idx = regs[*i as usize] as i64;
+                    let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                    if lo < 0 {
+                        lo = 0;
+                    }
+                    // OOB indices never reach the two-state arm (the 4-state
+                    // pass owns them), but guard the shift against `lo >= 64`
+                    // so a debug build cannot panic on a hypothetical caller.
+                    regs[*d as usize] = if (lo as u64) < 64 {
+                        (regs[*s as usize] >> lo as u64) & mask
+                    } else {
+                        0
+                    };
+                }
                 TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                 TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
                     // FSM streams run on the control executor only.
@@ -3325,6 +3374,39 @@ impl Simulator {
                 TsInsn::WRange { d, s, lo, w } => {
                     let mut r = wshr(wregs[*s as usize], *lo as u32);
                     wmask_top(&mut r, *w);
+                    wregs[*d as usize] = r;
+                }
+                TsInsn::WAShr { d, s, amt, w } => {
+                    let x = wregs[*s as usize];
+                    let n = regs[*amt as usize];
+                    // Sign bit = MSB of an `w`-bit two's-complement value; the
+                    // window starting at bit `w-1` carries it in rel bit 0.
+                    let sign = (wget64(&x, *w - 1) & 1) != 0;
+                    // Arithmetic shift right by >= width saturates to the sign:
+                    // all-zero for a positive/zero value, all-ones for negative.
+                    let mut r = if n >= *w as u64 {
+                        if sign {
+                            let mut z = [u64::MAX; N];
+                            wmask_top(&mut z, *w as u16);
+                            z
+                        } else {
+                            [0u64; N]
+                        }
+                    } else if sign {
+                        // Logical right-shift then sign-fill bits [w-n, w).
+                        let r = wshr(x, n as u32);
+                        let mut fill = [u64::MAX; N];
+                        wmask_top(&mut fill, *w as u16);
+                        let fill = wshl(fill, (*w as u32) - (n as u32));
+                        let mut acc = [0u64; N];
+                        for i in 0..N {
+                            acc[i] = r[i] | fill[i];
+                        }
+                        acc
+                    } else {
+                        wshr(x, n as u32)
+                    };
+                    wmask_top(&mut r, *w as u16);
                     wregs[*d as usize] = r;
                 }
                 TsInsn::RangeFromW { d, s, lo, mask } => {
@@ -3854,6 +3936,46 @@ impl Simulator {
                         }
                         r!(*d) = (r!(*a) % rhs) & mask;
                     }
+                    TsInsn::Div { d, a, b, mask } => {
+                        let rhs = r!(*b);
+                        if rhs == 0 {
+                            return false;
+                        }
+                        r!(*d) = (r!(*a) / rhs) & mask;
+                    }
+                    TsInsn::Negate { d, s, mask } => {
+                        r!(*d) = (!r!(*s)).wrapping_add(1) & mask;
+                    }
+                    TsInsn::AShr { d, s, amt, w } => {
+                        let x = r!(*s);
+                        let n = r!(*amt);
+                        let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                        let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
+                        r!(*d) = if n >= *w as u64 {
+                            if sign { m } else { 0 }
+                        } else {
+                            let sh = x >> n;
+                            let vac = (*w as u64) - n;
+                            let fill = if sign && vac < 64 {
+                                ((1u64 << n).wrapping_sub(1)) << vac
+                            } else {
+                                0
+                            };
+                            (sh | fill) & m
+                        };
+                    }
+                    TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                        let idx = r!(*i) as i64;
+                        let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                        if lo < 0 {
+                            lo = 0;
+                        }
+                        r!(*d) = if (lo as u64) < 64 {
+                            (r!(*s) >> lo as u64) & mask
+                        } else {
+                            0
+                        };
+                    }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
                         // FSM streams run on the control executor only.
@@ -4167,6 +4289,7 @@ impl Simulator {
                     | TsInsn::WElemStoreNba(..)
                     | TsInsn::WNot { .. }
                     | TsInsn::WRange { .. }
+                    | TsInsn::WAShr { .. }
                     | TsInsn::RangeFromW { .. }
                     | TsInsn::BitFromW { .. }
                     | TsInsn::WConcat { .. }
@@ -5506,6 +5629,47 @@ impl Simulator {
                         }
                         (*rp.add(*d as usize)) = ((*rp.add(*a as usize)) % rhs) & mask;
                     }
+                    TsInsn::Div { d, a, b, mask } => {
+                        let rhs = *rp.add(*b as usize);
+                        if rhs == 0 {
+                            return false;
+                        }
+                        (*rp.add(*d as usize)) = ((*rp.add(*a as usize)) / rhs) & mask;
+                    }
+                    TsInsn::Negate { d, s, mask } => {
+                        (*rp.add(*d as usize)) =
+                            (!*rp.add(*s as usize)).wrapping_add(1) & mask;
+                    }
+                    TsInsn::AShr { d, s, amt, w } => {
+                        let x = *rp.add(*s as usize);
+                        let n = *rp.add(*amt as usize);
+                        let m = if *w >= 64 { u64::MAX } else { (1u64 << *w) - 1 };
+                        let sign = (*w > 0) && (*w <= 64) && ((x >> (*w - 1)) & 1) != 0;
+                        (*rp.add(*d as usize)) = if n >= *w as u64 {
+                            if sign { m } else { 0 }
+                        } else {
+                            let sh = x >> n;
+                            let vac = (*w as u64) - n;
+                            let fill = if sign && vac < 64 {
+                                ((1u64 << n).wrapping_sub(1)) << vac
+                            } else {
+                                0
+                            };
+                            (sh | fill) & m
+                        };
+                    }
+                    TsInsn::RangeSelW { d, s, i, w, down, mask } => {
+                        let idx = *rp.add(*i as usize) as i64;
+                        let mut lo = if *down { idx - (*w as i64 - 1) } else { idx };
+                        if lo < 0 {
+                            lo = 0;
+                        }
+                        (*rp.add(*d as usize)) = if (lo as u64) < 64 {
+                            ((*rp.add(*s as usize)) >> lo as u64) & mask
+                        } else {
+                            0
+                        };
+                    }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
                     TsInsn::WaitEdge { ix, resume } => {
                         self.fsm_suspend = Some((*resume, FsmWait::Edge(*ix)));
@@ -5897,6 +6061,7 @@ impl Simulator {
                     | TsInsn::WElemStoreNba(..)
                     | TsInsn::WNot { .. }
                     | TsInsn::WRange { .. }
+                    | TsInsn::WAShr { .. }
                     | TsInsn::RangeFromW { .. }
                     | TsInsn::BitFromW { .. }
                     | TsInsn::WConcat { .. }
@@ -6395,8 +6560,12 @@ impl Simulator {
             mut e: &'a Expression,
             module: &ElaboratedModule,
         ) -> Option<std::borrow::Cow<'a, str>> {
-            while let ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } = &e.kind {
-                e = expr;
+            loop {
+                match &e.kind {
+                    ExprKind::Index { expr, .. } => e = expr,
+                    ExprKind::RangeSelect(__z) => e = &__z.expr,
+                    _ => break,
+                }
             }
             match &e.kind {
                 ExprKind::Ident(h) => Some(Simulator::flat_ident_name(h, module)),
@@ -6654,13 +6823,13 @@ impl Simulator {
 
     pub(super) fn expr_has_sampled_call(e: &Expression) -> bool {
         match &e.kind {
-            ExprKind::SystemCall { name, args } => {
+            ExprKind::SystemCall(bx_system_call) => {let (name, args) = (&bx_system_call.name, &bx_system_call.args);
                 matches!(
                     name.as_str(),
                     "$rose" | "$fell" | "$stable" | "$changed" | "$past"
                 ) || args.iter().any(Self::expr_has_sampled_call)
             }
-            ExprKind::Call { args, .. } => args.iter().any(Self::expr_has_sampled_call),
+            ExprKind::Call(bx_call) => { let args = &bx_call.args; args.iter().any(Self::expr_has_sampled_call) },
             ExprKind::Binary { left, right, .. } => {
                 Self::expr_has_sampled_call(left) || Self::expr_has_sampled_call(right)
             }
@@ -7012,13 +7181,8 @@ impl Simulator {
                     let mut out: Vec<u64> = Vec::new();
                     for ins in cb.instructions.iter() {
                         match ins {
-                            EI::NbaAssign(sig, ..)
-                            | EI::NbaAssignConst(sig, ..)
-                            | EI::NbaAssignRange(sig, ..)
-                            | EI::NbaAssignRangeDyn(sig, ..)
-                            | EI::NbaAssignBitDyn(sig, ..)
-                            | EI::NbaAssignArrayRead(sig, ..) => out.push(*sig as u64),
-                            EI::NbaAssignArray(arr, ..) | EI::NbaAssignArrayRange(arr, ..) => {
+                            EI::NbaAssign(sig, ..) => out.push(*sig as u64), EI::NbaAssignConst(b_nba_assign_const) => { let (sig, _, _) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width); out.push(*sig as u64) }, EI::NbaAssignRange(b_nba_assign_range) => { let (sig, _, _, _) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); out.push(*sig as u64) }, EI::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (sig, _, _, _) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); out.push(*sig as u64) }, EI::NbaAssignBitDyn(sig, ..) => out.push(*sig as u64), EI::NbaAssignArrayRead(b_nba_assign_array_read) => { let (sig, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); out.push(*sig as u64) },
+                            EI::NbaAssignArray(b_nba_assign_array) => { let (arr, _, _, _) = (&b_nba_assign_array.array, &b_nba_assign_array.index_reg, &b_nba_assign_array.value_reg, &b_nba_assign_array.width); {
                                 // Array targets: key on the dense base id (or
                                 // a name hash for Named arrays), tagged above
                                 // the signal-id space.
@@ -7035,7 +7199,24 @@ impl Simulator {
                                     }
                                 };
                                 out.push(key | (1u64 << 63));
-                            }
+                            } }, EI::NbaAssignArrayRange(b_nba_assign_array_range) => { let (arr, _, _, _, _) = (&b_nba_assign_array_range.array, &b_nba_assign_array_range.index_reg, &b_nba_assign_array_range.hi_reg, &b_nba_assign_array_range.lo_reg, &b_nba_assign_array_range.value_reg); {
+                                // Array targets: key on the dense base id (or
+                                // a name hash for Named arrays), tagged above
+                                // the signal-id space.
+                                let key = match arr.as_ref() {
+                                    super::bytecode::ArrayOperand::Dense { first_id, .. } => {
+                                        *first_id as u64
+                                    }
+                                    super::bytecode::ArrayOperand::Named(n) => {
+                                        let mut h: u64 = 1469598103934665603;
+                                        for b in n.as_bytes() {
+                                            h = (h ^ *b as u64).wrapping_mul(1099511628211);
+                                        }
+                                        h
+                                    }
+                                };
+                                out.push(key | (1u64 << 63));
+                            } }
                             _ => {}
                         }
                     }
@@ -7790,12 +7971,7 @@ impl Simulator {
                 let mut seen: Vec<usize> = Vec::new();
                 for insn in &cb.instructions {
                     let id = match insn {
-                        super::bytecode::Insn::NbaAssign(id, _, _)
-                        | super::bytecode::Insn::NbaAssignConst(id, _, _)
-                        | super::bytecode::Insn::NbaAssignRange(id, _, _, _)
-                        | super::bytecode::Insn::NbaAssignBitDyn(id, _, _)
-                        | super::bytecode::Insn::NbaAssignArrayRead(id, _, _, _)
-                        | super::bytecode::Insn::NbaAssignRangeDyn(id, _, _, _) => *id,
+                        super::bytecode::Insn::NbaAssign(id, _, _) => *id, super::bytecode::Insn::NbaAssignConst(b_nba_assign_const1) => { let (id, _, _) = (&b_nba_assign_const1.signal_id, &b_nba_assign_const1.val, &b_nba_assign_const1.width); *id }, super::bytecode::Insn::NbaAssignRange(b_nba_assign_range1) => { let (id, _, _, _) = (&b_nba_assign_range1.signal_id, &b_nba_assign_range1.hi, &b_nba_assign_range1.lo, &b_nba_assign_range1.value_reg); *id }, super::bytecode::Insn::NbaAssignBitDyn(id, _, _) => *id, super::bytecode::Insn::NbaAssignArrayRead(b_nba_assign_array_read1) => { let (id, _, _, _) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width); *id }, super::bytecode::Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (id, _, _, _) = (&b_nba_assign_range_dyn1.signal_id, &b_nba_assign_range_dyn1.hi_reg, &b_nba_assign_range_dyn1.lo_reg, &b_nba_assign_range_dyn1.value_reg); *id },
                         _ => continue,
                     };
                     let id = id as usize;
@@ -7885,11 +8061,13 @@ impl Simulator {
                         | BcInsn::NbaAssignArray(..)
                         | BcInsn::NbaAssignArrayRange(..)
                         | BcInsn::BlockingAssignArrayRange(..) => return false,
-                        BcInsn::NbaAssignRange(id, _, _, _) | BcInsn::NbaAssignBitDyn(id, _, _)
-                            if (!unlock_range
+                        BcInsn::NbaAssignRange(b_nba_assign_range2) if (!unlock_range
+                                || nba_writer_count.get(&(b_nba_assign_range2.signal_id as usize)).copied().unwrap_or(0)
+                                    > 1) => { let (_, _, _, _) = (&b_nba_assign_range2.signal_id, &b_nba_assign_range2.hi, &b_nba_assign_range2.lo, &b_nba_assign_range2.value_reg); {
+                            return false;
+                        } }, BcInsn::NbaAssignBitDyn(id, _, _) if (!unlock_range
                                 || nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0)
-                                    > 1) =>
-                        {
+                                    > 1) => {
                             return false;
                         }
                         // WHOLE-SIGNAL NBA to a multi-writer target. The
@@ -7909,13 +8087,13 @@ impl Simulator {
                         // never collide at run time, but are demoted anyway.
                         // Measured cost of that conservatism is in the
                         // `[PURITY]` line below.
-                        BcInsn::NbaAssign(id, _, _)
-                        | BcInsn::NbaAssignConst(id, _, _)
-                        | BcInsn::NbaAssignArrayRead(id, _, _, _)
-                            if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 =>
-                        {
+                        BcInsn::NbaAssign(id, _, _) if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 => {
                             return false;
-                        }
+                        }, BcInsn::NbaAssignConst(b_nba_assign_const2) if nba_writer_count.get(&(b_nba_assign_const2.signal_id as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _) = (&b_nba_assign_const2.signal_id, &b_nba_assign_const2.val, &b_nba_assign_const2.width); {
+                            return false;
+                        } }, BcInsn::NbaAssignArrayRead(b_nba_assign_array_read2) if nba_writer_count.get(&(b_nba_assign_array_read2.dst_sig as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _, _) = (&b_nba_assign_array_read2.dst_sig, &b_nba_assign_array_read2.array, &b_nba_assign_array_read2.idx_sig, &b_nba_assign_array_read2.width); {
+                            return false;
+                        } }
                         _ => {}
                     }
                 }
@@ -7996,13 +8174,13 @@ impl Simulator {
                         | Insn::NbaAssignRange(..)
                         | Insn::NbaAssignRangeDyn(..) => 4,
                         Insn::NbaAssignArray(..) | Insn::NbaAssignArrayRange(..) => 5,
-                        Insn::NbaAssign(id, _, _)
-                        | Insn::NbaAssignConst(id, _, _)
-                        | Insn::NbaAssignArrayRead(id, _, _, _)
-                            if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 =>
-                        {
+                        Insn::NbaAssign(id, _, _) if nba_writer_count.get(&(*id as usize)).copied().unwrap_or(0) > 1 => {
                             6
-                        }
+                        }, Insn::NbaAssignConst(b_nba_assign_const3) if nba_writer_count.get(&(b_nba_assign_const3.signal_id as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _) = (&b_nba_assign_const3.signal_id, &b_nba_assign_const3.val, &b_nba_assign_const3.width); {
+                            6
+                        } }, Insn::NbaAssignArrayRead(b_nba_assign_array_read3) if nba_writer_count.get(&(b_nba_assign_array_read3.dst_sig as usize)).copied().unwrap_or(0) > 1 => { let (_, _, _, _) = (&b_nba_assign_array_read3.dst_sig, &b_nba_assign_array_read3.array, &b_nba_assign_array_read3.idx_sig, &b_nba_assign_array_read3.width); {
+                            6
+                        } }
                         _ => continue,
                     };
                     seen[c] = true;
@@ -8037,12 +8215,7 @@ impl Simulator {
                 let mut v = Vec::new();
                 for insn in &cb.instructions {
                     let id = match insn {
-                        Insn::NbaAssign(id, _, _)
-                        | Insn::NbaAssignConst(id, _, _)
-                        | Insn::NbaAssignRange(id, _, _, _)
-                        | Insn::NbaAssignBitDyn(id, _, _)
-                        | Insn::NbaAssignArrayRead(id, _, _, _)
-                        | Insn::NbaAssignRangeDyn(id, _, _, _) => *id,
+                        Insn::NbaAssign(id, _, _) => *id, Insn::NbaAssignConst(b_nba_assign_const4) => { let (id, _, _) = (&b_nba_assign_const4.signal_id, &b_nba_assign_const4.val, &b_nba_assign_const4.width); *id }, Insn::NbaAssignRange(b_nba_assign_range3) => { let (id, _, _, _) = (&b_nba_assign_range3.signal_id, &b_nba_assign_range3.hi, &b_nba_assign_range3.lo, &b_nba_assign_range3.value_reg); *id }, Insn::NbaAssignBitDyn(id, _, _) => *id, Insn::NbaAssignArrayRead(b_nba_assign_array_read4) => { let (id, _, _, _) = (&b_nba_assign_array_read4.dst_sig, &b_nba_assign_array_read4.array, &b_nba_assign_array_read4.idx_sig, &b_nba_assign_array_read4.width); *id }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn2) => { let (id, _, _, _) = (&b_nba_assign_range_dyn2.signal_id, &b_nba_assign_range_dyn2.hi_reg, &b_nba_assign_range_dyn2.lo_reg, &b_nba_assign_range_dyn2.value_reg); *id },
                         _ => continue,
                     };
                     let id = id as usize;

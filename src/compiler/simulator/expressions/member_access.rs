@@ -76,9 +76,9 @@ impl Simulator {
             idx.push(i2);
             cur = b;
         }
-        let ExprKind::MemberAccess { expr: sb, member } = &cur.kind else {
+        let ExprKind::MemberAccess(bx_member_access) = &cur.kind else {
             return None;
-        };
+        };let (sb, member) = (&bx_member_access.expr, &bx_member_access.member);
         let su = self.chain_base_packed_struct(sb)?;
         let m_dt = su
             .members
@@ -151,14 +151,14 @@ impl Simulator {
         // (`storage::s.f`) reads it through the current object.
         if matches!(
             expr.kind,
-            ExprKind::Index { .. } | ExprKind::MemberAccess { .. }
+            ExprKind::Index { .. } | ExprKind::MemberAccess(_)
         ) && let Some(this_rel) = self.class_qualified_canon(expr)
         {
             let folded = Expression::new(
-                ExprKind::MemberAccess {
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(this_rel),
                     member: member.clone(),
-                },
+                })),
                 expr.span,
             );
             return self.eval_expr_ctx(&folded, ctx_width);
@@ -214,15 +214,12 @@ impl Simulator {
         // §8.25/§26.3: `pkg::Cls::static_prop` (what `pkg::Cls#(..)::prop`
         // reads once its specialization is active): the class package
         // `pkg` holds.
-        if let ExprKind::MemberAccess {
-            expr: pkg_e,
-            member: cls_m,
-        } = &expr.kind
-            && let ExprKind::Ident(ph) = &pkg_e.kind
+        if let ExprKind::MemberAccess(bx_member_access1) = &expr.kind
+            && let ExprKind::Ident(ph) = &bx_member_access1.expr.kind
             && ph.path.len() == 1
             && ph.path[0].selects.is_empty()
             && self.module.packages.contains(&ph.path[0].name.name)
-        {
+        {let (_pkg_e, cls_m) = (&bx_member_access1.expr, &bx_member_access1.member);
             // The class by the name its specialization keys statics with
             // (`P`); the qualified entry only for a class renamed because
             // another package declares the same name.
@@ -265,7 +262,7 @@ impl Simulator {
         // the plain element select so the flat member paths below
         // resolve (labels pass through a constant part-select).
         if let ExprKind::Index { expr: ib, index } = &expr.kind {
-            if let ExprKind::RangeSelect { expr: rs_base, .. } = &ib.kind {
+            if let ExprKind::RangeSelect(bx_range_select) = &ib.kind {let rs_base = &bx_range_select.expr;
                 if let ExprKind::Ident(h) = &rs_base.kind {
                     let nm = self.resolve_hier_name(h);
                     let elemish = self
@@ -280,7 +277,7 @@ impl Simulator {
                             .is_some_and(|d| d.len() > 1);
                     if elemish {
                         let norm = Expression::new(
-                            ExprKind::MemberAccess {
+                            ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(Expression::new(
                                     ExprKind::Index {
                                         expr: rs_base.clone(),
@@ -289,7 +286,7 @@ impl Simulator {
                                     expr.span,
                                 )),
                                 member: member.clone(),
-                            },
+                            })),
                             expr.span,
                         );
                         return self.eval_expr_ctx(&norm, ctx_width);
@@ -311,7 +308,7 @@ impl Simulator {
         }
         // §27.6: through an indexed scope, `gen[1].cb.a` reads the block of
         // copy 1 (`u[0].cb.a`, of an instance-array element).
-        if matches!(expr.kind, ExprKind::MemberAccess { .. })
+        if matches!(expr.kind, ExprKind::MemberAccess(_))
             && let Some(flat) = self.clocking_indexed_term_as_ident(expr)
             && let ExprKind::Ident(h) = &flat.kind
         {
@@ -378,7 +375,7 @@ impl Simulator {
         }
         // §8.23: `outer_c::inner_c::I` in a subroutine body — a constant of a
         // NESTED class, registered under its scoped name.
-        if let ExprKind::MemberAccess { .. } = &expr.kind
+        if let ExprKind::MemberAccess(_bx_member_access2) = &expr.kind
             && Self::member_chain_root(expr).is_some_and(|r| self.module.classes.contains_key(r))
             && let Some(cls) = Self::expr_scoped_chain_key(expr)
             && self.module.classes.contains_key(&cls)
@@ -486,10 +483,10 @@ impl Simulator {
         // §7.3.2 tagged-union member read (`t.Valid`, `arr[i].Val`, `ip.Jmp.JmpC.addr`).
         if self.design_has_tagged_unions() {
             let full = Expression::new(
-                ExprKind::MemberAccess {
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: expr.clone(),
                     member: member.clone(),
-                },
+                })),
                 member.span,
             );
             if let Some(v) = self.read_tagged_union_member_chain(&full) {
@@ -748,7 +745,7 @@ impl Simulator {
                     }
                     Some(an)
                 }
-                ExprKind::MemberAccess { .. } => {
+                ExprKind::MemberAccess(_bx_member_access3) => {
                     self.expr_assoc_name(idx_base).map(std::borrow::Cow::Owned)
                 }
                 _ => None,
@@ -844,7 +841,7 @@ impl Simulator {
             // produce it), so only the base's TYPE is resolved here.
             if matches!(
                 &expr.kind,
-                ExprKind::Call { .. } | ExprKind::MemberAccess { .. }
+                ExprKind::Call(_) | ExprKind::MemberAccess(_)
             ) {
                 if let Some(su) = self.chain_base_packed_struct(expr) {
                     let (fields, total) = self.packed_agg_layout(&su);
@@ -907,7 +904,7 @@ impl Simulator {
                     }
                 }
                 // For Call base, try the function's return type name
-                ExprKind::Call { func, .. } => {
+                ExprKind::Call(bx_call) => {let func = &bx_call.func;
                     if let ExprKind::Ident(h) = &func.kind {
                         // Look up function return type from packed_struct_fields
                         // (we register it there for nettype resolver functions)
@@ -961,7 +958,7 @@ impl Simulator {
                         })
                         .or_else(|| self.module.var_decl_types.get(&*base_name).cloned())
                         .or_else(|| {
-                            if let ExprKind::Call { func, .. } = &expr.kind {
+                            if let ExprKind::Call(bx_call1) = &expr.kind {let func = &bx_call1.func;
                                 self.call_return_type(func).or_else(|| {
                                     if let ExprKind::Ident(h) = &func.kind
                                         && let Some(fn_name) =
@@ -1009,7 +1006,7 @@ impl Simulator {
                 let fields_opt: Option<Vec<(String, u32, u32, bool)>> = from_packed
                     .or_else(|| {
                         // For Call base: resolve the function's return type
-                        if let ExprKind::Call { func, .. } = &expr.kind {
+                        if let ExprKind::Call(bx_call2) = &expr.kind {let func = &bx_call2.func;
                             let ret_dt = self.call_return_type(func).or_else(|| {
                                 if let ExprKind::Ident(h) = &func.kind {
                                     let fn_name = h.path.last()?.name.name.as_str();
@@ -1265,7 +1262,7 @@ impl Simulator {
             let mut cur_expr: &Expression = expr;
             loop {
                 match &cur_expr.kind {
-                    ExprKind::MemberAccess { expr: b, member: m } => {
+                    ExprKind::MemberAccess(bx_member_access4) => {let (b, m) = (&bx_member_access4.expr, &bx_member_access4.member);
                         field_path.push(m.name.clone());
                         cur_expr = b.as_ref();
                     }
@@ -1312,10 +1309,10 @@ impl Simulator {
                     }
                     // §7.4.2: root may itself be a struct-member path
                     // (`main.sub_list[0].f`) — mirror of assign_value.
-                    ExprKind::MemberAccess { .. } => {
+                    ExprKind::MemberAccess(_bx_member_access5) => {
                         let mut segs: Vec<String> = Vec::new();
                         let mut c = cur_expr;
-                        while let ExprKind::MemberAccess { expr: b, member: m } = &c.kind {
+                        while let ExprKind::MemberAccess(bx_member_access6) = &c.kind {let (b, m) = (&bx_member_access6.expr, &bx_member_access6.member);
                             segs.push(m.name.clone());
                             c = b.as_ref();
                         }
@@ -1583,7 +1580,7 @@ impl Simulator {
                     Some(self.resolve_hier_name(h).into_owned()),
                 ),
                 ExprKind::This => (Some("this".to_string()), None),
-                ExprKind::MemberAccess { .. } | ExprKind::Ident(_) if handle == 0 => {
+                ExprKind::MemberAccess(_) | ExprKind::Ident(_) if handle == 0 => {
                     // §8.9: a static through a null property.
                     if let Some((o, p)) = self.handle_chain_owner(expr) {
                         if let Some((cn, spec)) =

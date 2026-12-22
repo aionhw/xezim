@@ -205,7 +205,7 @@ pub(super) struct BulkCopyRun {
 ///   re-evaluates the gate, which restores the mask with the current value
 ///   of the masked input in hand (same-delta changes of both inputs are
 ///   read together).
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct CtlGate {
     /// The original binary gate or mux.
     pub(super) op: FusedGate,
@@ -301,19 +301,33 @@ pub(super) struct UdpRuntime {
     /// table for small UDPs. Values are 0, 1, or 2 (=x).
     pub(super) transition_lut: Option<Arc<[u8]>>,
     /// Number of ternary input vectors (`3 ^ input_count`) in the LUT.
-    pub(super) lut_input_states: usize,
+    pub(super) lut_input_states: u32,
     /// Cached ternary encoding of the last input vector. The LUT path can
     /// compare and index this directly instead of rebuilding previous inputs.
-    pub(super) input_state_idx: usize,
+    pub(super) input_state_idx: u32,
     /// When only one input can cause a state transition, identify that port
     /// and the previous/current trit pairs worth evaluating. Other pairs can
     /// update the cached trit and return without reading the remaining ports.
     pub(super) event_input: Option<u8>,
     pub(super) event_transition_mask: u16,
+    /// Cached `3 ^ event_input`, so the event path skips the per-eval `pow`
+    /// (P6). Only meaningful when `event_input` is `Some`.
+    pub(super) event_place: u32,
+    /// Cached value of the `event_input` trit as encoded in `input_state_idx`,
+    /// so an inactive edge skips the per-eval `/` + `%` to read it back (P6).
+    /// Kept in step with every `input_state_idx` write.
+    pub(super) prev_event_code: u8,
+    /// Per-terminal variable rank (`>=0`) or constant marker (`-1`), matching
+    /// the folded (variable-only) LUT indexing: `input_state_idx` and
+    /// `lut_input_states` count only the variable terminals.
+    pub(super) fold_rank: Vec<i8>,
     /// Current output/state level: 0,1,2(=x).
     pub(super) state: u8,
-    /// Previous input levels (0,1,2); 255 = uninitialised (first eval).
-    pub(super) prev_inputs: Vec<u8>,
+    /// Previous input levels (0,1,2); 255 = uninitialised (first eval). Only
+    /// allocated (and read/written) on the row-matching fallback path — the
+    /// transition-LUT path tracks the previous vector via `input_state_idx`
+    /// and never touches this Vec.
+    pub(super) prev_inputs: Option<Vec<u8>>,
     pub(super) initialized: bool,
     /// True once we've warned about a no-match with a delayed multibit output.
     pub(super) warned: bool,
@@ -338,7 +352,7 @@ pub(super) enum GateBin {
     Xor,
 }
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) enum FusedGate {
     /// dst = src, or dst = ~src when invert
     Buf1 {
@@ -369,6 +383,17 @@ pub(super) enum FusedGate {
         inputs: [BitRef; 3],
         input_count: u8,
         table: u64,
+    },
+    /// Zero-delay combinational UDP with 4..=10 variable inputs folded into a
+    /// dedicated 3^n compact current-input truth table (n≤3 keeps `UdpLut3`
+    /// above). Constant-tied terminals are folded in at build, so `input_count`
+    /// counts only the variable inputs and the table holds just `3^n` bytes,
+    /// not the sequential `3^(2n+1)` dense cube. Reads exist via the shared
+    /// table, so it stays cheap to clone like the rest of the fused line.
+    UdpCombLut {
+        dst: BitRef,
+        inputs: Box<[BitRef]>,
+        table: std::sync::Arc<[u8]>,
     },
 }
 
@@ -434,7 +459,8 @@ pub(super) mod edgesel_writers {
     pub(in crate::compiler::simulator) fn base_ident(e: &Expression) -> Option<String> {
         match &e.kind {
             ExprKind::Paren(inner) => base_ident(inner),
-            ExprKind::Index { expr, .. } | ExprKind::RangeSelect { expr, .. } => base_ident(expr),
+            ExprKind::Index { expr, .. } => { base_ident(expr) },
+            ExprKind::RangeSelect(bx_range_select) => { let expr = &bx_range_select.expr; base_ident(expr) },
             ExprKind::Ident(h) => Some(
                 h.path
                     .iter()
@@ -735,6 +761,9 @@ pub(super) struct CombEntryCold {
     /// read signals accessed through a collapsed identity input port formal,
     /// for top-scope non-`always_comb` entries checked by `fire_time0_input_port_blocks`.
     pub(super) alias_t0_reads: Option<Box<Vec<(usize, u8)>>>,
+    /// Indices into `input_port_actuals` for zero-signal-ID actual expressions
+    /// whose preserved spans were substituted into this plain always block.
+    pub(super) time0_const_port_reads: Option<Box<Vec<u32>>>,
     /// Packed-arena segments (`packed_seg_idx`) read as whole/dynamic unpacked arrays (#1716).
     pub(super) read_packed_segs: Vec<usize>,
     /// Signal-ID ranges `(first_id, end_id)` for large non-packed unpacked arrays
