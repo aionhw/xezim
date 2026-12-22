@@ -10,6 +10,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve string collection writes by the selected class property, even
+  when a struct field has the same name (§6.16, §7.4).
+- Keep nested interface global clocks in their declaring scope, resolve
+  constant-function fields using the local declaration, and lower fixed
+  unpacked array conditionals element by element (§7.6, §11.4.11, §13.4.3,
+  §14.14).
+- Preserve packed typedef widths in UPF retention, exclude continuously
+  driven signals from retained storage, and resolve isolation lane
+  indices in the instantiating generate scope. Declare supply nets by
+  their own names even when a port has the same name (IEEE 1801 §6.21,
+  §6.41, §6.49, §9.7).
 - Retain the packed shape of struct members selected through unpacked
   subroutine formals and traverse typedef-declared collections by their
   unpacked bounds in compiled `foreach` loops (§7.2, §12.7.3, §13.5.1).
