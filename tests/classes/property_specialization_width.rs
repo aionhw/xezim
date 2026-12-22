@@ -51,10 +51,16 @@ module top;
     payload_t item;
     box#(N)::item_t q[$], a[2];
     function void check_item();
-      q.push_back('1);
+      q.push_back('0);
+      q[0].data = '1;
+      q[0].tag = 4'h3;
+      a[0] = '0;
+      a[0].data = '1;
+      a[0].tag = 4'h3;
       item.data = '1;
       item.tag = 4'h3;
-      $display("T|%0d %0d %0d %h", $bits(item), $bits(q[0]), $bits(a[0]), 16'(item));
+      $display("T|%0d %0d %0d %h %h %h", $bits(item), $bits(q[0]), $bits(a[0]),
+               16'(item), 16'(q[0]), 16'(a[0]));
     endfunction
   endclass
   class child #(int N=4) extends bag#(N+2); endclass
@@ -81,10 +87,10 @@ endmodule
     assert_eq!(
         lines,
         [
-            "T|9 9 9 01f3",
-            "T|7 7 7 0073",
-            "T|10 10 10 03f3",
-            "T|9 9 9 01f3"
+            "T|9 9 9 01f3 01f3 01f3",
+            "T|7 7 7 0073 0073 0073",
+            "T|10 10 10 03f3 03f3 03f3",
+            "T|9 9 9 01f3 01f3 01f3"
         ]
     );
 }

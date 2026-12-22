@@ -49,6 +49,25 @@ module top; word_t [1:0][1:0] packed_words; child u(.a(packed_words[1])); endmod
     );
 }
 
+/// IEEE 1800 §7.6 and §23.3.3.1. A packed port cannot implicitly flatten
+/// a whole unpacked array, even when the total widths agree.
+#[test]
+fn an_unpacked_array_is_not_a_packed_port_actual() {
+    let error = simulate(
+        r#"
+module child(input logic [7:0] data); endmodule
+module top; logic [3:0] words[2]; child u(.data(words)); endmodule
+"#,
+        10,
+    )
+    .err()
+    .expect("reject incompatible port");
+    assert!(
+        error.contains("packed and unpacked array types are incompatible"),
+        "{error}"
+    );
+}
+
 /// §23.4. Identically named nested interfaces and modules are independent.
 #[test]
 fn nested_definitions_are_local_to_the_declaring_module() {
