@@ -5936,6 +5936,7 @@ impl Simulator {
             shadowed_prop_names: HashSet::default(),
             struct_member_direct: Vec::new(),
             struct_pattern_ids: HashMap::default(),
+            udn_fieldwise_leaves: HashSet::default(),
             shadowed_prop_mask: 0,
             constraint_scopes: HashMap::default(),
             inline_constraint_scope: None,

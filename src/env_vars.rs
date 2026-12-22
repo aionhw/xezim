@@ -707,6 +707,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Parallel: disable parallel range-partitioned apply",
     ),
     (
+        "XEZIM_NO_UDN_FIELDWISE",
+        "Nets: resolve a field-separable struct nettype as one call per update, not per member",
+    ),
+    (
         "XEZIM_OOB_SELECT",
         "Semantics: `whole` makes a partially out-of-range part-select read x as a whole (some tools); default follows IEEE 1800 11.5.1, where only the out-of-range bits read x",
     ),
