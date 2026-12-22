@@ -161,13 +161,16 @@ fn bare_names_and_dash_c() {
 /// list, and `-coverage` then takes no value.
 #[test]
 fn coverage_type_lists() {
-    use xezim::compiler::simulator::{KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE};
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE;
+    use xezim::compiler::simulator::{KIND_BRANCH, KIND_CONDITION, KIND_STATEMENT, KIND_TOGGLE};
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION;
     let none = String::new();
     assert_eq!(coverage_types("all"), Some((all, none.clone())));
     assert_eq!(coverage_types("ALL"), Some((all, none.clone())));
     assert_eq!(coverage_types("A"), Some((all, none.clone())));
-    assert_eq!(coverage_types("B:T"), Some((all, none.clone())));
+    assert_eq!(
+        coverage_types("B:T"),
+        Some((KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE, none.clone()))
+    );
     assert_eq!(
         coverage_types("b"),
         Some((KIND_STATEMENT | KIND_BRANCH, none.clone()))
@@ -201,12 +204,12 @@ fn coverage_types_never_take_a_source_file() {
         (
             d.clone(),
             &["-f", "cfg/all.f"][..],
-            "\"statement\", \"branch\", \"toggle\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\"",
         ),
         (
             d.join("cfg"),
             &["-coverage", "all"],
-            "\"statement\", \"branch\", \"toggle\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\"",
         ),
         (d.clone(), &["-f", "cfg/toggle.f"], "\"toggle\""),
     ] {

@@ -866,13 +866,13 @@ fn compatible_spellings() {
         let k = json[start..start + json[start..].find(']').unwrap()].to_string();
         (k, String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let all = "\"statement\", \"branch\", \"toggle\"";
+    let all = "\"statement\", \"branch\", \"toggle\", \"condition\"";
     let (k, err) = kinds(&["+cover=sbcf"]);
-    assert_eq!(k, "\"statement\", \"branch\"");
+    assert_eq!(k, "\"statement\", \"branch\", \"condition\"");
     assert_eq!(
         err.matches(
-            "Warning: +cover=sbcf: xezim has no condition (c), FSM (f) coverage; \
-                     collecting statement, branch coverage"
+            "Warning: +cover=sbcf: xezim has no FSM (f) coverage; \
+                     collecting statement, branch, condition coverage"
         )
         .count(),
         1,
@@ -884,7 +884,10 @@ fn compatible_spellings() {
     assert_eq!(kinds(&["-coverage", "+cover=s"]).0, "\"statement\"");
     assert_eq!(kinds(&["-coverage", "all"]).0, all);
     assert_eq!(kinds(&["-coverage", "T"]).0, "\"toggle\"");
-    assert_eq!(kinds(&["-coverage", "b:t"]).0, all);
+    assert_eq!(
+        kinds(&["-coverage", "b:t"]).0,
+        "\"statement\", \"branch\", \"toggle\""
+    );
     let (k, err) = kinds(&["-coverage", "B:E:F:U"]);
     assert_eq!(k, "\"statement\", \"branch\"");
     assert_eq!(
