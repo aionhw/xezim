@@ -186,7 +186,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::RangeSelect(bx_range_select) => {let (base, left, right, kind) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right, &bx_range_select.kind);
                 let count = match kind {
-                    RangeKind::IndexedUp | RangeKind::IndexedDown => self.eval_const_expr(right),
+                    RangeKind::IndexedUp | RangeKind::IndexedDown => self.eval_const_self(right),
                     RangeKind::Constant => self
                         .eval_const_bound(left)
                         .zip(self.eval_const_bound(right))
@@ -759,7 +759,7 @@ impl<'a> BytecodeCompiler<'a> {
         match name {
             "$__xz_size_cast" => literal.or_else(|| {
                 args.first()
-                    .and_then(|a| self.eval_const_expr(a))
+                    .and_then(|a| self.eval_const_self(a))
                     .map(|n| n.max(1))
             }),
             "$__xz_named_cast" => literal.or_else(|| {
@@ -1051,7 +1051,7 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     RangeKind::IndexedUp | RangeKind::IndexedDown => self
-                        .eval_const_expr(right)
+                        .eval_const_self(right)
                         .map(|n| n.saturating_mul(ew))
                         .unwrap_or_else(|| self.expr_max_width(base)),
                 }
@@ -1155,7 +1155,7 @@ impl<'a> BytecodeCompiler<'a> {
                 _ => 1,
             },
             ExprKind::Replication(bx_replication) => {let (count, exprs) = (&bx_replication.count, &bx_replication.exprs);
-                let n = self.eval_const_expr(count).unwrap_or(0);
+                let n = self.eval_const_self(count).unwrap_or(0);
                 let inner: u32 = exprs.iter().map(|e| self.expr_max_width(e)).sum();
                 n * inner
             }

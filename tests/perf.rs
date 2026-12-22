@@ -157,3 +157,6 @@ mod pkg_call_loop;
 
 #[path = "perf/pkg_call_scope.rs"]
 mod pkg_call_scope;
+
+#[path = "perf/ascending_select_stores.rs"]
+mod ascending_select_stores;

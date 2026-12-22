@@ -95,15 +95,15 @@ impl<'a> BytecodeCompiler<'a> {
         let (lo, hi): (i64, i64) = match &dims[0] {
             UD::Range { left, right, .. } => {
                 let (Some(l), Some(r)) = (
-                    self.eval_const_expr(left).map(|v| v as i64),
-                    self.eval_const_expr(right).map(|v| v as i64),
+                    self.eval_const_self(left).map(i64::from),
+                    self.eval_const_self(right).map(i64::from),
                 ) else {
                     return false;
                 };
                 (l.min(r), l.max(r))
             }
             UD::Expression { expr: e, .. } => {
-                let Some(n) = self.eval_const_expr(e).map(|v| v as i64) else {
+                let Some(n) = self.eval_const_self(e).map(i64::from) else {
                     return false;
                 };
                 if n <= 0 {
@@ -232,7 +232,7 @@ impl<'a> BytecodeCompiler<'a> {
         idx: &Expression,
     ) -> Option<RegId> {
         let ab = self.local_var_array.get(name)?.clone();
-        if let Some(k) = self.eval_const_expr(idx) {
+        if let Some(k) = self.eval_const_self(idx) {
             let i = (k as i64).checked_sub(ab.lo)?;
             let src = *ab.regs.get(usize::try_from(i).ok()?)?;
             let r = self.alloc_reg();
@@ -298,7 +298,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_local_fit(v);
             }
         }
-        if let Some(k) = self.eval_const_expr(idx) {
+        if let Some(k) = self.eval_const_self(idx) {
             let i = (k as i64).checked_sub(ab.lo)?;
             let dst = *ab.regs.get(usize::try_from(i).ok()?)?;
             self.emit(Insn::Move(dst, v));
@@ -627,7 +627,7 @@ impl<'a> BytecodeCompiler<'a> {
             match &expr.kind {
                 ExprKind::Index { expr, index } => {
                     let hier = collect(compiler, expr, indices)?;
-                    indices.push(compiler.eval_const_expr(index)?);
+                    indices.push(compiler.eval_const_self(index)?);
                     Some(hier)
                 }
                 ExprKind::Paren(inner) => collect(compiler, inner, indices),
@@ -745,7 +745,7 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Index { expr: base, index } = &expr.kind else {
             return None;
         };
-        let outer = self.eval_const_expr(index)?;
+        let outer = self.eval_const_self(index)?;
         let ExprKind::Ident(hier) = &base.kind else {
             return None;
         };
@@ -756,8 +756,8 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let id = self.lookup_signal_id(hier)?;
-        let l = self.eval_const_expr(left)?;
-        let r = self.eval_const_expr(right)?;
+        let l = self.eval_const_self(left)?;
+        let r = self.eval_const_self(right)?;
         let (lo, hi) = if l >= r { (r, l) } else { (l, r) };
         // §7.4.1: the element stride is the DECLARED element width, not the
         // slice width — `d[1][31:0]` on `logic [4:0][63:0] d` targets bits
@@ -813,7 +813,7 @@ impl<'a> BytecodeCompiler<'a> {
         if self.is_xz_literal(last_index) {
             return None;
         }
-        let mut subs: Vec<u32> = vec![self.eval_const_expr(last_index)?];
+        let mut subs: Vec<u32> = vec![self.eval_const_self(last_index)?];
         let mut cur = outer_base;
         let hier = loop {
             match &cur.kind {
@@ -821,7 +821,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if self.is_xz_literal(i) {
                         return None;
                     }
-                    subs.push(self.eval_const_expr(i)?);
+                    subs.push(self.eval_const_self(i)?);
                     cur = b;
                 }
                 ExprKind::Ident(h) => break h,
