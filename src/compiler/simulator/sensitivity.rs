@@ -34,6 +34,10 @@ thread_local! {
     /// Set by `star_sens_from_body` when the `@*` sensitivity it inferred
     /// keeps a variable the body itself writes (`take_star_kept_own_write`).
     static STAR_KEPT_OWN_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by `star_sens_from_body` when the `@*` sensitivity it inferred
+    /// has a variable that only a dead branch of the body writes
+    /// (`take_star_dead_write`).
+    static STAR_DEAD_WRITE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Enclosing class while collecting reads of a static class method body,
     /// so bare static properties and nested bare static calls resolve in that
     /// class hierarchy.
@@ -156,6 +160,23 @@ pub(super) struct ImplicitReadOrigins {
     whole: HashSet<String>,
     whole_writes: HashSet<String>,
     packed: HashMap<String, PackedAccesses>,
+}
+
+impl ImplicitReadOrigins {
+    /// These reads, beside the writes of `live`: the same body without its
+    /// dead branches, whose reads count and whose writes do not.
+    fn with_writes_of(mut self, live: Self) -> Self {
+        self.whole_writes = live.whole_writes;
+        for access in self.packed.values_mut() {
+            access.writes.clear();
+        }
+        for (name, access) in live.packed {
+            let own = self.packed.entry(name).or_default();
+            own.width = access.width;
+            own.writes = access.writes;
+        }
+        self
+    }
 }
 
 #[derive(Default)]
@@ -3598,7 +3619,38 @@ impl Simulator {
         // §9.2.2.2: `@*` sensitivity excludes called-function CONTENTS.
         let skip = SKIP_FN_BODY_READS.with(|c| c.replace(true));
         NBA_SEEN.with(|c| c.set(false));
-        let (whole, sized) = self.collect_stmt_reads_sized(body, &mut reads, &mut writes);
+        let (mut whole, sized) =
+            self.collect_stmt_reads_sized(body, &mut reads, &mut writes);
+        // A branch that never runs writes nothing: `if (i == 0) m[0] = a;` in
+        // iteration 1 of a generate loop is no reason to leave out `m[0]`,
+        // which iteration 0 drives. Its reads still count (§9.4.2.2).
+        let live = Self::without_dead_branches(body);
+        STAR_DEAD_WRITE.with(|c| c.set(false));
+        // A dead branch's own variables are no signals of the module, so they
+        // stay out even when a signal has the same name.
+        let mut dead_locals: HashSet<String> = HashSet::default();
+        if let Some(live) = &live {
+            let mut live_writes: HashSet<String> = HashSet::default();
+            let live_whole = Self::collect_stmt_reads_whole(
+                live,
+                &self.module,
+                &mut HashSet::default(),
+                &mut live_writes,
+            );
+            Self::collect_local_decl_names(body, &mut dead_locals);
+            dead_locals.retain(|n| writes.contains(n) && !live_writes.contains(n));
+            live_writes.extend(dead_locals.iter().cloned());
+            let excluded: Vec<&String> = reads
+                .iter()
+                .filter(|r| Self::self_written_read(r, &reads, &writes, &whole))
+                .collect();
+            whole = whole.with_writes_of(live_whole);
+            let dead_write = excluded
+                .iter()
+                .any(|r| !Self::self_written_read(r, &reads, &live_writes, &whole));
+            STAR_DEAD_WRITE.with(|c| c.set(dead_write));
+            writes = live_writes;
+        }
         let body_suspends = self.stmt_is_blocking(body)
             || Self::stmt_contains_delay_control(body)
             || Self::stmt_contains_event_control(body)
@@ -3607,10 +3659,12 @@ impl Simulator {
         // leave the list below (`star_excluded_writes`).
         let (writes, whole) = Self::star_excluded_writes(
             body,
+            live.as_ref().unwrap_or(body),
             &self.module,
             &reads,
             writes,
             whole,
+            &dead_locals,
             body_suspends,
         );
         drop(sized);
@@ -3813,12 +3867,18 @@ impl Simulator {
     /// variable must wake it. `take_star_kept_own_write` then reports that
     /// the list keeps one of the block's own writes. (`always_comb` leaves out
     /// every variable it writes, §9.2.2.2.1(b), and does not come here.)
+    ///
+    /// `writes` and the writes in `whole` are those of `live`, `body` without
+    /// its dead branches, plus `dead_locals`, the variables those declare.
+    #[allow(clippy::too_many_arguments)]
     fn star_excluded_writes(
         body: &Statement,
+        live: &Statement,
         module: &ElaboratedModule,
         reads: &HashSet<String>,
         writes: HashSet<String>,
         whole: ImplicitReadOrigins,
+        dead_locals: &HashSet<String>,
         body_suspends: bool,
     ) -> (HashSet<String>, ImplicitReadOrigins) {
         STAR_KEPT_OWN_WRITE.with(|c| c.set(false));
@@ -3834,23 +3894,28 @@ impl Simulator {
         // Collect again only when the body has a nonblocking write and reads
         // one of its own writes; otherwise check whether blocking-write
         // exclusion leaves any surviving read.
-        let (w2, o2, kept) = if NBA_SEEN.with(|c| c.get())
-            && reads
+        let own: Vec<&String> = if NBA_SEEN.with(|c| c.get()) {
+            reads
                 .iter()
-                .any(|r| Self::self_written_read(r, reads, &writes, &whole))
-        {
+                .filter(|r| Self::self_written_read(r, reads, &writes, &whole))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let (w2, o2, kept) = if !own.is_empty() {
             let mut r2: HashSet<String> = HashSet::default();
             let mut w2: HashSet<String> = HashSet::default();
             NBA_TARGETS.with(|c| *c.borrow_mut() = Some(HashSet::default()));
-            let o2 = Self::collect_stmt_reads_whole(body, module, &mut r2, &mut w2);
+            let o2 = Self::collect_stmt_reads_whole(live, module, &mut r2, &mut w2);
             let nba = NBA_TARGETS
                 .with(|c| c.borrow_mut().take())
                 .unwrap_or_default();
             w2.retain(|w| !nba.contains(w));
-            let kept = reads.iter().any(|r| {
-                Self::self_written_read(r, reads, &writes, &whole)
-                    && !Self::self_written_read(r, reads, &w2, &o2)
-            });
+            w2.extend(dead_locals.iter().cloned());
+            let o2 = whole.with_writes_of(o2);
+            let kept = own
+                .iter()
+                .any(|r| !Self::self_written_read(r, reads, &w2, &o2));
             (w2, o2, kept)
         } else {
             (writes, whole, false)
@@ -3868,6 +3933,179 @@ impl Simulator {
         }
         STAR_KEPT_OWN_WRITE.with(|c| c.set(kept));
         (w2, o2)
+    }
+
+    /// Did the last `star_sens_from_body` list a variable that only a dead
+    /// branch of the body writes? Clears the flag. The comb-settle path takes
+    /// every variable a block writes out of its dependencies, dead branches
+    /// included, so it would never run the block for that variable.
+    pub(super) fn take_star_dead_write() -> bool {
+        STAR_DEAD_WRITE.with(|c| c.replace(false))
+    }
+
+    /// `st` without the branches a literal condition rules out, as a generate
+    /// loop leaves them once its genvar is a number. `None` when it has none.
+    /// A condition that names anything counts as live.
+    fn without_dead_branches(st: &Statement) -> Option<Statement> {
+        // Only plain decimal numbers, which are signed 32-bit (§5.7.1), and
+        // operators that give the same truth value in the 64 bits used here:
+        // `~1'b1` is 0 in one bit and -2 in 64.
+        fn literal(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Number(n) => matches!(&**n, NumberLiteral::Integer {
+                    size: None | Some(32),
+                    signed: true,
+                    base: NumberBase::Decimal,
+                    value,
+                    ..
+                } if value.replace('_', "").parse::<i32>().is_ok()),
+                ExprKind::Paren(e)
+                | ExprKind::Unary {
+                    op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::LogNot,
+                    operand: e,
+                } => literal(e),
+                ExprKind::Binary {
+                    op:
+                        BinaryOp::Add
+                        | BinaryOp::Sub
+                        | BinaryOp::Eq
+                        | BinaryOp::Neq
+                        | BinaryOp::CaseEq
+                        | BinaryOp::CaseNeq
+                        | BinaryOp::Lt
+                        | BinaryOp::Leq
+                        | BinaryOp::Gt
+                        | BinaryOp::Geq
+                        | BinaryOp::LogAnd
+                        | BinaryOp::LogOr,
+                    left,
+                    right,
+                } => literal(left) && literal(right),
+                _ => false,
+            }
+        }
+        fn value(e: &Expression) -> Option<i64> {
+            literal(e).then(|| super::elaborate::const_eval_i64_with_params(e, None))?
+        }
+        let taken = |s: Option<&Statement>| match s {
+            Some(s) => Self::without_dead_branches(s).unwrap_or_else(|| s.clone()),
+            None => Statement::new(StatementKind::Null, st.span),
+        };
+        match &st.kind {
+            StatementKind::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } if let Some(c) = value(condition) => Some(if c != 0 {
+                taken(Some(then_stmt))
+            } else {
+                taken(else_stmt.as_deref())
+            }),
+            StatementKind::Case {
+                kind: CaseKind::Case,
+                expr,
+                items,
+                ..
+            } if let Some(sel) = value(expr).filter(|v| *v >= 0)
+                && items.iter().all(|it| {
+                    it.pattern.is_none()
+                        && it.guard.is_none()
+                        && it.patterns.iter().all(|p| value(p).is_some_and(|v| v >= 0))
+                }) =>
+            {
+                let hit = items
+                    .iter()
+                    .find(|it| it.patterns.iter().any(|p| value(p) == Some(sel)))
+                    .or_else(|| items.iter().find(|it| it.is_default));
+                Some(taken(hit.map(|it| &it.stmt)))
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                let live: Vec<Option<Statement>> =
+                    stmts.iter().map(Self::without_dead_branches).collect();
+                if live.iter().all(Option::is_none) {
+                    return None;
+                }
+                let live: Vec<Statement> = live
+                    .into_iter()
+                    .zip(stmts.iter())
+                    .map(|(l, s)| l.unwrap_or_else(|| s.clone()))
+                    .collect();
+                let mut out = st.clone();
+                if let StatementKind::SeqBlock { stmts, .. }
+                | StatementKind::ParBlock { stmts, .. } = &mut out.kind
+                {
+                    *stmts = live.into();
+                }
+                Some(out)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                let t = Self::without_dead_branches(then_stmt);
+                let e = else_stmt.as_deref().and_then(Self::without_dead_branches);
+                if t.is_none() && e.is_none() {
+                    return None;
+                }
+                let mut out = st.clone();
+                if let StatementKind::If {
+                    then_stmt,
+                    else_stmt,
+                    ..
+                } = &mut out.kind
+                {
+                    if let Some(t) = t {
+                        **then_stmt = t;
+                    }
+                    if let Some(e) = e {
+                        *else_stmt = Some(Box::new(e));
+                    }
+                }
+                Some(out)
+            }
+            StatementKind::Case { items, .. } => {
+                let live: Vec<Option<Statement>> = items
+                    .iter()
+                    .map(|it| Self::without_dead_branches(&it.stmt))
+                    .collect();
+                if live.iter().all(Option::is_none) {
+                    return None;
+                }
+                let mut out = st.clone();
+                if let StatementKind::Case { items, .. } = &mut out.kind {
+                    for (it, l) in items.iter_mut().zip(live) {
+                        if let Some(l) = l {
+                            it.stmt = l;
+                        }
+                    }
+                }
+                Some(out)
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::TimingControl { stmt: body, .. } => {
+                let live = Self::without_dead_branches(body)?;
+                let mut out = st.clone();
+                if let StatementKind::For { body, .. }
+                | StatementKind::Foreach { body, .. }
+                | StatementKind::While { body, .. }
+                | StatementKind::DoWhile { body, .. }
+                | StatementKind::Repeat { body, .. }
+                | StatementKind::Forever { body }
+                | StatementKind::TimingControl { stmt: body, .. } = &mut out.kind
+                {
+                    **body = live;
+                }
+                Some(out)
+            }
+            _ => None,
+        }
     }
 
     /// Did the last `star_sens_from_body` keep a variable the body writes

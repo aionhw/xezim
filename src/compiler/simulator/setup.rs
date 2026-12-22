@@ -2161,8 +2161,10 @@ impl Simulator {
             *self.name_resolve_hint.borrow_mut() = Some(ab.scope.clone());
         }
         Self::take_star_kept_own_write();
+        Self::take_star_dead_write();
         let extracted = self.extract_sensitivity(&ab.stmt);
         let star_kept_own_write = Self::take_star_kept_own_write();
+        let star_dead_write = Self::take_star_dead_write();
         // §14.13: a clocking event is delivered after sampling/NBA, rather
         // than as the raw clock edge returned by extract_sensitivity.
         let clocking_head =
@@ -2251,6 +2253,7 @@ impl Simulator {
                     && !has_named_event
                     && !self_ref
                     && !star_kept_own_write
+                    && !star_dead_write
                     && !self.stmt_is_blocking(&body)
                     && !self.stmt_calls_blocking_task(&body, &ab.scope, 3)
                     && !sens.iter().any(|s| self.sens_unnamed_cell(s))
