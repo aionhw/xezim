@@ -274,6 +274,7 @@ fn dump_merged_sv_is_self_contained_and_rejected_when_helpers_are_missing() {
     let inc_stale = format!("+incdir+{}", stale.display());
     let inc_current = format!("+incdir+{}", current.display());
     let common = [
+        "-sv",
         "-s",
         "testbench",
         "--max-time",

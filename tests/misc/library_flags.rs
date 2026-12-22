@@ -271,7 +271,7 @@ fn v_file_package_is_not_compiled_and_its_import_says_so() {
     .unwrap();
     std::fs::write(dir.join("pkg.sv"), "`include \"lib_pkg.h\"\n").unwrap();
 
-    let out = run(&dir, &["+incdir+.", "-v", "lib.v", "top.v"]);
+    let out = run(&dir, &["-sv", "+incdir+.", "-v", "lib.v", "top.v"]);
     assert!(out.contains("Package 'LIB_PKG' not found"), "got:\n{}", out);
     assert!(
         out.contains("lib.v:3:"),
@@ -287,12 +287,12 @@ fn v_file_package_is_not_compiled_and_its_import_says_so() {
     assert!(!out.contains("dout="), "got:\n{}", out);
 
     // The top module's own import of it gets the same note.
-    let out = run(&dir, &["+incdir+.", "-v", "lib.v", "top_import.v"]);
+    let out = run(&dir, &["-sv", "+incdir+.", "-v", "lib.v", "top_import.v"]);
     assert!(out.contains("Package 'LIB_PKG' not found"), "got:\n{}", out);
     assert!(out.contains("declared at lib_pkg.h:1:"), "got:\n{}", out);
 
     // Compiled as a source file, the package serves the adopted module.
-    let out = run(&dir, &["+incdir+.", "-v", "lib.v", "pkg.sv", "top.v"]);
+    let out = run(&dir, &["-sv", "+incdir+.", "-v", "lib.v", "pkg.sv", "top.v"]);
     assert!(out.contains("dout=5"), "got:\n{}", out);
 }
 
@@ -362,13 +362,17 @@ fn relax_library_packages_compiles_v_file_packages() {
     )
     .unwrap();
 
-    let out = run(&dir, &["--relax-library-packages", "-v", "lib.v", "top.v"]);
+    let out = run(
+        &dir,
+        &["-sv", "--relax-library-packages", "-v", "lib.v", "top.v"],
+    );
     assert!(out.contains("dout=5 f=30"), "got:\n{}", out);
     assert!(!out.contains("not found"), "got:\n{}", out);
 
     let out = run(
         &dir,
         &[
+            "-sv",
             "--relax-library-packages",
             "-v",
             "lib.v",
@@ -378,7 +382,7 @@ fn relax_library_packages_compiles_v_file_packages() {
     );
     assert!(out.contains("dout=8 f=3"), "got:\n{}", out);
 
-    let out = run(&dir, &["-v", "lib.v", "top.v"]);
+    let out = run(&dir, &["-sv", "-v", "lib.v", "top.v"]);
     assert!(out.contains("Package 'LIB_PKG' not found"), "got:\n{}", out);
     assert!(out.contains("--relax-library-packages"), "got:\n{}", out);
 }

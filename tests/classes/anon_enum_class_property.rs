@@ -288,29 +288,21 @@ fn anon_enum_name_range_and_method_local_struct() {
     assert_eq!(lines, ["T|3 2 2 5"]);
 }
 
-/// §6.19.2/§6.20.1: a name range bounded by a `localparam`
-/// (`enum {R[N]}` with `localparam int N = 3;`) declares `R0..R2`.
-/// The name collectors expanded ranges against an empty parameter
-/// map, keeping only `R0`, so legal `R1`/`R2` references in a
-/// constraint or method were rejected as undeclared. Covered for a
-/// class property enum, a class typedef enum, a package typedef
-/// enum named in a constraint, and a module-scope enum.
+/// §6.19.2: literal enum name ranges declare their expanded names in
+/// classes, packages, modules, and procedural blocks.
 #[test]
-fn anon_enum_name_range_bounded_by_localparam() {
+fn anon_enum_name_ranges_declare_expanded_names() {
     let lines = run(
         "package p;\n\
-           localparam int N = 3;\n\
-           typedef enum {U[N]} ut;\n\
+           typedef enum {U[3]} ut;\n\
          endpackage\n\
          class c;\n\
-           localparam int N = 3;\n\
-           rand enum {R[N]} r;\n\
+           rand enum {R[3]} r;\n\
            constraint cr { r == R2; }\n\
            function int f(); return R1; endfunction\n\
          endclass\n\
          class d;\n\
-           localparam int N = 3;\n\
-           typedef enum {S[N]} st;\n\
+           typedef enum {S[3]} st;\n\
            rand st s;\n\
            constraint cs { s == S2; }\n\
            function int f(); return S1; endfunction\n\
@@ -320,8 +312,7 @@ fn anon_enum_name_range_bounded_by_localparam() {
            constraint cu { u == U2; }\n\
          endclass\n\
          module top;\n\
-           localparam int M = 3;\n\
-           enum {T[M]} t;\n\
+           enum {T[3]} t;\n\
            initial begin\n\
              c o = new(); d q = new(); pc w = new();\n\
              void'(o.randomize()); void'(q.randomize()); void'(w.randomize());\n\
@@ -329,8 +320,7 @@ fn anon_enum_name_range_bounded_by_localparam() {
              $display(\"T|%0d %0d %0d %0d %0d %0d %0d\", o.f(), o.r, c::R2,\n\
                       q.f(), q.s, w.u, t);\n\
              begin\n\
-               localparam int BN = 3;\n\
-               enum {B[BN]} b;\n\
+               enum {B[3]} b;\n\
                b = B2;\n\
                $display(\"T|%0d %0d\", b, B1);\n\
              end\n\

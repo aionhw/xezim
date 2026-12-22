@@ -391,16 +391,20 @@ module top; m u(); endmodule
 }
 
 #[test]
-fn an_enum_range_with_a_parameter_bound_declares_no_names() {
-    // A.2.4: the range of an enum_name_declaration is an integral_number.
-    // xezim accepted a parameter there as an extension; Verilator 5.055
-    // rejects it.
-    undeclared(
-        "module top; localparam int N = 3; typedef enum {A[N]} e_t;
-  initial $display(\"%0d\", A2); endmodule
-",
-        "A2",
-    );
+fn an_enum_name_range_requires_integral_numbers() {
+    // Annex A.2.4 defines both bounds as integral_number tokens.
+    for range in ["N", "0:N", "1+2", "(3)"] {
+        let source = format!(
+            "module top; localparam int N = 3; typedef enum {{A[{range}]}} e_t; endmodule"
+        );
+        let error = simulate(&source, 1000)
+            .err()
+            .expect("invalid enum name range");
+        assert!(
+            error.contains("enum name range requires an integral number"),
+            "{error}"
+        );
+    }
 }
 
 #[test]

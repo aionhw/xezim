@@ -185,7 +185,7 @@ fn library_definitions_on_cache_hit(tag: &str, lib_args: &[&str]) {
     std::fs::write(d.join("top.sv"), LIB_TOP).unwrap();
     std::fs::create_dir_all(d.join("lib")).unwrap();
     std::fs::write(d.join("lib/libcell.v"), LIB_CELL).unwrap();
-    let mut base: Vec<&str> = vec!["--vpi-lib", so, "-s", "top"];
+    let mut base: Vec<&str> = vec!["-sv", "--vpi-lib", so, "-s", "top"];
     base.extend_from_slice(lib_args);
     base.push("top.sv");
     let with = |extra: &[&str]| -> Vec<String> {
@@ -231,6 +231,7 @@ fn dump_merged_sv_appends_library_files_on_cache_hit() {
         let (_, text) = run(
             &d,
             &[
+                "-sv",
                 "--verbose",
                 "--cache-dir",
                 "cache",

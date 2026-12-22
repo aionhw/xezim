@@ -37,8 +37,9 @@ module tb;
     part_a = 4'b1010;
     $swriteb(s, part_a);
     $display("T4=[%s]", s);
-    // Flags and widths (§21.2.1.2/.3): minimal %0b, zero-pad, left-justify,
-    // forced sign, and the type-width default for %d.
+    // Flags and widths (§21.2.1.2/.3): minimal %0b, binary zero-padding,
+    // left justification, decimal space-padding with a forced sign,
+    // and the type-width default for %d.
     $sformat(s, "%0b|%016b|%-08d|%+08d|%d", 8'b01101001, 8'b01101001, 123, 123, 123);
     $display("T5=[%s]", s);
     // %o full width is ceil(bits/3); %c honours width; %.2f / %.1e precision.
@@ -109,7 +110,7 @@ fn swrite_sformat_write_their_destination_with_interleaved_formats() {
     assert_eq!(line(&sim, "T4="), "T4=[1010]");
     assert_eq!(
         line(&sim, "T5="),
-        "T5=[1101001|0000000001101001|123     |+0000123|        123]"
+        "T5=[1101001|0000000001101001|123     |    +123|        123]"
     );
     assert_eq!(line(&sim, "T6="), "T6=[075|000c|3.14|1.0e+02]");
     assert_eq!(line(&sim, "T7="), "T7=[tb]");
