@@ -685,7 +685,17 @@ impl Simulator {
                     crate::ast::types::DataType::Struct(su) => su.tagged,
                     _ => false,
                 };
-            if via_assign {
+            // §6.21: a `static` virtual-interface local's initializer
+            // runs once. On later calls the persisted binding (restored
+            // below from `static_local_vars`) stands; re-running
+            // `name = init` would rebind it to whatever the initializer
+            // names now.
+            let persisted_vif = is_vif
+                && matches!(lifetime, Some(crate::ast::types::Lifetime::Static))
+                && self
+                    .static_local_storage_key(&d.name.name)
+                    .is_some_and(|key| self.static_local_vars.contains_key(&key));
+            if via_assign && !persisted_vif {
                 let lvalue = crate::ast::expr::Expression::new(
                     crate::ast::expr::ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                         root: None,
@@ -2378,6 +2388,20 @@ impl Simulator {
                     continue;
                 };
                 if let Some(pv) = self.static_local_vars.get(&key).cloned() {
+                    // §6.21/§25.9: a static virtual-interface local's
+                    // binding lives in the per-call alias frame, which
+                    // was popped on return; the persisted value is the
+                    // interface token, so rehydrate the binding from it
+                    // or the local reads as unbound (`null`) on call 2+.
+                    if self.is_virtual_iface_type(data_type)
+                        && let Some(bound) = pv
+                            .to_u64()
+                            .and_then(|t| self.iface_by_token(t))
+                            .map(str::to_string)
+                        && let Some(aliases) = self.local_vif_frame_mut()
+                    {
+                        aliases.bindings.insert(nm.clone(), bound);
+                    }
                     if let Some(l) = self.local_stack.last_mut() {
                         l.make_mut().insert(nm.clone(), pv);
                     }
