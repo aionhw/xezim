@@ -6463,6 +6463,7 @@ impl Simulator {
             checkpoint_ops: Vec::new(),
             checkpoint_requested,
             checkpoint_save_at: Vec::new(),
+            control: None,
             checkpoint_restored: false,
             checkpoint_muted: false,
             checkpoint_audit: None,
