@@ -532,10 +532,17 @@ impl Simulator {
             return;
         }
         for key in self.sig_keys_with_elem_prefix(&prefix) {
-            if discard(&key) {
-                // AA leaves are created in the runtime map, never allocated
-                // compact-table signal IDs; deleting the map entry is final.
-                debug_assert!(!self.signal_name_to_id.contains_key(key.as_str()));
+            if !discard(&key) {
+                continue;
+            }
+            if let Some(row) = key.strip_suffix(".size")
+                && (self.has_dynamic_array(row) || self.has_queue_var(row))
+            {
+                // Row sizes can live in both the runtime map and a compact
+                // signal cell. Reset the backing cell too (§7.5.1, §7.5.3).
+                self.set_queue_size(row, 0);
+            }
+            if !self.signal_name_to_id.contains_key(key.as_str()) {
                 self.sig_remove(&key);
                 self.widths.remove(&key);
             }
@@ -916,6 +923,12 @@ impl Simulator {
                 }
             }
         };
+        if self.has_coll_rows && self.coll_shape_at(name).is_some_and(|(shape, depth)| {
+            matches!(shape.dims.get(depth + 1), Some(Dim::Queue | Dim::Dyn))
+        }) {
+            let retained = if src.as_deref() == Some(name) { keep } else { 0 };
+            self.clear_dynamic_assoc_rows(name, retained);
+        }
         if let Some(sn) = &src {
             for i in 0..keep {
                 // §7.5.1: a row that is itself a dynamic array or queue

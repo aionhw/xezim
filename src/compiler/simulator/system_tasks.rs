@@ -2169,6 +2169,10 @@ impl Simulator {
                     ty = match ty {
                         Ty::Class(cn, h) => match class_prop(&cn, h, m) {
                             Some(t) => {
+                                // §7.4, §8.5: an array property still needs
+                                // its unpacked indices before it is a string.
+                                dims_left = self.class_prop_string_shape(&cn, m)
+                                    .map_or(0, |(_, dims)| dims);
                                 obj = h.and_then(|h| self.member_handle(h, m));
                                 t
                             }

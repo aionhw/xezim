@@ -5566,10 +5566,7 @@ impl Simulator {
                     .cloned()
                     .unwrap_or_else(|| Value::zero(32));
                 if self.is_associative_array(obj_name) {
-                    if self.assoc_struct_key_type(obj_name).is_some() {
-                        return None;
-                    }
-                    let Some(key) = self.assoc_key_from_val(obj_name, &kv) else {
+                    let Some(key) = self.assoc_key_from_packed_val(obj_name, &kv) else {
                         return Some(Value::from_u64(0, 1));
                     };
                     if self
@@ -5623,15 +5620,12 @@ impl Simulator {
                 }
                 if self.is_associative_array(obj_name) {
                     if n_args == 1 {
-                        if self.assoc_struct_key_type(obj_name).is_some() {
-                            return None;
-                        }
                         let kv = self
                             .vm_regs
                             .get(base)
                             .cloned()
                             .unwrap_or_else(|| Value::zero(32));
-                        if let Some(key) = self.assoc_key_from_val(obj_name, &kv) {
+                        if let Some(key) = self.assoc_key_from_packed_val(obj_name, &kv) {
                             self.assoc_delete_key(obj_name, &key);
                         }
                     } else {

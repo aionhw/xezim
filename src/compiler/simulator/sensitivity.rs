@@ -3048,22 +3048,30 @@ impl Simulator {
         None
     }
 
-    /// Try to evaluate `expr` as a constant non-negative u64 (for bit-select indices).
+    /// Read an integer literal at its own size and signedness (§5.7.1).
+    fn const_integer_literal(expr: &Expression) -> Option<Value> {
+        let expr = Self::unparen(expr);
+        let ExprKind::Number(number) = &expr.kind else {
+            return None;
+        };
+        matches!(&**number, NumberLiteral::Integer { .. })
+            .then(|| super::elaborate::eval_const_expr_val_env(expr, &HashMap::default()))
+    }
+
+    pub(super) fn try_const_i64(expr: &Expression) -> Option<i64> {
+        Self::const_integer_literal(expr)?.to_index()
+    }
+
+    /// Read a nonnegative literal that fits an unsigned array index.
     pub(super) fn try_const_u64(expr: &Expression) -> Option<u64> {
-        match &expr.kind {
-            ExprKind::Paren(inner) => Self::try_const_u64(inner),
-            ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, base, ..  } = &**bx_number else { unreachable!() };
-                let r = match base {
-                    NumberBase::Binary => 2,
-                    NumberBase::Octal => 8,
-                    NumberBase::Hex => 16,
-                    NumberBase::Decimal => 10,
-                };
-                let cleaned: String = value.chars().filter(|c| *c != '_').collect();
-                u64::from_str_radix(&cleaned, r).ok()
-            }
-            _ => None,
+        let value = Self::const_integer_literal(expr)?;
+        if value.is_signed {
+            return u64::try_from(value.to_index()?).ok();
         }
+        if value.has_xz() || (64..value.width).any(|bit| value.get_bit(bit as usize) == LogicBit::One) {
+            return None;
+        }
+        value.to_u64()
     }
 
     /// Resolve a UDP terminal's constant index under its declared
@@ -3196,7 +3204,7 @@ impl Simulator {
                     return None;
                 }
                 let id = self.resolve_ident_id(hier, scope_hint)?;
-                let bit = Self::try_const_u64(index)?;
+                let bit = Self::try_const_i64(index)?;
                 // §7.4.1: `bit` is a DECLARED index but `BitRef` addresses a
                 // PHYSICAL bit. A descending `logic [3:1] w` keeps declared
                 // bit 1 at offset 0. An ascending `logic [0:N] v` mirrors:
@@ -3237,11 +3245,11 @@ impl Simulator {
                             .copied()
                     });
                 let phys = match dim {
-                    Some((l, r)) if l < r => r - bit as i64,
-                    Some((l, r)) => bit as i64 - l.min(r),
-                    None => bit as i64,
+                    Some((l, r)) if l < r => r.checked_sub(bit)?,
+                    Some((l, r)) => bit.checked_sub(l.min(r))?,
+                    None => bit,
                 };
-                if phys >= 0 && (phys as u32) < self.signal_widths[id] {
+                if (0..i64::from(self.signal_widths[id])).contains(&phys) {
                     Some(BitRef {
                         sig_id: id as u32,
                         bit: phys as u32,
@@ -4310,7 +4318,7 @@ impl Simulator {
     pub(super) fn event_const_index(&self, e: &Expression, scope: &str) -> Option<i64> {
         match &e.kind {
             ExprKind::Paren(x) => self.event_const_index(x, scope),
-            ExprKind::Number(_) => Self::try_const_u64(e).and_then(|v| i64::try_from(v).ok()),
+            ExprKind::Number(_) => Self::try_const_i64(e),
             ExprKind::Ident(h) => self
                 .event_param_value(h, scope)
                 .and_then(|v| if v.has_xz() { None } else { v.to_u64() })

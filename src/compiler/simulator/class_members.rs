@@ -26,10 +26,31 @@ impl Simulator {
             seg.selects.is_empty() && seg.name.name == name.as_ref()
         });
         if hier.path.len() >= 2 {
-            if (!has_shape(self, &name) || (bare_leaf && !self.no_class_objects()))
-                && let Some(scoped) = self.expr_assoc_name(base)
-            {
-                return scoped.into();
+            if !has_shape(self, &name) || (bare_leaf && !self.no_class_objects()) {
+                let scoped = self.expr_assoc_name(base);
+                if let Some(key) = scoped.as_ref().filter(|key| has_shape(self, key)) {
+                    return key.clone().into();
+                }
+                // §23.6: a task's procedural name resolution can stop at
+                // the bare leaf because an unpacked array root has no signal
+                // cell. Look up the complete hierarchy in the array shapes.
+                if hier.path.iter().all(|seg| seg.selects.is_empty()) {
+                    let raw = hier.path.iter()
+                        .map(|seg| seg.name.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(".");
+                    let root = self.module.name.as_str();
+                    let absolute = raw.strip_prefix(root).and_then(|s| s.strip_prefix('.'));
+                    if let Some(key) = absolute.filter(|key| has_shape(self, key)) {
+                        return key.to_owned().into();
+                    }
+                    if has_shape(self, &raw) {
+                        return raw.into();
+                    }
+                }
+                if let Some(key) = scoped {
+                    return key.into();
+                }
             }
         } else if (bare_leaf || !has_shape(self, &name))
             && let Some(scoped) = self.instance_assoc_member(&name)
@@ -37,6 +58,24 @@ impl Simulator {
             return scoped.into();
         }
         name
+    }
+
+    /// The same lookup for a root spelled as member access by a subroutine.
+    pub(super) fn multidim_array_expr_store<'a>(
+        &mut self,
+        base: &'a Expression,
+        has_shape: impl Fn(&Self, &str) -> bool,
+    ) -> Option<std::borrow::Cow<'a, str>> {
+        match &base.kind {
+            ExprKind::Ident(hier) => Some(self.multidim_array_store(hier, base, has_shape)),
+            ExprKind::MemberAccess(_) => {
+                let ident = Self::member_chain_as_hier_ident(base)?;
+                let ExprKind::Ident(hier) = &ident.kind else { return None; };
+                let name = self.multidim_array_store(hier, base, &has_shape);
+                has_shape(self, &name).then(|| name.into_owned().into())
+            }
+            _ => None,
+        }
     }
 
     /// §8.9, §7.4.5: the shared store key of a multi-dimensional static
@@ -2239,8 +2278,7 @@ impl Simulator {
         }
         let mut name = root_name.clone();
         for index in selectors.into_iter().rev() {
-            let value = self.eval_expr(index);
-            let key = self.nested_level_key(&name, &root_name, &value);
+            let key = self.nested_level_key_of(&name, &root_name, index)?;
             name = Self::name_with_key(&name, &key);
         }
         Some(name)

@@ -2281,7 +2281,23 @@ impl Simulator {
                             v.is_signed = if key_type.0 > 0 { key_type.1 } else { true };
                             v
                         };
-                        self.set_loop_var_aliased(var_scope.as_deref(), vn, kv);
+                        // §7.8.5: a struct key binds the variable's members, as
+                        // on the first iteration (the `Foreach` arm below).
+                        let struct_arr = if key_str.starts_with('{') {
+                            let fk = Self::frame_key(&pc.stmts);
+                            self.block_scope_saves
+                                .iter()
+                                .rev()
+                                .find(|sv| sv.frame_key == fk)
+                                .and_then(|sv| sv.struct_key_arr.clone())
+                        } else {
+                            None
+                        };
+                        if !struct_arr
+                            .is_some_and(|an| self.bind_blocking_struct_loop_key(&an, vn, &key_str))
+                        {
+                            self.set_loop_var_aliased(var_scope.as_deref(), vn, kv);
+                        }
                     }
                     let body_id =
                         crate::compiler::simulator::checkpoint::decode_foreach_body_id(body.span);
@@ -2309,7 +2325,7 @@ impl Simulator {
                 // corrupting consuming handshakes and never actually blocking.
                 if let StatementKind::Foreach { array, vars, body } = &stmt.kind {
                     if self.stmt_is_blocking(body) {
-                        if let Some((keys, is_str, var_scope, live_size_name, key_type)) =
+                        if let Some((keys, is_str, var_scope, live_size_name, key_type, store)) =
                             self.foreach_materialize_keys_1d(array, vars)
                         {
                             if keys.is_empty() {
@@ -2320,7 +2336,7 @@ impl Simulator {
                                 .iter()
                                 .filter_map(|v| v.as_ref().map(|id| id.name.clone()))
                                 .collect();
-                            let fe_saved = self.open_loop_vars(&fe_names);
+                            let mut fe_saved = self.open_loop_vars(&fe_names);
                             let fe_auto_len = self.auto_loop_vars.len();
                             // §12.7.3: an automatic foreach index must stay
                             // private while the body is suspended. Reuse the
@@ -2348,6 +2364,18 @@ impl Simulator {
                                     self.hide_loop_static(nm, &mut static_hidden);
                                 }
                             }
+                            // §7.8.5, §12.7.3: a variable bound to an
+                            // unpacked-struct key holds its members in this
+                            // process's frame for the loop. The scope puts back
+                            // what they hid, however the loop ends.
+                            let mut struct_key_arr = None;
+                            if let (Some(an), Some(vn)) = (&store, &loop_var) {
+                                let names = self.struct_loop_key_names(an, vn, &keys[0]);
+                                if !names.is_empty() {
+                                    fe_saved.extend(self.open_loop_vars(&names));
+                                    struct_key_arr = Some(an.clone());
+                                }
+                            }
                             // run the FIRST iteration now
                             if let Some(vn) = &loop_var {
                                 let kv = if is_str {
@@ -2369,7 +2397,11 @@ impl Simulator {
                                     v.is_signed = if key_type.0 > 0 { key_type.1 } else { true };
                                     v
                                 };
-                                self.set_loop_var_aliased(var_scope.as_deref(), vn, kv);
+                                if !struct_key_arr.as_deref().is_some_and(|an| {
+                                    self.bind_blocking_struct_loop_key(an, vn, &keys[0])
+                                }) {
+                                    self.set_loop_var_aliased(var_scope.as_deref(), vn, kv);
+                                }
                             }
                             self.continue_flag = false;
                             let body_frame = self.spliced_body_frame(&pc.stmts, body);
@@ -2410,6 +2442,7 @@ impl Simulator {
                                     loop_vars: fe_saved,
                                     owns_loop_frame,
                                     static_hidden,
+                                    struct_key_arr,
                                     ..Default::default()
                                 });
                             }
@@ -2995,6 +3028,41 @@ impl Simulator {
                         }
                     }
                 }
+            }
+        }
+        // IEEE 1800 §9.4.2: an automatic local has no signal-table ID.
+        // Sample its value in the parked process's frame and recheck it
+        // when a fork peer publishes a write to that frame.
+        if !self.local_stack.is_empty() {
+            let local = match event {
+                EventControl::Identifier(id) if self.is_shadowed_by_non_event_local(&id.name) => {
+                    Some(Self::hier_ident_expr(
+                        vec![crate::ast::expr::HierPathSegment {
+                            name: id.clone(),
+                            selects: Vec::new(),
+                        }],
+                        id.span,
+                    ))
+                }
+                _ => Self::event_control_single_expr(event).filter(|expr| {
+                    matches!(&expr.kind, ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty()
+                            && self.is_shadowed_by_non_event_local(&h.path[0].name.name))
+                }),
+            };
+            if let Some(local) = local {
+                let cond = self.value_change_cond(local);
+                let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+                let cont = wrap_wait(target, wait, count, event);
+                let wpid = if is_intra_nba_pid(pid) {
+                    self.alloc_intra_cond_pid()
+                } else {
+                    pid
+                };
+                self.park_condition_waiter(wpid, cont, &cond);
+                return Ok(());
             }
         }
         let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);

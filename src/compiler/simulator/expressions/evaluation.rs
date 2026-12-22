@@ -4082,8 +4082,7 @@ impl Simulator {
                         rev_idxs.push(inner_i.as_ref());
                         cur = inner_e.as_ref();
                     }
-                    if let ExprKind::Ident(hier) = &cur.kind {
-                        let base_name = self.multidim_array_store(hier, cur, |s, n| s.has_array_nd(n));
+                    if let Some(base_name) = self.multidim_array_expr_store(cur, |s, n| s.has_array_nd(n)) {
                         let oob_default_val = |sim: &Self, arr_name: &str, w: u32| -> Value {
                             if let Some(v) = sim.coll_missing_elem_value(arr_name) {
                                 return v;
@@ -4141,7 +4140,7 @@ impl Simulator {
                             }
                         } else if rev_idxs.len() >= 3 {
                             // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
-                            let root = self.resolve_hier_name(hier);
+                            let root = &base_name;
                             for split in 1..rev_idxs.len() {
                                 let mut pref = root.to_string();
                                 let mut oob = false;
@@ -4248,8 +4247,7 @@ impl Simulator {
                     index: inner_idx,
                 } = &expr.kind
                 {
-                    if let ExprKind::Ident(hier) = &inner_expr.kind {
-                        let name = self.multidim_array_store(hier, inner_expr, |s, n| s.has_array_2d(n));
+                    if let Some(name) = self.multidim_array_expr_store(inner_expr, |s, n| s.has_array_2d(n)) {
                         if let Some((rows, cols, w)) = self.array_2d_opt(&*name) {
                             // §7.10.1: in the row select of a queue of
                             // fixed-size rows (`q[$][1]`), `$` is the queue's
@@ -4724,6 +4722,20 @@ impl Simulator {
                         let hi = lo + (elem_w as usize) - 1;
                         return base_v.range_select(hi, lo);
                     }
+                }
+                if let Some(((left, right), width, two_state)) =
+                    self.struct_member_packed_element(expr)
+                {
+                    let base = self.eval_expr(expr);
+                    let index = self.eval_expr(index).to_index();
+                    if let Some(index) = index.filter(|i| (left.min(right)..=left.max(right)).contains(i))
+                        && let Some(lo) = usize::try_from(index.abs_diff(right)).ok()
+                            .and_then(|i| i.checked_mul(width as usize))
+                        && let Some(hi) = lo.checked_add(width as usize - 1)
+                    {
+                        return base.range_select(hi, lo);
+                    }
+                    return if two_state { Value::zero(width) } else { Value::new(width) };
                 }
                 // §6.16.3 `str[i]` is a CHARACTER select, not a bit select.
                 // That works for a plain `string` variable, whose name is in
