@@ -35,6 +35,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Read a character from an index into a `string` parameter in a constant
   expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
   the text (#2272).
+- Commit nonblocking updates of one variable in the order they were scheduled,
+  whether compiled code or the interpreter scheduled them. A run-time slice
+  store followed by a whole store, `a[i +: 4] <= v; a <= 5;` on
+  `logic [0:31] a`, kept the slice's bits (§4.6, §10.4.2).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.

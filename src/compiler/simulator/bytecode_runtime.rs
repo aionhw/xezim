@@ -4183,7 +4183,7 @@ impl Simulator {
                         if let Some(i) = self.nba_fast_index.get(sig_id) {
                             self.nba_fast[i].value = val;
                             self.nba_fast[i].mask = None;
-                        } else if self.signal_table[sig_id] != val {
+                        } else if self.signal_table[sig_id] != val || !self.nba_queue.is_empty() {
                             self.nba_fast_index.insert(sig_id, self.nba_fast.len());
                             self.nba_fast.push(NbaFast {
                                 block_index: 0,

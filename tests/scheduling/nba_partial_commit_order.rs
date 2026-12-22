@@ -191,3 +191,61 @@ fn wide_overlapping_slices_merge_across_word_boundaries() {
         ]
     );
 }
+
+/// The same order when compiled code schedules some of the updates and the
+/// interpreter the others. A store through a run-time slice of an ascending
+/// vector, or through a run-time slice of a structure's ascending member, is
+/// interpreted; it used to commit after every compiled store of the block.
+/// `j` and `k` hold a compiled store on each side of an interpreted one, and
+/// `n` stores the value it already has. The values match Verilator 5.046.
+#[test]
+fn compiled_and_interpreted_updates_commit_in_schedule_order() {
+    let src = r#"
+module t;
+  typedef struct packed { logic [7:0] x; logic [0:7] y; } s_t;
+  logic clk = 0, en = 1;
+  int i = 14;
+  logic [3:0] v = 4'h2;
+  logic [0:31] a = 0, b = 0, c = 0, d = 0, e = 0, f = 0, g = 0, h = 0, j = 0, k = 0, n = 32'h5;
+  logic [31:0] w = 0;
+  logic [0:71] z = 0;
+  s_t s = 0, u = 0;
+  logic [0:15] m [4];
+  always @(posedge clk) begin a[i +: 4] <= v; a <= 32'h5; end
+  always @(posedge clk) begin b <= 32'h5; b[i +: 4] <= v; end
+  always @(posedge clk) begin c[i +: 4] <= v; c[i] <= 1; end
+  always @(posedge clk) begin d[i -: 4] <= v; if (en) d <= 32'h5; end
+  always @(posedge clk) begin e[12:15] <= v; e <= 32'h5; end
+  always @(posedge clk) begin f[i +: 4] <= v; f[12:15] <= 4'hf; end
+  always @(posedge clk) begin g[i +: 4] <= v; g[16] <= 0; g[i] <= 1; end
+  always @(posedge clk) begin h[i] <= 1; h[i +: 4] <= v; end
+  always @(posedge clk) begin j[0:3] <= 4'hf; j[i +: 4] <= v; j[4:7] <= 4'ha; j[2 +: 4] <= 0; end
+  always @(posedge clk) begin k <= '1; k[i +: 4] <= v; k[0:15] <= 16'h1234; end
+  always @(posedge clk) begin n[i +: 4] <= v; n <= 32'h5; end
+  always @(posedge clk) begin w[i +: 4] <= v; w[i] <= 1; w[17:16] <= 2'b11; end
+  always @(posedge clk) begin z[i +: 4] <= v; z[i] <= 1; z[64:71] <= 8'h5a; end
+  always @(posedge clk) begin s.y[i - 10 +: 2] <= 1; s.y <= 8'h3; end
+  always @(posedge clk) begin u.y[i - 10 +: 2] <= 1; u <= 16'h3; end
+  always @(posedge clk) begin
+    m[1][i - 10 +: 2] <= 1; m[1][4] <= 1;
+    m[2][i - 10 +: 2] <= 1; m[2] <= 16'h5;
+  end
+  initial begin
+    foreach (m[q]) m[q] = 0;
+    #1 clk = 1;
+    #1 $display("%h %h %h %h %h %h", a, b, c, d, e, f);
+    $display("%h %h %h %h %h %h %h", g, h, j, k, n, w, z);
+    $display("%h %h %h %h", s, u, m[1], m[2]);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        lines(src),
+        [
+            "00000005 00008005 00028000 00000005 00000005 000f8000",
+            "00020000 00008000 c2008000 1234bfff 00000005 0003c000 00028000000000005a",
+            "0003 0003 0c00 0005",
+        ]
+    );
+}

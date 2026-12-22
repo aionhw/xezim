@@ -5972,6 +5972,7 @@ impl Simulator {
             edge_parallel_work: Vec::new(),
             edge_sequential_work: Vec::new(),
             nba_queue: Vec::new(),
+            nba_queue_after: Vec::new(),
             nba_queued_partial_ids: HashSet::default(),
             nba_queue_noted: 0,
             pending_nba_triggers: Vec::new(),
