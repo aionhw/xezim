@@ -6510,6 +6510,7 @@ impl Simulator {
             time0_wide_port_edges: Vec::new(),
             time0_alias_edges: Vec::new(),
             time0_wide_alias_edges: Vec::new(),
+            time0_expr_port_events: Vec::new(),
             t0_deferred_ran: HashSet::default(),
             edge_t0_pending: Vec::new(),
             edge_forced_fire: Vec::new(),

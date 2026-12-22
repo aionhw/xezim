@@ -5373,6 +5373,10 @@ pub struct Simulator {
     time0_alias_edges: Vec<(usize, (u64, u64))>,
     /// Wide (`width > 64`) counterpart to `time0_alias_edges`.
     time0_wide_alias_edges: Vec<(usize, Value)>,
+    /// §23.3.3: the time-0 update of each input port connected to a
+    /// concatenation: the instance, the actual, and the port's value before
+    /// and after the update.
+    time0_expr_port_events: Vec<(String, Expression, Value, Value)>,
     /// Deferred combinational entries (`defer_at_time0`) that already ran in
     /// the pre-process time-0 settle, so `fire_time0_input_port_blocks` must
     /// not re-fire them at time 0.

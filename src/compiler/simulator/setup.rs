@@ -2683,7 +2683,7 @@ impl Simulator {
                             Some(Edge::Edge) => EdgeKind::LsbEdge,
                             None => EdgeKind::AnyEdge,
                         };
-                        Some((edge, ee.expr.clone(), port.two_state()))
+                        Some((edge, ee.expr.clone(), self.port_starts_at_zero(port)))
                     })
                     .collect();
                 let fires = matching.into_iter().any(|(edge, expr, two_state)| {

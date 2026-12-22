@@ -2647,6 +2647,18 @@ impl Simulator {
         )
     }
 
+    /// §6.6.3: does an input port start time 0 at 0, not x? The elaborator
+    /// takes a port whose starting value has no x for a 2-state one, and a
+    /// `tri0`/`tri1` net starts at its pull value.
+    pub(super) fn port_starts_at_zero(&self, port: &super::elaborate::InputPortActual) -> bool {
+        let formal = port.formal();
+        let top = self.module.name.as_str();
+        let name = formal.strip_prefix(top).and_then(|f| f.strip_prefix('.'));
+        port.two_state()
+            && !self.has_implicit_time0_driver(formal)
+            && !name.is_some_and(|n| self.has_implicit_time0_driver(n))
+    }
+
     pub(super) fn alias_t0_kind(&self, name: &str, id: usize) -> u8 {
         if self.time == 0
             && self.name_opt(id).is_some_and(|name| self.has_implicit_time0_driver(name))
@@ -2717,8 +2729,19 @@ impl Simulator {
         };
         let mut ports = Vec::new();
         let mut wide_ports = Vec::new();
+        let mut concats = Vec::new();
         for port in &self.module.input_port_actuals {
-            let (formal, actual, two_state) = (port.formal(), port.actual(), port.two_state());
+            let (formal, actual) = (port.formal(), port.actual());
+            let two_state = self.port_starts_at_zero(port);
+            if matches!(
+                actual.kind,
+                ExprKind::Concatenation(_) | ExprKind::Replication { .. }
+            ) {
+                let inst = Self::port_formal_inst(formal);
+                let inst = inst.strip_prefix(top.as_str()).unwrap_or(inst);
+                concats.push((inst.to_string(), actual.clone(), two_state));
+                continue;
+            }
             let ExprKind::Ident(h) = &actual.kind else {
                 continue;
             };
@@ -2756,6 +2779,18 @@ impl Simulator {
                 if prev_w != cur_w {
                     wide_ports.push((inst.to_string(), id, prev_w, cur_w));
                 }
+            }
+        }
+        for (inst, actual, two_state) in concats {
+            let cur = self.eval_expr(&actual);
+            let prev = if two_state {
+                Value::zero(cur.width)
+            } else {
+                Value::all_x(cur.width)
+            };
+            if prev != cur {
+                let event = (inst, actual, prev, cur);
+                self.time0_expr_port_events.push(event);
             }
         }
         let mut aliases: Vec<(usize, (u64, u64))> = Vec::new();
@@ -2897,6 +2932,8 @@ impl Simulator {
         let aliases = std::mem::take(&mut self.time0_alias_edges);
         let wide_aliases = std::mem::take(&mut self.time0_wide_alias_edges);
 
+        let expr_ports = std::mem::take(&mut self.time0_expr_port_events);
+        let has_expr_update = !expr_ports.is_empty() && self.rearm_time0_expr_ports(expr_ports);
         let mut rearm: Vec<(u64, usize, (u64, u64))> = Vec::new();
         let mut rearm_wide: Vec<(u64, usize, Value)> = Vec::new();
         let has_updates = !ports.is_empty()
@@ -2981,7 +3018,7 @@ impl Simulator {
                 }
             }
         }
-        if fire.is_empty() && rearm.is_empty() && rearm_wide.is_empty() {
+        if fire.is_empty() && rearm.is_empty() && rearm_wide.is_empty() && !has_expr_update {
             return;
         }
         for (wi, k, prev) in rearm {
@@ -2994,6 +3031,87 @@ impl Simulator {
         self.edge_forced_fire = fire;
         self.check_edges();
         self.edge_forced_fire.clear();
+    }
+
+    /// §23.3.3, §9.4.2: the time-0 update of input ports connected to a
+    /// concatenation. The elaborator writes the actual into the instance, so
+    /// `@(a)` waits on the expression `{1'b1, k}` and `@(a[i])` on a select of
+    /// it. Put the value before the update back as the baseline of such terms
+    /// in always procedures, unless the sources have moved since. Returns
+    /// whether any term changed.
+    #[cold]
+    fn rearm_time0_expr_ports(&mut self, ports: Vec<(String, Expression, Value, Value)>) -> bool {
+        use super::elaborate::for_each_sub_expr_mut;
+        let top = format!("{}.", self.module.name);
+        let mut by_inst: HashMap<&str, Vec<(crate::ast::Span, &Value)>> = HashMap::default();
+        for (inst, actual, prev, cur) in &ports {
+            if self.eval_expr(actual) == *cur {
+                let terms = by_inst.entry(inst.as_str()).or_default();
+                terms.push((actual.span, prev));
+            }
+        }
+        let mut rearm: Vec<(u64, usize, usize, Value)> = Vec::new();
+        let mut waiting = Vec::new();
+        for (wi, w) in self.event_waiters.iter_seq() {
+            if w.is_clocking
+                || w.value_ctx.is_none()
+                || self.process_origin.get(&w.pid).map(|o| o.1) != Some("always block")
+            {
+                continue;
+            }
+            let Some(scope) = self.process_scope_hint.get(&w.pid) else {
+                continue;
+            };
+            let scope = scope.strip_prefix(top.as_str()).unwrap_or(scope);
+            let Some(terms) = by_inst.get(scope) else {
+                continue;
+            };
+            for (k, s) in w.resolved_sensitivities.iter().enumerate() {
+                let Some(e) = s.value_of.as_deref().filter(|_| s.iff.is_none()) else {
+                    continue;
+                };
+                // `@(v[i])` selects from the actual: put the port's value
+                // before the update in its place.
+                let mut before = e.clone();
+                let mut found = false;
+                for_each_sub_expr_mut(&mut before, &mut |sub| {
+                    if let Some((_, prev)) = terms.iter().find(|(span, _)| *span == sub.span) {
+                        *sub = Self::literal_of(prev, sub.span);
+                        found = true;
+                    }
+                });
+                if found {
+                    let scope = w.value_ctx.as_ref().and_then(|c| c.scope.clone());
+                    waiting.push((wi, k, s.signal_id, scope, before, e.clone()));
+                }
+            }
+        }
+        for (wi, k, id, scope, before, now) in waiting {
+            let hint = self.name_resolve_hint.replace(scope);
+            let (prev, cur) = (self.eval_expr(&before), self.eval_expr(&now));
+            self.name_resolve_hint.replace(hint);
+            if prev != cur {
+                rearm.push((wi, k, id, prev));
+            }
+        }
+        let found = !rearm.is_empty();
+        for (wi, k, id, prev) in rearm {
+            // An expression term is judged only once an operand has moved.
+            let (v, x) = self.term_raw_bits(id);
+            self.event_waiters.set_captured_prev(wi, k, (v ^ 1, x));
+            if self.signal_widths.get(id).is_some_and(|&w| w > 64) {
+                let cur = self.term_wide_value(id);
+                let moved = cur.map(|c| {
+                    let x = Value::all_x(c.width);
+                    if c == x { Value::zero(c.width) } else { x }
+                });
+                if let Some(moved) = moved {
+                    self.event_waiters.set_captured_prev_wide(wi, k, moved);
+                }
+            }
+            self.event_waiters.set_guard_prev(wi, k, prev);
+        }
+        found
     }
 
     /// Lift a force on cell `id` so a replacing force's own write lands.

@@ -4295,6 +4295,7 @@ impl Simulator {
                 }
              }
             ExprKind::Replication(rep) => {
+                Self::collect_select_operands(&rep.count, out);
                 for p in &rep.exprs {
                     Self::collect_select_operands(p, out);
                 }
