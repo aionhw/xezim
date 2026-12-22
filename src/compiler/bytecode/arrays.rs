@@ -1156,6 +1156,150 @@ impl<'a> BytecodeCompiler<'a> {
         Some((plans, pruned))
     }
 
+    /// §7.6: `dst = src;` or `dst <= src;` between two whole fixed-size 1-D
+    /// unpacked arrays of the same shape, lowered to one element copy per
+    /// position, the leftmost element of `src` going to the leftmost element
+    /// of `dst`. This is exactly the code the element loop
+    /// `for (...) dst[i] = src[i];` compiles to, with constant indices. The
+    /// whole-array read used to have no compiled form (`ident_lookup`), so
+    /// the statement ran on the interpreter on every evaluation (#2461).
+    ///
+    /// Emits nothing and returns false for any other shape; the caller then
+    /// takes its usual path.
+    pub(super) fn try_compile_whole_array_copy(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        nba: bool,
+    ) -> bool {
+        // Class scope resolves bare names to members first; keep that path.
+        if self.method_mode || self.free_function_mode {
+            return false;
+        }
+        fn strip(e: &Expression) -> Option<(&Expression, &HierarchicalIdentifier)> {
+            let mut e = e;
+            while let ExprKind::Paren(i) = &e.kind {
+                e = i.as_ref();
+            }
+            match &e.kind {
+                ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => Some((e, h)),
+                _ => None,
+            }
+        }
+        let (Some((de, dh)), Some((se, sh))) = (strip(lvalue), strip(rvalue)) else {
+            return false;
+        };
+        // A block-local array shadows a module array of the same name.
+        for h in [dh, sh] {
+            if h.root.is_none() && h.path.len() == 1 {
+                let bare = h.path[0].name.name.as_str();
+                if self.local_var_regs.contains_key(bare)
+                    || self.local_var_array.contains_key(bare)
+                    || self.local_array_regs.contains_key(bare)
+                {
+                    return false;
+                }
+            }
+            if self.is_event_ident(h)
+                || self.is_assoc_target(h)
+                || self.is_multi_dim_array(h)
+                || self.arrays_2d_entry(h).is_some()
+            {
+                return false;
+            }
+        }
+        let (Some(dst), Some(src)) = (self.lookup_array_name(dh), self.lookup_array_name(sh))
+        else {
+            return false;
+        };
+        if dst == src || self.is_dynamic_collection(&dst) || self.is_dynamic_collection(&src) {
+            return false;
+        }
+        if self.coll_shapes.is_some_and(|c| c.contains_key(&dst) || c.contains_key(&src)) {
+            return false;
+        }
+        // Dense cells only, same element width, no negative bound (the
+        // element instructions read a constant index as unsigned).
+        let dense = |name: &str| -> Option<(usize, i64, i64, u32)> {
+            let &(first_id, lo, hi) = self.array_first_id?.get(name)?;
+            let &(_, _, w) = self.arrays.get(name)?;
+            (w > 0 && lo.min(hi) >= 0).then_some((first_id, lo, hi, w))
+        };
+        let (Some((d_first, d_lo, d_hi, dw)), Some((s_first, s_lo, s_hi, sw))) =
+            (dense(&dst), dense(&src))
+        else {
+            return false;
+        };
+        let count = (d_hi - d_lo).unsigned_abs() + 1;
+        if dw != sw || count != (s_hi - s_lo).unsigned_abs() + 1 || count > 256 {
+            return false;
+        }
+        // §7.2: an array of unpacked structs keeps its values in the member
+        // signals; its element cells are placeholders that stay 0. Leave it
+        // to the interpreter's member-wise copy.
+        let Some(structs) = self.unpacked_structs else {
+            return false;
+        };
+        if structs.contains_key(&d_first) || structs.contains_key(&s_first) {
+            return false;
+        }
+        // Strings and reals keep the interpreter's typed copy.
+        for (name, lo, first) in [(&dst, d_lo.min(d_hi), d_first), (&src, s_lo.min(s_hi), s_first)] {
+            if self
+                .string_signals
+                .is_some_and(|s| s.contains(&format!("{name}[{lo}]")))
+                || self.signal_real.is_some_and(|r| r.get(first).copied().unwrap_or(false))
+                || self.signal_widths.get(first).copied() != Some(dw)
+            {
+                return false;
+            }
+        }
+        // Declared (left, right) of the unpacked dimension gives the
+        // element order (§7.6, §7.4.2).
+        let lr = |e: &Expression| self.fixed_foreach_dims(e).and_then(|d| d.first().copied());
+        let (Some((dl, dr)), Some((sl, sr))) = (lr(de), lr(se)) else {
+            return false;
+        };
+        if (dl - dr).unsigned_abs() + 1 != count || (sl - sr).unsigned_abs() + 1 != count {
+            return false;
+        }
+        let dstep: i64 = if dr >= dl { 1 } else { -1 };
+        let sstep: i64 = if sr >= sl { 1 } else { -1 };
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let saved_bail = self.bail_reason;
+        for k in 0..count as i64 {
+            let si = self.alloc_reg();
+            self.emit(Insn::LoadConst(si, Box::new(Value::from_u64((sl + k * sstep) as u64, 32))));
+            let Some((sarr, si)) = self.array_operand_index(src.clone(), si) else {
+                break;
+            };
+            let v = self.alloc_reg();
+            self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(v, sarr, si)));
+            let di = self.alloc_reg();
+            self.emit(Insn::LoadConst(di, Box::new(Value::from_u64((dl + k * dstep) as u64, 32))));
+            let Some((darr, di)) = self.array_operand_index(dst.clone(), di) else {
+                break;
+            };
+            if nba {
+                self.emit(Insn::NbaAssignArray(NbaAssignArrayData::boxed(darr, di, v, dw)));
+            } else {
+                self.emit(Insn::BlockingAssignArray(BlockingAssignArrayData::boxed(
+                    darr, di, v, dw,
+                )));
+            }
+            if k == count as i64 - 1 {
+                return true;
+            }
+        }
+        // An operand was refused part way: undo and leave the statement to
+        // the caller's path.
+        self.truncate_insns(start);
+        self.next_reg = start_reg;
+        self.bail_reason = saved_bail;
+        false
+    }
+
     pub(super) fn plain_loop_ident(expr: &Expression) -> Option<&str> {
         match &expr.kind {
             ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {

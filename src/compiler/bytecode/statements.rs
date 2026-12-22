@@ -981,6 +981,11 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("nba_intra_timing");
                     return self.emit_fallback(stmt);
                 }
+                // §7.6: a whole copy between two same-shaped fixed-size
+                // unpacked arrays is one element NBA per position (#2461).
+                if self.try_compile_whole_array_copy(lvalue, rvalue, true) {
+                    return true;
+                }
                 // Unpacked copies snapshot the RHS and schedule one update
                 // per element. The scalar NBA instructions cannot do that.
                 if self.names_unpacked_collection(lvalue)
@@ -1081,6 +1086,11 @@ impl<'a> BytecodeCompiler<'a> {
                 if self.is_event_expr(lvalue) {
                     self.bail("event_assign");
                     return self.emit_fallback(stmt);
+                }
+                // §7.6: a whole copy between two same-shaped fixed-size
+                // unpacked arrays, element by element (#2461).
+                if self.try_compile_whole_array_copy(lvalue, rvalue, false) {
+                    return true;
                 }
                 let width = self.infer_lhs_width(lvalue);
                 let start = self.insns.len();
@@ -3041,7 +3051,7 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// Resolve declared `(left, right)` bounds for each dimension of a fixed-size
     /// local array, module 1-D/2-D/N-D unpacked array, or packed vector.
-    fn fixed_foreach_dims(&self, array: &Expression) -> Option<Vec<(i64, i64)>> {
+    pub(super) fn fixed_foreach_dims(&self, array: &Expression) -> Option<Vec<(i64, i64)>> {
         let ExprKind::Ident(h) = &array.kind else {
             return None;
         };
