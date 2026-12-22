@@ -77,6 +77,16 @@ impl Simulator {
         {
             return self.assign_static_select(n, &key, lhs, val);
         }
+        // §7.2: `s.m = v` on a module-scope unpacked struct whose member has
+        // its own signal: store into that signal by id, as a scalar write
+        // does. The general path below reaches the same store only after
+        // formatting and looking up the member's name several times.
+        if let ExprKind::Ident(h) = &lhs.kind
+            && h.path.len() == 2
+            && let Some(id) = self.struct_member_store_id(h)
+        {
+            return self.store_member_by_id(id, lhs, val);
+        }
         // §6.8/§6.11.1: a write to a 2-state procedural local drops X/Z
         // (whole, bit- or part-select). Probed only for an X/Z value.
         let changed = if val.has_xz() {
@@ -88,6 +98,203 @@ impl Simulator {
             self.check_condition_waiters_for_write(lhs);
         }
         changed
+    }
+
+    /// §7.2: store `val` into the struct member signal `id` that `lhs` names
+    /// (see `struct_member_store_id`), as a scalar write by id does.
+    pub(super) fn store_member_by_id(&mut self, id: usize, lhs: &Expression, val: &Value) -> bool {
+        let resized = self.fit_value_to_signal(id, val);
+        let changed = self.signal_table[id] != resized;
+        if changed {
+            self.mark_dirty_id(id);
+            write_sig!(self, id, resized);
+            self.table_modified = true;
+            if !self.condition_waiters.is_empty() {
+                self.check_condition_waiters_for_write(lhs);
+            }
+        }
+        changed
+    }
+
+    /// §7.2: the signal id a procedural write to `s.m` (two-part name, no
+    /// selects) may store into directly, or None for the general path.
+    ///
+    /// Yes only when `s` is an unpacked struct variable the elaborator
+    /// recorded with member `m`, the member has a table slot of its own (not a
+    /// packed cell or a string cell, whose stores need the general path's
+    /// splicing and sizing), `s` is not a class handle, and no procedural
+    /// local named `s` hides it. The design part of that is judged once per
+    /// signal and cached; the local check runs every time, since it depends
+    /// on the frame.
+    pub(super) fn struct_member_store_id(
+        &mut self,
+        h: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<usize> {
+        if h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let head = h.path[0].name.name.as_str();
+        let member = h.path[1].name.name.as_str();
+        if self.locals_may_hide(head) {
+            return None;
+        }
+        let id = match h.cached_signal_id.get() {
+            Some(id) => id,
+            None => {
+                let name = self.resolve_hier_name(h);
+                let id = *self.signal_name_to_id.get(name.as_ref())?;
+                h.cached_signal_id.set(Some(id));
+                id
+            }
+        };
+        match self.struct_member_direct.get(id).copied() {
+            Some(1) => return Some(id),
+            Some(2) => return None,
+            _ => {}
+        }
+        let ok = self.judge_struct_member_store(id, head, member);
+        if self.struct_member_direct.len() <= id {
+            self.struct_member_direct.resize(id + 1, 0);
+        }
+        self.struct_member_direct[id] = if ok { 1 } else { 2 };
+        ok.then_some(id)
+    }
+
+    /// §10.9.2: for `s = '{...}` with `s` a module-scope unpacked struct, the
+    /// member signal each pattern item stores into, in item order, when every
+    /// member can be stored directly (`struct_member_store_id`) and is
+    /// `real`. Items must name every member once (`'{g: a, j: b}`) or list
+    /// them all in order (`'{a, b}`); `default:`, type keys and anything else
+    /// take the general path. Integral members are left to the general path
+    /// because their items are sized by the member's width (§10.9.2), which a
+    /// plain evaluation here would not do.
+    pub(super) fn struct_pattern_store_ids<'e>(
+        &mut self,
+        h: &crate::ast::expr::HierarchicalIdentifier,
+        items: &'e [AssignmentPatternItem],
+    ) -> Option<Vec<(usize, &'e Expression)>> {
+        if h.path.len() != 1 || !h.path[0].selects.is_empty() || items.is_empty() {
+            return None;
+        }
+        let head = h.path[0].name.name.as_str();
+        if self.locals_may_hide(head) {
+            return None;
+        }
+        let owner = self.resolve_hier_name(h).into_owned();
+        let ids = match self.struct_pattern_ids.get(owner.as_str()) {
+            Some(cached) => cached.clone()?,
+            None => {
+                let judged = self.judge_struct_pattern_store(&owner, head);
+                self.struct_pattern_ids
+                    .insert(owner.clone(), judged.clone());
+                judged?
+            }
+        };
+        let members = self.module.struct_members.get(owner.as_str())?;
+        if members.len() != ids.len() {
+            return None;
+        }
+        if items
+            .iter()
+            .all(|it| matches!(it, AssignmentPatternItem::Ordered(_)))
+        {
+            if items.len() != ids.len() {
+                return None;
+            }
+            return Some(
+                ids.iter()
+                    .copied()
+                    .zip(items.iter().map(|it| it.expr()))
+                    .collect(),
+            );
+        }
+        let mut out = Vec::with_capacity(ids.len());
+        let mut seen = vec![false; ids.len()];
+        for it in items {
+            let AssignmentPatternItem::Named(key, e) = it else {
+                return None;
+            };
+            if key.type_key.is_some() {
+                return None;
+            }
+            let k = members.iter().position(|m| *m == key.ident.name)?;
+            if std::mem::replace(&mut seen[k], true) {
+                return None;
+            }
+            out.push((ids[k], e));
+        }
+        seen.iter().all(|&s| s).then_some(out)
+    }
+
+    /// True when a procedural local or a class property could be what
+    /// `head` names here. A local unpacked struct is kept member-wise under
+    /// `head.<member>`, and an enclosing block's or caller's frame may hold
+    /// it, so every non-empty frame is checked for `head` and for any
+    /// `head.` key. Conservative: a hit only sends the write down the
+    /// general path, which resolves the name exactly.
+    fn locals_may_hide(&self, head: &str) -> bool {
+        // §8.10, §8.14: inside a class method (static or not) the class's
+        // own properties come before module names, and a struct property
+        // can share a module struct's name.
+        if !self.method_local_base.is_empty() || self.this_stack.iter().any(|t| t.is_some()) {
+            return true;
+        }
+        self.local_stack.iter().any(|f| {
+            !f.is_empty()
+                && (f.contains_key(head)
+                    || f.keys().any(|k| {
+                        k.len() > head.len()
+                            && k.starts_with(head)
+                            && k.as_bytes()[head.len()] == b'.'
+                    }))
+        })
+    }
+
+    fn judge_struct_pattern_store(&mut self, owner: &str, head: &str) -> Option<Arc<[usize]>> {
+        let members: Vec<String> = self.module.struct_members.get(owner)?.to_vec();
+        let mut ids = Vec::with_capacity(members.len());
+        for m in &members {
+            if m.contains('.') {
+                return None;
+            }
+            let id = *self
+                .signal_name_to_id
+                .get(format!("{owner}.{m}").as_str())?;
+            if !self.judge_struct_member_store(id, head, m) || !self.signal_real[id] {
+                return None;
+            }
+            ids.push(id);
+        }
+        (!ids.is_empty()).then(|| ids.into())
+    }
+
+    fn judge_struct_member_store(&self, id: usize, head: &str, member: &str) -> bool {
+        if super::packed_mem::is_packed_id(id) || id >= self.signal_table.len() {
+            return false;
+        }
+        if self.signal_is_string.get(id).copied().unwrap_or(false)
+            || self.signal_widths[id] == super::string_members::STRING_CELL_WIDTH
+        {
+            return false;
+        }
+        // The resolved name is `<owner>.<member>`; the owner is the struct
+        // variable as the elaborator keys it (scope prefix included).
+        let Some(owner) = self
+            .id_to_name
+            .get(id)
+            .and_then(|n| n.strip_suffix(member))
+            .and_then(|n| n.strip_suffix('.'))
+        else {
+            return false;
+        };
+        let declared = self
+            .module
+            .struct_members
+            .get(owner)
+            .is_some_and(|ms| ms.iter().any(|m| m == member));
+        declared
+            && !self.module.packed_struct_fields.contains_key(owner)
+            && !self.bare_name_is_class_channel(head)
     }
 
     /// §6.21: `assign_value` for a select or member write to the `static`

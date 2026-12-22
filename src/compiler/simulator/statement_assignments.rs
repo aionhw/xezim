@@ -2382,6 +2382,55 @@ impl Simulator {
         // §7.6, §11.3.2: parentheses preserve an unpacked row operand.
         // Capture side-effecting selects before the copy and scalar probes.
         let rvalue = Self::unparen(rvalue);
+        // §10.9.2: `s = '{...}` to a module-scope unpacked struct of `real`
+        // members. Every item is evaluated first, in order, and then each
+        // member stored by id, so an item that reads `s` sees its old value.
+        if let ExprKind::AssignmentPattern(items) = &rvalue.kind
+            && let ExprKind::Ident(h) = &lvalue.kind
+            && let Some(targets) = self.struct_pattern_store_ids(h, items)
+        {
+            let vals: Vec<Value> = targets.iter().map(|&(_, e)| self.eval_expr(e)).collect();
+            let mut changed = false;
+            for (&(id, _), v) in targets.iter().zip(&vals) {
+                let resized = self.fit_value_to_signal(id, v);
+                if self.signal_table[id] != resized {
+                    self.mark_dirty_id(id);
+                    write_sig!(self, id, resized);
+                    self.table_modified = true;
+                    changed = true;
+                }
+            }
+            if changed && !self.condition_waiters.is_empty() {
+                self.check_condition_waiters_for_write(lvalue);
+            }
+            self.settle_after_proc_write();
+            return;
+        }
+        // §7.2: `s.m = expr` to a `real` member of a module-scope unpacked
+        // struct, with an ordinary right-hand side: evaluate it as the
+        // general path below does (`eval_assign_rhs` at the target's width,
+        // then a fill into a real target) and store by id. Calls, `new`,
+        // patterns and concatenations keep the general path, which treats
+        // them specially.
+        if let ExprKind::Ident(h) = &lvalue.kind
+            && h.path.len() == 2
+            && !matches!(
+                rvalue.kind,
+                ExprKind::Call { .. } | ExprKind::AssignmentPattern(_) | ExprKind::Concatenation(_)
+            )
+            && !matches!(&rvalue.kind, ExprKind::Ident(r) if r.path.len() == 1 && r.path[0].name.name == "new")
+            && let Some(id) = self.struct_member_store_id(h)
+            && self.signal_real[id]
+        {
+            let iw = self.infer_lhs_width(lvalue);
+            let val = self.eval_assign_rhs(lvalue, rvalue, if iw == 0 { 32 } else { iw });
+            let val = self.fill_into_real_target(lvalue, val);
+            if !self.finished {
+                self.store_member_by_id(id, lvalue, &val);
+            }
+            self.settle_after_proc_write();
+            return;
+        }
         let row_source = self.has_any_arrays_2d_or_nd()
             && self.is_fixed_row_select(rvalue);
         let frozen_rhs = if row_source && Self::is_effect_select_read(rvalue) {
