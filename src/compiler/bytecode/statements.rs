@@ -1089,7 +1089,13 @@ impl<'a> BytecodeCompiler<'a> {
                 // constructed class is the LHS's DECLARED type (§8.8); a
                 // handle needs no Resize regardless of the inferred width.
                 let new_cls = if Self::is_new_shape(rvalue) {
-                    self.new_target_for(lvalue)
+                    let Some(class) = self.new_target_for(lvalue) else {
+                        // §8.7: interpret the assignment as a whole when the
+                        // bytecode compiler cannot resolve the target class.
+                        self.bail("new_target_class");
+                        return self.emit_fallback(stmt);
+                    };
+                    Some(class)
                 } else {
                     None
                 };
@@ -3060,6 +3066,20 @@ impl<'a> BytecodeCompiler<'a> {
                 let hi = bank.lo + bank.len as i64 - 1;
                 let pair = if bank.descending { (hi, lo) } else { (lo, hi) };
                 return Some(vec![pair]);
+            }
+            // §12.7.3: a formal's argument register is a placeholder for
+            // an unpacked collection, including dimensions on a typedef.
+            if let Some(ports) = self.method_formal_types
+                && let Some(index) = ports.iter().position(|p| p.name.name == bare)
+                && (!ports[index].dimensions.is_empty()
+                    || matches!(
+                        Self::port_effective_type(ports, index),
+                        crate::ast::types::DataType::TypeReference { name, .. }
+                            if self.typedef_entry(&self.typedef_coll_dims, name, None)
+                                .is_some_and(|(_, dims)| !dims.is_empty())
+                    ))
+            {
+                return None;
             }
             if let Some((_, w)) = self.local_var_regs.get(bare)
                 && *w > 0

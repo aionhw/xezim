@@ -5172,8 +5172,13 @@ impl Simulator {
                         &self.array_first_id,
                         &self.signal_name_to_id,
                     ) {
-                        let hi = self.vm_regs[*hi_reg as usize].to_u64().unwrap_or(0) as u32;
-                        let lo = self.vm_regs[*lo_reg as usize].to_u64().unwrap_or(0) as u32;
+                        let (Some(hi), Some(lo)) = (
+                            self.vm_regs[*hi_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                            self.vm_regs[*lo_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                        ) else {
+                            pc += 1;
+                            continue;
+                        };
                         let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
                         let w = high - low + 1;
                         let val = self.vm_regs[*val_reg as usize].resize(w);
@@ -5347,8 +5352,13 @@ impl Simulator {
                         &self.array_first_id,
                         &self.signal_name_to_id,
                     ) {
-                        let hi = self.vm_regs[*hi_reg as usize].to_u64().unwrap_or(0) as u32;
-                        let lo = self.vm_regs[*lo_reg as usize].to_u64().unwrap_or(0) as u32;
+                        let (Some(hi), Some(lo)) = (
+                            self.vm_regs[*hi_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                            self.vm_regs[*lo_reg as usize].to_index().and_then(|i| u32::try_from(i).ok()),
+                        ) else {
+                            pc += 1;
+                            continue;
+                        };
                         let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
                         let w = high - low + 1;
                         let val = self.vm_regs[*val_reg as usize].resize(w);

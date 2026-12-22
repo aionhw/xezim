@@ -1739,9 +1739,7 @@ impl Simulator {
             scope: &str,
         ) -> Option<i64> {
             match &e.kind {
-                ExprKind::Number(bx_number) if matches!(&**bx_number, NumberLiteral::Integer { .. }) => {let NumberLiteral::Integer {  value, ..  } = &**bx_number else { unreachable!() };
-                    value.replace('_', "").parse::<i64>().ok()
-                }
+                ExprKind::Number(_) => Simulator::try_const_i64(e),
                 ExprKind::Paren(inner) => const_index(inner, params, scope),
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                     let raw = h
@@ -2179,16 +2177,7 @@ impl Simulator {
                     rhs = Expression::new(
                         ExprKind::Index {
                             expr: Box::new(rhs),
-                            index: Box::new(Expression::new(
-                                ExprKind::Number(Box::new(NumberLiteral::Integer {
-                                    size: None,
-                                    signed: false,
-                                    base: NumberBase::Decimal,
-                                    value: ix.to_string(),
-                                    cached_val: crate::ast::cache::LiteralCache::new(None),
-                                })),
-                                span,
-                            )),
+                            index: Box::new(Self::int_lit_expr(ix, span)),
                         },
                         span,
                     );

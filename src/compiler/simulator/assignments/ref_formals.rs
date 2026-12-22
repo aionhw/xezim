@@ -60,6 +60,7 @@ impl Simulator {
             // redirect on the rewritten node until the stack overflowed.
             // Plain resolution of the name already reaches that storage.
             if storage == name
+                || Self::ref_frame_parts(storage).is_some()
                 || member_wise_struct(self)
                 || (hier.path.len() >= 2 && self.ref_elem_handle_formal(name))
             {

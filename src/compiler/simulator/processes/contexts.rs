@@ -463,6 +463,8 @@ impl Simulator {
             return;
         }
         let parent_pid = self.current_pid;
+        let needs_wait_check = !self.condition_waiters.is_empty();
+        let mut written = Vec::new();
         let local_stack = &self.local_stack;
         let local_gen_stack = &self.local_gen_stack;
         let block_scope_saves = &self.block_scope_saves;
@@ -542,6 +544,9 @@ impl Simulator {
                     for &(k, v) in &base_updates {
                         if let Some(slot) = cf.get_mut(k) {
                             *slot = v.clone();
+                            if needs_wait_check {
+                                written.push(k.to_owned());
+                            }
                         }
                     }
                     if let Some(base) = fork_baselines.get_mut(&child_pid) {
@@ -561,6 +566,9 @@ impl Simulator {
                 }
             }
         }
+        if !written.is_empty() {
+            self.promote_condition_waiters_for_names(&written);
+        }
     }
 
     /// Track lexical declarations separately from flattened frame slots.
@@ -578,7 +586,7 @@ impl Simulator {
 
     /// Zero-allocation lookup matching `overlay_fork_local_scopes` (#1778).
     #[inline]
-    pub(super) fn lookup_fork_local_scope(
+    pub(in crate::compiler::simulator) fn lookup_fork_local_scope(
         base_scopes: Option<&HashMap<u64, HashMap<String, u64>>>,
         blocks: &[BlockScopeSave],
         f_gen: u64,

@@ -209,7 +209,7 @@ fn part_select_labels(
 fn const_index(e: &Expression, params: &HashMap<String, Value>, scope: &str) -> Option<i64> {
     match &e.kind {
         ExprKind::Paren(inner) => const_index(inner, params, scope),
-        ExprKind::Number(_) => Simulator::try_const_u64(e).and_then(|v| i64::try_from(v).ok()),
+        ExprKind::Number(_) => Simulator::try_const_i64(e),
         ExprKind::Ident(h) if h.root.is_none() && h.path.iter().all(|s| s.selects.is_empty()) => {
             let raw = h
                 .path
