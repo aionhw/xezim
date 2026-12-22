@@ -695,13 +695,19 @@ impl Simulator {
         let ExprKind::Ident(h) = &e.kind else {
             return None;
         };
-        if !self
-            .seq_endpoint_leaves
-            .contains(h.path.last()?.name.name.as_str())
-        {
+        if !self.seq_endpoint_leaf_listed(&h.path.last()?.name.name) {
             return None;
         }
         self.seq_method_value(e, method)
+    }
+
+    /// Whether the name before `.triggered` / `.matched` ends in a tracked
+    /// sequence's name. A reference inside an inlined instance names the
+    /// sequence by its instance-prefixed key (`dut.qa2b`) in one segment,
+    /// so compare its last dotted part.
+    pub(super) fn seq_endpoint_leaf_listed(&self, name: &str) -> bool {
+        let leaf = name.rsplit('.').next().unwrap_or(name);
+        self.seq_endpoint_leaves.contains(leaf)
     }
 
     /// §16.13.6: record a tick of site `r` on each end-point site whose
