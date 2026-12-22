@@ -339,7 +339,8 @@ thread_local! {}
 // 31e6: preserve 64-bit unpacked labels (§7.6) and check method result ranges (§13.4.1).
 // 31e7: a loop counter that is a class property is stepped as one (§8.10, §12.7.1).
 // 31e9: a method result typed by a type parameter has the bound type's width (§8.25, §13.4.1).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e9;
+// §11.4.14.1: a stream operand naming an unpacked struct declines.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ea;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

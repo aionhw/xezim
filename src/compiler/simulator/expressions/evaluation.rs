@@ -3258,6 +3258,12 @@ impl Simulator {
                 } else {
                     let mut pieces = Vec::with_capacity(exprs.len());
                     for p in exprs.iter().rev() {
+                        // §11.4.14.1: an unpacked struct streams its members
+                        // in declaration order.
+                        if let Some((name, su)) = self.stream_struct_operand(p) {
+                            pieces.push(self.stream_struct_bits(&name, &su));
+                            continue;
+                        }
                         // §11.4.14.1: an associative array streams its entries
                         // in index order, a collection of collections its
                         // elements row by row.

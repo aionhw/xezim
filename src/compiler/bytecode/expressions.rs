@@ -2545,6 +2545,16 @@ impl<'a> BytecodeCompiler<'a> {
                         {
                             0
                         }
+                        // §11.4.14.1: an unpacked struct streams its member
+                        // leaves; its container signal holds no data.
+                        ExprKind::Ident(h)
+                            if h.path.iter().all(|s| s.selects.is_empty())
+                                && self.unpacked_structs.is_some_and(|m| {
+                                    self.lookup_signal_id(h).is_some_and(|id| m.contains_key(&id))
+                                }) =>
+                        {
+                            0
+                        }
                         // A whole signal: the signal table is authoritative.
                         ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => self
                             .lookup_signal_id(h)

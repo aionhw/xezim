@@ -6975,6 +6975,44 @@ impl Simulator {
         self.pack_unpacked_struct(&flat, su)
     }
 
+    /// §11.4.14.1: the storage name and type of the whole unpacked struct
+    /// that streaming operand `e` names (a local, a formal or a design
+    /// variable). An unpacked struct streams member by member; its leaves
+    /// hold the data, not a container signal.
+    pub(super) fn stream_struct_operand(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, crate::ast::types::StructUnionType)> {
+        let mut e = e;
+        while let ExprKind::Paren(i) = &e.kind {
+            e = i;
+        }
+        if !matches!(e.kind, ExprKind::Ident(_) | ExprKind::MemberAccess { .. }) {
+            return None;
+        }
+        if let Some(local) = self.frame_struct_local(e) {
+            return Some(local);
+        }
+        let su = self.unpacked_struct_type_of(e)?;
+        let flat = self.flat_member_name(e)?;
+        self.struct_storage_exists(&flat, &su).then_some((flat, su))
+    }
+
+    /// §11.4.14.1: the bits unpacked struct `name` streams, first member
+    /// leftmost, and their count.
+    pub(super) fn stream_struct_bits(
+        &mut self,
+        name: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) -> Value {
+        let w: u32 = self.struct_leaf_layout(name, su).iter().map(|(_, _, w, _)| *w).sum();
+        match self.pack_unpacked_struct(name, su) {
+            Some(v) if v.width == w => v,
+            Some(v) => v.resize(w),
+            None => Value::zero(w),
+        }
+    }
+
     /// Whether the select chain of `e` holds an element select.
     fn has_index_select(e: &Expression) -> bool {
         match &e.kind {

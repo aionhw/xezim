@@ -484,6 +484,10 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- Stream an unpacked struct member by member in a streaming concatenation,
+  as an operand (`d = {>> {st}}`), as an operand of a streaming target
+  (`{>> {st}} = v`) and as the target of a stream (`st = {>> {v}}`); each gave
+  zeros (§11.4.14.1, §11.4.14.3).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of
