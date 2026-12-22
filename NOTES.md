@@ -87,6 +87,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a store to a member of a selected element of a packed array of
+  packed structs (`next[i].cause = v`, `next[i].n.q <= v`), instead of
+  running the statement and any loop around it on the interpreter. An index
+  outside the declared range, or with x or z bits, writes nothing (§7.4.1,
+  §7.2.1, §7.4.6).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 
