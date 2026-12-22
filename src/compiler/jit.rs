@@ -295,15 +295,15 @@ pub unsafe extern "C" fn xezim_jit_blocking_assign_range_dyn(
     val_bits: u64,
     xz_bits: u64,
 ) {
+    // §11.5.1: a bit index outside the destination range cannot write.
+    // The bit-store paths pass a full word to this range bridge, including
+    // the sentinel for an unknown index. Never wrap that word onto a bit.
+    let (Ok(hi), Ok(lo)) = (u32::try_from(hi_bits), u32::try_from(lo_bits)) else {
+        return;
+    };
     unsafe {
         let sim = &mut *(sim as *mut crate::compiler::simulator::Simulator);
-        sim.jit_blocking_assign_range(
-            id as usize,
-            hi_bits as u32,
-            lo_bits as u32,
-            val_bits,
-            xz_bits,
-        );
+        sim.jit_blocking_assign_range(id as usize, hi, lo, val_bits, xz_bits);
     }
 }
 
