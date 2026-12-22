@@ -1011,14 +1011,17 @@ impl Simulator {
             && let Ok(handle) = h.parse::<usize>()
         {
             // A class member collection.
-            let mut cls = self.heap.get(handle)?.as_ref()?.class_name.to_string();
+            let instance = self.heap.get(handle)?.as_ref()?;
+            let mut cls = instance.class_name.as_str();
+            let mut found = None;
             for _ in 0..64 {
-                let cd = self.module.classes.get(&cls)?;
+                let cd = self.module.classes.get(cls)?;
                 if let Some(dt) = self.class_prop_decl_type(cd, prop) {
-                    found = layout(dt);
+                    let specialized = self.instance_scoped_property_type(cd, prop, instance);
+                    found = layout(specialized.as_ref().unwrap_or(dt));
                     break;
                 }
-                cls = cd.extends.clone()?;
+                cls = cd.extends.as_deref()?;
             }
             found
         } else if arr.contains('.') && self.struct_colls_possible() {
@@ -1077,7 +1080,6 @@ impl Simulator {
         {
             let instance = self.heap.get(handle)?.as_ref()?;
             let mut cls = Some(instance.class_name.as_str());
-            let mut found = None;
             for _ in 0..64 {
                 let Some(cd) = cls.and_then(|c| self.module.classes.get(c)) else {
                     break;
