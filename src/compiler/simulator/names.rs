@@ -109,6 +109,14 @@ fn canonical_index(s: &str) -> Option<i64> {
     s.parse().ok()
 }
 
+/// `name` ends in an element select with a canonical index (`mem[3]`,
+/// `m[1][-2]`): there is one such name per element of the array.
+fn ends_in_element_select(name: &str) -> bool {
+    name.strip_suffix(']')
+        .and_then(|s| s.rsplit_once('['))
+        .is_some_and(|(_, idx)| canonical_index(idx).is_some())
+}
+
 impl NameMap {
     pub fn with_capacity(n: usize) -> Self {
         NameMap {
@@ -330,8 +338,12 @@ impl NameMap {
         // for a subroutine call's own storage (`@q#17`, `@q#17[3]`): its key
         // is new on every call and not asked for again once the call returns,
         // so keeping it only grew the cache, by one entry per call and
-        // element, for the whole run.
-        let stored = if name.starts_with('@') {
+        // element, for the whole run. Nor is the answer for an element name
+        // (`mem[3]`): a loop over a memory asks once for each element it
+        // touches, so the cache grew by an entry, about 120 bytes, for every
+        // element written (16 GB for a 128M-word memory). Resolving an
+        // element name again costs a few hash lookups.
+        let stored = if name.starts_with('@') || ends_in_element_select(name) {
             None
         } else if ans.is_some() {
             Some(Some(canonical.into_owned()))
@@ -840,6 +852,38 @@ mod tests {
             cache.keys().all(|k| !k.starts_with('@')),
             "call storage keys were cached: {:?}",
             cache.keys().collect::<Vec<_>>()
+        );
+    }
+
+    /// An element name (`u.mem[5]`) is not kept in the interface-alias cache,
+    /// which otherwise grew by one entry per element a loop wrote, for the
+    /// whole run; element names still resolve through an alias, and other
+    /// names are still cached.
+    #[test]
+    fn element_names_stay_out_of_the_interface_cache() {
+        let mut m = NameMap::default();
+        m.insert(Arc::from("u_if.d"), 0);
+        m.add_virtual_array(Arc::from("u_if.q"), 1, 0, 3);
+        let mut aliases = HashMap::default();
+        aliases.insert("u.p".to_string(), "u_if".to_string());
+        m.set_interface_aliases("top".to_string(), aliases);
+        for i in 0..1000 {
+            assert_eq!(m.get(&format!("u.mem[{i}]")), None);
+            assert_eq!(m.get(&format!("u.m2[{i}][-1]")), None);
+        }
+        assert_eq!(m.get("u.p.q[2]"), Some(&3), "an aliased element resolves");
+        assert_eq!(m.get("u.p.q[2]"), Some(&3));
+        assert_eq!(m.get("u.p.q[4]"), None, "out of range");
+        assert_eq!(m.get("u.p.d"), Some(&0));
+        assert_eq!(m.get("u.mem[01]"), None);
+        assert_eq!(m.get("u.mem[i]"), None);
+        let cache = m.interface_cache.read().unwrap();
+        let mut keys: Vec<_> = cache.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            ["u.mem[01]", "u.mem[i]", "u.p.d"],
+            "only non-element names are cached"
         );
     }
 
