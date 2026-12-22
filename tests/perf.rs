@@ -120,3 +120,6 @@ mod instance_packed_member_reads;
 mod array_elem_dyn_bit_store;
 #[path = "perf/sva_packed_member_clocks.rs"]
 mod sva_packed_member_clocks;
+
+#[path = "perf/class_param_dims_sharing.rs"]
+mod class_param_dims_sharing;

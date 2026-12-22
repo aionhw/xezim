@@ -1727,3 +1727,6 @@ mod new_of_own_class_handle;
 
 #[path = "classes/recycled_handle_property_shape.rs"]
 mod recycled_handle_property_shape;
+
+#[path = "classes/class_param_hides_module_constant.rs"]
+mod class_param_hides_module_constant;

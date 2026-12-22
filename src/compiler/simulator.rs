@@ -3729,6 +3729,12 @@ pub struct Simulator {
     #[serde(skip)]
     class_prop_dims_memo:
         std::cell::RefCell<HashMap<(usize, String, usize), Option<Vec<(i64, i64)>>>>,
+    /// `class_prop_packed_dims` answers that need the class's value parameters,
+    /// shared by every object of a specialization.
+    #[serde(skip)]
+    class_param_dims_memo: std::cell::RefCell<
+        HashMap<aggregate_expressions::ClassParamDimsKey, Option<Vec<(i64, i64)>>>,
+    >,
     #[serde(skip)]
     class_prop_signed_memo: std::cell::RefCell<HashMap<(usize, String), bool>>,
     /// Per-randomize cache of resolved `dist` geometries in foreach fast
