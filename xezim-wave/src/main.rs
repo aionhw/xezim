@@ -8420,6 +8420,7 @@ mod ui_tests {
             statement: cov::Ratio(covered, 10),
             branch: cov::Ratio::default(),
             toggle: cov::Ratio::default(),
+            condition: cov::Ratio::default(),
             holes: vec![],
         };
         app.cov = Some(cov::Cov {
@@ -8471,6 +8472,7 @@ mod ui_tests {
             statement: cov::Ratio(1, 2),
             branch: cov::Ratio::default(),
             toggle: cov::Ratio::default(),
+            condition: cov::Ratio::default(),
             holes: vec![],
         };
         let assertion = |i: usize| cov::Assertion {

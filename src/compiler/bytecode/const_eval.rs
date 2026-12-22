@@ -546,8 +546,14 @@ impl<'a> BytecodeCompiler<'a> {
                 let ExprKind::TypeLiteral(dt) = &call.args[0].kind else {
                     return None;
                 };
-                let signed = crate::compiler::elaborate::is_type_signed(dt);
-                (cast_target_int_bits(&call.args[0])?, signed)
+                if !matches!(
+                    dt.as_ref(),
+                    crate::ast::types::DataType::IntegerAtom { .. }
+                ) {
+                    return None;
+                }
+                let width = crate::compiler::elaborate::resolve_type_width(dt, self.params, None);
+                (width, crate::compiler::elaborate::is_type_signed(dt))
             }
             _ => return None,
         };

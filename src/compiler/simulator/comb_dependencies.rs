@@ -338,6 +338,9 @@ fn instruction<const COUNT: bool>(
 ) -> Result<(), Reason> {
     use Insn::*;
     match insn {
+        MethodStaticUnset(..) | LoadMethodStatic(..) | StoreMethodStatic(..) => {
+            return Err(Reason::ObservableOrStateful);
+        }
         LoadSignal(_, s) | LoadSignalSigned(_, s) => push(reads, Region::Whole { sid: sid(*s)? })?,
         LoadSignalBit(_, s, b) => push(reads, bits(*s as usize, *b, *b, widths)?)?,
         LoadSignalRange(range) => push(
