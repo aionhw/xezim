@@ -575,6 +575,8 @@ mod two_state_lowering_shapes;
 mod two_state_wide_reduction;
 #[path = "misc/udn_resolver_compiled.rs"]
 mod udn_resolver_compiled;
+#[path = "misc/udn_struct_fast.rs"]
+mod udn_struct_fast;
 #[path = "misc/undeclared_in_subroutines.rs"]
 mod undeclared_in_subroutines;
 #[path = "misc/uninstantiated_module_params.rs"]
