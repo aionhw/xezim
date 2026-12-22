@@ -484,6 +484,9 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- Give the action blocks of a procedural concurrent assertion the
+  automatic variables it captured when its instance was queued, such as
+  the variable of an enclosing `for` loop, instead of x (§16.14.6.1).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of

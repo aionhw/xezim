@@ -5662,6 +5662,7 @@ impl Simulator {
             sva_consts: Vec::new(),
             sva_lv_types: Vec::new(),
             sva_proc_pending: Vec::new(),
+            sva_action_locals: None,
             sva_default_disable: HashMap::default(),
             active_sva_site: None,
             sva_preponed: HashMap::default(),

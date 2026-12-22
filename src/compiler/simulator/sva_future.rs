@@ -323,6 +323,7 @@ impl Simulator {
         let meta = SvaAttemptMeta {
             start_time: tick.time,
             clock_steps: 0,
+            locals: None,
         };
         metas.resize(n + tick.starts.len(), meta);
         self.sva_sites[i].attempt_meta = metas;

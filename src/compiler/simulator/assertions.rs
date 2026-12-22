@@ -2705,7 +2705,7 @@ impl Simulator {
         let mut live_meta = Vec::with_capacity(metas.len());
         let mut k = 0;
         attempts.retain_mut(|st| {
-            let meta = metas[k];
+            let meta = metas[k].clone();
             k += 1;
             match self.sva_advance(&node, st) {
                 Some(r) => {
@@ -2732,6 +2732,7 @@ impl Simulator {
             SvaAttemptMeta {
                 start_time: now,
                 clock_steps: 0,
+                locals: None,
             },
         );
         self.sva_sites[i].settled.extend(settled);
@@ -3031,6 +3032,12 @@ impl Simulator {
         if procedural {
             self.sva_capture_proc_locals(
                 &mut body_expanded,
+                &mut captured,
+                &mut lv_init,
+                &mut lv_types,
+            );
+            self.sva_capture_action_locals(
+                [a.action.as_deref(), a.else_action.as_deref()],
                 &mut captured,
                 &mut lv_init,
                 &mut lv_types,
@@ -3575,7 +3582,13 @@ impl Simulator {
         let saved_m_scope = std::mem::replace(&mut self.m_scope_stack, m_chain);
         // §16.14.1/§6.21: action-block declarations are local to the
         // action, including names that shadow the declaring module's signals.
-        self.push_local_frame(HashMap::default());
+        // §16.14.6.1: a procedural instance's actions see the automatic
+        // variables of its procedure with the values it captured.
+        let mut frame = HashMap::default();
+        if let Some(locals) = self.sva_action_locals.take() {
+            frame.extend(locals.iter().cloned());
+        }
+        self.push_local_frame(frame);
         self.push_queue_frame();
         self.open_decl_shadow_frame();
         self.exec_statement(&stmt);
@@ -4812,6 +4825,7 @@ impl Simulator {
             let new_meta = SvaAttemptMeta {
                 start_time: self.time,
                 clock_steps: 0,
+                locals: None,
             };
             // Attempts restored from a checkpoint have no meta; pad into
             // lockstep before pushing the tick's new attempts.
@@ -4832,15 +4846,27 @@ impl Simulator {
                 for env in std::mem::take(&mut self.sva_sites[i].matured) {
                     if starts {
                         let st = Self::sva_new_state(&node, &env);
+                        let mut meta = new_meta.clone();
+                        // §16.14.6.1: the action blocks read the automatic
+                        // variables as the instance captured them.
+                        let captured = &self.sva_sites[i].captured;
+                        if !captured.is_empty() {
+                            meta.locals = Some(std::rc::Rc::new(
+                                captured
+                                    .iter()
+                                    .filter_map(|(k, n)| env.get(*k).map(|v| (n.clone(), v.clone())))
+                                    .collect(),
+                            ));
+                        }
                         self.sva_sites[i].attempts.push(st);
-                        self.sva_sites[i].attempt_meta.push(new_meta);
+                        self.sva_sites[i].attempt_meta.push(meta);
                         started += 1;
                     }
                 }
             } else if starts && lead {
                 let st = Self::sva_new_state(&node, &self.sva_sites[i].lv_init);
                 self.sva_sites[i].attempts.push(st);
-                self.sva_sites[i].attempt_meta.push(new_meta);
+                self.sva_sites[i].attempt_meta.push(new_meta.clone());
                 started = 1;
             }
             // IEEE 1800-2017 Clause 39: report Start where a new attempt is
@@ -4946,7 +4972,7 @@ impl Simulator {
                 if let Some((matched, alive)) = step {
                     if !matched.is_empty() {
                         results.push(SvaOutcome::Pass);
-                        result_meta.push(meta);
+                        result_meta.push(meta.clone());
                     }
                     if alive {
                         live.push(st);
@@ -4983,6 +5009,7 @@ impl Simulator {
             SvaAttemptMeta {
                 start_time: self.time,
                 clock_steps: 0,
+                locals: None,
             },
         );
         metas
@@ -5003,6 +5030,8 @@ impl Simulator {
         for (k, r) in results.into_iter().enumerate() {
             // The callback comes before the action block, which may end the
             // simulation.
+            // §16.14.6.1: the automatic variables this attempt's actions read.
+            self.sva_action_locals = metas.get(k).and_then(|m| m.locals.clone());
             if self.vpi_assert_on {
                 let start = metas.get(k).map_or(self.time, |m| m.start_time);
                 let reason = match r {
@@ -5045,6 +5074,7 @@ impl Simulator {
                 }
             }
         }
+        self.sva_action_locals = None;
     }
 
     /// Collect bare-signal `$past` argument names into the site's
@@ -5437,6 +5467,44 @@ impl Simulator {
             }
             ExprKind::SvaClocked(bx_sva_clocked15) => { let body = &mut bx_sva_clocked15.body; self.sva_bind_locals_in(body, names, init, types) },
             _ => {}
+        }
+    }
+
+    /// §16.14.6.1: the automatic variables of the running procedure that the
+    /// action blocks of a procedural concurrent assertion read are captured
+    /// with the instance too, into slots of their own the property never
+    /// reads; `fire_sva_action` gives them to the action as locals.
+    fn sva_capture_action_locals(
+        &self,
+        actions: [Option<&Statement>; 2],
+        captured: &mut Vec<(usize, String)>,
+        init: &mut Vec<Value>,
+        types: &mut Vec<(u32, bool, bool)>,
+    ) {
+        let Some(frame) = self.local_stack.last() else {
+            return;
+        };
+        for st in actions.into_iter().flatten() {
+            super::elaborate::for_each_stmt_expr(st, &mut |e| {
+                super::elaborate::for_each_sub_expr(e, &mut |x| {
+                    let ExprKind::Ident(h) = &x.kind else {
+                        return;
+                    };
+                    if h.root.is_some() || h.path.len() != 1 {
+                        return;
+                    }
+                    let name = &h.path[0].name.name;
+                    if captured.iter().any(|(_, n)| n == name) {
+                        return;
+                    }
+                    if let Some(v) = frame.get(name.as_str()) {
+                        let k = init.len();
+                        init.push(v.clone());
+                        types.push((v.width, v.is_signed, false));
+                        captured.push((k, name.clone()));
+                    }
+                })
+            });
         }
     }
 
