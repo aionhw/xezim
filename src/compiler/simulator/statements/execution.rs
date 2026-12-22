@@ -2409,31 +2409,10 @@ impl Simulator {
                         .typedef_unpacked_dims
                         .insert(td.name.name.clone(), td.dimensions.clone());
                 }
-                if let crate::ast::types::DataType::Enum(et) = &td.data_type {
-                    let base_w = et
-                        .base_type
-                        .as_ref()
-                        .map(|bt| {
-                            super::elaborate::resolve_type_width(
-                                bt,
-                                Some(&self.module.parameters),
-                                Some(&self.module.typedefs),
-                            )
-                        })
-                        .unwrap_or(32);
-                    // §6.19.2: expand name ranges, evaluating
-                    // bounds/seeds in context (a block `localparam`
-                    // may bound the range).
-                    let members = self
-                        .local_enum_members(&td.data_type)
-                        .unwrap_or_default();
-                    for (name, v) in &members {
-                        self.declare_enum_constant(name, Value::from_u64(*v, base_w));
-                    }
+                if let Some(members) = self.register_local_enum_members(&td.data_type) {
                     self.module
                         .enum_members
                         .insert(td.name.name.clone(), members);
-                    // The member values were evaluated after the first bump.
                     self.type_tables_gen += 1;
                 }
             }

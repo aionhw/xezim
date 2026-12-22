@@ -344,49 +344,57 @@ impl Simulator {
         self.set_signal_value_by_name(name, v);
     }
 
-    /// §6.19.2: members of a procedural-block enum, expanding name
-    /// ranges. A range bound or seed may name a block `localparam`
-    /// (`localparam int N = 3; enum {R[N]} r;`), which lives in
-    /// neither `module.parameters` nor (for a static initial block)
-    /// a frame — evaluating the bound/seed expressions in the
-    /// current execution context resolves it wherever it is stored.
-    /// Expanding against `module.parameters` alone kept only `R0`.
-    pub(super) fn local_enum_members(
-        &mut self,
-        dt: &DataType,
-    ) -> Option<Vec<(String, u64)>> {
+    /// §6.19: declare an enum's constants where its type is written.
+    /// A type reference names an existing declaration and introduces no
+    /// members. An inline struct or union can itself declare member enums.
+    pub(super) fn register_local_enum_members(&mut self, dt: &DataType) -> Option<Vec<(String, u64)>> {
+        if let DataType::Struct(su) = dt {
+            for member in &su.members {
+                self.register_local_enum_members(&member.data_type);
+            }
+        }
         let DataType::Enum(et) = dt else {
             return None;
         };
-        let mut out = Vec::new();
-        let mut next: u64 = 0;
-        for m in &et.members {
-            let mut val = match &m.init {
-                Some(e) => self.eval_expr(e).to_u64().unwrap_or(next),
-                None => next,
-            };
-            match &m.range {
-                None => {
-                    out.push((m.name.name.clone(), val));
-                    val = val.wrapping_add(1);
-                }
-                Some((lo_e, hi_e)) => {
-                    let lo = self.eval_expr(lo_e).to_i64().unwrap_or(0);
-                    let hi = self.eval_expr(hi_e).to_i64().unwrap_or(lo);
-                    let idxs: Vec<i64> = if lo <= hi {
-                        (lo..=hi).collect()
-                    } else {
-                        (hi..=lo).rev().collect()
-                    };
-                    for i in idxs {
-                        out.push((format!("{}{}", m.name.name, i), val));
-                        val = val.wrapping_add(1);
-                    }
-                }
+        let width = et
+            .base_type
+            .as_ref()
+            .map(|base| {
+                super::elaborate::resolve_type_width(
+                    base,
+                    Some(&self.module.parameters),
+                    Some(&self.module.typedefs),
+                )
+            })
+            .unwrap_or(32)
+            .max(1);
+        let signed = super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types);
+        let one = Value::from_u64(1, width);
+        let mut next = Value::zero(width);
+        let mut ordered = Vec::new();
+        for member in &et.members {
+            if let Some(init) = &member.init {
+                next = self.eval_expr(init).resize(width);
             }
-            next = val;
+            let names = if let Some((lo, hi)) = &member.range {
+                let lo = self.eval_expr(lo).to_i64().unwrap_or(0);
+                let hi = self.eval_expr(hi).to_i64().unwrap_or(lo);
+                if lo <= hi {
+                    (lo..=hi).map(|i| format!("{}{}", member.name.name, i)).collect()
+                } else {
+                    (hi..=lo).rev().map(|i| format!("{}{}", member.name.name, i)).collect()
+                }
+            } else {
+                vec![member.name.name.clone()]
+            };
+            for name in names {
+                next.is_signed = signed;
+                self.declare_enum_constant(&name, next.clone());
+                ordered.push((name, next.to_u64().unwrap_or(0)));
+                next = next.add(&one).resize(width);
+            }
         }
-        Some(out)
+        Some(ordered)
     }
 
     /// Whether the plain name `name` is a whole unpacked array, queue or
