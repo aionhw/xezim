@@ -393,6 +393,11 @@ impl Simulator {
         if let Some(v) = self.class_param_struct_member(expr, member) {
             return v;
         }
+        // §26.3, §7.2.1: `pkg::S.m` is the member's own constant, with its
+        // declared sign.
+        if let Some(v) = self.package_constant(expr, Some(&member.name)) {
+            return v;
+        }
         if let ExprKind::Ident(h) = &expr.kind {
             // §26.3: the same shape with a PACKAGE base — `pkg::MEMBER`.
             // The elaborator only collapses `MemberAccess` into a
@@ -403,7 +408,9 @@ impl Simulator {
             // an object handle — so every package-qualified enum
             // constant read inside a subroutine returned 0.
             if h.path.len() == 1 && h.path[0].selects.is_empty() {
-                if let Some(v) = self.package_enum_member(&h.path[0].name.name, &member.name) {
+                if let Some(v) = self.package_enum_member(&h.path[0].name.name, &member.name)
+                    && !self.property_has_member(&h.path[0].name.name, &member.name)
+                {
                     return v;
                 }
                 // §26.3: a package PARAMETER/localparam through the
@@ -415,6 +422,7 @@ impl Simulator {
                 if self.module.packages.contains(base)
                     && !self.signal_name_to_id.contains_key(base.as_str())
                     && !self.sig_contains_key(base)
+                    && !self.property_has_member(base, &member.name)
                 {
                     let qual = format!("{}::{}", base, member.name);
                     if let Some(v) = self.module.parameters.get(&qual) {

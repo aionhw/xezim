@@ -3027,19 +3027,6 @@ impl Simulator {
                 }
                 // Step 9e: typed handle-chain admission inputs — the
                 // method's own class and every class's handle-member types.
-                // class-perf P2: flat `pkg::name` -> (value,width) snapshot
-                // of the package enum table (report-macro constants).
-                let pkg_enum_consts: HashMap<String, (u64, u32)> = self
-                    .module
-                    .package_enum_members
-                    .iter()
-                    .flat_map(|(pkg, members)| {
-                        members
-                            .iter()
-                            .filter(|(_, (_, w))| *w <= 64)
-                            .map(move |(m, (v, w))| (format!("{}::{}", pkg, m), (*v, *w)))
-                    })
-                    .collect();
                 // class-perf P2: Rc snapshot of the free-function table
                 // (lazy, shared across every method compile).
                 let free_fn_table = self.free_fn_table.clone().unwrap_or_else(|| {
@@ -3933,7 +3920,7 @@ impl Simulator {
                         &handle_local_types,
                         &string_method_names,
                         &free_fn_table,
-                        &pkg_enum_consts,
+                        &self.pkg_enum_consts,
                         cname,
                         &base_handle_member_types,
                         &shadow_names,

@@ -16,7 +16,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.pkg_enum_consts
             .get(&key)
             .or_else(|| self.pkg_enum_consts_ref.and_then(|m| m.get(&key)))
-            .map(|&(val, width)| Value::from_u64(val, width.max(1)))
+            .cloned()
     }
 
     pub(super) fn lookup_signal_id(&self, hier: &HierarchicalIdentifier) -> Option<usize> {

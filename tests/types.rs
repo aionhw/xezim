@@ -319,6 +319,8 @@ mod shift_context_width;
 mod shift_width_and_scope_hint;
 #[path = "types/compiled_member_operand_width.rs"]
 mod compiled_member_operand_width;
+#[path = "types/package_constant_operand.rs"]
+mod package_constant_operand;
 #[path = "types/shortreal_binary32.rs"]
 mod shortreal_binary32;
 #[path = "types/shortreal_parameters.rs"]

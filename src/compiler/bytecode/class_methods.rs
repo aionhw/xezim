@@ -56,7 +56,7 @@ impl<'a> BytecodeCompiler<'a> {
         handle_local_types: &HashMap<String, String>,
         string_method_names: &HashSet<String>,
         functions: &'a HashMap<String, FunctionDeclaration>,
-        pkg_enum_consts: &HashMap<String, (u64, u32)>,
+        pkg_enum_consts: &HashMap<String, Value>,
         method_class: &str,
         handle_member_types: &'a HashMap<String, HashMap<String, String>>,
         class_shadow_names: &HashSet<String>,
