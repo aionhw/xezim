@@ -129,6 +129,22 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   yields `0` (not the all-ones fill), an arithmetic right shift no longer
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
+- Check each run-time index of a packed element against its own dimension,
+  and keep a signed one's sign, in compiled selects and stores (§11.5.1).
+  `pv[1][i]` with `i` of -3 read a bit of `pv[0]`, and `v[s]` on `[4:1]`
+  with a 3-bit `s` of -4 read and wrote element 4. A narrow signed
+  bit-select index keeps its sign too: `v[s]` with a 6-bit `s` of -29 read
+  bit 35.
+- Read x through a constant bit-select index with an x or z bit, and take a
+  literal one at its own width and sign, in compiled code (§11.5.1,
+  §11.6.1). `d[PX]` with `PX` of `4'bx` read `d[0]`, and `d[3'sb111]` and
+  `d[33'h1_0000_0002]` read bits 7 and 2.
+- Take a bit-select of an unpacked array element as an unsigned operand
+  (§11.8.1): `q[i] + q[i][3]` of a signed `q` sign-extended `q[i]`.
+- Sign-extend an inlined function's formal, local or result declared signed
+  with a range other than `[N-1:0]`, and map the label of a select in its
+  `return` value (§6.8, §7.4.1, §13.4.1). `return z[0]` of `logic [0:7] z`
+  read the bit at the other end.
 
 **Performance**
 
@@ -143,6 +159,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   not by scanning every signal name of the design on each call (§18.12).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
+- Compile bit-selects and part-selects of array elements whose range is
+  ascending or does not start at 0 (`logic [0:7] q [4]; q[i][2]`) instead
+  of running the block in the interpreter (§7.4.1, §11.5.1).
 
 **Command line**
 

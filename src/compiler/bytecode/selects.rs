@@ -1,6 +1,6 @@
 //! Index chains, element selects and part-selects.
 
-use super::instructions::RangeSelectData;
+use super::instructions::{RangeSelectData, SelectData};
 use super::*;
 
 /// A packed dimension a select takes (`BytecodeCompiler::local_select_dim`):
@@ -181,10 +181,10 @@ impl<'a> BytecodeCompiler<'a> {
         // one of them cannot be compiled.
         let mut idx_regs = Vec::with_capacity(idx_exprs.len());
         for e in &idx_exprs {
-            idx_regs.push(self.compile_expr(e, 0)?);
+            idx_regs.push((*e, self.compile_expr(e, 0)?));
         }
         let root_sig = self.lookup_signal_id(hier);
-        let lo_reg = self.emit_packed_chain_offset(&dims, idx_regs)?;
+        let lo_reg = self.emit_packed_chain_offset(&dims, idx_regs, false)?;
         // A signal root is sliced IN PLACE. `compile_expr_root_of` copied
         // the whole vector into a register first, so a loop reading one
         // byte of a 512-bit table cloned all 512 bits on every iteration —
@@ -212,45 +212,94 @@ impl<'a> BytecodeCompiler<'a> {
         dest
     }
 
-    /// Run-time bit offset of the packed element that `idx_regs` (outermost
-    /// first) select out of a vector with packed dimensions `dims`:
+    /// Run-time bit offset of the packed element that the indices `idx`
+    /// (outermost first, each compiled into its register) select out of a
+    /// vector with packed dimensions `dims`:
     /// `off = Σ slot_k * (product of the counts below level k)`.
+    ///
+    /// §11.5.1: an index outside its own dimension selects no element, so a
+    /// read through the offset is x and a write is dropped. Summed into one
+    /// offset unchecked, `pv[1][i]` with `i` -3 read a bit of `pv[0]`. A
+    /// signed index is sign-extended to the slot arithmetic's width
+    /// (`emit_label_slot`): taken unsigned, a 3-bit -1 named slot 7. An
+    /// index whose every value lies inside its dimension (an unsigned
+    /// `[2:0]` one on `[7:0]`, a constant-count loop's on its range) emits
+    /// no check. The offset of no element is 2^30, past any vector
+    /// (`oob_range_select`, `oob_write_discard`), rather than x: an x
+    /// constant kept the block off the two-state lowering, which instead
+    /// bails at run time when such an index occurs.
+    /// `guarded` is set by a caller that has already branched around an
+    /// index outside its dimension.
+    /// `None` for an index wider than 64 bits or of unknown width, and for
+    /// an unsigned 64-bit one on a dimension with a negative label.
     pub(super) fn emit_packed_chain_offset(
         &mut self,
         dims: &[(i64, i64)],
-        idx_regs: Vec<RegId>,
+        idx: Vec<(&Expression, RegId)>,
+        guarded: bool,
     ) -> Option<RegId> {
         let counts: Vec<i64> = dims.iter().map(|(l, r)| (l - r).abs() + 1).collect();
         let mut off_reg: Option<RegId> = None;
-        for (k, idx_reg) in idx_regs.into_iter().enumerate() {
+        let mut inside: Option<RegId> = None;
+        let mut wide = false;
+        for (k, (e, idx_reg)) in idx.into_iter().enumerate() {
             let (l, r) = dims[k];
             let (lo_b, hi_b) = (l.min(r), l.max(r));
             let elem_w: i64 = counts[k + 1..].iter().product();
+            let iw = self.lrm_self_width(e);
+            let signed = self.expr_signedness(e);
+            if iw == 0 || iw > 64 || (iw == 64 && signed != Some(true) && lo_b < 0) {
+                return None;
+            }
+            // The values the index can take: those of a constant-count loop
+            // (`for (int j = 0; j < 4; j++)`), else those of its type.
+            let (vmin, vmax) = match self.packed_index_bounds(e) {
+                Some((a, b)) => (i128::from(a), i128::from(b)),
+                None if signed == Some(false) => (0, (1i128 << iw) - 1),
+                None => (-(1i128 << (iw - 1)), (1i128 << (iw - 1)) - 1),
+            };
+            let fits = i128::from(lo_b) <= vmin && vmax <= i128::from(hi_b);
             // §7.4.1: descending labels the LEFT bound most-significant, so the
-            // slot counts up from the low bound; ascending reverses it.
-            let slot = if l >= r {
-                if lo_b == 0 {
+            // slot counts up from the low bound; ascending reverses it. An
+            // index that is never negative needs no sign extension.
+            let plain = fits && (signed == Some(false) || vmin >= 0);
+            wide |= iw > 32 || (!plain && lo_b < 0);
+            let slot = if plain {
+                if l >= r && lo_b == 0 {
                     idx_reg
                 } else {
                     let c = self.alloc_reg();
-                    self.emit(Insn::LoadConst(
-                        c,
-                        Box::new(Value::from_u64(lo_b as u64, 32)),
-                    ));
+                    let b = if l >= r { lo_b } else { hi_b };
+                    self.emit(Insn::LoadConst(c, Box::new(Value::from_u64(b as u64, 32))));
                     let d = self.alloc_reg();
-                    self.emit(Insn::Sub(d, idx_reg, c));
+                    self.emit(if l >= r {
+                        Insn::Sub(d, idx_reg, c)
+                    } else {
+                        Insn::Sub(d, c, idx_reg)
+                    });
                     d
                 }
             } else {
+                self.emit_label_slot((l, r), e, idx_reg)
+            };
+            if !fits && !guarded {
+                // Unsigned, a slot below 0 is past the count too.
                 let c = self.alloc_reg();
                 self.emit(Insn::LoadConst(
                     c,
-                    Box::new(Value::from_u64(hi_b as u64, 32)),
+                    Box::new(Value::from_u64(counts[k] as u64, 32)),
                 ));
-                let d = self.alloc_reg();
-                self.emit(Insn::Sub(d, c, idx_reg));
-                d
-            };
+                let ok = self.alloc_reg();
+                self.emit(Insn::Lt(ok, slot, c));
+                inside = Some(match inside {
+                    None => ok,
+                    Some(acc) => {
+                        let a = self.alloc_reg();
+                        self.emit(Insn::BitAnd(a, acc, ok));
+                        a
+                    }
+                });
+            }
             let term = if elem_w == 1 {
                 slot
             } else {
@@ -272,7 +321,27 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             });
         }
-        off_reg
+        let off = off_reg?;
+        let Some(ok) = inside else {
+            return Some(off);
+        };
+        // A checked slot is at least 32 bits wide; an element's offset fits
+        // in 32 (`emit_label_slot` takes some at 64).
+        let off = if wide {
+            let narrow = self.alloc_reg();
+            self.emit(Insn::MoveResize(narrow, off, 32));
+            narrow
+        } else {
+            off
+        };
+        let none = self.alloc_reg();
+        self.emit(Insn::LoadConst(
+            none,
+            Box::new(Value::from_u64(1 << 30, 32)),
+        ));
+        let out = self.alloc_reg();
+        self.emit(Insn::Select(SelectData::boxed(out, ok, off, none)));
+        Some(out)
     }
 
     /// `(lsb, width)` of a chained packed element select, from the root's
@@ -492,9 +561,9 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let mut idx_regs = Vec::with_capacity(packed_idxs.len());
         for e in packed_idxs {
-            idx_regs.push(self.compile_expr(e, 0)?);
+            idx_regs.push((*e, self.compile_expr(e, 0)?));
         }
-        let lo_reg = self.emit_packed_chain_offset(dims, idx_regs)?;
+        let lo_reg = self.emit_packed_chain_offset(dims, idx_regs, false)?;
         Some(self.emit_dyn_slice(elem, lo_reg, width))
     }
 
@@ -999,15 +1068,74 @@ impl<'a> BytecodeCompiler<'a> {
         if layers == 0 {
             return dims.first().copied();
         }
-        // An element of an UNPACKED array keeps the interpreter path: writes
-        // to `arr[i][label]` do not map the label there (they land at
-        // `label * width`, while every read maps it), so compiling the read
-        // alone would pair a mapped read with an unmapped write. The plain
-        // packed bases below have no such gap.
-        if self.lookup_array_name(h).is_some() || self.is_multi_dim_array(h) {
+        if self.is_multi_dim_array(h) {
             return None;
         }
+        // §7.4.1, §7.4.2: one index into a 1-D unpacked array of plain
+        // vectors lands on an element, and the select applies to that
+        // element's one packed range (`logic [0:7] arr [4]; arr[i][2]`).
+        // Only a range whose labels need mapping is returned: a `[N-1:0]`
+        // element keeps the zero-based reading it always had. Stores into
+        // such elements stay on the interpreter (`sel_base_needs_ast`),
+        // which maps the label the same way.
+        if let Some(name) = self.lookup_array_name(h) {
+            let &[dim] = dims else {
+                return None;
+            };
+            let count = dim.0.abs_diff(dim.1) + 1;
+            let elem_w = self.arrays.get(&name)?.2;
+            let maps = dim.0 < dim.1 || dim.0.min(dim.1) != 0;
+            return (layers == 1
+                && maps
+                && count == u64::from(elem_w)
+                && self.packed_elem_width_of(h).is_none())
+            .then_some(dim);
+        }
         dims.get(layers).copied()
+    }
+
+    /// §7.4.1, §7.4.2: the packed range of the element `base` names when it
+    /// is one index into a 1-D unpacked array whose elements' labels need
+    /// mapping (`logic [0:7] q [4]; q[i]`), as `sel_base_dim` hands it out.
+    /// Selects of such an element compile only with that range.
+    pub(super) fn mapped_array_elem(&self, base: &Expression) -> Option<(i64, i64)> {
+        let ExprKind::Index { expr, .. } = &base.kind else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &expr.kind else {
+            return None;
+        };
+        if self.formal_struct_member(expr).is_some() || self.lookup_array_name(h).is_none() {
+            return None;
+        }
+        self.sel_base_dim(base)
+    }
+
+    /// A constant label of a select of such an element, at its own width and
+    /// sign (§11.6.1). `None` when it does not fold, or lies 2^62 or more
+    /// from 0.
+    pub(super) fn elem_label(&self, e: &Expression) -> Option<i64> {
+        let c = i64::try_from(self.fold_self_index(e)?).ok()?;
+        (c.unsigned_abs() < 1 << 62).then_some(c)
+    }
+
+    /// §11.5.1: whether the run-time label `index` of a select of such an
+    /// element maps exactly into the select's slot. `BitSelect` reads a slot
+    /// past 2^32 as a lower bit and `RangeSelectW` reads its base as 32-bit
+    /// signed, so the slot has to be exact at 32 bits: the element has no
+    /// negative label and the index is 32 bits or narrower, and for a
+    /// part-select an unsigned 32-bit index is out too, since its base can
+    /// wrap to just past the element (`logic [0:7] m [2]; logic [31:0] k =
+    /// '1; m[0][k +: 2]` read label 0 as label 2^32).
+    pub(super) fn elem_slot_exact(
+        &mut self,
+        d: (i64, i64),
+        index: &Expression,
+        part: bool,
+    ) -> bool {
+        let w = self.lrm_self_width(index);
+        d.0.min(d.1) >= 0
+            && (w < 32 || w == 32 && (!part || self.expr_signedness(index) == Some(true)))
     }
 
     /// §7.4.3, §11.5.1: a part-select picks whole ELEMENTS of the declared
