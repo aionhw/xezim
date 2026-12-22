@@ -695,6 +695,9 @@ impl Simulator {
             if is_assoc {
                 class_metadata!(self.module.associative_arrays, entry(name.clone()))
                     .or_insert(is_str);
+                if let Some(shape) = shape {
+                    class_metadata!(self.module.coll_shapes, entry(name.clone())).or_insert(shape);
+                }
             } else {
                 class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
                 class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));

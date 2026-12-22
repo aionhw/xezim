@@ -10,6 +10,20 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve signed and wide bit-select indices, including driver targets,
+  event controls, and array element writes. Avoid overflowing signed
+  constant division and remainder during elaboration (§5.7.1, §11.4.3,
+  §11.5.1).
+- Keep the unreleased bits of a forced net driven by its forcing expression
+  after a partial release (§10.6.2).
+- Construct class handles in event-controlled assignments and clear the
+  old rows when a dynamic collection is replaced (§7.5.1, §8.7).
+- Record associative-array entries created by struct writes and preserve
+  unpacked struct keys through nested rows and `foreach` loops
+  (§7.8.5, §7.8.6, §12.7.3).
+- Read and write hierarchical multidimensional arrays from subroutines.
+  Wake waiters on an automatic variable when it changes in a parent frame
+  or through a `ref` formal (§7.4.5, §9.4.3, §13.5.2, §23.6).
 - Resolve string collection writes by the selected class property, even
   when a struct field has the same name (§6.16, §7.4).
 - Keep nested interface global clocks in their declaring scope, resolve
@@ -173,6 +187,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Command line**
 
+- Preserve the terminating signal's exit status when saving the transcript
+  with `--tee`.
 - Open FST dumps in the optional `xezim-wave` viewer or launch a live view
   with `--gui`. FST scopes identify their design units. The `--control`
   option uses a Unix socket for run control and signal inspection.

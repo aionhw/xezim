@@ -3030,6 +3030,41 @@ impl Simulator {
                 }
             }
         }
+        // IEEE 1800 §9.4.2: an automatic local has no signal-table ID.
+        // Sample its value in the parked process's frame and recheck it
+        // when a fork peer publishes a write to that frame.
+        if !self.local_stack.is_empty() {
+            let local = match event {
+                EventControl::Identifier(id) if self.is_shadowed_by_non_event_local(&id.name) => {
+                    Some(Self::hier_ident_expr(
+                        vec![crate::ast::expr::HierPathSegment {
+                            name: id.clone(),
+                            selects: Vec::new(),
+                        }],
+                        id.span,
+                    ))
+                }
+                _ => Self::event_control_single_expr(event).filter(|expr| {
+                    matches!(&expr.kind, ExprKind::Ident(h)
+                        if h.root.is_none()
+                            && h.path.len() == 1
+                            && h.path[0].selects.is_empty()
+                            && self.is_shadowed_by_non_event_local(&h.path[0].name.name))
+                }),
+            };
+            if let Some(local) = local {
+                let cond = self.value_change_cond(local);
+                let wait = Self::vc_wait_stmt(cond.clone(), body, span);
+                let cont = wrap_wait(target, wait, count, event);
+                let wpid = if is_intra_nba_pid(pid) {
+                    self.alloc_intra_cond_pid()
+                } else {
+                    pid
+                };
+                self.park_condition_waiter(wpid, cont, &cond);
+                return Ok(());
+            }
+        }
         let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);
         let sens = if is_star {
             self.star_sens_from_body(body)

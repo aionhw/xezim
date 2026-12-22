@@ -235,8 +235,16 @@ pub(super) struct ActiveForceExpr {
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PartialForce {
     pub(super) bits: Vec<Option<(usize, u32)>>,
-    /// (rvalue, select width, resolution hint) per `force` statement.
-    pub(super) pieces: Vec<(Expression, u32, Option<String>)>,
+    pub(super) pieces: Vec<PartialForcePiece>,
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct PartialForcePiece {
+    pub(super) rvalue: Expression,
+    pub(super) width: u32,
+    pub(super) hint: Option<String>,
+    /// A surviving member of a whole-target force with a concatenation LHS.
+    pub(super) concat_slice: Option<(u32, u32, u32)>,
 }
 
 impl VcdVarKind {

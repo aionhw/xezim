@@ -1089,7 +1089,13 @@ impl<'a> BytecodeCompiler<'a> {
                 // constructed class is the LHS's DECLARED type (§8.8); a
                 // handle needs no Resize regardless of the inferred width.
                 let new_cls = if Self::is_new_shape(rvalue) {
-                    self.new_target_for(lvalue)
+                    let Some(class) = self.new_target_for(lvalue) else {
+                        // §8.7: interpret the assignment as a whole when the
+                        // bytecode compiler cannot resolve the target class.
+                        self.bail("new_target_class");
+                        return self.emit_fallback(stmt);
+                    };
+                    Some(class)
                 } else {
                     None
                 };

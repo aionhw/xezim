@@ -4573,13 +4573,17 @@ impl Simulator {
         // The root's declared type; for an array root this is already the
         // ELEMENT type, so the root's own selects are consumed.
         let root = segs[0].0.as_str();
-        let mut dt: DataType = match self.module.var_decl_types.get(root) {
-            Some(d) => d.clone(),
-            None => self.class_member_coll_type(root)?.clone(),
+        let mut su = match self
+            .module
+            .var_decl_types
+            .get(root)
+            .or_else(|| self.class_member_coll_type(root))
+        {
+            Some(dt) => self.unpacked_struct_of(dt)?,
+            None => self.queue_elem_struct(root)?,
         };
         let last = segs.len() - 1;
         for (j, (seg, nidx)) in segs.iter().enumerate().skip(1) {
-            let su = self.unpacked_struct_of(&dt)?;
             let (mdt, dims) = Self::struct_member_decl(&su, seg)?;
             let dims = self.member_dims(&mdt, &dims);
             if j == last {
@@ -4588,7 +4592,7 @@ impl Simulator {
             if *nidx != dims.len() {
                 return None;
             }
-            dt = mdt;
+            su = self.unpacked_struct_of(&mdt)?;
         }
         None
     }
@@ -4897,11 +4901,8 @@ impl Simulator {
                 if !self.struct_coll_member_possible(last) {
                     return None;
                 }
-                if !self.root_may_hold_struct(e) {
-                    return None;
-                }
                 let chain = Self::hier_select_chain(h, e.span);
-                self.flat_member_name(&chain)?
+                return self.struct_member_coll_name(&chain);
             }
             _ => return None,
         };
@@ -5000,25 +5001,59 @@ impl Simulator {
     /// members below that element (§7.2.1).
     pub(super) fn class_struct_element_path(&mut self, e: &Expression) -> Option<String> {
         match &e.kind {
+            ExprKind::Ident(h) if h.path.iter().any(|seg| !seg.selects.is_empty()) => {
+                self.class_struct_element_path(&Self::hier_select_chain(h, e.span))
+            }
             ExprKind::Index { .. } => {
                 let (base, indices) = Self::split_row_selects(e);
-                let mut key = self.expr_assoc_name(&base)?;
                 // §8.9: a static fixed array of structs keeps its elements in
                 // the class-qualified store (`C::sarr[k].<m>`), which a bare
                 // `sarr[k]` in a method names too.
-                if Self::class_storage_owner(&key).is_none() && !key.contains("::") {
-                    return None;
-                }
+                let is_struct_collection = |sim: &Self, key: &str| {
+                    Self::class_storage_owner(key).is_some()
+                        || key.contains("::")
+                        || (sim.is_associative_array(key)
+                            && sim.queue_elem_struct_cow(key).is_some())
+                };
+                let mut key = self
+                    .expr_assoc_name(&base)
+                    .filter(|key| is_struct_collection(self, key))
+                    .or_else(|| match &base.kind {
+                        ExprKind::Ident(h)
+                            if h.path.iter().all(|part| part.selects.is_empty()) =>
+                        {
+                            self.flat_member_name(&base)
+                                .filter(|key| is_struct_collection(self, key))
+                        }
+                        _ if Self::cond_expr_is_effect_free(&base, false) => {
+                            self.class_struct_element_path(&base).filter(|key| {
+                                self.struct_member_path_decl(key).is_some()
+                                    || is_struct_collection(self, key)
+                            })
+                        }
+                        _ => None,
+                    })?;
                 for index in &indices {
-                    let value = if Self::expr_contains_dollar(index) {
-                        self.eval_index_of_queue(&key, index)
+                    let index = if self.is_associative_array(&key)
+                        || self.assoc_struct_key_type(&key).is_some()
+                    {
+                        self.eval_assoc_key(&key, index)?.to_canon_string()
                     } else {
-                        self.eval_expr(index)
-                    };
-                    let index = if self.is_associative_array(&key) {
-                        self.assoc_key_str(&key, &value)
-                    } else {
-                        value.to_index()?.to_string()
+                        let value = if Self::expr_contains_dollar(index) {
+                            self.eval_index_of_queue(&key, index)
+                        } else {
+                            self.eval_expr(index)
+                        };
+                        let label = value.to_index()?;
+                        if key.contains("].")
+                            && let Some((_, dims, used)) = self.struct_member_path_decl(&key)
+                            && let Some((l, r)) =
+                                dims.get(used).and_then(|d| self.fixed_dim_bounds(d))
+                            && !(l.min(r)..=l.max(r)).contains(&label)
+                        {
+                            return None;
+                        }
+                        label.to_string()
                     };
                     key.push('[');
                     key.push_str(&index);
@@ -7305,10 +7340,29 @@ impl Simulator {
         &mut self,
         element: &Expression,
     ) -> Option<(String, crate::ast::types::StructUnionType)> {
+        // A struct element can itself be a selected member of an outer
+        // associative element, including a fixed array of unpacked structs.
+        if let ExprKind::Index { expr: base, .. } = &element.kind
+            && (matches!(base.kind, ExprKind::MemberAccess(_))
+                || matches!(&base.kind, ExprKind::Ident(h)
+                    if h.path.iter().any(|part| !part.selects.is_empty())))
+            && Self::cond_expr_is_effect_free(element, false)
+            && let Some(key) = self.class_struct_element_path(element)
+            && let Some((dt, dims, used)) = self.struct_member_path_decl(&key)
+            && dims.len() == used
+            && let Some(su) = self.unpacked_struct_of(&dt)
+        {
+            return Some((key, su));
+        }
         // compound key `base[K1][K2]...[Kn]` (assoc key-stringified).
         let key = self.nested_index_name(element)?;
         let scoped = key.split('[').next().unwrap_or("");
-        let (hstr, prop) = scoped.split_once('#')?;
+        let Some((hstr, prop)) = scoped.split_once('#') else {
+            if self.is_associative_array(scoped) {
+                return self.queue_elem_struct(scoped).map(|su| (key, su));
+            }
+            return None;
+        };
         let handle: usize = hstr.parse().ok()?;
         // `class_prop_struct` deliberately refuses COLLECTION (assoc/queue)
         // properties (issue #113: their element leaves go through the
@@ -7775,7 +7829,7 @@ impl Simulator {
     }
 
     /// Fit `val` to the declared member type `dt` (used by `#1801` and `#1802`).
-    fn fit_value_for_decl_dt(&self, dt: &DataType, leaf: &str, val: &Value) -> Value {
+    pub(super) fn fit_value_for_decl_dt(&self, dt: &DataType, leaf: &str, val: &Value) -> Value {
         let resolved = self.resolve_dt_ref(dt);
         if matches!(
             resolved,
