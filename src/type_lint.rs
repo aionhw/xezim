@@ -67,6 +67,9 @@ use crate::should_fail_lint::{GenReach, GenerateSelection};
 #[derive(Clone, Debug, PartialEq)]
 enum Ty {
     Unknown,
+    /// A scalar handle whose members the lint does not model: `virtual ifc`
+    /// (§25.9) or the built-in `process` (§9.7).
+    Handle,
     /// Packed integral value; `bits` only when every dimension is a literal.
     Int {
         bits: Option<u64>,
@@ -236,6 +239,7 @@ impl Ty {
                 s
             }
             Ty::Unknown => "unknown".into(),
+            Ty::Handle => "handle".into(),
         }
     }
 }
@@ -802,6 +806,8 @@ impl<'a> Ck<'a> {
                     t
                 } else if self.is_class_name(n) {
                     Ty::Class(n.into())
+                } else if n == "process" {
+                    Ty::Handle
                 } else {
                     Ty::Unknown
                 };
@@ -825,7 +831,7 @@ impl<'a> Ck<'a> {
                     self.resolve_packed_dims_on_ref(n, &base, dimensions, *span)
                 }
             }
-            DataType::Interface { .. } => Ty::Unknown,
+            DataType::Interface { .. } => Ty::Handle,
         }
     }
 
@@ -1695,7 +1701,7 @@ impl<'a> Ck<'a> {
                         true
                     } else {
                         let resolved = self.resolve(dt);
-                        !matches!(resolved, Ty::Class(_) | Ty::Unknown)
+                        !matches!(resolved, Ty::Class(_) | Ty::Unknown | Ty::Handle)
                     }
                 }
                 _ => true,
@@ -1711,7 +1717,7 @@ impl<'a> Ck<'a> {
             ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
                 let names: Vec<String> = h.path.iter().map(|s| s.name.name.clone()).collect();
                 self.scoped_type(&names)
-                    .is_some_and(|t| !matches!(t, Ty::Class(_) | Ty::Unknown))
+                    .is_some_and(|t| !matches!(t, Ty::Class(_) | Ty::Unknown | Ty::Handle))
             }
             _ => true,
         };
@@ -1858,7 +1864,7 @@ impl<'a> Ck<'a> {
         // legal; a definitely-non-class resolved type is not. Unknown stays
         // out (uncertain).
         if let Some(t) = self.lookup_type(leaf) {
-            return !matches!(t, Ty::Class(_) | Ty::Unknown);
+            return !matches!(t, Ty::Class(_) | Ty::Unknown | Ty::Handle);
         }
         if self.is_class_name(leaf) {
             return false;
@@ -3017,6 +3023,11 @@ impl<'a> Ck<'a> {
     /// known (dynamic/queue/parameterized) makes the count fail open rather
     /// than reject.
     fn uac_arity_check(&mut self, lt: &Ty, rhs: &Expression) {
+        // An unknown type drops its unpacked dimensions too
+        // (`with_resolved_dims`), so the target may be a queue.
+        if *lt == Ty::Unknown {
+            return;
+        }
         match &lt {
             Ty::Unpacked { dims, .. } => match dims.first() {
                 Some(Dim::Queue) | Some(Dim::Dynamic) => {}
@@ -3177,6 +3188,9 @@ impl<'a> Ck<'a> {
     fn incompatible(&self, lt: &Ty, rt: &Ty) -> Option<String> {
         let (lt, rt) = (lt.flat(), rt.flat());
         let (lt, rt) = (&*lt, &*rt);
+        if matches!(lt, Ty::Handle) || matches!(rt, Ty::Handle) {
+            return None;
+        }
         if lt.is_packed_value() && matches!(rt, Ty::Unpacked { .. }) {
             return Some(
                 "a packed variable cannot be assigned an unpacked array (IEEE 1800-2023 §7.6)"
@@ -4388,8 +4402,9 @@ impl<'a> Ck<'a> {
                         // A module/interface instance or generate-block label is
                         // kept in the var table as Ty::Unknown; it is not a
                         // locally-declared struct/union variable, so a member
-                        // through it (`u.x`) stays a legal hierarchical target.
-                        Some(Ty::Unknown) => false,
+                        // through it (`u.x`) stays a legal hierarchical target,
+                        // as does one through a virtual interface.
+                        Some(Ty::Unknown | Ty::Handle) => false,
                         Some(_) => true,
                         None => false,
                     }
@@ -5931,7 +5946,7 @@ fn int_shape(t: &Ty) -> (Option<u64>, bool) {
 /// §6.22.2 type equivalence of array elements: Some(false) only when the two
 /// types are definitely not equivalent.
 fn equivalent(a: &Ty, b: &Ty, class_names: &HashMap<String, usize>) -> Option<bool> {
-    if matches!(a, Ty::Unknown) || matches!(b, Ty::Unknown) {
+    if matches!(a, Ty::Unknown | Ty::Handle) || matches!(b, Ty::Unknown | Ty::Handle) {
         return None;
     }
     match (&*a.flat(), &*b.flat()) {

@@ -482,3 +482,5 @@ mod function_return_2d_unpacked;
 mod bounded_queue_short_return;
 #[path = "collections/queue_initializer_braces.rs"]
 mod queue_initializer_braces;
+#[path = "collections/empty_braces_default_of_handle_queue.rs"]
+mod empty_braces_default_of_handle_queue;
