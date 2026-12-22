@@ -118,6 +118,9 @@ impl Simulator {
         // §13.5.2: the aliased leaves of a `ref` struct formal reach their
         // actuals before another process runs.
         self.ref_frame_flush();
+        if self.static_frame_copies {
+            self.sync_static_frames(true);
+        }
         // The ref stacks leave with the context; nothing can redirect until
         // a context is restored or a new ref frame is pushed.
         self.ref_redirect_hot = false;
@@ -186,6 +189,9 @@ impl Simulator {
         }
         if !self.task_cleanup.is_empty() {
             self.reinstall_struct_formal_meta();
+        }
+        if self.static_frame_copies {
+            self.sync_static_frames(false);
         }
         self.ref_frame_refresh();
     }

@@ -821,9 +821,10 @@ impl Simulator {
     /// §6.21/§13.3/§13.4: a variable declared in a STATIC task or function
     /// (one neither declared nor defaulted `automatic`) is allocated once and
     /// keeps its value from one call to the next. Mark each such declaration
-    /// whose value can carry over (`static_local_carries`) explicitly
-    /// `static`, which gives it the subroutine's persistent store; the
-    /// others behave the same either way and stay as they are, so their
+    /// whose value can carry over (`static_local_carries`), or that another
+    /// activation can reach while this one waits (`stmt_suspends`),
+    /// explicitly `static`, which gives it the subroutine's persistent store;
+    /// the others behave the same either way and stay as they are, so their
     /// subroutine still compiles and inlines.
     pub(super) fn collect_nba_roots(stmt: &Statement, names: &mut HashSet<String>) {
         fn root(e: &Expression, names: &mut HashSet<String>) {
@@ -879,7 +880,193 @@ impl Simulator {
         }
     }
 
-    pub(super) fn mark_static_locals(items: &mut [Statement]) {
+    /// The leaf names of the tasks whose bodies can wait, directly or through
+    /// another task (§13.3).
+    pub(super) fn suspending_task_names(module: &ElaboratedModule) -> HashSet<String> {
+        let mut seen: HashSet<usize> = HashSet::default();
+        let mut bodies: Vec<(&str, &[Statement])> = Vec::new();
+        for (key, td) in &module.tasks {
+            if seen.insert(std::sync::Arc::as_ptr(td.items.as_arc()) as usize) {
+                bodies.push((key.rsplit(['.', ':']).next().unwrap_or(key), &td.items));
+            }
+        }
+        for cd in module.classes.values() {
+            if !seen.insert(std::sync::Arc::as_ptr(&cd.methods) as usize) {
+                continue;
+            }
+            for (name, m) in cd.methods.iter() {
+                if let crate::ast::decl::ClassMethodKind::Task(td) = &m.kind {
+                    bodies.push((name, &td.items));
+                }
+            }
+        }
+        let mut out = HashSet::default();
+        loop {
+            let before = bodies.len();
+            bodies.retain(|(name, items)| {
+                let waits = items.iter().any(|s| Self::stmt_suspends(s, &out));
+                if waits {
+                    out.insert(name.to_string());
+                }
+                !waits
+            });
+            if bodies.len() == before {
+                return out;
+            }
+        }
+    }
+
+    /// Can other code run before `s` ends, or a thread it forks still run
+    /// after it (§9.3.2, §9.4)? `tasks` names the tasks that wait.
+    fn stmt_suspends(s: &Statement, tasks: &HashSet<String>) -> bool {
+        match &s.kind {
+            StatementKind::TimingControl { .. }
+            | StatementKind::Wait { .. }
+            | StatementKind::WaitFork
+            | StatementKind::WaitOrder { .. }
+            | StatementKind::ParBlock { .. } => true,
+            StatementKind::BlockingAssign { rvalue, .. } => Self::intra_timing_suspends(rvalue),
+            StatementKind::Expr(e) => {
+                let callee = match &e.kind {
+                    ExprKind::Call(call) => &*call.func,
+                    _ => e,
+                };
+                let name = match &callee.kind {
+                    ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+                    ExprKind::MemberAccess(access) => Some(access.member.name.as_str()),
+                    _ => None,
+                };
+                name.is_some_and(|n| tasks.contains(n))
+                    || Self::call_is_blocking_mailbox_task(e)
+                    || Self::expr_is_proc_await(e)
+            }
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().any(|s| Self::stmt_suspends(s, tasks))
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_suspends(then_stmt, tasks)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| Self::stmt_suspends(e, tasks))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| Self::stmt_suspends(&it.stmt, tasks))
+            }
+            StatementKind::RandCase { items } => {
+                items.iter().any(|(_, s)| Self::stmt_suspends(s, tasks))
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::Foreach { body, .. } => Self::stmt_suspends(body, tasks),
+            _ => false,
+        }
+    }
+
+    /// The names `items` declare more than once, or that a formal has too.
+    fn names_declared_again(
+        items: &[Statement],
+        ports: &[crate::ast::decl::FunctionPort],
+    ) -> HashSet<String> {
+        let mut seen: HashSet<&str> = ports.iter().map(|p| p.name.name.as_str()).collect();
+        let mut again = HashSet::default();
+        for s in items {
+            Self::for_each_decl_name(s, &mut |nm, _| {
+                if !seen.insert(nm) {
+                    again.insert(nm.to_string());
+                }
+            });
+        }
+        again
+    }
+
+    /// §6.21: the persistent store is keyed by subroutine and variable name,
+    /// so rename the nested locals of a body that declares a static's name
+    /// twice, or a formal's. A body `hoist_subroutine_statics` took has
+    /// unique names already.
+    pub(super) fn split_same_named_statics(module: &mut ElaboratedModule) {
+        let mut memo: HashMap<usize, bool> = HashMap::default();
+        let mut clashes = |items: &crate::ast::shared_vec::SharedVec<Statement>,
+                           ports: &[crate::ast::decl::FunctionPort]| {
+            let ptr = std::sync::Arc::as_ptr(items.as_arc()) as usize;
+            *memo.entry(ptr).or_insert_with(|| {
+                let mut statics = 0usize;
+                for s in items.iter() {
+                    Self::count_static_decls(s, &mut statics);
+                }
+                statics > 0 && !Self::names_declared_again(items, ports).is_empty()
+            })
+        };
+        let tasks: Vec<String> = module
+            .tasks
+            .iter()
+            .filter(|(_, td)| clashes(&td.items, &td.ports))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let functions: Vec<String> = module
+            .functions
+            .iter()
+            .filter(|(_, fd)| clashes(&fd.items, &fd.ports))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut n = 0usize;
+        let mut split = |items: &mut crate::ast::shared_vec::SharedVec<Statement>,
+                         ports: &[crate::ast::decl::FunctionPort],
+                         routine: &str,
+                         span: crate::ast::Span| {
+            let again = Self::names_declared_again(items, ports);
+            let stmts = std::mem::take(items);
+            let mut body = Statement::new(StatementKind::SeqBlock { name: None, stmts }, span);
+            Self::rename_nested_shadowed(
+                &mut body,
+                &|nm| again.contains(nm),
+                &mut Vec::new(),
+                &mut n,
+                "psd",
+                0,
+                routine,
+                &mut Vec::new(),
+            );
+            if let StatementKind::SeqBlock { stmts, .. } = body.kind {
+                *items = stmts;
+            }
+        };
+        for key in tasks {
+            Self::materialize_deferred_task_in_place(module, &key);
+            if let Some(td) = module.tasks.get_mut(&key) {
+                crate::ast::cache::without_scope_caches(|| {
+                    split(&mut td.items, &td.ports, &key, td.span)
+                });
+            }
+        }
+        for key in functions {
+            Self::materialize_deferred_fn_in_place(module, &key);
+            if let Some(mut fd) = module.functions.get(&key).cloned() {
+                crate::ast::cache::without_scope_caches(|| {
+                    split(&mut fd.items, &fd.ports, &key, fd.span)
+                });
+                module.functions.insert(key, fd);
+            }
+        }
+    }
+
+    /// Can one cell hold a variable of type `dt`? Not an unpacked struct, which
+    /// is stored by member, nor a virtual interface, which is an alias.
+    fn static_cell_holds(dt: &DataType) -> bool {
+        match dt {
+            DataType::Struct(su) => su.packed,
+            DataType::Interface { .. } => false,
+            _ => true,
+        }
+    }
+
+    pub(super) fn mark_static_locals(items: &mut [Statement], tasks: &HashSet<String>) {
         let mut nba_names = HashSet::default();
         for stmt in items.iter() {
             Self::collect_nba_roots(stmt, &mut nba_names);
@@ -901,6 +1088,8 @@ impl Simulator {
                             d.init.is_none()
                                 && (!d.dimensions.is_empty()
                                     || nba_names.contains(&d.name.name)
+                                    || (Self::static_cell_holds(data_type)
+                                        && rest.iter().any(|s| Self::stmt_suspends(s, tasks)))
                                     || (matches!(
                                         data_type,
                                         DataType::IntegerAtom { .. }
@@ -918,21 +1107,21 @@ impl Simulator {
                     }
                 }
                 StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
-                    Self::mark_static_locals(stmts)
+                    Self::mark_static_locals(stmts, tasks)
                 }
                 StatementKind::If {
                     then_stmt,
                     else_stmt,
                     ..
                 } => {
-                    Self::mark_static_locals(std::slice::from_mut(&mut **then_stmt));
+                    Self::mark_static_locals(std::slice::from_mut(&mut **then_stmt), tasks);
                     if let Some(e) = else_stmt {
-                        Self::mark_static_locals(std::slice::from_mut(&mut **e));
+                        Self::mark_static_locals(std::slice::from_mut(&mut **e), tasks);
                     }
                 }
                 StatementKind::Case { items, .. } => {
                     for it in items.iter_mut() {
-                        Self::mark_static_locals(std::slice::from_mut(&mut it.stmt));
+                        Self::mark_static_locals(std::slice::from_mut(&mut it.stmt), tasks);
                     }
                 }
                 StatementKind::For { body, .. }
@@ -943,7 +1132,7 @@ impl Simulator {
                 | StatementKind::Foreach { body, .. }
                 | StatementKind::TimingControl { stmt: body, .. }
                 | StatementKind::Wait { stmt: body, .. } => {
-                    Self::mark_static_locals(std::slice::from_mut(&mut **body))
+                    Self::mark_static_locals(std::slice::from_mut(&mut **body), tasks)
                 }
                 _ => {}
             }
@@ -1863,9 +2052,9 @@ impl Simulator {
 
     /// Would `mark_static_locals` mark anything in `items` (read-only, so a
     /// subroutine with nothing to mark is not cloned)?
-    pub(super) fn static_locals_to_mark(items: &[Statement]) -> bool {
+    pub(super) fn static_locals_to_mark(items: &[Statement], tasks: &HashSet<String>) -> bool {
         let mut probe = items.to_vec();
-        Self::mark_static_locals(&mut probe);
+        Self::mark_static_locals(&mut probe, tasks);
         probe.iter().zip(items).any(|(a, b)| {
             let mut na = 0usize;
             let mut nb = 0usize;
@@ -2271,7 +2460,8 @@ impl Simulator {
                     Self::rename_nested_shadowed(s, claims, enc, n, tag, depth + 1, scope, labels);
             };
         match &mut stmt.kind {
-            StatementKind::SeqBlock { stmts, name } => {
+            StatementKind::SeqBlock { stmts, name }
+            | StatementKind::ParBlock { stmts, name, .. } => {
                 let label_mark = labels.len();
                 if let Some(l) = name {
                     labels.push(l.name.clone());
@@ -2306,6 +2496,18 @@ impl Simulator {
                     // named-block path, after the instance path in an
                     // instance's process (unique per instance) — and an
                     // unnamed block's are salted.
+                    // A fork block's own variables (§9.3.2) are renamed the
+                    // same way, as those of a `begin` block.
+                    let fork = match &mut stmt.kind {
+                        StatementKind::ParBlock { stmts, name, .. } => {
+                            let block = StatementKind::SeqBlock {
+                                name: name.take(),
+                                stmts: std::mem::take(stmts),
+                            };
+                            Some(std::mem::replace(&mut stmt.kind, block))
+                        }
+                        _ => None,
+                    };
                     let label = match &mut stmt.kind {
                         StatementKind::SeqBlock { name: Some(l), .. } if labeled => {
                             let mut path = labels.join(".");
@@ -2329,16 +2531,17 @@ impl Simulator {
                     {
                         n.name = l;
                     }
-                }
-                labels.truncate(label_mark);
-            }
-            StatementKind::ParBlock { stmts, name, .. } => {
-                let label_mark = labels.len();
-                if let Some(l) = name {
-                    labels.push(l.name.clone());
-                }
-                for c in stmts.iter_mut() {
-                    walk(c, enclosing, labels, &mut any);
+                    if let Some(mut kind) = fork {
+                        if let (
+                            StatementKind::ParBlock { stmts, name, .. },
+                            StatementKind::SeqBlock { stmts: s, name: n },
+                        ) = (&mut kind, &mut stmt.kind)
+                        {
+                            *stmts = std::mem::take(s);
+                            *name = n.take();
+                        }
+                        stmt.kind = kind;
+                    }
                 }
                 labels.truncate(label_mark);
             }

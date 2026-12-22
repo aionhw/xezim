@@ -771,6 +771,8 @@ mod lazy_initial_unrolled_1056;
 mod star_dead_branch_writes;
 #[path = "scheduling/process_condition_effects.rs"]
 mod process_condition_effects;
+#[path = "scheduling/static_task_locals_across_waits.rs"]
+mod static_task_locals_across_waits;
 #[path = "scheduling/port_packed_comb_sensitivity.rs"]
 mod port_packed_comb_sensitivity;
 #[path = "scheduling/always_star_const_port_time0.rs"]

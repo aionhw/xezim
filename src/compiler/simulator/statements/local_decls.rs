@@ -2417,6 +2417,15 @@ impl Simulator {
                 if let Some((_n, syncs)) = self.static_local_syncs.last_mut() {
                     syncs.push((nm.clone(), key.clone()));
                 }
+                // Member, method and string reads use the frame copy.
+                self.static_frame_copies = self.static_frame_copies
+                    || !matches!(
+                        self.resolve_dt_ref(data_type),
+                        DataType::IntegerAtom { .. }
+                            | DataType::IntegerVector { .. }
+                            | DataType::Real { .. }
+                            | DataType::Enum(_)
+                    );
                 // Route to the live shared cell only for scalar
                 // integral/real statics (the re-entrant/recursive
                 // case this fixes). Strings and other aggregates keep

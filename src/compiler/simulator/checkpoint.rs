@@ -77,7 +77,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.6.2: task frames and adopted forks retain their fork origins.
 // §29: UDP state retains folded input ranks and the cached event trit.
 // §16.9.4: SvaClockedSite::future, the ticks waiting for a future global clock sample.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3c";
+// §6.21, §13.3.1: Simulator::static_frame_copies.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x40";
 
 #[derive(Default)]
 struct Session {
@@ -1928,6 +1929,7 @@ checkpoint_state!(
     static_cell_width_cache,
     static_constraint_disabled,
     static_fn_ret,
+    static_frame_copies,
     static_local_keys,
     static_local_names,
     static_local_syncs,
