@@ -3684,6 +3684,11 @@ pub struct Simulator {
     prop_width_memo: std::cell::RefCell<HashMap<String, HashMap<String, Option<Option<u32>>>>>,
     #[serde(skip)]
     struct_member_offset_memo: std::cell::RefCell<HashMap<(String, String), (u32, u32)>>,
+    /// See `instance_packed_type`; valid for `type_tables_gen` of the first
+    /// field. `None` marks a variable that is not packed.
+    #[serde(skip)]
+    #[allow(clippy::type_complexity)]
+    instance_packed_types: std::cell::RefCell<(u64, HashMap<Box<str>, Option<LaidOutPackedType>>)>,
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     packed_struct_member_memo: std::cell::RefCell<
