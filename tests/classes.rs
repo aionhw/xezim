@@ -1721,3 +1721,6 @@ mod compiled_super_hidden_method_width;
 mod randomize_empty_dyn_foreach;
 #[path = "classes/inout_handle_new_assoc_element.rs"]
 mod inout_handle_new_assoc_element;
+
+#[path = "classes/new_of_own_class_handle.rs"]
+mod new_of_own_class_handle;

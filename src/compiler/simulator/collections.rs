@@ -5143,7 +5143,9 @@ impl Simulator {
     /// save/restore). A `foreach (arr[i])` index is loop-scoped in SV, so the
     /// outer `i` must be unchanged afterward — riscv-dv's
     /// `foreach(instr_list[i]) … ; while(i < size) …` depends on it.
-    pub(super) fn snapshot_loop_vars(&self, names: &[String]) -> Vec<LoopVarSnapshot> {
+    /// §12.7.1, §12.7.3: the loop's variable is a new declaration, so a class
+    /// type of the variable it hides goes out of sight until the restore.
+    pub(super) fn open_loop_vars(&mut self, names: &[String]) -> Vec<LoopVarSnapshot> {
         // `set_loop_var` writes local_stack when a frame exists, else signals;
         // snapshot from (and later restore to) that same location so the
         // foreach shadow is removed without clobbering the outer variable
@@ -5154,6 +5156,7 @@ impl Simulator {
         names
             .iter()
             .map(|n| {
+                let class_type = self.take_loop_var_class(n);
                 let cur = if has_frame {
                     self.local_stack.last().and_then(|m| m.get(n).cloned())
                 } else {
@@ -5173,15 +5176,55 @@ impl Simulator {
                     } else {
                         None
                     },
+                    class_type,
                 )
             })
             .collect()
     }
 
+    /// Take the class type recorded for `name` out of the current frame and
+    /// out of the flat map.
+    fn take_loop_var_class(&mut self, name: &str) -> (Option<String>, Option<String>) {
+        let framed = self
+            .local_type_stack
+            .last_mut()
+            .and_then(|(classes, _)| classes.remove(name));
+        let flat = if self.var_class_types.contains_key(name) {
+            self.meta_note(name);
+            class_metadata!(self.var_class_types, remove(name))
+        } else {
+            None
+        };
+        (framed, flat)
+    }
+
+    /// §12.7.3: the loop variable of a `foreach` over an associative array
+    /// has the array's index type, so a class-keyed one is a handle. Over any
+    /// other collection it is an `int`, whatever the elements are.
+    pub(super) fn bind_foreach_key_class(
+        &mut self,
+        array: &Expression,
+        vars: &[Option<crate::ast::Identifier>],
+    ) {
+        let [Some(v)] = vars else { return };
+        if let Some(arr_name) = Self::foreach_array_root_name(array)
+            && let Some(cls) = self.assoc_key_class_of_foreach(&arr_name, array)
+        {
+            self.record_local_class_type(&v.name, &cls);
+        }
+    }
+
     pub(super) fn restore_loop_vars(&mut self, saved: &[LoopVarSnapshot]) {
         self.sync_parent_frames_to_fork_children();
-        for (n, _cur, _had_frame, prior_td, was_trusted, prior_ps, _, _) in saved {
+        for (n, _cur, _had_frame, prior_td, was_trusted, prior_ps, _, _, prior_class) in saved {
+            self.take_loop_var_class(n);
+            if let Some(cls) = &prior_class.0 {
+                self.record_local_class_type(n, cls);
+            }
             self.meta_note(n);
+            if let Some(cls) = &prior_class.1 {
+                class_metadata!(self.var_class_types, insert(n.clone(), cls.clone()));
+            }
             match prior_td {
                 Some(t) => {
                     class_metadata!(self.var_typedef_types, insert(n.clone(), t.clone()));
@@ -5211,7 +5254,7 @@ impl Simulator {
                 }
             }
         }
-        for (n, _, _, _, _, _, (width, signed), _) in saved {
+        for (n, _, _, _, _, _, (width, signed), _, _) in saved {
             match width {
                 Some(w) => {
                     self.widths.insert(n.clone(), *w);
@@ -5226,7 +5269,7 @@ impl Simulator {
                 class_metadata!(self.signed_signals, remove(n));
             }
         }
-        for (n, cur, had_frame, _, _, _, _, prior_vif) in saved {
+        for (n, cur, had_frame, _, _, _, _, prior_vif, _) in saved {
             if *had_frame {
                 if let Some(m) = self.local_stack.last_mut() {
                     let m = m.make_mut();

@@ -435,49 +435,8 @@ impl Simulator {
             }
             if let Some(class_def) = self.module.classes.get(cn).cloned() {
                 if let Some(call_args) = is_new {
-                    // §8.12 copy constructor: `T x = new src;`
-                    // with a single CLASS-HANDLE argument
-                    // shallow-copies `src`, it does NOT run
-                    // the constructor. The assignment path
-                    // handles this; the decl-init path used
-                    // to fall straight through to construction
-                    // (passing the handle as an ignored ctor
-                    // arg), so `T x = new src;` silently ran
-                    // `new()` and produced a fresh object.
-                    if call_args.len() == 1
-                        && matches!(
-                            &call_args[0].kind,
-                            ExprKind::Ident(_)
-                                | ExprKind::MemberAccess(_)
-                                | ExprKind::Index { .. }
-                                // `new this` in a clone
-                                // method copies the
-                                // CURRENT object (§8.12)
-                                | ExprKind::This
-                        )
-                        && self.expr_is_class_handle(&call_args[0])
-                    {
-                        let src_h = self.eval_expr(&call_args[0]).to_u64().unwrap_or(0) as usize;
-                        // §8.12: `T x = new src;` shallow-copies
-                        // `src` ONLY when src is of type T (or a
-                        // subclass of T). A single class-handle
-                        // arg of a DIFFERENT, unrelated class is
-                        // a constructor ARGUMENT, not a copy
-                        // source — e.g. `factory f = new(b)` where
-                        // b is a base_cls must call
-                        // factory::new(b), not copy-construct b.
-                        // Without this type check, the loose
-                        // `expr_is_class_handle` test treated any
-                        // class-typed arg as a copy source,
-                        // silently skipping the constructor body
-                        // (so field assignments like
-                        // `reg_type = t` never ran).
-                        let is_copy_src = src_h != 0
-                            && matches!(self.heap.get(src_h), Some(Some(src_inst))
-                                if self.class_extends(&src_inst.class_name, cn));
-                        if is_copy_src {
-                            produced = Some(self.copy_construct(src_h));
-                        }
+                    if produced.is_none() {
+                        produced = self.copy_for_handle_new(cn, &call_args);
                     }
                     if produced.is_none() {
                         // Pass the declared type's `#(...)` args

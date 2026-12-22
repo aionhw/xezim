@@ -360,7 +360,7 @@ impl Simulator {
             .iter()
             .filter_map(|v| v.as_ref().map(|id| id.name.clone()))
             .collect();
-        let fe_saved = self.snapshot_loop_vars(&fe_names);
+        let fe_saved = self.open_loop_vars(&fe_names);
         // §6.19.6: when the collection is an associative array whose KEY
         // is a named type (`int cnt [sev_e];`), the index variable HAS
         // that type — `foreach (cnt[s]) s.name()` must resolve against
@@ -449,32 +449,10 @@ impl Simulator {
             Some(v)
         })();
         let _fe_key_guard = &fe_key_type_var;
-        // §12.7.3: a foreach loop variable over a CLASS-handle collection has
-        // the collection's element class as its declared type
-        // (`foreach (m_successors[succ])` — `succ` is a uvm_phase). Record it
-        // in the frame overlay so member accesses through the loop variable
-        // classify as class-object accesses (id-collision-in-heap receiver
-        // gating); the overlay pops with the frame, so no cleanup is needed.
-        if vars.len() == 1 {
-            if let Some(v) = vars[0].as_ref() {
-                if let Some(arr_name) = Self::foreach_array_root_name(array) {
-                    // An ASSOCIATIVE collection's loop variable is its KEY
-                    // (§12.7.3) — try the key's class before the element
-                    // class: `bit m_successors[uvm_phase]` has an element
-                    // class of `bit` (None) while the key names `uvm_phase`.
-                    // Key first matters when BOTH are classes: the loop var
-                    // still binds the key, not the value type.
-                    if let Some(cls) = self
-                        .assoc_key_class_of_foreach(&arr_name, array)
-                        .or_else(|| self.elem_class_of_arr(&arr_name))
-                    {
-                        if self.module.classes.contains_key(&cls) {
-                            self.record_local_class_type(&v.name, &cls);
-                        }
-                    }
-                }
-            }
-        }
+        // Recorded in the frame overlay, so that member accesses through the
+        // loop variable classify as class-object accesses (id-collision-in-heap
+        // receiver gating).
+        self.bind_foreach_key_class(array, vars);
         // foreach index vars are automatic (§12.7.3); like for-init
         // vars, record them so a `fork … join_none/join_any` in the
         // body captures the per-iteration value by value (§9.3.2).

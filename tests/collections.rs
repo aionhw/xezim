@@ -484,3 +484,6 @@ mod bounded_queue_short_return;
 mod queue_initializer_braces;
 #[path = "collections/empty_braces_default_of_handle_queue.rs"]
 mod empty_braces_default_of_handle_queue;
+
+#[path = "collections/foreach_index_of_handle_array.rs"]
+mod foreach_index_of_handle_array;

@@ -78,7 +78,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §29: UDP state retains folded input ranks and the cached event trit.
 // §16.9.4: SvaClockedSite::future, the ticks waiting for a future global clock sample.
 // §6.21, §13.3.1: Simulator::static_frame_copies.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x40";
+// §12.7.1, §12.7.3: LoopVarSnapshot keeps the class type of the variable a loop's hides.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x41";
 
 #[derive(Default)]
 struct Session {
