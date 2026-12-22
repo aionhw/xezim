@@ -7135,4 +7135,36 @@ mod flat_metadata_tests {
         assert!(get(&mut sim, c::LINE_NO, &data).is_some_and(|line| line > 0));
         MODEL.with(|cell| assert!(cell.borrow().is_some()));
     }
+
+    /// IEEE 1800 §37.17. Whole packed values report bits. An unpacked
+    /// typedef reports its element count and still needs shape metadata.
+    #[test]
+    fn packed_size_queries_skip_the_model_and_unpacked_aliases_use_it() {
+        let mut sim = crate::simulate(
+            r#"
+package types;
+  typedef struct packed { logic [7:0] data; logic [1:0] tag; } word_t;
+  typedef word_t words_t[3];
+endpackage
+module top;
+  types::word_t data;
+  types::words_t words;
+  enum logic [2:0] {READY} state;
+endmodule
+"#,
+            0,
+        )
+        .expect("elaborate packed and unpacked values");
+        for (name, width) in [("data", 10), ("state", 3)] {
+            let id = *sim.signal_name_to_id.get(name).expect("packed signal");
+            let handle = VpiHandle::signal(id, c::REG, name, &format!("top.{name}"));
+            assert_eq!(get(&mut sim, c::SIZE, &handle), Some(width));
+        }
+        MODEL.with(|cell| assert!(cell.borrow().is_none()));
+
+        let words = handle_by_name(&mut sim, "top.words", None).expect("unpacked object");
+        let words = vpi_lookup(words).expect("unpacked handle");
+        assert_eq!(get(&mut sim, c::SIZE, &words), Some(3));
+        MODEL.with(|cell| assert!(cell.borrow().is_some()));
+    }
 }

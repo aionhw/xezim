@@ -492,3 +492,5 @@ mod foreach_index_of_handle_array;
 
 #[path = "collections/queue_delete_rows.rs"]
 mod queue_delete_rows;
+#[path = "collections/formal_shape_queries.rs"]
+mod formal_shape_queries;

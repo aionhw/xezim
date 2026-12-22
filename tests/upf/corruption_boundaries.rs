@@ -352,3 +352,25 @@ endmodule
     let text = run("corrupts_rows_bounded_by_a_shadowing_generate_parameter", src, SUPPLIES, None);
     assert!(text.contains("g[0].s=x g[1].s=x"), "{text}");
 }
+
+/// IEEE 1801 §4.4 and IEEE 1800 §7.4.2. A fixed array with a
+/// parameterized size retains its element storage when power is removed.
+#[test]
+fn corrupts_elements_of_an_identifier_sized_fixed_array() {
+    let src = r#"
+module dut #(parameter int N = 2); logic [3:0] a[N]; endmodule
+module tb;
+  import UPF::*;
+  dut #(.N(3)) u_dut();
+  initial begin
+    supply_on("/tb/VDD",1.0); supply_on("/tb/VSS",0.0);
+    #1 u_dut.a[0]=5; u_dut.a[2]=6;
+    #1 supply_off("/tb/VDD");
+    #1 $display("T|a=%h %h", u_dut.a[0], u_dut.a[2]);
+    $finish;
+  end
+endmodule
+"#;
+    let text = run("identifier_sized_fixed_array", src, SUPPLIES, None);
+    assert!(text.contains("T|a=x x"), "{text}");
+}
