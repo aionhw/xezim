@@ -11,6 +11,8 @@
 //! plain `mod x;` beside itself, not into `tests/<group>/`. To add a test,
 //! drop the file in this group's directory and add one entry here.
 
+#[path = "misc/control_socket.rs"]
+mod control_socket;
 #[path = "misc/always_process_identity.rs"]
 mod always_process_identity;
 #[path = "misc/process_kill_finished.rs"]

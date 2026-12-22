@@ -46,6 +46,8 @@ mod dumpvars_cross_top_scope;
 mod fn_return_member_inlines;
 #[path = "gates/fst_roundtrip.rs"]
 mod fst_roundtrip;
+#[path = "gates/fst_scope_design_unit.rs"]
+mod fst_scope_design_unit;
 #[path = "gates/fst_time_table_breakeven.rs"]
 mod fst_time_table_breakeven;
 #[path = "gates/interrupt_finalizes_dumps.rs"]
