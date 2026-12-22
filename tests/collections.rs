@@ -494,3 +494,6 @@ mod foreach_index_of_handle_array;
 mod queue_delete_rows;
 #[path = "collections/formal_shape_queries.rs"]
 mod formal_shape_queries;
+
+#[path = "collections/assoc_struct_whole_write_entry.rs"]
+mod assoc_struct_whole_write_entry;
