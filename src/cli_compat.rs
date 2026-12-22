@@ -68,14 +68,16 @@ impl CompatArgs {
 
 /// The code coverage `+cover[=<letters>]` and `-coverage [<types>]` ask
 /// for, as `(kinds, letters xezim does not collect, the spelling)`. The
-/// letters are other simulators': `s` statement, `b` branch, `t` toggle and
-/// `c` condition map onto xezim's kinds; `e` (expression), `f` (FSM) and
+/// letters are other simulators': `s` statement, `b` branch, `t` toggle,
+/// `c` condition and `e` expression map onto xezim's kinds; `f` (FSM) and
 /// `x` (extended toggle) have no xezim counterpart. The bare forms ask for
-/// the default set, `sbceft`: all four of xezim's kinds. `+cover=<letters>`
+/// the default set, `sbceft`: all five of xezim's kinds. `+cover=<letters>`
 /// wins over `-coverage <types>` (see `coverage_types`).
 pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
-    use xezim::compiler::simulator::{KIND_BRANCH, KIND_CONDITION, KIND_STATEMENT, KIND_TOGGLE};
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION;
+    use xezim::compiler::simulator::{
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+    };
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
     let spec = match (cx.cover.as_deref(), &cx.coverage_types) {
         (None, Some((types, (kinds, unsupported)))) => {
             return Some((*kinds, unsupported.clone(), format!("-coverage {}", types)));
@@ -93,6 +95,7 @@ pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
             'b' => kinds |= KIND_BRANCH,
             't' => kinds |= KIND_TOGGLE,
             'c' => kinds |= KIND_CONDITION,
+            'e' => kinds |= KIND_EXPRESSION,
             _ if !unsupported.contains(c) => unsupported.push(c),
             _ => {}
         }
@@ -108,8 +111,10 @@ pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
 /// assertions) is always collected, so `U` adds nothing. `None` when `spec`
 /// is not such a list: then `-coverage` takes no value.
 pub(crate) fn coverage_types(spec: &str) -> Option<(u8, String)> {
-    use xezim::compiler::simulator::{KIND_BRANCH, KIND_CONDITION, KIND_STATEMENT, KIND_TOGGLE};
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION;
+    use xezim::compiler::simulator::{
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+    };
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
     if spec.eq_ignore_ascii_case("all") {
         return Some((all, String::new()));
     }
@@ -120,9 +125,10 @@ pub(crate) fn coverage_types(spec: &str) -> Option<(u8, String)> {
             "a" => kinds |= all,
             "b" => kinds |= KIND_STATEMENT | KIND_BRANCH,
             "t" => kinds |= KIND_TOGGLE,
+            "e" => kinds |= KIND_EXPRESSION,
             "u" => {}
-            l @ ("e" | "f") if !unsupported.contains(l) => unsupported.push_str(l),
-            "e" | "f" => {}
+            l @ "f" if !unsupported.contains(l) => unsupported.push_str(l),
+            "f" => {}
             _ => return None,
         }
     }

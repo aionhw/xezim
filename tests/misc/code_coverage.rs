@@ -849,7 +849,7 @@ fn off_by_default_output_unchanged() {
 
 /// Other simulators' spellings: `+cover=<letters>` picks the kinds and warns
 /// once about the ones xezim lacks; bare `+cover` and `-coverage` collect all
-/// three, and `-coverage <types>` the types listed (its value used to be read
+/// five, and `-coverage <types>` the types listed (its value used to be read
 /// as a top module name); XEZIM_CODE_COVERAGE does what the flag does.
 #[test]
 fn compatible_spellings() {
@@ -866,7 +866,7 @@ fn compatible_spellings() {
         let k = json[start..start + json[start..].find(']').unwrap()].to_string();
         (k, String::from_utf8_lossy(&out.stderr).into_owned())
     };
-    let all = "\"statement\", \"branch\", \"toggle\", \"condition\"";
+    let all = "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\"";
     let (k, err) = kinds(&["+cover=sbcf"]);
     assert_eq!(k, "\"statement\", \"branch\", \"condition\"");
     assert_eq!(
@@ -889,11 +889,11 @@ fn compatible_spellings() {
         "\"statement\", \"branch\", \"toggle\""
     );
     let (k, err) = kinds(&["-coverage", "B:E:F:U"]);
-    assert_eq!(k, "\"statement\", \"branch\"");
+    assert_eq!(k, "\"statement\", \"branch\", \"expression\"");
     assert_eq!(
         err.matches(
-            "Warning: -coverage B:E:F:U: xezim has no expression (e), FSM (f) coverage; \
-                     collecting statement, branch coverage"
+            "Warning: -coverage B:E:F:U: xezim has no FSM (f) coverage; \
+                     collecting statement, branch, expression coverage"
         )
         .count(),
         1,

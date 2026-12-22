@@ -275,7 +275,7 @@ fn print_usage() {
     eprintln!("                   `use`, ...) as names outside `begin_keywords` regions.");
     eprintln!("                   Also XEZIM_NO_CONFIG_KEYWORDS=1.");
     eprintln!("  --code-coverage[=<kinds>]  Collect code coverage: <kinds> is a comma list of");
-    eprintln!("                   stmt, branch, toggle, condition (or all, the default). Counts go to");
+    eprintln!("                   stmt, branch, toggle, condition, expression (or all, the default). Counts go to");
     eprintln!("                   xezim_cov.json (XEZIM_COV_DB) with the functional coverage;");
     eprintln!("                   --verbose prints a summary. XEZIM_CODE_COVERAGE=<kinds> too.");
     eprintln!("  --code-coverage-scope <path>[,<path>...]  Only instrument these instance");
@@ -510,11 +510,11 @@ fn print_usage() {
     );
     eprintln!("  -sv12compat, -sv17compat  Same as --sv2017 (-sv05compat/-sv09compat warn)");
     eprintln!("  -define <N>[=<v>], -incdir <dir>  Same as -D, -I");
-    eprintln!("  +cover[=<letters>], -coverage  Code coverage (see --code-coverage): s, b, t, c");
-    eprintln!("                   = stmt, branch, toggle, condition; bare = all four. Other letters are");
+    eprintln!("  +cover[=<letters>], -coverage  Code coverage (see --code-coverage): s, b, t, c, e");
+    eprintln!("                   = stmt, branch, toggle, condition, expression; bare = all five. Other letters are");
     eprintln!("                   ignored with a warning");
-    eprintln!("  -coverage <types>  all, or B:E:F:T:U letters: B = stmt + branch, T = toggle;");
-    eprintln!("                   E and F are ignored with a warning, U adds nothing");
+    eprintln!("  -coverage <types>  all, or B:E:F:T:U letters: B = stmt + branch, T = toggle, E = expression;");
+    eprintln!("                   F is ignored with a warning, U adds nothing");
     eprintln!("  -covworkdir <dir>, -covscope <name>, -covtest <name>  Write the results to");
     eprintln!("                   <dir>/<scope>/<test>/xezim_cov.json (cov_work/scope/test)");
     eprintln!("  -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
@@ -3201,7 +3201,8 @@ fn run_main() -> i32 {
                     xezim::compiler::simulator::KIND_STATEMENT
                         | xezim::compiler::simulator::KIND_BRANCH
                         | xezim::compiler::simulator::KIND_TOGGLE
-                        | xezim::compiler::simulator::KIND_CONDITION,
+                        | xezim::compiler::simulator::KIND_CONDITION
+                        | xezim::compiler::simulator::KIND_EXPRESSION,
                 );
             }
             _ if arg.starts_with("--code-coverage=") => {
@@ -3642,7 +3643,6 @@ fn run_main() -> i32 {
             let names: Vec<String> = unsupported
                 .chars()
                 .map(|c| match c {
-                    'e' => "expression (e)".to_string(),
                     'f' => "FSM (f)".to_string(),
                     'x' => "extended toggle (x)".to_string(),
                     _ => format!("'{}'", c),
@@ -3653,6 +3653,7 @@ fn run_main() -> i32 {
                 (xezim::compiler::simulator::KIND_BRANCH, "branch"),
                 (xezim::compiler::simulator::KIND_TOGGLE, "toggle"),
                 (xezim::compiler::simulator::KIND_CONDITION, "condition"),
+                (xezim::compiler::simulator::KIND_EXPRESSION, "expression"),
             ]
             .iter()
             .filter(|(k, _)| kinds & k != 0)

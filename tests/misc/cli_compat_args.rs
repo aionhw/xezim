@@ -156,13 +156,15 @@ fn bare_names_and_dash_c() {
 }
 
 /// `-coverage <types>`: `all`/`A` or a `:` list of B, E, F, T, U in either
-/// case. Blocks are statements and branch arms; xezim has no expression or
-/// FSM coverage; functional coverage is always on. Anything else is not a
-/// list, and `-coverage` then takes no value.
+/// case. Blocks are statements and branch arms; xezim has no FSM coverage;
+/// functional coverage is always on. Anything else is not a list, and
+/// `-coverage` then takes no value.
 #[test]
 fn coverage_type_lists() {
-    use xezim::compiler::simulator::{KIND_BRANCH, KIND_CONDITION, KIND_STATEMENT, KIND_TOGGLE};
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION;
+    use xezim::compiler::simulator::{
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+    };
+    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
     let none = String::new();
     assert_eq!(coverage_types("all"), Some((all, none.clone())));
     assert_eq!(coverage_types("ALL"), Some((all, none.clone())));
@@ -178,7 +180,7 @@ fn coverage_type_lists() {
     assert_eq!(coverage_types("T"), Some((KIND_TOGGLE, none.clone())));
     assert_eq!(
         coverage_types("B:E:F:U:e"),
-        Some((KIND_STATEMENT | KIND_BRANCH, "ef".to_string()))
+        Some((KIND_STATEMENT | KIND_BRANCH | KIND_EXPRESSION, "f".to_string()))
     );
     assert_eq!(coverage_types("U"), Some((0, none)));
     for bad in ["", "tb", "B:", ":T", "B,T", "x", "t.sv", "+cover=s"] {
@@ -204,12 +206,12 @@ fn coverage_types_never_take_a_source_file() {
         (
             d.clone(),
             &["-f", "cfg/all.f"][..],
-            "\"statement\", \"branch\", \"toggle\", \"condition\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\"",
         ),
         (
             d.join("cfg"),
             &["-coverage", "all"],
-            "\"statement\", \"branch\", \"toggle\", \"condition\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\"",
         ),
         (d.clone(), &["-f", "cfg/toggle.f"], "\"toggle\""),
     ] {
