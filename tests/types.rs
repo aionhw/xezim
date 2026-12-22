@@ -341,6 +341,8 @@ mod static_typedef_singleton;
 mod stmt_local_scoped_decls;
 #[path = "types/streaming_and_typedef_array_width.rs"]
 mod streaming_and_typedef_array_width;
+#[path = "types/stream_unpacked_struct_s2.rs"]
+mod stream_unpacked_struct_s2;
 #[path = "types/struct_copy_and_queue_ops.rs"]
 mod struct_copy_and_queue_ops;
 #[path = "types/struct_member_array_of_structs_copy.rs"]
