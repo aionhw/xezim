@@ -1719,3 +1719,5 @@ mod compiled_method_local_coll_compare;
 mod compiled_super_hidden_method_width;
 #[path = "classes/randomize_empty_dyn_foreach.rs"]
 mod randomize_empty_dyn_foreach;
+#[path = "classes/inout_handle_new_assoc_element.rs"]
+mod inout_handle_new_assoc_element;
