@@ -4127,6 +4127,11 @@ impl Simulator {
                     self.current_spec = saved;
                 }
             }
+        } else if class_def.declaring_module.is_some()
+            && self.any_multi_modclass()
+            && let Some((base, sig)) = self.inherited_array_spec(&class_name_owned)
+        {
+            self.ensure_spec_statics(&base, &sig);
         }
         // §8.25: a class whose base is a type parameter (`class wrap_c
         // #(type BASE = base_c) extends BASE`) has its own class entry for

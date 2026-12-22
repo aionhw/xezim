@@ -20,6 +20,16 @@ impl Simulator {
         if self.finished {
             return false;
         }
+        // §13.4, §13.5: a call the target is reached through runs once
+        // (`mb.get(h().p[i][j])`), not once for each way the store is looked
+        // up. A statement holds its own target's call already.
+        if Self::recv_chain_call(lhs).is_some()
+            && let Some(held) = self.pin_stmt_recv_calls(&[lhs])
+        {
+            let changed = self.assign_value(lhs, val);
+            self.recv_call_memo.truncate(held);
+            return changed;
+        }
         if matches!(&lhs.kind, ExprKind::MemberAccess(__z)
                 if !matches!(&__z.expr.kind, ExprKind::Ident(h) if h.path.len() == 1))
             || matches!(&lhs.kind, ExprKind::Ident(h) if h.path.len() >= 3)

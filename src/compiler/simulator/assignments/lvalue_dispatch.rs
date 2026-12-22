@@ -2019,7 +2019,9 @@ impl Simulator {
                 // + HashMap lookup on every call for tight memory-init loops).
                 let target_id: Option<usize> = match &expr.kind {
                     ExprKind::Ident(hier) => {
-                        if self.bare_selected_storage_shadows_signal(hier) {
+                        if self.leaf_captures_property(hier)
+                            || self.bare_selected_storage_shadows_signal(hier)
+                        {
                             None
                         } else if let Some(id) = hier.cached_signal_id.get() {
                             Some(id)

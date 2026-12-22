@@ -4770,11 +4770,7 @@ impl Simulator {
                 // that leaf-capture shape: a resolution that kept the full
                 // name (a real flattened signal, a virtual-interface
                 // rewrite) still takes the fast path below.
-                if hier.path.len() > 1
-                    && name.as_ref() == hier.path[hier.path.len() - 1].name.name
-                    && !self.no_class_objects()
-                    && self.head_denotes_class_object(hier)
-                {
+                if self.leaf_captures_property(hier) {
                     return None;
                 }
                 if let Some(&id) = self.signal_name_to_id.get(name.as_ref()) {
@@ -4808,7 +4804,7 @@ impl Simulator {
                     root = expr;
                 }
                 if let ExprKind::Ident(h) = &root.kind
-                    && self.nba_root_is_this_prop(h)
+                    && (self.nba_root_is_this_prop(h) || self.leaf_captures_property(h))
                 {
                     return None;
                 }

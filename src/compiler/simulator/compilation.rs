@@ -116,6 +116,8 @@ impl Simulator {
         self.has_method_cache.borrow_mut().clear();
         self.init_two_state_struct_members();
         self.init_static_struct_holders();
+        self.has_static_class_arrays =
+            (self.module.classes.values()).any(|cd| !cd.static_fixed_arrays.is_empty());
         self.static_vif_array_names = self.static_vif_array_name_set();
         self.may_bind_static_vif =
             !self.vif_capable_static_set().is_empty() || !self.static_vif_array_names.is_empty();
@@ -712,6 +714,7 @@ impl Simulator {
             // declared type is on the owning class's property table.
             let default = self.static_class_array_default(&cls, &name, width);
             class_metadata!(self.module.arrays, entry(key.clone())).or_insert((lo, hi, width));
+            self.register_static_decl_dims(&cls, &name, &key, &[(lo, hi)]);
             for i in lo..=hi {
                 let elem = format!("{}[{}]", key, i);
                 self.widths.insert(elem.clone(), width);
@@ -1064,6 +1067,35 @@ impl Simulator {
             .iter()
             .filter_map(|dt| self.spec_from_typedef_dt(dt))
             .collect();
+        // §8.25: so does a typedef that gives no parameters (`typedef P #() PD;`)
+        // of a class whose static arrays the default specialization holds.
+        referenced_specs.extend(referenced.iter().filter_map(|dt| {
+            let DataType::TypeReference {
+                name, type_args, ..
+            } = dt
+            else {
+                return None;
+            };
+            let class = self.module.classes.get(&name.name.name)?;
+            if !type_args.is_empty() || class.static_fixed_arrays.is_empty() {
+                return None;
+            }
+            Some((
+                class.name.clone(),
+                self.spec_sig_for_args(&class.name, None)?,
+            ))
+        }));
+        // §8.9, §8.13: so does `class E extends P #(12)`, whose objects never
+        // construct a `P #(12)` that would size its static arrays. An argument
+        // that may name a parameter of a module with several instances waits
+        // for `new`, which knows the instance (§23.9).
+        let per_instance = self.any_multi_modclass();
+        referenced_specs.extend(self.module.classes.iter().filter_map(|(name, cd)| {
+            self.inherited_array_spec(name).filter(|(_, sig)| {
+                !(per_instance && cd.declaring_module.is_some())
+                    || !sig.contains(|c: char| c.is_ascii_alphabetic() || c == '_')
+            })
+        }));
         for (name, args) in &self.module.class_type_args {
             if let Some(base) = self
                 .module

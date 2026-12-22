@@ -134,7 +134,8 @@ impl Simulator {
     /// nothing.
     pub(super) fn operand_chain_effect_free(e: &Expression) -> bool {
         match &Self::unparen(e).kind {
-            ExprKind::This => true,
+            // §8.25: the arguments of `Cls#(..)::s` are constant expressions.
+            ExprKind::This | ExprKind::Specialization { .. } => true,
             ExprKind::MemberAccess(bx_member_access) => { let expr = &bx_member_access.expr; Self::operand_chain_effect_free(expr) },
             ExprKind::Index { expr, index } => {
                 Self::cond_expr_is_effect_free(index, false)

@@ -1911,7 +1911,12 @@ impl Simulator {
                     .get(&cname)
                     .and_then(|c| c.param_sized_props.get(&prop))
                     .cloned()
-                    .and_then(|dims| self.eval_static_nd_shape(&dims))
+                    .and_then(|dims| self.eval_static_nd_bounds(&dims))
+                    .map(|b| {
+                        b.iter()
+                            .map(|&(l, r)| (l.min(r), l.max(r)))
+                            .collect::<Vec<_>>()
+                    })
                     .filter(|sh| sh.len() == default_shape.len())
                     .unwrap_or(default_shape);
                 // §8.25: so does an element width that names one
@@ -5308,9 +5313,16 @@ impl Simulator {
         // same way); else the enclosing one when it denotes the same class.
         let spec = spec
             .or_else(|| resolved_sig.map(|s| (start_class.clone(), s)))
-            .or_else(|| self.current_spec.clone().filter(|(b, _)| *b == start_class));
+            .or_else(|| self.current_spec.clone().filter(|(b, _)| *b == start_class))
+            // `typedef C #() Alias;`: the default specialization.
+            .or_else(|| {
+                self.class_is_parameterized(&start_class).then(|| {
+                    let sig = self.canonicalize_spec_sig(&start_class, "");
+                    (start_class.clone(), sig)
+                })
+            });
         // Walk the chain for the DECLARING class.
-        let mut cur: Option<String> = Some(start_class);
+        let mut cur: Option<String> = Some(start_class.clone());
         let mut guard = 0;
         while let Some(cn) = cur {
             guard += 1;
@@ -5357,7 +5369,21 @@ impl Simulator {
                 // package-qualified (`pkg::Cls`) while the shared store
                 // (see the registration in compilation.rs) is keyed by the
                 // bare `cd.name`, so building the key from `cn` would miss.
-                let key = format!("{}::{}", reg_name, leaf);
+                // §8.25: each specialization has its own store. A bare name
+                // in a method is the store its elements use.
+                let key = if self.class_is_parameterized(&cn) {
+                    if let Some((base, sig)) = &spec {
+                        self.ensure_spec_statics(base, sig);
+                    }
+                    (n == 1)
+                        .then(|| self.instance_assoc_member(&leaf))
+                        .flatten()
+                        .or_else(|| {
+                            self.static_fixed_key_in_spec(&start_class, &leaf, spec.as_ref())
+                        })?
+                } else {
+                    format!("{}::{}", reg_name, leaf)
+                };
                 let (lo, hi) = self.array_bounds_opt(&key).map(|(lo, hi, _)| (lo, hi))?;
                 let (left, right) = self
                     .module

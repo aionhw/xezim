@@ -568,7 +568,9 @@ impl Simulator {
                 // next dimension — `a[1][4:2]` on `logic [3:0][5:0][7:0] a`
                 // is 24 bits, the context its RHS is evaluated in (§11.6.1).
                 if matches!(rs_base.kind, ExprKind::Index { .. })
-                    && let Some(ew) = self.select_base_elem_stride(rs_base)
+                    && let Some(ew) = self
+                        .class_elem_select_width(rs_base, 1)
+                        .or_else(|| self.select_base_elem_stride(rs_base))
                 {
                     return count.saturating_mul(ew);
                 }
@@ -595,6 +597,13 @@ impl Simulator {
                 // resolves to the ELEMENT width. Falling through to 1 here
                 // truncated a mailbox/class handle assigned via
                 // `arr[i][j] = new()` to a single bit.
+                // §7.4, §8.11: an element of a class collection property, or
+                // a packed element of one, by its declaration: the tables
+                // below hold design variables, and a property hides a
+                // same-named one.
+                if let Some(w) = self.class_elem_select_width(expr, 0) {
+                    return w;
+                }
                 let mut depth = 1usize;
                 let mut cur: &Expression = e.as_ref();
                 while let ExprKind::Index { expr: inner, .. } = &cur.kind {

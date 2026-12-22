@@ -313,7 +313,8 @@ thread_local! {}
 // §12.6, §19: condition coverage retains pattern bindings in guarded statements.
 // §7.4.1: inline member reads with the formal array's declared bounds.
 // §6.19: compile with enum constants from their declaring scope.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31da;
+// §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31db;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -768,7 +769,8 @@ macro_rules! write_sig {
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB118";
+// §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB119";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1808,6 +1810,9 @@ pub struct Simulator {
     /// Names of the static unpacked-struct properties any class declares
     /// (gates the `static_struct_holders` lookups).
     static_struct_names: HashSet<String>,
+    /// §8.9: a class declares a static fixed-size array, which is storage
+    /// that needs no object (see `no_class_objects`).
+    has_static_class_arrays: bool,
     /// Interned per-variable packed-struct layouts (O(1) field lookup +
     /// precomputed 2-state bitmask for mixed structs), shared across
     /// identical struct shapes without cloning `packed_struct_fields`.
@@ -3781,6 +3786,15 @@ pub struct Simulator {
     >,
     #[serde(skip)]
     class_prop_signed_memo: std::cell::RefCell<HashMap<(usize, String), bool>>,
+    /// See `class_elem_layout`: the `type_tables_gen` the rows were built at,
+    /// and the rows.
+    #[serde(skip)]
+    class_elem_layouts: std::cell::RefCell<(u64, call_frames::ClassElemLayouts)>,
+    /// See `inherited_static_key`: the `type_tables_gen` the keys were built
+    /// at, and class -> member -> store key.
+    #[serde(skip)]
+    inherited_static_keys:
+        std::cell::RefCell<(u64, HashMap<String, HashMap<String, Option<String>>>)>,
     /// Per-randomize cache of resolved `dist` geometries in foreach fast
     /// paths, keyed by the object, the constraint item (address and source
     /// span) and its item count. Cleared by each `randomize()`; only a `dist`

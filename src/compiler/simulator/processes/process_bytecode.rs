@@ -563,7 +563,7 @@ impl Simulator {
     ) -> bool {
         let pure = |expr: &Expression| Self::cond_expr_is_effect_free(expr, compiler_checks_calls);
         match &e.kind {
-            ExprKind::Number(_) | ExprKind::StringLiteral(_) => true,
+            ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::This => true,
             ExprKind::Ident(h) => h.path.iter().all(|seg| seg.selects.iter().all(pure)),
             ExprKind::Paren(i) => pure(i),
             ExprKind::Unary { op, operand } => {

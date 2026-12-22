@@ -4082,6 +4082,16 @@ impl Simulator {
                 return;
             }
         }
+        // §8.9, §10.7: a cell of a static class array takes the declared
+        // element type, whichever copy stores it. The key of a specialization
+        // can hold a `[` itself (`P#logic [7:0]::S[1]`).
+        if let Some(at) = name.rfind("::")
+            && let Some(open) = name[at..].find('[')
+            && let Some(fitted) = self.fit_static_class_array_elem(&name[..at + open], name, &val)
+        {
+            self.sig_insert(name.to_string(), fitted);
+            return;
+        }
         self.sig_insert(name.to_string(), val);
     }
 
@@ -4556,6 +4566,13 @@ impl Simulator {
                     }
                 }
             }
+        }
+        // §8.9, §8.25: a static array of the class, however it is reached.
+        if let Some(key) = scoped.as_ref()
+            && self.is_static_class_array(key)
+            && let Some((lo, hi, _)) = self.array_bounds_opt(key)
+        {
+            return (hi >= lo).then(|| (key.clone(), lo, hi));
         }
         // Module-level fixed array (bare Ident). A DYNAMIC array / queue is
         // registered in `module.arrays` with the (0,-1) queue SENTINEL range

@@ -129,6 +129,21 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   yields `0` (not the all-ones fill), an arithmetic right shift no longer
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
+- Store into an element of a class array property however the property is named
+  (`this.p`, `h.p`, `a.b.p`, `arr[i].p`, `C::p`). A bit store to an element
+  (`h.q[i][b] = 1`) was lost, a concatenation target gave each element one
+  bit, and a mailbox `get`, `$sscanf`, `$fscanf`, `$fread` or
+  `$value$plusargs` did not store into one (§7.4.5, §11.4.12, §11.5.1, §15.4,
+  §21.3.4).
+- Keep one store for a whole static class array and its elements in copies,
+  comparisons, `%p`, arguments and patterns, also through `super` and
+  `P#(12)::s`. `class E extends P #(12)` shares the static arrays of `P #(12)`
+  (§7.6, §8.9, §8.25).
+- Pair the elements of class arrays with different ranges from the left bounds
+  in a copy, and start an initial value at the left bound (§7.6, §10.9.1).
+- Reach the property, not a module variable of its name, in a store through a
+  handle or scope named by a typedef of a specialization, and check that
+  specialization in a `$cast` to such a handle (§6.18, §8.16, §8.25).
 
 **Performance**
 

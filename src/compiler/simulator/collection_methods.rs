@@ -4990,6 +4990,10 @@ impl Simulator {
             {
                 return Some(n);
             }
+            // §13.5, §8.23: a static array or queue of a class (`Cls::q`).
+            if let Some(n) = self.class_scoped_array_store(arg) {
+                return (self.has_array_entry(&n) || self.has_dynamic_array(&n)).then_some(n);
+            }
             // A dotted name with no selects (`s.q` of a block or module
             // variable), which `class_struct_coll_name` leaves to the
             // flattened-name paths.
@@ -5032,16 +5036,6 @@ impl Simulator {
                     n = std::borrow::Cow::Owned(s);
                 }
                 n.into_owned()
-            }
-            // §8.9, §8.23: `Cls::q` names the class's static queue or
-            // dynamic array.
-            ExprKind::Ident(h)
-                if h.path.len() == 2
-                    && h.path.iter().all(|s| s.selects.is_empty())
-                    && self.module.classes.contains_key(&h.path[0].name.name)
-                    && self.member_is_static_coll(&h.path[0].name.name, &h.path[1].name.name) =>
-            {
-                self.class_scoped_static_coll(&h.path[0].name.name, &h.path[1].name.name)?
             }
             // §13.5.2: a queue/dynamic-array member of ANOTHER object passed
             // as the actual — `cb.doit(comp.q)` / `cb.doit(this.q)`, or a
