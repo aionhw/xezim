@@ -1314,12 +1314,18 @@ impl<'a> Builder<'a> {
         }
         // The same lexer and parser the compile ran, on the same text: the
         // spans index `source_texts[i]`, as the elaborated design's do.
-        let parse = |t: &str| {
-            let tokens = xezim_core::lexer::Lexer::new(t).tokenize();
+        // Each file lexes in its own language mode (§22.14), so a `.v`
+        // file's `int`/`logic` names stay identifiers here too.
+        let parse = |t: &str, label: Option<&str>| {
+            let tokens = xezim_core::lexer::Lexer::new_for_file(t, label).tokenize();
             let mut p = xezim_core::parse::Parser::new(tokens);
             p.parse_source_text()
         };
-        let mut asts: Vec<crate::ast::SourceText> = texts.iter().map(|t| parse(t)).collect();
+        let mut asts: Vec<crate::ast::SourceText> = texts
+            .iter()
+            .enumerate()
+            .map(|(i, t)| parse(t, sim.module.source_files.get(i).map(String::as_str)))
+            .collect();
         // `-v`/`-y` library files the elaboration adopted definitions from
         // are not among the sources: parse the text each was preprocessed
         // to. The design keeps that record, so a design loaded from the
@@ -1332,7 +1338,7 @@ impl<'a> Builder<'a> {
                 // structure (no `include` spliced in).
                 let exact = std::fs::read_to_string(&lib.path)
                     .is_ok_and(|orig| orig.lines().count() == text.lines().count());
-                asts.push(parse(text));
+                asts.push(parse(text, Some(&lib.path)));
                 lib_texts.push((lib.path.clone(), text.clone(), exact));
             }
         }

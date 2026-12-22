@@ -15,7 +15,7 @@ fn library_dir_loads_only_named_module() {
     std::fs::create_dir_all(dir.join("lib")).unwrap();
     std::fs::write(
         dir.join("lib/wanted.v"),
-        "module wanted(output logic [7:0] o); assign o = 8'hA5; endmodule\n",
+        "module wanted(output wire [7:0] o); assign o = 8'hA5; endmodule\n",
     )
     .unwrap();
     std::fs::write(

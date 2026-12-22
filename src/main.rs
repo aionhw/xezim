@@ -453,6 +453,16 @@ fn print_usage() {
     eprintln!("                   setenv NAME value, unsetenv NAME. Overrides the shell.");
     eprintln!("  --sv2017         Parse as IEEE 1800-2017 (default is 1800-2023)");
     eprintln!("  --sv2023         Parse as IEEE 1800-2023 (default; kept for back-compat)");
+    eprintln!("  -sv, --sv        Read every file as SystemVerilog. By default a .v/.vh");
+    eprintln!("                   file uses the Verilog-2005 keyword set (§22.14), so a");
+    eprintln!("                   name SystemVerilog later reserved (`int`, `logic`, ...)");
+    eprintln!("                   is an identifier there, and a .sv/.svh file is");
+    eprintln!("                   SystemVerilog; mixed lists work per file. An `include");
+    eprintln!("                   takes its includer's mode. An explicit --keywords");
+    eprintln!("                   choice wins over -sv");
+    eprintln!("  --v2001          Read every file with the Verilog-2001 keyword set");
+    eprintln!("                   (also -v2001, --verilog-2001). The last of -sv/--v2001");
+    eprintln!("                   given wins");
     eprintln!("  --no-strict      Disable strict negative-test diagnostics (accept LRM-illegal");
     eprintln!("                   constructs instead of erroring; default is strict/on)");
     eprintln!("Compatibility:");
@@ -503,7 +513,7 @@ fn print_usage() {
     eprintln!("                   E and F are ignored with a warning, U adds nothing");
     eprintln!("  -covworkdir <dir>, -covscope <name>, -covtest <name>  Write the results to");
     eprintln!("                   <dir>/<scope>/<test>/xezim_cov.json (cov_work/scope/test)");
-    eprintln!("  -sv, -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
+    eprintln!("  -mfcu, -quiet, -64, -batch, -nologo, +acc[=..], -<step>args=..,");
     eprintln!("  -suppress <ids>, -nowarn <ids>, -access <spec>, +access+.., -licqueue, -R,");
     eprintln!("  -errormax <n>, -covoverwrite, +fcover, -sva,");
     eprintln!("  -assertdebug     Accepted, no effect");
@@ -791,6 +801,21 @@ fn handle_relax_flag(flag: &str) -> bool {
     }
     if flag == "--no-config-keywords" {
         sv_parser::lexer::scanner::set_no_config_keywords(true);
+        return true;
+    }
+    // Language mode (§22.14): `.v` defaults to the Verilog-2005 keyword
+    // set, `.sv` to SystemVerilog; these force one mode for every file.
+    // The `-sv`/`-v2001` spellings live in cli_compat.
+    if flag == "--sv" {
+        sv_parser::lexer::scanner::set_language_mode_override(Some(
+            sv_parser::lexer::LanguageMode::SystemVerilog,
+        ));
+        return true;
+    }
+    if flag == "--v2001" || flag == "--verilog-2001" {
+        sv_parser::lexer::scanner::set_language_mode_override(Some(
+            sv_parser::lexer::LanguageMode::Verilog2001,
+        ));
         return true;
     }
     if let Some(v) = flag.strip_prefix("--keywords=") {
@@ -1733,6 +1758,21 @@ fn emit_run_stats(
     }
 }
 
+/// One file's section of a `--dump-merged-sv` dump. A file read with a
+/// reduced keyword set (a `.v` file's Verilog-2005 set, every file under
+/// `--v2001`, an explicit `--keywords`) is wrapped in a `begin_keywords`
+/// region of that version (§22.14), so the merged `.sv` re-compiles
+/// standalone instead of reserving its `int`/`logic` names.
+fn merged_section(text: &str, label: &str) -> String {
+    match sv_parser::lexer::scanner::keywords_version_for_file(Some(label)) {
+        Some(version) => {
+            let sep = if text.ends_with('\n') { "" } else { "\n" };
+            format!("`begin_keywords \"{version}\"\n{text}{sep}`end_keywords\n")
+        }
+        None => text.to_string(),
+    }
+}
+
 /// Design units DECLARED at the top level of one preprocessed file, plus every
 /// identifier the file mentions. Both come from one lexer pass, so comments and
 /// string literals can never contribute a false name.
@@ -1741,9 +1781,15 @@ fn emit_run_stats(
 /// but `package`s, which is where classes normally live) — otherwise an ANSI
 /// port list's `interface foo_if.mp p` would register `foo_if` as *defined* by
 /// the instantiating file and misroute every reference to it.
-fn scan_units_and_refs(text: &str) -> (Vec<String>, std::collections::HashSet<String>, bool) {
+fn scan_units_and_refs(
+    text: &str,
+    label: Option<&str>,
+) -> (Vec<String>, std::collections::HashSet<String>, bool) {
     use xezim::lexer::TokenKind as TK;
-    let toks = xezim::lexer::Lexer::new(text).tokenize();
+    // Lex in the file's own language mode (§22.14): a `.v` file may declare
+    // or reference a unit named `logic`/`int`, which SystemVerilog lexing
+    // would read as a keyword and drop from both lists.
+    let toks = xezim::lexer::Lexer::new_for_file(text, label).tokenize();
     let mut declared = Vec::new();
     let mut refs = std::collections::HashSet::new();
     // §23.11: a top-level `bind` attaches instances to a module named
@@ -1835,8 +1881,12 @@ fn scan_units_and_refs(text: &str) -> (Vec<String>, std::collections::HashSet<St
 /// along), never less. Returns None when `top` is not declared by any input
 /// file — it may come from a `-v`/`-y` library, and dumping everything is the
 /// safe answer.
-fn merged_sv_files_for_top(top: &str, texts: &[String]) -> Option<Vec<usize>> {
-    let scanned: Vec<_> = texts.iter().map(|t| scan_units_and_refs(t)).collect();
+fn merged_sv_files_for_top(top: &str, texts: &[String], labels: &[String]) -> Option<Vec<usize>> {
+    let scanned: Vec<_> = texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| scan_units_and_refs(t, labels.get(i).map(String::as_str)))
+        .collect();
     // First declaration wins, matching the elaborator's own resolution.
     let mut owner: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     for (fi, (declared, _, _)) in scanned.iter().enumerate() {
@@ -1889,9 +1939,12 @@ fn merged_sv_files_for_top(top: &str, texts: &[String]) -> Option<Vec<usize>> {
 /// dump that still compiles standalone (§3.13, §6.18).
 fn strip_duplicate_unit_typedefs(
     text: &str,
+    label: Option<&str>,
     seen: &mut std::collections::HashSet<String>,
 ) -> (String, usize) {
-    let tokens = xezim::lexer::Lexer::new(text).tokenize();
+    // The file's own language mode (§22.14): in a `.v` file `typedef` is a
+    // name, not a declaration to strip.
+    let tokens = xezim::lexer::Lexer::new_for_file(text, label).tokenize();
     let mut parser = sv_parser::parse::Parser::new(tokens);
     let ast = parser.parse_source_text();
     let mut spans: Vec<(usize, usize, String)> = Vec::new();
@@ -2083,7 +2136,7 @@ fn append_adopted_libs_to_merged(
     let mut seen_typedefs: std::collections::HashSet<String> = std::collections::HashSet::new();
     if let Ok(primary) = std::fs::read_to_string(merged_out) {
         let _ = strip_duplicate_unit_subroutines(&primary, &mut seen_subs);
-        let _ = strip_duplicate_unit_typedefs(&primary, &mut seen_typedefs);
+        let _ = strip_duplicate_unit_typedefs(&primary, None, &mut seen_typedefs);
     }
     for (path, mods) in &adopted {
         // The text the -v/-y indexing pass preprocessed the file to (run
@@ -2116,10 +2169,14 @@ fn append_adopted_libs_to_merged(
         nfiles += 1;
         nmods += mods.len();
         {
-            let (_decl, refs, _bind) = scan_units_and_refs(&text);
+            let (_decl, refs, _bind) = scan_units_and_refs(&text, Some(&path.display().to_string()));
             lib_refs.extend(refs);
         }
-        let (text, nt) = strip_duplicate_unit_typedefs(&text, &mut seen_typedefs);
+        let (text, nt) = strip_duplicate_unit_typedefs(
+            &text,
+            Some(&path.display().to_string()),
+            &mut seen_typedefs,
+        );
         let (text, ns) = strip_duplicate_unit_subroutines(&text, &mut seen_subs);
         nstripped += nt + ns;
         extra.push_str(&format!(
@@ -2130,7 +2187,7 @@ fn append_adopted_libs_to_merged(
         ));
         // Each adopted library starts its own directive context (§22.2).
         extra.push_str("`default_nettype wire\n");
-        extra.push_str(&text);
+        extra.push_str(&merged_section(&text, &path.display().to_string()));
         if !extra.ends_with('\n') {
             extra.push('\n');
         }
@@ -2145,7 +2202,8 @@ fn append_adopted_libs_to_merged(
     if let Some(kept) = kept {
         let scanned: Vec<_> = primary_texts
             .iter()
-            .map(|t| scan_units_and_refs(t))
+            .enumerate()
+            .map(|(i, t)| scan_units_and_refs(t, primary_labels.get(i).map(String::as_str)))
             .collect();
         let mut owner: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         for (fi, (declared, _, _)) in scanned.iter().enumerate() {
@@ -2172,7 +2230,11 @@ fn append_adopted_libs_to_merged(
         }
         added.sort_unstable();
         for fi in &added {
-            let (text, nt) = strip_duplicate_unit_typedefs(&primary_texts[*fi], &mut seen_typedefs);
+            let (text, nt) = strip_duplicate_unit_typedefs(
+                &primary_texts[*fi],
+                Some(&primary_labels[*fi]),
+                &mut seen_typedefs,
+            );
             let (text, ns) = strip_duplicate_unit_subroutines(&text, &mut seen_subs);
             nstripped += nt + ns;
             extra.push_str(&format!(
@@ -2181,7 +2243,7 @@ fn append_adopted_libs_to_merged(
 ",
                 primary_labels[*fi]
             ));
-            extra.push_str(&text);
+            extra.push_str(&merged_section(&text, &primary_labels[*fi]));
             if !extra.ends_with('\n') {
                 extra.push('\n');
             }
@@ -4132,7 +4194,7 @@ suppressed but the explicit SDF annotation still applies."
         // re-runnable repro, and for a shared `-f` list most of those files
         // belong to some other top.
         let keep: Vec<usize> = match top_module.as_deref() {
-            Some(top) => match merged_sv_files_for_top(top, &preprocessed_sources) {
+            Some(top) => match merged_sv_files_for_top(top, &preprocessed_sources, &file_labels) {
                 Some(sel) => sel,
                 None => {
                     eprintln!(
@@ -4176,8 +4238,8 @@ suppressed but the explicit SDF annotation still applies."
                 file_labels[i]
             ));
             let text = &preprocessed_sources[i];
-            out.push_str(text);
-            if !text.ends_with('\n') {
+            out.push_str(&merged_section(text, &file_labels[i]));
+            if !out.ends_with('\n') {
                 out.push('\n');
             }
         }
@@ -4239,7 +4301,7 @@ suppressed but the explicit SDF annotation still applies."
                 .enumerate()
             {
                 println!("=== Tokens: {} ===", label);
-                let tokens = xezim::tokenize_file(source, None);
+                let tokens = xezim::tokenize_file(source, Some(std::path::Path::new(label)));
                 for tok in &tokens {
                     println!(
                         "{:?} '{}' @ {}..{}",
@@ -4267,7 +4329,7 @@ suppressed but the explicit SDF annotation still applies."
                 file_labels.len(),
                 label.rsplit('/').next().unwrap_or(label)
             ));
-            let tokens = xezim::lexer::Lexer::new(source).tokenize();
+            let tokens = xezim::lexer::Lexer::new_for_file(source, Some(label)).tokenize();
             let mut parser = sv_parser::parse::Parser::new(tokens);
             let source_ast = parser.parse_source_text();
             let diags = parser.diagnostics().to_vec();

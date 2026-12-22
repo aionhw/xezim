@@ -19,10 +19,10 @@ fn scratch(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     for (file, text) in [
         ("inc/wrap.h", HEADER),
-        ("first.v", FIRST),
-        ("mid.v", MID),
-        ("lib/leaf_first.v", FIRST),
-        ("lib/leaf_mid.v", MID),
+        ("first.sv", FIRST),
+        ("mid.sv", MID),
+        ("lib/leaf_first.sv", FIRST),
+        ("lib/leaf_mid.sv", MID),
         ("top.sv", TOP),
         ("top_guard.sv", TOP_DEFINES_GUARD),
     ] {
@@ -59,17 +59,17 @@ fn xezim(dir: &Path, args: &[&str]) -> String {
 fn each_library_file_sees_the_body_of_a_shared_guarded_header() {
     let dir = scratch("lib_guarded_header");
     assert_eq!(
-        xezim(&dir, &["top.sv", "-v", "first.v", "-v", "mid.v"]),
+        xezim(&dir, &["top.sv", "-v", "first.sv", "-v", "mid.sv"]),
         "top a=6 b=1"
     );
     assert_eq!(
-        xezim(&dir, &["top.sv", "-y", "lib", "+libext+.v"]),
+        xezim(&dir, &["top.sv", "-y", "lib", "+libext+.sv"]),
         "top a=6 b=1"
     );
     // A source file's define of the guard stays out of the library file.
-    assert_eq!(xezim(&dir, &["top_guard.sv", "-v", "mid.v"]), "top b=1");
+    assert_eq!(xezim(&dir, &["top_guard.sv", "-v", "mid.sv"]), "top b=1");
     assert_eq!(
-        xezim(&dir, &["top_guard.sv", "-y", "lib", "+libext+.v"]),
+        xezim(&dir, &["top_guard.sv", "-y", "lib", "+libext+.sv"]),
         "top b=1"
     );
     // The carry switches bring the guard back, and with it the missing task.
@@ -78,14 +78,14 @@ fn each_library_file_sees_the_body_of_a_shared_guarded_header() {
         &[
             "top.sv",
             "-v",
-            "first.v",
+            "first.sv",
             "-v",
-            "mid.v",
+            "mid.sv",
             "--carry-lib-macros",
         ],
     );
     assert!(carried.contains("wrap_get"), "{carried}");
-    let carried = xezim(&dir, &["top_guard.sv", "-v", "mid.v", "--carry-src-macros"]);
+    let carried = xezim(&dir, &["top_guard.sv", "-v", "mid.sv", "--carry-src-macros"]);
     assert!(carried.contains("wrap_get"), "{carried}");
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -104,14 +104,14 @@ typedef struct packed { resp_t resp; logic [ID_SZ-1:0] id; } rsp_t;
 function automatic logic is_err(resp_t r); return r == R_ERR; endfunction
 `endif
 "#),
-        ("lib/mid.v", r#"
+        ("lib/mid.sv", r#"
 `include "types.vh"
 module mid(output rsp_t rsp, output logic err);
   leaf l(.rsp(rsp));
   assign err = is_err(rsp.resp);
 endmodule
 "#),
-        ("lib/leaf.v", r#"
+        ("lib/leaf.sv", r#"
 `include "types.vh"
 module leaf(output rsp_t rsp);
   assign rsp = {R_ERR, ID_SZ'(5)};
@@ -131,8 +131,8 @@ endmodule
         std::fs::write(path, text).unwrap();
     }
     for args in [
-        &["top.sv", "-y", "lib", "+libext+.v"][..],
-        &["top.sv", "-v", "lib/mid.v", "-v", "lib/leaf.v"][..],
+        &["top.sv", "-y", "lib", "+libext+.sv"][..],
+        &["top.sv", "-v", "lib/mid.sv", "-v", "lib/leaf.sv"][..],
     ] {
         assert_eq!(xezim(&dir, args), "top rsp=85 err=1");
     }
@@ -155,7 +155,7 @@ endmodule
 "#;
     for (name, width) in [("narrow", "4"), ("wide", "9")] {
         let src = library.replace("MODULE_NAME", name).replace("WIDTH", width);
-        std::fs::write(dir.join("lib").join(format!("{name}.v")), src).unwrap();
+        std::fs::write(dir.join("lib").join(format!("{name}.sv")), src).unwrap();
     }
     std::fs::write(
         dir.join("top.sv"),
@@ -172,7 +172,7 @@ endmodule
     )
     .unwrap();
     assert_eq!(
-        xezim(&dir, &["top.sv", "-y", "lib", "+libext+.v"]),
+        xezim(&dir, &["top.sv", "-y", "lib", "+libext+.sv"]),
         "top f 1ff 11"
     );
     let _ = std::fs::remove_dir_all(&dir);
