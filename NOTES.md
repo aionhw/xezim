@@ -143,6 +143,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   not by scanning every signal name of the design on each call (§18.12).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
+- Fold `$bits` and the array queries (`$size`, `$left`, `$high`, ...) of a
+  fixed variable named through the hierarchy (`u.mem`, `gb[P].u.mem`,
+  `top.u.mem`) to its declared dimensions, as for a local name. A process loop
+  whose condition asks one compiles; it ran in the interpreter, which answers
+  `$size(gb[P].u.mem)` as if it were one 32-bit value (§20.6.2, §20.7, §23.6).
 
 **Command line**
 
