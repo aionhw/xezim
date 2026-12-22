@@ -509,6 +509,21 @@ impl Simulator {
                 }
                 (dst, ((table >> (lut_idx * 2)) & 3) as u8)
             }
+            FusedGate::UdpCombLut {
+                dst,
+                inputs,
+                table,
+            } => {
+                let mut lut_idx = 0usize;
+                let mut place = 1usize;
+                for input in inputs.iter() {
+                    let code =
+                        self.signal_table[input.sig_id as usize].get_bit_code(input.bit as usize);
+                    lut_idx += usize::from(code.min(2)) * place;
+                    place *= 3;
+                }
+                (dst, table[lut_idx])
+            }
         };
         (*dst, new_bit)
     }
@@ -2490,39 +2505,56 @@ impl Simulator {
             return;
         }
         let mut port_ids: HashMap<String, HashSet<usize>> = HashMap::default();
+        let mut const_port_changed = vec![false; self.module.input_port_actuals.len()];
         if has_child_cands && !self.module.input_port_actuals.is_empty() {
             let scopes: HashSet<&str> = cands.iter().filter_map(|(_, s)| s.as_deref()).collect();
-            let actuals: Vec<(String, Expression)> = self
+            let mut needed_const_ports = HashSet::default();
+            for (i, _) in &cands {
+                if let Some(ports) = &self.comb_entries[*i].cold.time0_const_port_reads {
+                    needed_const_ports.extend(ports.iter().map(|&port_idx| port_idx as usize));
+                }
+            }
+            let actuals: Vec<(usize, String, Expression, bool)> = self
                 .module
                 .input_port_actuals
                 .iter()
-                .filter(|port| scopes.contains(Self::port_formal_inst(port.formal())))
-                .map(|port| {
+                .enumerate()
+                .filter(|(_, port)| scopes.contains(Self::port_formal_inst(port.formal())))
+                .map(|(port_idx, port)| {
                     (
+                        port_idx,
                         Self::port_formal_inst(port.formal()).to_string(),
                         port.actual().clone(),
+                        port.two_state(),
                     )
                 })
                 .collect();
-            for (inst, actual) in &actuals {
+            for (port_idx, inst, actual, formal_two_state) in &actuals {
                 let mut reads: HashSet<String> = HashSet::default();
                 Self::collect_expr_reads(actual, &self.module, &mut reads);
                 let ids: Vec<usize> = reads
                     .iter()
                     .filter_map(|r| self.resolve_read_name(r, &top))
                     .collect();
-                if ids.is_empty() {
+                if ids.is_empty() && !needed_const_ports.contains(port_idx) {
                     continue;
                 }
                 let v = self.eval_expr(actual);
-                let two_state = ids
-                    .iter()
-                    .all(|&id| self.signal_two_state.get(id).copied().unwrap_or(false));
+                let two_state = if ids.is_empty() {
+                    *formal_two_state
+                } else {
+                    ids.iter()
+                        .all(|&id| self.signal_two_state.get(id).copied().unwrap_or(false))
+                };
                 let changed = if two_state {
                     v.is_nonzero().unwrap_or(false)
                 } else {
                     Self::value_has_non_x(&v)
                 };
+                if ids.is_empty() {
+                    const_port_changed[*port_idx] = changed;
+                    continue;
+                }
                 if changed {
                     port_ids.entry(inst.clone()).or_default().extend(ids);
                 }
@@ -2537,7 +2569,16 @@ impl Simulator {
                     .get(scope)
                     .is_some_and(|ids| entry.cold.read_signal_ids.iter().any(|&r| ids.contains(&(r as usize))))
             });
+            let const_port_hit = entry.cold.time0_const_port_reads.as_ref().is_some_and(|ports| {
+                ports.iter().any(|&port_idx| {
+                    const_port_changed
+                        .get(port_idx as usize)
+                        .copied()
+                        .unwrap_or(false)
+                })
+            });
             let alias_hit = !port_hit
+                && !const_port_hit
                 && has_alias_cands
                 && entry.cold.alias_t0_reads.as_ref().is_some_and(|pairs| {
                     pairs.iter().any(|&(id, kind)| {
@@ -2554,7 +2595,7 @@ impl Simulator {
                         })
                     })
                 });
-            if port_hit || alias_hit {
+            if port_hit || const_port_hit || alias_hit {
                 fire.push(*i);
             }
         }

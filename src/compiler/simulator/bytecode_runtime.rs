@@ -5334,6 +5334,16 @@ impl Simulator {
                             pc += 1;
                             continue;
                         }
+                        // §10.6.2: a forced element keeps its forced value. The
+                        // partial store below writes the table directly, past
+                        // `write_sig!`, so check here as `BlockingAssignRange`
+                        // does (one branch when nothing is forced). A packed
+                        // cell's own store keeps its force.
+                        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&eid)
+                        {
+                            pc += 1;
+                            continue;
+                        }
 
                         if low == 0 && high_eff + 1 >= sig_w {
                             let mut v = val.resize_for_assign(sig_w);

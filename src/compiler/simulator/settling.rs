@@ -1805,7 +1805,8 @@ impl Simulator {
                 FusedGate::Buf1 { dst, .. }
                 | FusedGate::Bin2 { dst, .. }
                 | FusedGate::Mux2 { dst, .. }
-                | FusedGate::UdpLut3 { dst, .. } => *dst,
+                | FusedGate::UdpLut3 { dst, .. }
+                | FusedGate::UdpCombLut { dst, .. } => *dst,
             };
             let id = dst.sig_id as usize;
             let readers = if id + 1 < self.comb_dep_offsets.len() {
@@ -1817,7 +1818,7 @@ impl Simulator {
                 continue;
             }
             self.gate_lane[eidx] = self.gate_ops.len() as u32;
-            self.gate_ops.push(*op);
+            self.gate_ops.push(op.clone());
             let armed = self.armed_input_set(id);
             let edge = self.waiter_signal_hooked(id);
             let wide = self.signal_widths.get(id).copied().unwrap_or(65) > 64;

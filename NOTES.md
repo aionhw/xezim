@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve UDP terminal indices using SystemVerilog expression widths.
+- Resolve each continuous unpacked-slice driver per element and model trireg
+  charge decay.
+- Evaluate independent UPF supply handles and voltage-specific PST states.
+  Apply isolation exclusions per lane.
 - Run the declaration initializer of a class method's `static` local of
   class or `string` type once, as for an integral one (§6.21, §6.8).
   `static C h = new;` constructed an object on every call and dropped it,
@@ -94,8 +99,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
+**Command line**
+
+- Recompile artifacts and regenerate checkpoints for the updated format.
+
 **Performance**
 
+- Share UDP definitions and compact UDP lookup tables.
+- Avoid mirroring the full signal table for each `$monitor` time slot.
 - Compile a class method with a `static` local that has an initializer
   (§6.21). The initializer runs on the first call that reaches the
   declaration and is stored at once, so a recursive call sees it. A static
