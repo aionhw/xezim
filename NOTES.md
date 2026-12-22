@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Wake a `wait` in a method on a `ref` argument that shares its name with a
+  property of the object when the caller's variable is written (§13.5.2,
+  §9.4.3). It waited for writes to the property instead.
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
@@ -87,6 +90,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Check a parked `wait` that reads an associative-array property of its
+  object, or a member of one of the array's struct elements, again only after
+  a write to the array, instead of at every time step (§9.4.3, §7.8).
 - Visit each type-wide bind target once per directive and resolution pass,
   even when a local bind is declared in many instances (§23.11, #721).
 

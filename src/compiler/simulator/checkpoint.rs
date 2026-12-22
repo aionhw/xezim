@@ -75,7 +75,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: PendingPut retains zero-delay inertial batch membership.
 // §16.4: deferred reports retain their process and action scope.
 // §9.6.2: task frames and adopted forks retain their fork origins.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3a";
+// §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3d";
 
 #[derive(Default)]
 struct Session {
