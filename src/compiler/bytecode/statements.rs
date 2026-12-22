@@ -1260,7 +1260,14 @@ impl<'a> BytecodeCompiler<'a> {
                 // §12.5: the selector and the items are sized to the widest
                 // of them. An operation selector (`a8 + 8'd1`) narrower than
                 // an item is computed at that width, in the compare chain.
+                // Parentheses do not end the operation (§11.6.1): a selector
+                // written `(('1 << k))` is still sized with the items, so its
+                // `'1` fills 32 bits against an item `1`, not one.
                 let operation = |e: &Expression| {
+                    let mut e = e;
+                    while let ExprKind::Paren(inner) = &e.kind {
+                        e = inner;
+                    }
                     matches!(
                         e.kind,
                         ExprKind::Binary { .. }

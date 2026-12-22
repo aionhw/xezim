@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a parenthesized selector of a compiled `case` with its items, as an
+  unparenthesized one is (§12.5, §11.6.1). `case (('1 << k))` was computed at
+  the selector's own width.
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.
@@ -96,6 +99,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Inline a function that reads members of the elements of a packed-array-of-
+  struct argument (`ranges[i].first`), and selects on them, instead of
+  running it on the interpreter (§7.4.1, §7.2.1, §11.5.1).
 - Share UDP definitions and compact UDP lookup tables.
 - Avoid mirroring the full signal table for each `$monitor` time slot.
 - Visit each type-wide bind target once per directive and resolution pass,

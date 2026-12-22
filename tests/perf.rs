@@ -116,3 +116,11 @@ mod struct_member_read_copies;
 mod array_elem_dyn_bit_store;
 #[path = "perf/sva_packed_member_clocks.rs"]
 mod sva_packed_member_clocks;
+#[path = "perf/formal_struct_elem_member.rs"]
+mod formal_struct_elem_member;
+#[path = "perf/formal_struct_elem_operands.rs"]
+mod formal_struct_elem_operands;
+#[path = "perf/case_paren_selector.rs"]
+mod case_paren_selector;
+#[path = "perf/formal_struct_elem_selects.rs"]
+mod formal_struct_elem_selects;

@@ -636,7 +636,7 @@ impl<'a> BytecodeCompiler<'a> {
             cur = inner;
             layers += 1;
         }
-        if let Some((_, m)) = self.formal_struct_member(cur) {
+        if let Some((_, m)) = self.formal_member_of(cur) {
             return match &m.elems {
                 Some(dims) => dims.get(layers).copied(),
                 None if layers == 0 => m.dim,
