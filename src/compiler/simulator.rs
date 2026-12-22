@@ -296,7 +296,8 @@ thread_local! {}
 // §6.24.1: a cast to a real or unpacked aggregate typedef imposes no operand
 // context width in compiled code.
 // §8.21: compiled abstract-class creation fatals and stops execution.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ca;
+// §8.26.6.2: an interface-class typedef redeclaration resolves against the bases' type parameters.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31cb;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
