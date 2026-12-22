@@ -882,7 +882,7 @@ pub(crate) use code_cov::{
     COND_FN as COV_COND_FN, HIT_TASK as COV_HIT_TASK, marker_id as cov_marker_id,
 };
 pub use code_cov::{
-    CodeCoverage, KIND_BRANCH, KIND_STATEMENT, KIND_TOGGLE,
+    CodeCoverage, KIND_BRANCH, KIND_CONDITION, KIND_STATEMENT, KIND_TOGGLE,
     parse_kinds as parse_code_coverage_kinds, set_code_coverage, set_coverage_db_path,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
