@@ -79,13 +79,14 @@ pub struct Scope {
     pub statement: Ratio,
     pub branch: Ratio,
     pub toggle: Ratio,
-    pub holes: Vec<Hole>, // statements and branch arms that never ran
+    pub condition: Ratio,
+    pub holes: Vec<Hole>, // statements, branches and condition outcomes never observed
 }
 
 impl Scope {
     /// The lowest coverage of the kinds that have anything to cover.
     pub fn worst(&self) -> Ratio {
-        [self.statement, self.branch, self.toggle]
+        [self.statement, self.branch, self.toggle, self.condition]
             .into_iter()
             .filter(|r| r.1 > 0)
             .min_by(|a, b| a.percent().partial_cmp(&b.percent()).unwrap())
@@ -99,6 +100,7 @@ pub struct Code {
     pub statement: Ratio,
     pub branch: Ratio,
     pub toggle: Ratio,
+    pub condition: Ratio,
     pub scopes: Vec<Scope>,
 }
 
@@ -164,6 +166,7 @@ pub fn parse(text: &str) -> Result<Cov, String> {
         statement: ratio(cc.get("statement")),
         branch: ratio(cc.get("branch")),
         toggle: ratio(cc.get("toggle")),
+        condition: ratio(cc.get("condition")),
         scopes: cc.get("scopes").items().iter().map(scope).collect(),
     });
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -206,6 +209,17 @@ fn scope(s: &Json) -> Scope {
             });
         }
     }
+    for condition in s.get("conditions").items() {
+        for outcome in ["true", "false"] {
+            if condition.get(outcome).u64() == 0 {
+                holes.push(Hole {
+                    what: format!("{} condition: {outcome}", condition.get("kind").str()),
+                    file: condition.get("file").str().into(),
+                    line: condition.get("line").u64() as u32,
+                });
+            }
+        }
+    }
     holes.sort_by(|a, b| (&a.file, a.line).cmp(&(&b.file, b.line)));
     holes.truncate(MAX_HOLES);
     Scope {
@@ -215,6 +229,7 @@ fn scope(s: &Json) -> Scope {
         statement: ratio(s.get("statement")),
         branch: ratio(s.get("branch")),
         toggle: ratio(s.get("toggle")),
+        condition: ratio(s.get("condition")),
         holes,
     }
 }
@@ -259,10 +274,11 @@ impl Cov {
         }
         if let Some(code) = &self.code {
             t += &format!(
-                "code: statement {}, branch {}, toggle {}\n",
+                "code: statement {}, branch {}, toggle {}, condition {}\n",
                 code.statement.text(),
                 code.branch.text(),
-                code.toggle.text()
+                code.toggle.text(),
+                code.condition.text()
             );
             let mut worst: Vec<&Scope> = code.scopes.iter().filter(|s| s.worst().1 > 0).collect();
             worst.sort_by(|a, b| {
@@ -313,6 +329,18 @@ mod tests {
           "statements": [{"file": "a.sv", "line": 9, "kind": "always", "count": 4}, {"file": "a.sv", "line": 4, "kind": "assign", "count": 0}],
           "branches": [{"file": "a.sv", "line": 6, "kind": "if", "arms": [{"line": 6, "arm": "if", "count": 3}, {"line": 7, "arm": "else (implicit)", "count": 0}]}]}]}
     }"#;
+
+    #[test]
+    fn scope_reports_missing_condition_outcomes() {
+        let row = crate::json::parse(r#"{
+            "condition":{"covered":1,"total":2},
+            "conditions":[{"file":"a.sv","line":4,"kind":"if","true":2,"false":0}]
+        }"#).unwrap();
+        let scope = scope(&row);
+        assert_eq!(scope.worst().percent(), Some(50.0));
+        assert_eq!(scope.holes.len(), 1);
+        assert_eq!(scope.holes[0].what, "if condition: false");
+    }
 
     #[test]
     fn reads_assertions_groups_and_code_coverage() {
@@ -418,6 +446,7 @@ mod real_file {
             statement: Ratio(covered, 10),
             branch: Ratio::default(),
             toggle: Ratio::default(),
+            condition: Ratio::default(),
             holes: vec![],
         };
         let c = Cov {

@@ -290,6 +290,7 @@ fn code(ui: &mut egui::Ui, cov: &Cov, filter: &str, out: &mut Out) {
             ("statement", code.statement),
             ("branch", code.branch),
             ("toggle", code.toggle),
+            ("condition", code.condition),
         ] {
             if code.kinds.iter().any(|k| k == n) {
                 ui.label(
@@ -321,18 +322,19 @@ fn code(ui: &mut egui::Ui, cov: &Cov, filter: &str, out: &mut Out) {
             format!(" ({})", s.kind)
         };
         let head = format!(
-            "{}{kind} [{}]   stmt {}   branch {}   toggle {}",
+            "{}{kind} [{}]   stmt {}   branch {}   toggle {}   condition {}",
             s.name,
             s.unit,
             s.statement.text(),
             s.branch.text(),
-            s.toggle.text()
+            s.toggle.text(),
+            s.condition.text()
         );
         egui::CollapsingHeader::new(RichText::new(head).color(ratio_color(worst)))
             .id_salt(("cov-scope", i))
             .show(ui, |ui| {
                 if s.holes.is_empty() {
-                    ui.weak("every statement and branch arm ran");
+                    ui.weak("all listed statements, branches and condition outcomes ran");
                 }
                 for h in &s.holes {
                     ui.horizontal(|ui| {
