@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Give each attempt of a sequence used as an event control (`@(seq)`) its
+  own local variables. All attempts, of every sequence with a variable of
+  that name, shared one, and initialisers did not run, so events were
+  missed or happened without a match; a warning named `$sva_local`
+  (§9.4.2.4, §16.10).
 - Evaluate the global clocking future sampled value functions
   (`$future_gclk`, `$rising_gclk`, `$falling_gclk`, `$steady_gclk`,
   `$changing_gclk`). An assertion that uses them is decided, and runs its

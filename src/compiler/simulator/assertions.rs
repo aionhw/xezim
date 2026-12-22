@@ -3366,6 +3366,9 @@ impl Simulator {
                 // never-fired event, but no monitor can advance it.
                 continue;
             };
+            // §16.10: each attempt of the monitor has its own local variables.
+            let mut lv_init: Vec<Value> = Vec::new();
+            let lv_types = self.sva_bind_locals(&mut seq_body, &HashMap::default(), &mut lv_init);
             // §16.5.1 (#1717): a standalone sequence monitor samples its body
             // signals in the Preponed region, exactly like a concurrent
             // assertion — the match uses the slot-entry value, so a body
@@ -3401,7 +3404,9 @@ impl Simulator {
                 self.sva_preponed_slot = Some(self.time);
             }
             self.sva_resolve_signals(&mut seq_body);
+            self.sva_lv_types = lv_types;
             let (disable, node) = self.sva_compile_site(&seq_body);
+            self.sva_lv_types = Vec::new();
             let scope = self.active_instance_scope();
             let mut clock_events = Vec::with_capacity(events.len());
             for mut event in events {
@@ -3477,7 +3482,7 @@ impl Simulator {
                 fixed,
                 sampled_names,
                 fixed_names,
-                lv_init: SvaEnv::default(),
+                lv_init,
                 procedural: false,
                 captured: Vec::new(),
                 matured: Vec::new(),
