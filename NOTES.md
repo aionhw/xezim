@@ -27,6 +27,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   charge decay.
 - Evaluate independent UPF supply handles and voltage-specific PST states.
   Apply isolation exclusions per lane.
+- Forget a collected object's packed property shapes when a sweep frees its
+  handle. An object that took the handle could read its packed properties
+  with the old object's dimensions or signedness (§7.4.1, §8.4).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).

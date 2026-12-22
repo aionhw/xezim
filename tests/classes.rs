@@ -1724,3 +1724,6 @@ mod inout_handle_new_assoc_element;
 
 #[path = "classes/new_of_own_class_handle.rs"]
 mod new_of_own_class_handle;
+
+#[path = "classes/recycled_handle_property_shape.rs"]
+mod recycled_handle_property_shape;
