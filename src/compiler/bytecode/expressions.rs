@@ -2132,9 +2132,12 @@ impl<'a> BytecodeCompiler<'a> {
                     // bounds select whole elements (`a[$clog2(2+2)-1:0]` on
                     // `logic [3:0][7:0] a` is two bytes), which the bit-range
                     // `RangeSelect` below does not scale, so that select is
-                    // the interpreter's too.
+                    // the interpreter's too. The same holds after an outer index:
+                    // `a[0][P-1:0]` labels elements of the NEXT packed dimension.
                     let elems = matches!(&expr.kind, ExprKind::Ident(h)
-                        if self.packed_elem_width_of(h).is_some_and(|w| w > 1));
+                        if self.packed_elem_width_of(h).is_some_and(|w| w > 1))
+                        || matches!(&expr.kind, ExprKind::Index { .. }
+                            if self.part_select_elem(expr).is_some());
                     let plain =
                         !elems && matches!(&expr.kind, ExprKind::Ident(_) | ExprKind::Index { .. });
                     let dim = self.sel_base_dim(expr).filter(|_| plain);
