@@ -20,9 +20,80 @@
 //! run, so an input whose value still differs from its watch's last-seen
 //! value counts as changing now.
 //!
-//! PATHPULSE$ limits are unmodeled. The default inertial behavior rejects
-//! pulses narrower than the path delay.
+//! The default inertial behavior rejects pulses narrower than the path
+//! delay. An output with a pulse control (§30.7: `showcancelled`, or
+//! `PATHPULSE$` limits with `+pathpulse`) goes through `schedule_pulse_path`.
 use super::*;
+use crate::ast::decl::{PULSE_ONDETECT, PULSE_SHOWCANCELLED};
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// `+pathpulse`: apply the `PATHPULSE$` limits of specify blocks (§30.7.1).
+/// Off by default, as in the reference simulator.
+static PATH_PULSE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_path_pulse(v: bool) {
+    PATH_PULSE.store(v, Ordering::Relaxed);
+}
+
+/// How the trailing edge of a pulse is filtered (§30.7), in ticks.
+#[derive(Clone, Copy, Default)]
+struct PulseRule {
+    delay: u64,
+    /// Narrower pulses vanish.
+    reject: u64,
+    /// Narrower pulses, down to `reject`, show as x.
+    error: u64,
+    style: u8,
+}
+
+/// The x level of `Value::get_bit_code`.
+const X: u8 = 2;
+
+/// §30.7: add the change to `to`, detected at `now`, to the pending `edges`
+/// `(time, level)` of a bit that holds `level`. The change ends a pulse when
+/// the edge before it is still pending; the limits of the trailing edge's
+/// delay then filter it.
+fn add_path_edge(edges: &mut Vec<(u64, u8)>, level: u8, to: u8, now: u64, rule: PulseRule) {
+    let push = |edges: &mut Vec<(u64, u8)>, at: u64, to: u8| {
+        if edges.last().map_or(level, |e| e.1) != to {
+            edges.push((at, to));
+        }
+    };
+    let at = now.saturating_add(rule.delay);
+    let Some(&(lead, _)) = edges.last() else {
+        push(edges, at, to);
+        return;
+    };
+    let on_detect = rule.style & PULSE_ONDETECT != 0;
+    if at < lead {
+        // §30.7.4.2: the trailing edge comes first. The pulse is cancelled,
+        // or shows as x between the two times.
+        if rule.style & PULSE_SHOWCANCELLED != 0 {
+            let from = if on_detect { now } else { at };
+            edges.retain(|e| e.0 < from);
+            push(edges, from, X);
+            push(edges, lead, to);
+        } else {
+            edges.retain(|e| e.0 <= at);
+            push(edges, at, to);
+        }
+        return;
+    }
+    let width = at - lead;
+    if width < rule.error {
+        edges.pop();
+        if width >= rule.reject {
+            // §30.7.4.1: x from the leading edge, or from now on.
+            let from = if on_detect {
+                edges.last().map_or(now, |e| e.0.max(now))
+            } else {
+                lead
+            };
+            push(edges, from, X);
+        }
+    }
+    push(edges, at, to);
+}
 
 /// The design's module paths, resolved to signal ids.
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -30,6 +101,8 @@ pub(super) struct ModulePaths {
     /// Path table index by destination signal id.
     dst: HashMap<usize, usize>,
     tables: Vec<Vec<PathRt>>,
+    /// Tables with a pulse control in effect, by index; empty without any.
+    pulsed: Vec<bool>,
     srcs: Vec<PathSrc>,
     /// The condition evaluator, called through a pointer. A direct call from
     /// the delay-scheduling path into the expression evaluator changed how
@@ -53,6 +126,24 @@ struct PathRt {
     cond_text: Option<String>,
     edge: Option<String>,
     ifnone: bool,
+    /// Reject and error limits, when they apply.
+    pulse_limits: Option<[u64; 2]>,
+    pulse_style: u8,
+}
+
+impl PathRt {
+    /// The pulse rule of transition `t`. A limit above the delay counts as
+    /// the delay (§32.8), which is also the default.
+    fn pulse_rule(&self, t: usize) -> PulseRule {
+        let delay = self.delays[t];
+        let [reject, error] = self.pulse_limits.unwrap_or([delay; 2]);
+        PulseRule {
+            delay,
+            reject: reject.min(delay),
+            error: error.min(delay),
+            style: self.pulse_style,
+        }
+    }
 }
 
 /// A path input terminal: its signal, the watch stamping its changes, and
@@ -68,6 +159,14 @@ struct PathSrc {
 impl ModulePaths {
     pub(super) fn table_of(&self, id: usize) -> Option<usize> {
         self.dst.get(&id).copied()
+    }
+
+    /// Path table of a net whose pulses are filtered by `schedule_pulse_path`.
+    fn pulsed_table_of(&self, id: usize) -> Option<usize> {
+        if self.pulsed.is_empty() {
+            return None;
+        }
+        self.table_of(id).filter(|&k| self.pulsed[k])
     }
 
     pub(super) fn is_path_net(&self, id: usize) -> bool {
@@ -251,12 +350,14 @@ impl Simulator {
         let mut mp = ModulePaths {
             dst: HashMap::default(),
             tables: Vec::new(),
+            pulsed: Vec::new(),
             srcs: Vec::new(),
             cond_true: Simulator::timing_cond_true,
         };
         // `usize` values: a new `HashMap<usize, u32>::insert` caller changed
         // how that map's hot users in the NBA path were inlined.
         let mut src_of: HashMap<usize, usize> = HashMap::default();
+        let use_limits = PATH_PULSE.load(Ordering::Relaxed);
         for name in names {
             let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
                 continue;
@@ -292,10 +393,21 @@ impl Simulator {
                     cond_text: p.cond_text.clone(),
                     edge: p.edge.clone(),
                     ifnone: p.ifnone,
+                    pulse_limits: p
+                        .pulse_limits
+                        .filter(|_| use_limits)
+                        .map(|l| l.map(&map_delay)),
+                    pulse_style: p.pulse_style,
                 });
             }
             mp.dst.insert(id, mp.tables.len());
+            mp.pulsed.push(rts.iter().any(|p| {
+                p.pulse_limits.is_some() || p.pulse_style & PULSE_SHOWCANCELLED != 0
+            }));
             mp.tables.push(rts);
+        }
+        if !mp.pulsed.contains(&true) {
+            mp.pulsed.clear();
         }
         if !mp.tables.is_empty() {
             self.module_paths = Some(Box::new(mp));
@@ -619,9 +731,9 @@ impl Simulator {
             .max()
     }
 
-    /// The per-transition delays that apply to the next change of the net
-    /// with path table `k`; `None` when no path is enabled.
-    fn module_path_delays(&mut self, k: usize) -> Option<[u64; 12]> {
+    /// The paths of table `k` that apply to the next change of its net:
+    /// enabled, and with the latest input change; `None` when there is none.
+    fn active_module_paths(&mut self, k: usize) -> Option<Vec<usize>> {
         let mp = self.module_paths.as_ref()?;
         let cond_true = mp.cond_true;
         let conds: Vec<(Option<Arc<Expression>>, bool)> = mp.tables[k]
@@ -656,8 +768,16 @@ impl Simulator {
             })
             .collect();
         let latest = times.iter().copied().flatten().max()?;
+        Some((0..n).filter(|&i| times[i] == Some(latest)).collect())
+    }
+
+    /// The per-transition delays that apply to the next change of the net
+    /// with path table `k`; `None` when no path is enabled.
+    fn module_path_delays(&mut self, k: usize) -> Option<[u64; 12]> {
+        let active = self.active_module_paths(k)?;
+        let paths = &self.module_paths.as_ref()?.tables[k];
         let mut out = [u64::MAX; 12];
-        for i in (0..n).filter(|&i| times[i] == Some(latest)) {
+        for i in active {
             for (o, d) in out.iter_mut().zip(paths[i].delays) {
                 *o = (*o).min(d);
             }
@@ -675,10 +795,91 @@ impl Simulator {
     /// for designs without module paths.
     #[inline(never)]
     pub(super) fn schedule_module_path(&mut self, id: usize, k: usize, val: Value) {
+        if self.pulsed_path_net(id) {
+            self.schedule_pulse_path(id, k, &val);
+            return;
+        }
         let delays = self.module_path_delays(k);
         self.schedule_transition_bits(id, val, |_, transition| {
             delays.map_or(0, |delays| delays[transition])
         });
+    }
+
+    /// Whether §30.7 pulse controls filter the changes of net `id`.
+    #[inline]
+    pub(super) fn pulsed_path_net(&self, id: usize) -> bool {
+        self.module_paths
+            .as_ref()
+            .is_some_and(|mp| mp.pulsed_table_of(id).is_some())
+    }
+
+    /// The driver of a pulse-controlled net is back at the net's own value:
+    /// the end of a pulse, not a plain cancellation.
+    #[inline(never)]
+    pub(super) fn end_path_pulse(&mut self, id: usize) {
+        if let Some(k) = self.module_paths.as_ref().and_then(|mp| mp.table_of(id)) {
+            let val = self.signal_table[id].clone();
+            self.schedule_pulse_path(id, k, &val);
+        }
+    }
+
+    /// `schedule_module_path` for a net with pulse controls (§30.7). Unlike
+    /// the plain inertial schedule, a bit can have several changes pending.
+    fn schedule_pulse_path(&mut self, id: usize, k: usize, val: &Value) {
+        let old = self.signal_table[id].clone();
+        let mut pending: Vec<(u64, Value)> = self
+            .delayed_updates
+            .iter()
+            .filter(|(_, sid, _, _)| *sid == id)
+            .map(|(t, _, v, _)| (*t, v.clone()))
+            .collect();
+        pending.sort_by_key(|(t, _)| *t);
+        let last = pending.last().map_or(&old, |(_, v)| v);
+        let width = (old.width as usize).min(val.width as usize);
+        if (0..width).all(|b| last.get_bit_code(b) == val.get_bit_code(b)) {
+            return;
+        }
+        let active = self.active_module_paths(k);
+        // (when, bit, level) of every pending change of the net.
+        let mut changes: Vec<(u64, usize, u8)> = Vec::new();
+        for b in 0..width {
+            let level = old.get_bit_code(b);
+            let mut edges: Vec<(u64, u8)> = Vec::new();
+            for (t, v) in &pending {
+                let to = v.get_bit_code(b);
+                if edges.last().map_or(level, |e| e.1) != to {
+                    edges.push((*t, to));
+                }
+            }
+            let to = val.get_bit_code(b);
+            let from = edges.last().map_or(level, |e| e.1);
+            if let Some(t) = xezim_core::elaborate::path_transition_index(from, to) {
+                // The shortest delay of the paths that apply; none: no delay.
+                let rule = active
+                    .iter()
+                    .flatten()
+                    .filter_map(|&i| Some(self.module_paths.as_ref()?.tables[k][i].pulse_rule(t)))
+                    .min_by_key(|r| r.delay)
+                    .unwrap_or_default();
+                add_path_edge(&mut edges, level, to, self.time, rule);
+            }
+            changes.extend(edges.into_iter().map(|(t, to)| (t, b, to)));
+        }
+        self.delayed_updates.cancel(id);
+        // Stable: two changes of a bit at one time keep their order.
+        changes.sort_by_key(|&(t, _, _)| t);
+        let mut cur = old;
+        let mut steps: Vec<(u64, Value)> = Vec::new();
+        for group in changes.chunk_by(|a, b| a.0 == b.0) {
+            for &(_, b, to) in group {
+                cur.set_bit_code(b, to);
+            }
+            steps.push((group[0].0, cur.clone()));
+        }
+        // Latest first, as in `schedule_transition_bits`.
+        for (at, v) in steps.into_iter().rev() {
+            self.delayed_updates.push((at, id, v, None));
+        }
     }
 
     fn schedule_transition_bits(

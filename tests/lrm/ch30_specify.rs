@@ -19,26 +19,26 @@ fn c30_4_3_edge_path_to_output_reg() {
 // §30.7.4: showcancelled / pulsestyle_ondetect
 #[test]
 fn c30_7_4_showcancelled() {
-    // Known gap (§30.7.4): `a`: xezim misses 4 reference lines
+    // Known gap (§30.7): `a`: the reference passes the 3 ns pulse, whose
+    // edges are 1 ns apart at the output, under the 3 ns fall delay
     check(
         "30.7.4_showcancelled",
         include_str!("sv/30.7.4_showcancelled.sv"),
         "t30_7",
         Order::Exact,
-        &["T|a|t=3000 y3=0"],
         &[
+            "T|a|t=3000 y3=0",
             "T|a|t=21000 y3=x",
             "T|a|t=25000 y3=0",
-            "T|a|t=46000 y3=1",
-            "T|a|t=47000 y3=0",
         ],
+        &["T|a|t=46000 y3=1", "T|a|t=47000 y3=0"],
     );
 }
 
 // §30.7: pulse filtering and showcancelled
 #[test]
 fn c30_7_pulse_filtering() {
-    // Known gap (§30.7.4): `30.7.4`: xezim misses 6 reference lines
+    // Known gap (§30.7): `30.7.4`: the same 3 ns pulse
     check(
         "c30_pulse",
         include_str!("sv/c30_pulse.sv"),
@@ -48,21 +48,18 @@ fn c30_7_pulse_filtering() {
             "T|30.7.4|t=3000 y3=0",
             "T|30.7|t=5000 y2=0",
             "T|30.7|t=5000 y1=0",
+            "T|30.7.4|t=21000 y3=x",
+            "T|30.7.4|t=25000 y3=0",
             "T|30.7.4|t=69000 y3=1",
             "T|30.7|t=69000 y2=1",
             "T|30.7|t=69000 y1=1",
             "T|30.7.4|t=77000 y3=0",
             "T|30.7|t=79000 y2=0",
             "T|30.7|t=79000 y1=0",
-        ],
-        &[
-            "T|30.7.4|t=21000 y3=x",
-            "T|30.7.4|t=25000 y3=0",
-            "T|30.7.4|t=46000 y3=1",
-            "T|30.7.4|t=47000 y3=0",
             "T|30.7.4|t=95000 y3=x",
             "T|30.7.4|t=99000 y3=0",
         ],
+        &["T|30.7.4|t=46000 y3=1", "T|30.7.4|t=47000 y3=0"],
     );
 }
 

@@ -6065,6 +6065,11 @@ impl Simulator {
     /// the pulse was narrower than the delay — the pending update must be
     /// dropped (no visible glitch), not left to fire.
     pub(super) fn cancel_delayed(&mut self, id: usize) {
+        // §30.7: a pulse-controlled path output may show the pulse.
+        if self.pulsed_path_net(id) {
+            self.end_path_pulse(id);
+            return;
+        }
         self.delayed_updates.cancel(id);
     }
 
@@ -6074,7 +6079,8 @@ impl Simulator {
     /// update keeps its time. Rescheduling it pushed the change a whole delay
     /// later for every such re-evaluation.
     pub(super) fn delayed_update_pending_is(&self, id: usize, val: &Value) -> bool {
-        self.delayed_updates.pending_is(id, val)
+        // `schedule_pulse_path` compares with the net's last pending change.
+        !self.pulsed_path_net(id) && self.delayed_updates.pending_is(id, val)
     }
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).

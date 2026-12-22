@@ -681,8 +681,9 @@ hook.
   copy, a one-bit gate or an interpreted assignment; putting delays on such a
   net is refused (reported through `vpi_chk_error`, nothing written), as is
   a zero rise delay with a non-zero fall or turn-off delay. xezim keeps one
-  value per delay and has no separate pulse limits: `mtm_flag` reads the
-  value in all three slots (a put takes the active min:typ:max selection's),
+  value per delay and VPI does not see a path's `PATHPULSE$` limits
+  (`+pathpulse`): `mtm_flag` reads the value in all three slots (a put takes
+  the active min:typ:max selection's),
   and `pulsere_flag` reads the delay as the reject and error limits (a put
   whose limits differ from its delay is refused). `append_flag` adds to the
   current delays. A module path's `vpiFullName` is its output net's; a timing
