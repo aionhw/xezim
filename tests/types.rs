@@ -101,6 +101,8 @@ mod constructor_new_property_type;
 mod constructor_typedef_dispatch;
 #[path = "types/continuous_aggregate_pattern_defaults.rs"]
 mod continuous_aggregate_pattern_defaults;
+#[path = "types/continuous_multidim_slice_patterns.rs"]
+mod continuous_multidim_slice_patterns;
 #[path = "types/continuous_nested_array_leaves.rs"]
 mod continuous_nested_array_leaves;
 #[path = "types/copy_constructor_decl_init.rs"]

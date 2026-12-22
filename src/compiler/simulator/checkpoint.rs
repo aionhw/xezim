@@ -75,8 +75,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.34: PendingPut retains zero-delay inertial batch membership.
 // §16.4: deferred reports retain their process and action scope.
 // §9.6.2: task frames and adopted forks retain their fork origins.
+// §29: UDP state retains folded input ranks and the cached event trit.
 // §12.7.1, §12.7.3: LoopVarSnapshot keeps the class type of the variable a loop's hides.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3b";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x3f";
 
 #[derive(Default)]
 struct Session {
