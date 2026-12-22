@@ -2081,6 +2081,7 @@ impl Simulator {
                             cov: None,
                             time0_effects: false,
                             alias_t0_reads: None,
+                            time0_const_port_reads: None,
                             read_packed_segs: Vec::new(),
                             read_sig_ranges: Vec::new(),
                             always_pid: None,
@@ -3178,6 +3179,7 @@ impl Simulator {
                     cov,
                     time0_effects: ca_time0_effects,
                     alias_t0_reads: None,
+                    time0_const_port_reads: None,
                     read_packed_segs,
                     read_sig_ranges,
                     always_pid: None,
@@ -3205,6 +3207,29 @@ impl Simulator {
                 entries.len()
             );
         }
+        // A literal actual has no read-signal IDs for the time-0 input-port
+        // wake. The elaborator preserves its source span when substituting it
+        // into the child statement, so index constant actuals once and let each
+        // always block record exactly the ports whose expressions it contains.
+        let mut time0_const_ports: HashMap<String, Vec<(u32, crate::ast::Span)>> =
+            HashMap::default();
+        for (port_idx, port) in self.module.input_port_actuals.iter().enumerate() {
+            if port.actual().span == crate::ast::Span::dummy() {
+                continue;
+            }
+            let mut actual_reads = HashSet::default();
+            Self::collect_expr_reads(port.actual(), &self.module, &mut actual_reads);
+            if !actual_reads.is_empty() {
+                continue;
+            }
+            time0_const_ports
+                .entry(Self::port_formal_inst(port.formal()).to_string())
+                .or_default()
+                .push((
+                    u32::try_from(port_idx).expect("input port index exceeds u32"),
+                    port.actual().span,
+                ));
+        }
         let mut pending_static_proxies: Vec<(usize, String, u32, bool)> = Vec::new();
         let mut next_always_pid = self.next_pid;
         let mut new_always_pids: Vec<usize> = Vec::new();
@@ -3220,8 +3245,7 @@ impl Simulator {
                 if !is_always_comb {
                     SKIP_FN_BODY_READS.with(|c| c.set(true));
                 }
-                let whole =
-                    Self::collect_stmt_reads_whole(&ab.stmt, &self.module, &mut reads, &mut writes);
+                let (whole, _) = self.collect_stmt_reads_sized(&ab.stmt, &mut reads, &mut writes);
                 SKIP_FN_BODY_READS.with(|c| c.set(false));
                 // Top-prefix-strip helper: `<top>.<rest>` → `<rest>`. Used
                 // to resolve hierarchical refs whose path includes the
@@ -3599,6 +3623,27 @@ impl Simulator {
                 wids.shrink_to_fit();
                 alias_t0_reads.shrink_to_fit();
                 let self_latch = self_latch::self_latch_of(&rids, &latch_ids);
+                let time0_const_port_reads = if is_always_comb {
+                    None
+                } else {
+                    scope_hint
+                        .as_deref()
+                        .map(|s| s.strip_prefix(top_prefix.as_str()).unwrap_or(s))
+                        .and_then(|inst| time0_const_ports.get(inst))
+                        .and_then(|ports| {
+                            let mut hits = Vec::new();
+                            super::elaborate::for_each_stmt_expr(&ab.stmt, &mut |e| {
+                                super::elaborate::for_each_sub_expr(e, &mut |x| {
+                                    for &(port_idx, span) in ports {
+                                        if x.span == span && !hits.contains(&port_idx) {
+                                            hits.push(port_idx);
+                                        }
+                                    }
+                                });
+                            });
+                            (!hits.is_empty()).then(|| Box::new(hits))
+                        })
+                };
                 let always_pid = next_always_pid;
                 next_always_pid += 1;
                 new_always_pids.push(always_pid);
@@ -3614,6 +3659,7 @@ impl Simulator {
                         time0_effects: ab_time0_effects,
                         alias_t0_reads: (!alias_t0_reads.is_empty())
                             .then(|| Box::new(alias_t0_reads)),
+                        time0_const_port_reads,
                         read_packed_segs,
                         read_sig_ranges,
                         always_pid: Some(always_pid),
@@ -5796,6 +5842,15 @@ impl Simulator {
                                 "udp3".to_string(),
                                 Vec::new(),
                             ),
+                            FusedGate::UdpCombLut { dst, inputs, .. } => (
+                                gate_dst(dst).0,
+                                gate_dst(dst).1,
+                                "udpComb".to_string(),
+                                inputs
+                                    .iter()
+                                    .map(|i| (i.sig_id, i.bit))
+                                    .collect(),
+                            ),
                         };
                         let dw = self.signal_widths.get(dst as usize).copied().unwrap_or(1);
                         if dw <= 1 {
@@ -6548,7 +6603,7 @@ impl Simulator {
                         let gates: Vec<FusedGate> = chunk
                             .iter()
                             .map(|&m| match &entries[m].item {
-                                CombItem::FusedGate { op } => *op,
+                                CombItem::FusedGate { op } => op.clone(),
                                 _ => unreachable!("class 3 admits only FusedGate"),
                             })
                             .collect();

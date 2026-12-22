@@ -761,3 +761,7 @@ mod lazy_initial_unrolled_1056;
 mod process_condition_effects;
 #[path = "scheduling/self_latching_star.rs"]
 mod self_latching_star;
+#[path = "scheduling/port_packed_comb_sensitivity.rs"]
+mod port_packed_comb_sensitivity;
+#[path = "scheduling/always_star_const_port_time0.rs"]
+mod always_star_const_port_time0;

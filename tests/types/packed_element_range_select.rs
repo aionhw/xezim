@@ -140,3 +140,45 @@ fn element_range_siblings_write_nba_indexed_and_port() {
     // pre-existing x-vs-z difference, so mask to the driven lanes).
     assert_eq!((get(&sim, "seen_o") >> 8) & 0xFFFF, 0xBEEF);
 }
+
+/// §7.4.1: after selecting one outer element, a parameter-bounded range
+/// still selects whole elements of the next packed dimension. It must not
+/// degrade to a two-bit range that is zero-extended into the child port.
+#[test]
+fn parameter_bounded_range_after_outer_index_selects_whole_elements() {
+    let src = r#"
+typedef struct packed { logic [170:0] f; } payld_t;
+module child (input payld_t [1:0] p_i, output payld_t [1:0] q_o);
+  assign q_o = p_i;
+endmodule
+module t;
+  payld_t [1:0][1:0] v;
+  payld_t [1:0] q;
+  localparam int NUM_SLV_CREQ_SRCS [1:0] = '{2, 2};
+  child u_child (.p_i(v[1][NUM_SLV_CREQ_SRCS[1]-1:0]), .q_o(q));
+  initial begin
+    v = '0;
+    v[1][0] = 171'h8002140000000000000c1000000000000001e;
+    v[1][1] = '1;
+    #1;
+    $display("R %h %h", q[0], q[1]);
+    if (q[0] === v[1][0] && q[1] === v[1][1])
+      $display("PACKED_RANGE_PASS");
+    else
+      $display("PACKED_RANGE_FAIL");
+    $finish;
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100).expect("simulate failed");
+    let out = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert!(
+        out.contains("PACKED_RANGE_PASS"),
+        "range payload lost:\n{out}"
+    );
+}
