@@ -289,7 +289,8 @@ thread_local! {}
 // §11.5.1: compiled dynamic stores to bits of unpacked-array elements.
 // §6.21, §25.9: restore a static virtual interface local's binding.
 // §6.21, §13.3.1: locals of static subroutines that wait or fork are static cells.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c4;
+// §19.5, §19.6: an unparenthesized covergroup `iff` guard parses and gates sampling.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c5;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

@@ -43,6 +43,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
+- Accept a covergroup `iff` guard without parentheses on a coverpoint, a
+  bin, a cross and a cross bin (`cross ca, cb iff sof === 1;`, §19.5,
+  §19.6), as the reference simulator does; the guard is honored in
+  sampling exactly as the parenthesized form is, on transition,
+  `default`, `wildcard`, `ignore_bins` and `illegal_bins` bins too.
+  Strict mode (the default) warns about the nonstandard spelling;
+  `--no-strict` silences the warning.
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.
