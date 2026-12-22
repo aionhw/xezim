@@ -484,6 +484,9 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 
 **Correctness**
 
+- Write a property through an element of a local class-handle array in a
+  static task or function (`C a[2]; a[0].addr = 5;`); the write was dropped
+  because the array's scoped name hid its element class (§8.4, §13.3.1).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of
