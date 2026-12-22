@@ -629,6 +629,60 @@ impl Simulator {
                 ));
             }
         }
+        // §7.8.5, §8.9: a static collection keyed by an unpacked struct is
+        // keyed by it wherever it is named, `C::m[k]` at module scope as
+        // `m[k]` in its class's methods (where the class context gave it its
+        // key type, so the two spelled the key differently). Its rows, when
+        // it is an associative array of associative arrays, are keyed as
+        // its declaration names each level (§7.4.5), as a module array's.
+        type StaticStructKey = (String, DataType, Option<String>, Option<CollShape>);
+        let static_struct_keys: Vec<StaticStructKey> = self
+            .module
+            .classes
+            .values()
+            .flat_map(|cd| {
+                let colliding = &colliding_names;
+                cd.static_assoc_key_struct_props
+                    .iter()
+                    .map(move |(name, dt)| {
+                        let store = if colliding.contains(name.as_str()) {
+                            format!("{}::{}", cd.name, name)
+                        } else {
+                            name.clone()
+                        };
+                        let rows = cd.prop_coll_shapes.get(name).filter(|shape| {
+                            shape.dims.len() >= 2
+                                && shape.dims.iter().all(|d| matches!(d, Dim::Assoc(_)))
+                        });
+                        (
+                            store,
+                            dt.clone(),
+                            cd.static_assoc_key_types.get(name).cloned(),
+                            rows.cloned(),
+                        )
+                    })
+            })
+            .collect();
+        for (store, dt, key_type, rows) in static_struct_keys {
+            // A module variable of the same name is no static: it keeps its
+            // own key type and shape.
+            if self.module.var_decl_types.get(&store).is_some()
+                || self.module.associative_arrays.contains_key(&store)
+                || self.module.queue_vars.contains(&store)
+                || self.module.dynamic_arrays.contains(&store)
+                || self.module.coll_shapes.contains_key(&store)
+            {
+                continue;
+            }
+            if let Some(kt) = key_type {
+                class_metadata!(self.module.assoc_key_type_names, entry(store.clone()))
+                    .or_insert(kt);
+            }
+            if let Some(shape) = rows {
+                class_metadata!(self.module.coll_shapes, entry(store.clone())).or_insert(shape);
+            }
+            class_metadata!(self.module.assoc_key_struct_types, entry(store)).or_insert(dt);
+        }
         self.register_struct_member_collections();
         for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, capacity) in static_cols
         {
@@ -641,6 +695,9 @@ impl Simulator {
             if is_assoc {
                 class_metadata!(self.module.associative_arrays, entry(name.clone()))
                     .or_insert(is_str);
+                if let Some(shape) = shape {
+                    class_metadata!(self.module.coll_shapes, entry(name.clone())).or_insert(shape);
+                }
             } else {
                 class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
                 class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));

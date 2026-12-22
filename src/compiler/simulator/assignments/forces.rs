@@ -934,7 +934,12 @@ impl Simulator {
                 pieces: Vec::new(),
             });
         let p = pf.pieces.len();
-        pf.pieces.push((rvalue.clone(), width, hint));
+        pf.pieces.push(PartialForcePiece {
+            rvalue: rvalue.clone(),
+            width,
+            hint,
+            concat_slice: None,
+        });
         for k in 0..width {
             if let Some(slot) = pf.bits.get_mut((lo + k) as usize) {
                 *slot = Some((p, k));
@@ -955,11 +960,44 @@ impl Simulator {
         sel: (usize, Expression, u32, u32),
     ) {
         let (id, base, lo, width) = sel;
-        let Some(pf) = self.partial_forces.get_mut(&id) else {
-            return;
-        };
-        for k in 0..width {
-            if let Some(slot) = pf.bits.get_mut((lo + k) as usize) {
+        if !self.partial_forces.contains_key(&id) {
+            let Some(value) = self.forced_signals.get(&id).cloned() else {
+                return;
+            };
+            let Some((name, _)) = self.force_target(&base) else {
+                return;
+            };
+            let net_width = self.signal_widths[id];
+            let piece = if let Some(active) = self.active_force_exprs.iter().find(|e| e.key == name) {
+                PartialForcePiece {
+                    rvalue: active.rvalue.clone(),
+                    width: net_width,
+                    hint: active.hint.clone(),
+                    concat_slice: active.slice,
+                }
+            } else {
+                let literal = NumberLiteral::Integer {
+                    size: Some(net_width),
+                    signed: false,
+                    base: NumberBase::Binary,
+                    value: value.to_bin(),
+                    cached_val: Default::default(),
+                };
+                PartialForcePiece {
+                    rvalue: Expression::new(ExprKind::Number(Box::new(literal)), base.span),
+                    width: net_width,
+                    hint: None,
+                    concat_slice: None,
+                }
+            };
+            self.partial_forces.insert(id, PartialForce {
+                bits: (0..net_width).map(|bit| Some((0, bit))).collect(),
+                pieces: vec![piece],
+            });
+        }
+        let pf = self.partial_forces.get_mut(&id).expect("partial force initialized");
+        for k in lo..lo.saturating_add(width) {
+            if let Some(slot) = pf.bits.get_mut(k as usize) {
                 *slot = None;
             }
         }
@@ -968,8 +1006,9 @@ impl Simulator {
             self.release_override(target.as_ref().map(|(n, id)| (n.as_str(), *id)));
             return;
         }
-        self.refresh_partial_force(id, &base);
         self.prune_partial_pieces(id);
+        self.arm_partial_force(id, &base);
+        self.refresh_partial_force(id, &base);
     }
 
     /// §10.6.2: drop forcing-expression pieces that no bit of the net still
@@ -988,7 +1027,7 @@ impl Simulator {
             return; // a single piece can never be dead
         }
         let mut remap = vec![usize::MAX; old_len];
-        let mut live_pieces: Vec<(Expression, u32, Option<String>)> = Vec::new();
+        let mut live_pieces = Vec::new();
         for b in pf.bits.iter().flatten() {
             if remap[b.0] == usize::MAX {
                 remap[b.0] = live_pieces.len();
@@ -1022,36 +1061,16 @@ impl Simulator {
         for eidx in self.comb_writers_of(id) {
             ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().map(|&x| x as usize));
         }
-        let mut reads: HashSet<String> = HashSet::default();
-        if let Some(pf) = self.partial_forces.get(&id) {
-            for (rv, _, _) in &pf.pieces {
-                Self::collect_expr_reads(rv, &self.module, &mut reads);
-            }
-        }
-        let top_prefix = format!("{}.", self.module.name);
         let hint = self.name_resolve_hint.borrow().clone();
         let mut has_unresolved_reads = false;
-        for read in reads {
-            let mut rid = self.resolve_read_name(&read, &top_prefix);
-            if rid.is_none()
-                && let Some(scope_hint) = hint.as_deref()
-            {
-                let mut scope = scope_hint;
-                loop {
-                    rid = self.resolve_read_name(&format!("{}.{}", scope, read), &top_prefix);
-                    if rid.is_some() {
-                        break;
-                    }
-                    let Some((parent, _)) = scope.rsplit_once('.') else {
-                        break;
-                    };
-                    scope = parent;
-                }
+        if let Some(pf) = self.partial_forces.get(&id) {
+            for piece in pf.pieces.clone() {
+                *self.name_resolve_hint.borrow_mut() = piece.hint;
+                let (reads, unresolved) = self.resolve_override_reads(&piece.rvalue);
+                ids.extend(reads);
+                has_unresolved_reads |= unresolved;
             }
-            match rid {
-                Some(r) => ids.push(r),
-                None => has_unresolved_reads = true,
-            }
+            *self.name_resolve_hint.borrow_mut() = hint.clone();
         }
         ids.sort_unstable();
         ids.dedup();
@@ -1082,17 +1101,21 @@ impl Simulator {
         let Some(pf) = self.partial_forces.get(&id) else {
             return;
         };
-        let pieces: Vec<(Expression, u32, Option<String>)> = pf.pieces.clone();
+        let pieces = pf.pieces.clone();
         let bits = pf.bits.clone();
         let mut vals: Vec<Option<Value>> = vec![None; pieces.len()];
         for (pi, _) in bits.iter().flatten() {
             if vals[*pi].is_none() {
-                let (rv, w, h) = &pieces[*pi];
+                let piece = &pieces[*pi];
                 let saved = self.name_resolve_hint.borrow().clone();
-                *self.name_resolve_hint.borrow_mut() = h.clone();
-                let v = self.eval_expr(rv).resize(*w);
+                *self.name_resolve_hint.borrow_mut() = piece.hint.clone();
+                let value = if piece.concat_slice.is_some() {
+                    self.eval_override_rhs(base, &piece.rvalue, piece.concat_slice)
+                } else {
+                    self.eval_expr_ctx(&piece.rvalue, piece.width).resize(piece.width)
+                };
                 *self.name_resolve_hint.borrow_mut() = saved;
-                vals[*pi] = Some(v);
+                vals[*pi] = Some(value);
             }
         }
         self.forced_signals.remove(&id);

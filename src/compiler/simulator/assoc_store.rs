@@ -417,6 +417,14 @@ impl Simulator {
         if let Some(dt) = self.module.assoc_key_struct_types.get(name) {
             return Some(dt.clone());
         }
+        // §7.4.5: a row of a declared nested collection is keyed as its own
+        // dimension is declared (`m[k]` of `s_t m [uk_t][string]` by string),
+        // whatever the root's key type.
+        if name.ends_with(']')
+            && let Some(dim) = self.declared_dim(name)
+        {
+            return self.row_struct_key_type(dim);
+        }
         if !self.class_assoc_key_kinds().1 {
             return None;
         }
@@ -589,6 +597,12 @@ impl Simulator {
             }
             return Some(AssocKey::Struct(fields));
         }
+        // §13.4.1: a key that a call returns is one value: the call runs
+        // once and the key is its value's members, not one call per member.
+        if let ExprKind::Call { .. } = &unwrapped.kind {
+            let v = self.eval_expr(unwrapped);
+            return self.struct_key_of_packed(&su, &v);
+        }
 
         // Read member-by-member using synthesized `MemberAccess` nodes so local,
         // module, array-element, and class-property structs all resolve uniformly.
@@ -614,6 +628,503 @@ impl Simulator {
             }
         }
         Some(AssocKey::Struct(fields))
+    }
+
+    /// The key of unpacked-struct type `su` that `v` holds packed, its
+    /// first member in the most significant bits (a call's result).
+    fn struct_key_of_packed(
+        &mut self,
+        su: &crate::ast::types::StructUnionType,
+        v: &Value,
+    ) -> Option<AssocKey> {
+        let leaves: HashMap<String, Value> =
+            self.split_packed_struct("$k", su, v).into_iter().collect();
+        self.struct_key_of_leaves("$k", su, &leaves)
+    }
+
+    /// [`Self::assoc_key_from_val`] for an index computed as a value, as a
+    /// compiled method computes every index (§7.8.5): a key of `name`'s
+    /// unpacked-struct type arrives packed and is split into its members,
+    /// as the interpreter keys such an index (`eval_assoc_struct_key`).
+    pub(super) fn assoc_key_from_packed_val(
+        &mut self,
+        name: &str,
+        val: &Value,
+    ) -> Option<AssocKey> {
+        if self.may_key_by_struct(name)
+            && let Some(dt) = self.assoc_struct_key_type(name)
+            && let DataType::Struct(su) = self.resolve_dt_ref(&dt).clone()
+            && !su.packed
+        {
+            return self.struct_key_of_packed(&su, val);
+        }
+        self.assoc_key_from_val(name, val)
+    }
+
+    /// The key of unpacked-struct type `su` whose members are the `leaves`
+    /// under `prefix` (`$k.a`, `$k.u.b`, as `split_packed_struct` names
+    /// them); `None` when a member has no leaf or an X or Z integral value.
+    fn struct_key_of_leaves(
+        &self,
+        prefix: &str,
+        su: &crate::ast::types::StructUnionType,
+        leaves: &HashMap<String, Value>,
+    ) -> Option<AssocKey> {
+        let mut fields = Vec::new();
+        for m in &su.members {
+            for decl in &m.declarators {
+                let name = format!("{}.{}", prefix, decl.name.name);
+                let fk = match self.resolve_dt_ref(&m.data_type) {
+                    DataType::Struct(sub) if !sub.packed => {
+                        let sub = sub.clone();
+                        self.struct_key_of_leaves(&name, &sub, leaves)?
+                    }
+                    _ => self.assoc_key_from_dt_val(&m.data_type, leaves.get(&name)?)?,
+                };
+                fields.push(fk);
+            }
+        }
+        Some(AssocKey::Struct(fields))
+    }
+
+    /// Whether any associative array may be keyed by an unpacked struct
+    /// (§7.8.5), so a key's evaluation must ask [`Self::assoc_struct_key_type`].
+    pub(super) fn may_have_struct_assoc_keys(&self) -> bool {
+        !self.module.assoc_key_struct_types.is_empty() || self.class_assoc_key_kinds().1
+    }
+
+    /// Whether the associative array stored as `name` may be keyed by an
+    /// unpacked struct: as [`Self::may_have_struct_assoc_keys`], or a row of
+    /// a nested collection (`mu[1]` of `s_t mu [int][uk_t]`), whose key type
+    /// is its declared dimension's (§7.8.5, §7.4.5).
+    pub(super) fn may_key_by_struct(&self, name: &str) -> bool {
+        name.ends_with(']') || self.may_have_struct_assoc_keys()
+    }
+
+    /// §7.4.5, §8.9: the declared dimension the row `row` of a static
+    /// collection selects (`m[k]` of `static int m [uk_t][string]`) when the
+    /// collection is stored under its bare name. Such a store has no row
+    /// shape of its own (a `C::m` store has its class's, see
+    /// `root_coll_shape`); its declaring class's shape names each level.
+    /// Walks the classes, so callers ask once per loop level.
+    pub(super) fn static_row_dim(&self, row: &str) -> Option<crate::compiler::elaborate::Dim> {
+        let p = row.find('[')?;
+        let (store, selects) = row.split_at(p);
+        if store.contains(['#', ':', '@', '.']) || self.root_coll_shape(store).is_some() {
+            return None;
+        }
+        let depth = Self::select_count(selects)?;
+        let shape = self.module.classes.values().find_map(|cd| {
+            cd.static_collections
+                .iter()
+                .any(|(n, _, _)| n == store)
+                .then(|| self.class_prop_shape(&cd.name, store))
+                .flatten()
+        })?;
+        shape.dims.get(depth).cloned()
+    }
+
+    /// §7.8.5, §7.4.5: the unpacked-struct key type of a row of a nested
+    /// collection (`mu[1]` of `s_t mu [int][uk_t]`, `mk[k]` of
+    /// `s_t mk [uk_t][uk_t]`), from the declared dimension `dim` it selects.
+    fn row_struct_key_type(&self, dim: &crate::compiler::elaborate::Dim) -> Option<DataType> {
+        use crate::compiler::elaborate::{Dim, KeyKind};
+        let Dim::Assoc(KeyKind::Typed(t)) = dim else {
+            return None;
+        };
+        let dt = self.module.typedef_types.get(t.as_str())?;
+        let dt = super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
+        matches!(dt, DataType::Struct(su) if !su.packed).then(|| dt.clone())
+    }
+
+    /// §7.8.6: whether an index whose value has an X or Z bit names no
+    /// element. That is so for an integral key, not for an index of an
+    /// unpacked struct type: read as one vector, such an index has X bits
+    /// wherever its array's struct key type is not resolved.
+    pub(super) fn xz_key_is_invalid(&mut self, index: &Expression) -> bool {
+        self.unpacked_struct_type_of(index).is_none()
+    }
+
+    /// §7.8.5: the key of type `dt` that `canon` spells
+    /// ([`AssocKey::to_canon_string`]). Each field takes the text that keys
+    /// back to the same spelling. A spelling that two keys share (a string
+    /// field holding a comma) names neither, and gives `None`.
+    fn struct_key_from_canon(&self, dt: &DataType, canon: &str) -> Option<AssocKey> {
+        let mut keys = self.canon_key_parses(dt, canon, 2);
+        if keys.len() == 1 { keys.pop() } else { None }
+    }
+
+    /// §7.8.5, §12.7.3: binds the `foreach` variable `var` to the key of
+    /// `arr` that `canon` spells, member by member, as a variable of `arr`'s
+    /// unpacked-struct key type holds it. False when `arr` is not keyed by an
+    /// unpacked struct, or when `canon` spells none of its keys.
+    pub(super) fn bind_struct_loop_key(
+        &mut self,
+        arr: &str,
+        var: &crate::ast::Identifier,
+        canon: &str,
+    ) -> bool {
+        if !self.may_key_by_struct(arr) {
+            return false;
+        }
+        let Some(dt) = self.assoc_struct_key_type(arr) else {
+            return false;
+        };
+        let Some(key) = self.struct_key_from_canon(&dt, canon) else {
+            return false;
+        };
+        self.bind_struct_loop_key_as(arr, var, &key, &dt);
+        true
+    }
+
+    /// The names [`Self::bind_struct_loop_key`] sets for the key `canon` of
+    /// `arr`: the members of `var` and, inside a frame, its `<var>.` marker.
+    /// Empty when `arr` is not keyed by an unpacked struct.
+    pub(super) fn struct_loop_key_names(&self, arr: &str, var: &str, canon: &str) -> Vec<String> {
+        if !self.may_key_by_struct(arr) {
+            return Vec::new();
+        }
+        let Some(dt) = self.assoc_struct_key_type(arr) else {
+            return Vec::new();
+        };
+        let Some(key) = self.struct_key_from_canon(&dt, canon) else {
+            return Vec::new();
+        };
+        let mut leaves = Vec::new();
+        self.struct_key_leaves(var, &key, &dt, None, &mut leaves);
+        let mut names: Vec<String> = leaves.into_iter().map(|(n, _, _)| n).collect();
+        if !self.local_stack.is_empty() {
+            names.push(format!("{}.", var));
+        }
+        names
+    }
+
+    /// [`Self::bind_struct_loop_key`] for a `foreach` whose body blocks. Its
+    /// scope saved what the members hide (`BlockScopeSave::loop_vars`), and
+    /// the loop can outlast any synchronous loop running meanwhile, so the
+    /// binding records nothing in `fe_member_saves`.
+    pub(super) fn bind_blocking_struct_loop_key(
+        &mut self,
+        arr: &str,
+        var: &str,
+        canon: &str,
+    ) -> bool {
+        self.fe_member_saves.push(Vec::new());
+        let id = crate::ast::Identifier {
+            name: var.to_string(),
+            span: crate::ast::Span::dummy(),
+        };
+        let bound = self.bind_struct_loop_key(arr, &id, canon);
+        self.fe_member_saves.pop();
+        bound
+    }
+
+    /// [`Self::bind_struct_loop_key`] for the key `key` of `arr`, whose
+    /// unpacked-struct key type is `dt`.
+    pub(super) fn bind_struct_loop_key_as(
+        &mut self,
+        arr: &str,
+        var: &crate::ast::Identifier,
+        key: &AssocKey,
+        dt: &DataType,
+    ) {
+        // The variable has the key's type for the loop (`i.a`, `t = i`),
+        // as a local declared with it would; `restore_loop_vars` drops it.
+        if let Some(tn) = self.struct_loop_key_type_name(arr, dt) {
+            class_metadata!(self.var_typedef_types, insert(var.name.clone(), tn));
+            self.fe_trusted_types.insert(var.name.clone());
+        }
+        // Each member is set where a scalar loop variable is (`set_loop_var`),
+        // shadowing a same-named variable, formal or property, whose members
+        // the loop's end restores (`restore_loop_members`).
+        let mut leaves = Vec::new();
+        self.struct_key_leaves(&var.name, key, dt, None, &mut leaves);
+        if !self.local_stack.is_empty() {
+            // The `<var>.` marker of an unpacked-struct local, so reads of
+            // `var.m` find the leaves (see `declare_local`).
+            let marker = format!("{}.", var.name);
+            self.note_loop_member(&marker);
+            self.any_struct_formal_markers = true;
+            self.set_loop_var(&marker, Value::new(0));
+        }
+        for (leaf, v, mdt) in leaves {
+            if let Some(mdt) = mdt {
+                self.register_packed_leaf_layout(&leaf, &mdt);
+            }
+            self.note_loop_member(&leaf);
+            self.set_loop_var(&leaf, v);
+        }
+    }
+
+    /// The members of a variable `prefix` of unpacked-struct type `dt`
+    /// holding `key`, as `(name, value, member type)` leaves (`k.a`,
+    /// `k.u.b`), each at its member's declared width and signedness.
+    fn struct_key_leaves(
+        &self,
+        prefix: &str,
+        key: &AssocKey,
+        dt: &DataType,
+        member: Option<(&DataType, u32, bool)>,
+        out: &mut Vec<(String, Value, Option<DataType>)>,
+    ) {
+        if let AssocKey::Struct(fields) = key
+            && let DataType::Struct(su) = self.resolve_dt_ref(dt).clone()
+        {
+            let mut fidx = 0usize;
+            for m in &su.members {
+                for decl in &m.declarators {
+                    if let Some(fk) = fields.get(fidx) {
+                        let fw = super::elaborate::resolve_type_width(
+                            &m.data_type,
+                            Some(&self.module.parameters),
+                            Some(&self.module.typedefs),
+                        )
+                        .max(1);
+                        let fsigned = super::elaborate::is_type_signed_resolved(
+                            &m.data_type,
+                            &self.module.typedef_types,
+                        );
+                        let name = format!("{}.{}", prefix, decl.name.name);
+                        let member = Some((&m.data_type, fw, fsigned));
+                        self.struct_key_leaves(&name, fk, &m.data_type, member, out);
+                    }
+                    fidx += 1;
+                }
+            }
+            return;
+        }
+        let (mdt, w, signed) = match member {
+            Some((mdt, w, signed)) => (Some(mdt.clone()), w, signed),
+            None => (None, 32, false),
+        };
+        out.push((prefix.to_string(), key.to_value(w, signed), mdt));
+    }
+
+    /// Records the loop member `leaf`'s value before the innermost active
+    /// `foreach` first binds it, so the loop's end puts it back.
+    fn note_loop_member(&mut self, leaf: &str) {
+        let Some(top) = self.fe_member_saves.last() else {
+            return;
+        };
+        if top.iter().any(|(n, _, _)| n == leaf) {
+            return;
+        }
+        let saved = match self.local_stack.last() {
+            Some(frame) => (leaf.to_string(), true, frame.get(leaf).cloned()),
+            None => (leaf.to_string(), false, self.get_signal_value_by_name(leaf)),
+        };
+        if let Some(top) = self.fe_member_saves.last_mut() {
+            top.push(saved);
+        }
+    }
+
+    /// §12.7.3: puts back the members a `foreach` bound (see
+    /// `note_loop_member`), whichever way the loop ended.
+    pub(super) fn restore_loop_members(&mut self, saved: Vec<(String, bool, Option<Value>)>) {
+        for (leaf, in_frame, prior) in saved.into_iter().rev() {
+            if in_frame {
+                if let Some(frame) = self.local_stack.last_mut() {
+                    let frame = frame.make_mut();
+                    match prior {
+                        Some(v) => {
+                            frame.insert(leaf, v);
+                        }
+                        None => {
+                            frame.remove(&leaf);
+                        }
+                    }
+                }
+            } else {
+                match prior {
+                    Some(v) => self.set_signal_value_by_name(&leaf, v),
+                    None => {
+                        self.sig_remove(&leaf);
+                    }
+                }
+            }
+        }
+    }
+
+    /// §7.4.5, §7.8.5: the unpacked-struct key type of the dimension that
+    /// an index of `base` selects (`base[i]`), from the root's declaration:
+    /// `uk_t` for `g[k1]` of `int g [uk_t][uk_t]`. No index is evaluated.
+    pub(super) fn declared_struct_key_below(&mut self, base: &Expression) -> Option<DataType> {
+        let mut depth = 0usize;
+        let mut cur = base;
+        while let ExprKind::Index { expr, .. } = &cur.kind {
+            depth += 1;
+            cur = expr;
+        }
+        let root = self
+            .expr_assoc_name(cur)
+            .or_else(|| self.assoc_array_storage_name(cur))?;
+        if depth == 0 {
+            return self.assoc_struct_key_type(&root);
+        }
+        let (shape, below) = self.coll_shape_at(&root)?;
+        let dim = shape.dims.get(below + depth)?.clone();
+        self.row_struct_key_type(&dim)
+    }
+
+    /// The typedef name of `arr`'s unpacked-struct key type `dt`: its
+    /// declared name, or a row's declared dimension's (§7.4.5).
+    fn struct_loop_key_type_name(&self, arr: &str, dt: &DataType) -> Option<String> {
+        use crate::compiler::elaborate::{Dim, KeyKind};
+        let known = |tn: &String| {
+            self.module.typedefs.contains_key(tn) || self.module.typedef_types.contains_key(tn)
+        };
+        if let DataType::TypeReference { name, .. } = dt
+            && known(&name.name.name)
+        {
+            return Some(name.name.name.clone());
+        }
+        if let Some(Dim::Assoc(KeyKind::Typed(t))) = self.declared_dim(arr)
+            && known(t)
+        {
+            return Some(t.clone());
+        }
+        if let Some(t) = self.module.assoc_key_type_names.get(arr)
+            && known(t)
+        {
+            return Some(t.clone());
+        }
+        // A class property, as the object's class or a base declares it
+        // (`<handle>#m`), or a static one named in its class's methods.
+        let (start, member) = match arr.split_once('#') {
+            Some((h, m)) => (
+                h.parse::<usize>()
+                    .ok()
+                    .and_then(|h| self.heap.get(h))
+                    .and_then(|o| o.as_ref())
+                    .map(|i| i.class_name.to_string()),
+                m,
+            ),
+            None => (self.class_context_stack.last().cloned().flatten(), arr),
+        };
+        let mut cur = start;
+        while let Some(c) = cur {
+            let cd = self.module.classes.get(&c)?;
+            if let Some(t) = cd
+                .assoc_key_types
+                .get(member)
+                .or_else(|| cd.static_assoc_key_types.get(member))
+            {
+                let t = self
+                    .resolve_type_param_binding(t)
+                    .unwrap_or_else(|| t.clone());
+                return known(&t).then_some(t);
+            }
+            cur = cd.extends.clone();
+        }
+        None
+    }
+
+    /// §7.8.5, §12.7.3: puts the keys of `arr` (as
+    /// [`AssocKey::to_canon_string`] spells them) in key order when `arr` is
+    /// keyed by an unpacked struct, member by member in declaration order.
+    pub(super) fn sort_struct_loop_keys(&self, arr: &str, keys: &mut [String]) {
+        if !self.may_key_by_struct(arr) {
+            return;
+        }
+        let Some(dt) = self.assoc_struct_key_type(arr) else {
+            return;
+        };
+        keys.sort_by_cached_key(|k| self.struct_key_from_canon(&dt, k));
+    }
+
+    /// The keys of type `dt` spelled `canon`, at most `limit` of them.
+    fn canon_key_parses(&self, dt: &DataType, canon: &str, limit: usize) -> Vec<AssocKey> {
+        let resolved = self.resolve_dt_ref(dt);
+        if let DataType::Struct(su) = resolved
+            && !su.packed
+        {
+            let Some(body) = canon.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+                return Vec::new();
+            };
+            let fields: Vec<&DataType> = su
+                .members
+                .iter()
+                .flat_map(|m| m.declarators.iter().map(move |_| &m.data_type))
+                .collect();
+            let mut out = Vec::new();
+            self.canon_field_parses(&fields, body, &mut Vec::new(), &mut out, limit);
+            return out;
+        }
+        if matches!(
+            resolved,
+            DataType::Simple {
+                kind: crate::ast::types::SimpleType::String,
+                ..
+            }
+        ) {
+            return vec![AssocKey::Str(decode_name_key(canon).into_owned())];
+        }
+        // An integral field: decimal, or hex digits when wide (`s` marks a
+        // signed one). The spelling of the key a candidate makes decides.
+        let mut cands = Vec::new();
+        if let Ok(i) = canon.parse::<i64>() {
+            let mut v = Value::from_u64(i as u64, 64);
+            v.is_signed = true;
+            cands.push(v);
+        }
+        if let Ok(u) = canon.parse::<u64>() {
+            cands.push(Value::from_u64(u, 64));
+        }
+        let hex = canon.strip_prefix('s').unwrap_or(canon);
+        if !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()) {
+            cands.push(Value::from_str_radix(
+                hex,
+                16,
+                (hex.len() as u32 * 4).max(1),
+            ));
+        }
+        let mut out: Vec<AssocKey> = Vec::new();
+        for v in cands {
+            if let Some(k) = self.assoc_key_from_dt_val(dt, &v)
+                && k.to_canon_string() == canon
+                && !out.contains(&k)
+            {
+                out.push(k);
+            }
+        }
+        out.truncate(limit);
+        out
+    }
+
+    /// The struct keys whose remaining fields `fields` spell `rest`, after
+    /// the fields in `acc`, added to `out` until it holds `limit`.
+    fn canon_field_parses(
+        &self,
+        fields: &[&DataType],
+        rest: &str,
+        acc: &mut Vec<AssocKey>,
+        out: &mut Vec<AssocKey>,
+        limit: usize,
+    ) {
+        let Some((first, more)) = fields.split_first() else {
+            return;
+        };
+        if more.is_empty() {
+            for k in self.canon_key_parses(first, rest, limit) {
+                if out.len() >= limit {
+                    return;
+                }
+                let mut key = acc.clone();
+                key.push(k);
+                out.push(AssocKey::Struct(key));
+            }
+            return;
+        }
+        for (i, _) in rest.match_indices(',') {
+            for k in self.canon_key_parses(first, &rest[..i], limit) {
+                if out.len() >= limit {
+                    return;
+                }
+                acc.push(k);
+                self.canon_field_parses(more, &rest[i + 1..], acc, out, limit);
+                acc.pop();
+            }
+        }
     }
 
     fn peel_pattern_parens(mut expr: &Expression) -> &Expression {
@@ -2075,6 +2586,11 @@ impl Simulator {
         if self.is_string_keyed_array(name) {
             return Some(AssocKey::Str(decode_name_key(canon).into_owned()));
         }
+        // §7.8.5: an element of an array keyed by an unpacked struct is named
+        // by the key's spelling, which only the declared key type reads back.
+        if let Some(dt) = self.assoc_struct_key_type(name) {
+            return self.struct_key_from_canon(&dt, canon);
+        }
         if self.is_wildcard_assoc_array(name) {
             if let Ok(u) = canon.parse::<u64>() {
                 return Some(AssocKey::UInt64(u));
@@ -2182,6 +2698,60 @@ impl Simulator {
             .or_insert(AssocEntry::Compound(prefix));
         if was_empty && name.ends_with(']') {
             self.mark_parent_assoc_compound(name);
+        }
+    }
+
+    /// §7.8, §7.9: a write of a whole unpacked struct to `elem`, or to
+    /// anything below an element of an associative array (`aa[k].in`,
+    /// `aa[k].arr[1]`, `aa[k][j]`), makes each enclosing element `base[key]`
+    /// of an associative array an entry of that array, as a member write does
+    /// ([`Self::init_assoc_struct_elem_defaults`]). Once a table holds an
+    /// entry, `num()`, `foreach`, `exists()` and the traversal methods read
+    /// the table and not the element leaves, so an element written whole and
+    /// left off the table was lost. The element writers that every
+    /// whole-struct write ends in call this after they write the leaves: a
+    /// copy from another struct ([`Self::copy_unpacked_struct`]), a value
+    /// spread over the leaves ([`Self::spread_into_unpacked_struct`]) and an
+    /// assignment pattern ([`Self::assign_pattern_into_struct`]). The walk
+    /// runs from the root out, so an outer entry exists before the row under
+    /// it is asked whether it is an associative array; a name with no
+    /// associative element is left alone.
+    pub(super) fn mark_assoc_struct_entry(&mut self, elem: &str) {
+        if !elem.ends_with(']') && !elem.contains("].") {
+            return;
+        }
+        let mut open = 0;
+        while let Some(i) = elem[open..].find('[').map(|p| open + p) {
+            let Some(j) = elem[i..].find(']').map(|p| i + p) else {
+                return;
+            };
+            open = j + 1;
+            let base = &elem[..i];
+            if base.is_empty()
+                || !(self.is_associative_array(base) || self.assoc_table_contains(base))
+            {
+                continue;
+            }
+            let Some(key) = self.assoc_key_from_canon(base, &elem[i + 1..j]) else {
+                continue;
+            };
+            if self
+                .assoc_table(base)
+                .is_some_and(|t| t.entries.contains_key(&key))
+            {
+                continue;
+            }
+            // A write below the element (`aa[k].in = v`) leaves its other
+            // members at their declared defaults (§7.2.1), as a member write
+            // does.
+            if elem.as_bytes().get(j + 1) == Some(&b'.')
+                && let Some(su) = self.queue_elem_struct(base)
+            {
+                let base = base.to_string();
+                self.init_assoc_struct_elem_defaults(&base, key, &elem[..=j], &su);
+            } else {
+                self.assoc_mark_compound(base, key, elem[..=j].to_string());
+            }
         }
     }
 
@@ -2567,7 +3137,17 @@ impl Simulator {
                 let canon_elem = Self::name_with_key(&an, &key.to_canon_string());
                 return Some((canon_elem, Some((an, key)), su));
             } else {
-                None
+                // §7.8.1: an element of a row of a multidimensional array
+                // (`aa[i][j]`), a row the expression does not name: its
+                // table is the element's name up to the last select.
+                elem.strip_suffix(']')
+                    .and_then(|e| e.rsplit_once('['))
+                    .filter(|(base, _)| {
+                        self.is_associative_array(base) && !self.is_associative_array(&elem)
+                    })
+                    .and_then(|(base, canon)| {
+                        Some((base.to_string(), self.assoc_key_from_canon(base, canon)?))
+                    })
             };
             return Some((elem, top, su));
         }

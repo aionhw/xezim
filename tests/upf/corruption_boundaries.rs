@@ -352,3 +352,153 @@ endmodule
     let text = run("corrupts_rows_bounded_by_a_shadowing_generate_parameter", src, SUPPLIES, None);
     assert!(text.contains("g[0].s=x g[1].s=x"), "{text}");
 }
+
+/// IEEE 1801 §4.4 and IEEE 1800 §7.4.2. A fixed array with a
+/// parameterized size retains its element storage when power is removed.
+#[test]
+fn corrupts_elements_of_an_identifier_sized_fixed_array() {
+    let src = r#"
+module dut #(parameter int N = 2); logic [3:0] a[N]; endmodule
+module tb;
+  import UPF::*;
+  dut #(.N(3)) u_dut();
+  initial begin
+    supply_on("/tb/VDD",1.0); supply_on("/tb/VSS",0.0);
+    #1 u_dut.a[0]=5; u_dut.a[2]=6;
+    #1 supply_off("/tb/VDD");
+    #1 $display("T|a=%h %h", u_dut.a[0], u_dut.a[2]);
+    $finish;
+  end
+endmodule
+"#;
+    let text = run("identifier_sized_fixed_array", src, SUPPLIES, None);
+    assert!(text.contains("T|a=x x"), "{text}");
+}
+
+/// IEEE 1801 §6.49, §9.7: save all packed bits and leave continuous outputs driven.
+#[test]
+fn retention_restores_full_typedef_width_without_overwriting_drivers() {
+    let source = r#"
+package p; typedef logic [63:0] word_t; typedef struct packed { word_t a; } s_t; endpackage
+module leaf(input logic clk, save, restore, en, input logic [63:0] d, output logic q);
+  import p::*;
+  s_t s; word_t [1:0] v; logic r;
+  always_ff @(posedge clk) begin s.a <= d; v <= {d, d}; r <= d[0]; end
+  if (1) begin : output_driver
+    assign q = r ^ en;
+  end
+endmodule
+module tb;
+  import UPF::*;
+  logic clk=0, save=0, restore=0, en=0, q;
+  logic [63:0] d = 64'h1234_5678_9abc_def0;
+  leaf u_dut(clk, save, restore, en, d, q);
+  initial begin
+    #1; void'(supply_on("/tb/VDD",1.0)); void'(supply_on("/tb/VSS",0.0));
+    #2 clk=1; #2 clk=0;
+    #1 save=1; #1 save=0;
+    $display("BEFORE s=%h v=%h q=%b", u_dut.s, u_dut.v, q);
+    #1 en=1; d = 64'hdead_beef_cafe_0010;
+    #1 clk=1; #1 clk=0;
+    #1 $display("EN1 q=%b (r^en=%b)", q, u_dut.r ^ en);
+    #1 restore=1; #1 restore=0;
+    #1 $display("AFTER s=%h v=%h q=%b (r^en=%b)", u_dut.s, u_dut.v, q, u_dut.r ^ en);
+    $finish;
+  end
+endmodule
+"#;
+    let intent = r#"
+upf_version 3.1
+set_design_top tb
+create_supply_net VDD
+create_supply_port VDD -direction in
+connect_supply_net VDD -ports VDD
+create_supply_net VSS
+create_supply_port VSS -direction in
+connect_supply_net VSS -ports VSS
+create_power_domain PD -elements {u_dut}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+set_retention R -domain PD -elements {u_dut} -save_signal {u_dut/save posedge} -restore_signal {u_dut/restore posedge}
+"#;
+    let text = run("retention_restores_full_typedef_width_without_overwriting_drivers", source, intent, None);
+    assert!(text.contains("AFTER s=123456789abcdef0 v=123456789abcdef0123456789abcdef0 q=1 (r^en=1)"), "{text}");
+}
+
+/// IEEE 1801 §6.41: output isolation selects the actual lane for each generate instance.
+#[test]
+fn isolation_folds_actual_indices_in_the_instantiation_scope() {
+    let source = r#"
+module leaf(input logic d, output logic q);
+  assign q = d;
+endmodule
+module tb;
+  import UPF::*;
+  logic iso=0; logic [1:0] bus; logic [1:0] flat; logic d=1;
+  for (genvar i=0; i<2; i++) begin : g
+    leaf u_l(.d(d), .q(bus[i]));
+  end
+  leaf u_f(.d(d), .q(flat[0]));
+  initial begin
+    #1; void'(supply_on("/tb/VDD",1.0)); void'(supply_on("/tb/VSS",0.0));
+    #1 $display("BEFORE bus=%b flat0=%b", bus, flat[0]);
+    #1 iso=1;
+    #1 $display("ISO bus=%b flat0=%b", bus, flat[0]);
+    $finish;
+  end
+endmodule
+"#;
+    let intent = r#"
+upf_version 3.1
+set_design_top tb
+create_supply_net VDD
+create_supply_port VDD -direction in
+connect_supply_net VDD -ports VDD
+create_supply_net VSS
+create_supply_port VSS -direction in
+connect_supply_net VSS -ports VSS
+create_power_domain PD -elements {g[0]/u_l g[1]/u_l u_f}
+set_domain_supply_net PD -primary_power_net VDD -primary_ground_net VSS
+set_isolation ISO -domain PD -applies_to outputs -clamp_value 0 -isolation_signal iso -isolation_sense high
+"#;
+    let text = run("isolation_folds_actual_indices_in_the_instantiation_scope", source, intent, None);
+    assert!(text.contains("BEFORE bus=11 flat0=1"), "{text}");
+    assert!(text.contains("ISO bus=00 flat0=0"), "{text}");
+}
+
+/// IEEE 1801 §6.21: a supply port can share a name with another supply net.
+#[test]
+fn supply_port_alias_does_not_redeclare_the_physical_net() {
+    let source = r#"
+module leaf(output logic q);
+  assign q = 1;
+endmodule
+module tb;
+  import UPF::*;
+  logic q;
+  leaf u_dut(q);
+  initial begin
+    void'(supply_on("/tb/P",1.0)); void'(supply_on("/tb/VSS",0.0));
+    #1 $display("ON q=%b N=%0d", q, get_supply_on_state("/tb/N"));
+    void'(supply_off("/tb/P"));
+    #1 $display("OFF q=%b N=%0d", q, get_supply_on_state("/tb/N"));
+    $finish;
+  end
+endmodule
+"#;
+    let intent = r#"
+upf_version 3.1
+set_design_top tb
+create_supply_net P
+create_supply_net N
+create_supply_port P -direction in
+connect_supply_net N -ports P
+create_supply_net VSS
+create_supply_port VSS -direction in
+connect_supply_net VSS -ports VSS
+create_power_domain PD -elements {u_dut}
+set_domain_supply_net PD -primary_power_net N -primary_ground_net VSS
+"#;
+    let text = run("supply_port_alias_does_not_redeclare_the_physical_net", source, intent, None);
+    assert!(text.contains("ON q=1 N=1"), "{text}");
+    assert!(text.contains("OFF q=x N=0"), "{text}");
+}

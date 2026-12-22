@@ -132,7 +132,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
+                    check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -184,7 +184,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
+                    check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -237,7 +237,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 if unit.elaborated {
-                    check_instantiations(&m.items, &port_map, elab, false, &mut errs);
+                    check_instantiations(&m.items, &port_map, &mut errs);
                     check_implicit_ports(
                         &m.ports,
                         &m.items,
@@ -3957,38 +3957,17 @@ fn elaborated_definitions(
 /// §23.3.2: a `.name(...)` (or `.name` implicit) connection in an instantiation
 /// must refer to a port that the target module actually declares.
 ///
-/// §27: an instance inside a generate construct is checked the same way when
-/// it was elaborated (`in_generate`): a bad `.name(...)` there went
-/// unreported and the connection was silently dropped. A branch that was not
-/// generated holds no instance and is not checked.
+/// Core checks connections on selected generate instances during elaboration.
 fn check_instantiations(
     items: &[ModuleItem],
     port_map: &HashMap<String, HashSet<String>>,
-    elab: &ElaboratedModule,
-    in_generate: bool,
     errs: &mut Vec<String>,
 ) {
     for it in items {
         let inst = match it {
             ModuleItem::ModuleInstantiation(inst) => inst,
             ModuleItem::GenerateRegion(g) => {
-                check_instantiations(&g.items, port_map, elab, in_generate, errs);
-                continue;
-            }
-            ModuleItem::GenerateIf(g) => {
-                for (_, branch) in &g.branches {
-                    check_instantiations(branch, port_map, elab, true, errs);
-                }
-                continue;
-            }
-            ModuleItem::GenerateFor(g) => {
-                check_instantiations(&g.items, port_map, elab, true, errs);
-                continue;
-            }
-            ModuleItem::GenerateCase(g) => {
-                for arm in &g.arms {
-                    check_instantiations(&arm.items, port_map, elab, true, errs);
-                }
+                check_instantiations(&g.items, port_map, errs);
                 continue;
             }
             _ => continue,
@@ -3997,17 +3976,6 @@ fn check_instantiations(
             continue; // unknown target (primitive, library cell, ...) — skip
         };
         for instance in &inst.instances {
-            if in_generate {
-                let iname = instance.name.name.as_str();
-                let generated = elab.instances.iter().any(|ei| {
-                    ei.def_name.as_str() == inst.module_name.name.as_str()
-                        && ei.path.as_str().rsplit('.').next().and_then(|leaf| leaf.split('[').next())
-                            == Some(iname)
-                });
-                if !generated {
-                    continue;
-                }
-            }
             for conn in &instance.connections {
                 if let Some(name) = conn.named_port() {
                     if !ports.contains(&name.name) {
