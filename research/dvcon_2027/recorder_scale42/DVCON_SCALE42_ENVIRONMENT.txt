@@ -1,0 +1,44 @@
+Research checkout and host
+46349eac107c8df89975d25c58a7adede0cb8abc
+xezim-core = { git = "https://github.com/aionhw/xezim-core.git", rev = "837725742ba9aaa3b3408f770b288cf85f020ef9" }
+sv-parser = { git = "https://github.com/aionhw/xezim-core.git", rev = "837725742ba9aaa3b3408f770b288cf85f020ef9" }
+0783677b59d81f8862f910bf3d7671c17003e17c299bc70741111e9ffa730a1e  ${research_checkout}/research/dvcon_2027/tilelink_ul_v7/repro/locks/xezim-observer.lock
+rustc 1.100.0 (0ef1bc386 2026-11-09)
+binary: rustc
+commit-hash: 0ef1bc386059596dada8fb65b50425aab2ea637a
+commit-date: 2026-11-09
+host: x86_64-unknown-linux-gnu
+release: 1.100.0
+LLVM version: 23.1.5
+cargo 1.100.0 (3acc79c0c 2026-11-05)
+Linux 6.18.58.1-microsoft-standard-WSL2 x86_64
+Ubuntu 24.04.4 LTS
+Architecture:                            x86_64
+CPU(s):                                  6
+Model name:                              Intel(R) Core(TM) i7-9800X CPU @ 3.80GHz
+Thread(s) per core:                      2
+Core(s) per socket:                      3
+Socket(s):                               1
+NUMA node0 CPU(s):                       0-5
+               total        used        free      shared  buff/cache   available
+Mem:            30Gi        16Gi        11Gi        15Gi        18Gi        13Gi
+Swap:             0B          0B          0B
+Build options: archived lock, release profile, --bin xezim --locked --offline -j 2, nice -n 10, isolated Cargo cache.
+2026-12-21T20:29:42-08:00
+2026-12-21T20:30:54-08:00
+xezim version 0.11.3
+git 46349eac1 (2026-10-30T22:28:21-07:00)
+tag 0.11.3
+54328157c00678f04aba0cb17dba8dd881d77737f3439144aa0639169196ee95  target/release/xezim
+               total        used        free      shared  buff/cache   available
+Mem:            30Gi        16Gi        11Gi        15Gi        17Gi        13Gi
+Swap:             0B          0B          0B
+0.78 1.31 1.60 1/361 11
+cead0db2876cb2bfc6be7772c87ecbfdb16b897b89b05835baf32772a0438619  Xezim_DVCon_v42_Scale.py
+222f776f4c8e56e3f1cf588edba5d46409616f31f08f34639f6f1b4cd2512ec8  matched_recorder_campaign.py
+Measurement start (benchmark.log creation): 2026-12-21 20:30:55.452820497 -0800
+Measurement completion (benchmark.exit timestamp): 2026-12-21 20:31:03.265722979 -0800
+Python: Python 3.12.11
+GNU time: time (GNU Time) UNKNOWN
+Xezim Cargo release profile: thin LTO, one codegen unit, optimized plus debuginfo
+Visible physical topology is the WSL2 guest topology. Windows host topology was unavailable.

@@ -1,0 +1,5 @@
+mode,sessions,tool_response_bytes,mean_bytes_per_session,mean_decimal_kB_per_session
+WB,14,558183,39870.214,39.9
+VT,14,573035,40931.071,40.9
+NS,14,846139,60438.5,60.4
+CI,14,770669,55047.786,55.0

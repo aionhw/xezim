@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="780" height="515" viewBox="0 0 780 515">
+<title>Invocation wall time by endpoint count</title>
+<rect width="780" height="515" fill="white"/>
+<g font-family="DejaVu Sans, sans-serif" font-size="14" fill="#132336">
+<text x="42" y="44" font-size="23" font-weight="bold">Invocation wall time by endpoint count</text>
+<text transform="translate(26 225) rotate(-90)" text-anchor="middle">Wall time (ms)</text>
+<line x1="104" x2="721" y1="364.00" y2="364.00" stroke="#93A0AC"/>
+<text x="92" y="369.00" text-anchor="end">0</text>
+<line x1="104" x2="721" y1="271.00" y2="271.00" stroke="#DDE3E8"/>
+<text x="92" y="276.00" text-anchor="end">100</text>
+<line x1="104" x2="721" y1="178.00" y2="178.00" stroke="#DDE3E8"/>
+<text x="92" y="183.00" text-anchor="end">200</text>
+<line x1="104" x2="721" y1="85.00" y2="85.00" stroke="#DDE3E8"/>
+<text x="92" y="90.00" text-anchor="end">300</text>
+<text x="146" y="389" text-anchor="middle">1</text>
+<text x="412.5" y="389" text-anchor="middle">16</text>
+<text x="679" y="389" text-anchor="middle">64</text>
+<text x="412.5" y="416" text-anchor="middle">Active endpoints</text>
+<polyline points="146.00,347.11 412.50,312.77 679.00,188.96" stroke="#445161" stroke-width="2.5" stroke-dasharray="none" fill="none"/>
+<path d="M146,348.51 V303.55 M141,348.51 h10 M141,303.55 h10" stroke="#445161" fill="none"/>
+<circle cx="146" cy="347.11" r="4" fill="white" stroke="#445161" stroke-width="2"/>
+<path d="M412.5,314.14 V312.33 M407.5,314.14 h10 M407.5,312.33 h10" stroke="#445161" fill="none"/>
+<circle cx="412.5" cy="312.77" r="4" fill="white" stroke="#445161" stroke-width="2"/>
+<path d="M679,193.59 V186.36 M674,193.59 h10 M674,186.36 h10" stroke="#445161" fill="none"/>
+<circle cx="679" cy="188.96" r="4" fill="white" stroke="#445161" stroke-width="2"/>
+<line x1="139" x2="165" y1="449" y2="449" stroke="#445161" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="173" y="454">Off</text>
+<polyline points="146.00,346.78 412.50,309.16 679.00,181.39" stroke="#1D62A8" stroke-width="2.5" stroke-dasharray="9 5" fill="none"/>
+<path d="M146,347.26 V341.66 M141,347.26 h10 M141,341.66 h10" stroke="#1D62A8" fill="none"/>
+<circle cx="146" cy="346.78" r="4" fill="white" stroke="#1D62A8" stroke-width="2"/>
+<path d="M412.5,311.01 V307.37 M407.5,311.01 h10 M407.5,307.37 h10" stroke="#1D62A8" fill="none"/>
+<circle cx="412.5" cy="309.16" r="4" fill="white" stroke="#1D62A8" stroke-width="2"/>
+<path d="M679,182.99 V178.54 M674,182.99 h10 M674,178.54 h10" stroke="#1D62A8" fill="none"/>
+<circle cx="679" cy="181.39" r="4" fill="white" stroke="#1D62A8" stroke-width="2"/>
+<line x1="285" x2="311" y1="449" y2="449" stroke="#1D62A8" stroke-width="2.5" stroke-dasharray="9 5"/>
+<text x="319" y="454">VCD</text>
+<polyline points="146.00,334.18 412.50,273.61 679.00,116.65" stroke="#8C4D9E" stroke-width="2.5" stroke-dasharray="4 4" fill="none"/>
+<path d="M146,336.93 V333.06 M141,336.93 h10 M141,333.06 h10" stroke="#8C4D9E" fill="none"/>
+<circle cx="146" cy="334.18" r="4" fill="white" stroke="#8C4D9E" stroke-width="2"/>
+<path d="M412.5,274.76 V267.19 M407.5,274.76 h10 M407.5,267.19 h10" stroke="#8C4D9E" fill="none"/>
+<circle cx="412.5" cy="273.61" r="4" fill="white" stroke="#8C4D9E" stroke-width="2"/>
+<path d="M679,123.03 V116.43 M674,123.03 h10 M674,116.43 h10" stroke="#8C4D9E" fill="none"/>
+<circle cx="679" cy="116.65" r="4" fill="white" stroke="#8C4D9E" stroke-width="2"/>
+<line x1="431" x2="457" y1="449" y2="449" stroke="#8C4D9E" stroke-width="2.5" stroke-dasharray="4 4"/>
+<text x="465" y="454">Value trace</text>
+<polyline points="146.00,333.44 412.50,296.90 679.00,175.25" stroke="#AD511D" stroke-width="2.5" stroke-dasharray="none" fill="none"/>
+<path d="M146,333.53 V333.09 M141,333.53 h10 M141,333.09 h10" stroke="#AD511D" fill="none"/>
+<circle cx="146" cy="333.44" r="4" fill="white" stroke="#AD511D" stroke-width="2"/>
+<path d="M412.5,298.43 V296.12 M407.5,298.43 h10 M407.5,296.12 h10" stroke="#AD511D" fill="none"/>
+<circle cx="412.5" cy="296.90" r="4" fill="white" stroke="#AD511D" stroke-width="2"/>
+<path d="M679,176.96 V173.48 M674,176.96 h10 M674,173.48 h10" stroke="#AD511D" fill="none"/>
+<circle cx="679" cy="175.25" r="4" fill="white" stroke="#AD511D" stroke-width="2"/>
+<line x1="577" x2="603" y1="449" y2="449" stroke="#AD511D" stroke-width="2.5" stroke-dasharray="none"/>
+<text x="611" y="454">Native</text>
+<text x="42" y="493" font-size="12" fill="#445161">Markers show medians. Whiskers show the observed range.</text></g></svg>
