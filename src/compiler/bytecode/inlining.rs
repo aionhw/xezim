@@ -325,7 +325,27 @@ impl<'a> BytecodeCompiler<'a> {
         functions.contains_key(&key).then_some(key)
     }
 
-    fn resolve_sra_callee(&self, func: &Expression) -> Option<String> {
+    /// §26.3: a package subroutine's body names nothing of the instance that
+    /// calls it, so while it is inlined bare names do not take the caller's
+    /// instance scope: a package variable hoisted bare (`lim`) must not
+    /// become the calling instance's own `u.lim`. Returns the caller's hint
+    /// for `leave_pkg_callee_scope`.
+    fn enter_pkg_callee_scope(&mut self, pkg_callee: bool) -> Option<Option<String>> {
+        if !pkg_callee || self.scope_hint.is_none() {
+            return None;
+        }
+        let saved = self.scope_hint.clone();
+        self.set_scope_hint(None);
+        Some(saved)
+    }
+
+    fn leave_pkg_callee_scope(&mut self, saved: Option<Option<String>>) {
+        if let Some(hint) = saved {
+            self.set_scope_hint(hint);
+        }
+    }
+
+    pub(super) fn resolve_sra_callee(&self, func: &Expression) -> Option<String> {
         let name = match &func.kind {
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 Some(h.path[0].name.name.clone())
@@ -746,6 +766,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
 
         let callee_pkg = self.inlined_callee_pkg(&name, sfd.span, false);
+        let saved_hint = self.enter_pkg_callee_scope(callee_pkg.is_some());
         self.inline_pkg_stack.push(callee_pkg);
         // #1991 : same callee-scope attribution as the task
         // path — the resolved key (`pkg::f`, `inst.f`, bare) — plus the
@@ -798,6 +819,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.inlining_stack.pop();
         self.inline_attr_stack.pop();
         self.inline_pkg_stack.pop();
+        self.leave_pkg_callee_scope(saved_hint);
         self.m_labels = saved_labels;
         self.local_var_regs = saved_locals;
         self.local_var_is_string = saved_local_strings;
@@ -1309,6 +1331,7 @@ impl<'a> BytecodeCompiler<'a> {
             // result on `return`.
             self.decl_width_in(&fd.return_type, Some(&name))
         };
+        let ret_signed = self.decl_signedness(&fd.return_type, Some(&name));
         // Evaluate the arguments in the CALLER's scope first, then bind them as
         // register-backed locals while compiling the body.
         let mut binds: Vec<(String, (RegId, u32))> = Vec::with_capacity(args.len());
@@ -1586,6 +1609,7 @@ impl<'a> BytecodeCompiler<'a> {
                 .insert(fd.name.name.name.clone(), (ret_slot, fields));
         }
         let callee_pkg = self.inlined_callee_pkg(&name, fd.span, false);
+        let saved_hint = self.enter_pkg_callee_scope(callee_pkg.is_some());
         self.inline_pkg_stack.push(callee_pkg);
         // #1991 : same callee-scope attribution and leaf-named
         // `%m` label as the task path (see `compile_struct_call_multi`).
@@ -1642,6 +1666,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.inlining_stack.pop();
         self.inline_attr_stack.pop();
         self.inline_pkg_stack.pop();
+        self.leave_pkg_callee_scope(saved_hint);
         self.m_labels = saved_labels;
         self.local_var_regs = saved_locals;
         self.local_var_is_string = saved_local_strings;
@@ -1679,6 +1704,14 @@ impl<'a> BytecodeCompiler<'a> {
         }
         if ret_w > 0 && !ret_is_real {
             self.emit(Insn::Resize(ret_slot, ret_w));
+            // §13.4.1, §10.7: the result has the declared return type's sign,
+            // not the returned expression's (`return 8'(i * 13)` from a
+            // function returning an unsigned packed struct).
+            match ret_signed {
+                Some(true) => self.emit(Insn::SetSigned(ret_slot)),
+                Some(false) => self.emit(Insn::ClearSigned(ret_slot)),
+                None => {}
+            }
         }
         Some(ret_slot)
     }
@@ -2656,17 +2689,20 @@ impl<'a> BytecodeCompiler<'a> {
     /// argument-pure body, nothing that suspends) so the loop gate and the
     /// compiler agree on what "call-free after inlining" means.
     fn call_is_inlinable(&self, func: &Expression, args: &[Expression]) -> bool {
-        let ExprKind::Ident(h) = &func.kind else {
+        // §26.3: a package-scoped callee (`pkg::f(...)`) resolves to the
+        // same function-table entry `compile_pure_call` inlines, and its
+        // body may read what `compile_pure_call` lets it read (a package
+        // parameter). Only the bare form was looked up here, and only with
+        // the strict purity rule, so one such call in a loop body sent the
+        // whole loop to the interpreter (For_init_vardecl).
+        let Some(name) = self.resolve_sra_callee(func) else {
             return false;
         };
-        if h.path.len() != 1 || !h.path[0].selects.is_empty() {
-            return false;
-        }
-        let Some(fd_ref) = self.functions.and_then(|f| f.get(&h.path[0].name.name)) else {
+        let Some(fd_ref) = self.functions.and_then(|f| f.get(&name)) else {
             return false;
         };
         let mut owned_fd;
-        let fd = if let Some(items) = self.materialize_deferred_fn(&h.path[0].name.name, fd_ref) {
+        let fd = if let Some(items) = self.materialize_deferred_fn(&name, fd_ref) {
             owned_fd = fd_ref.clone();
             owned_fd.items = items;
             &owned_fd
@@ -2681,8 +2717,8 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return false;
         }
-        let pfx = h.path[0].name.name.rsplit_once('.').map(|(p, _)| p);
-        if !self.fn_is_pure_in(fd, pfx) {
+        let pfx = name.rsplit_once('.').map(|(p, _)| p);
+        if !self.fn_is_pure_in_ext(fd, pfx, self.callee_ext_reads_ok(&name)) {
             return false;
         }
         let items: Vec<Statement> = match fd.items.as_slice() {

@@ -10,6 +10,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve the names in an inlined package function in its own package. A
+  `pkg::f(i)` whose body reads `lim` took the calling module's or instance's
+  own `lim` when it declared one (§26.3, §23.9).
+- Give a package function's call its declared return type. `1000 / pkg::f(k)`
+  with a `real` return divided as integers, and an inlined call's result took
+  the returned expression's sign (§13.4.1, §11.8.2).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.
@@ -96,6 +102,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile `for (int i ...)` loops that call package functions, as loops that
+  call imported or module functions already were (§26.3, §12.7.1).
 - Share UDP definitions and compact UDP lookup tables.
 - Avoid mirroring the full signal table for each `$monitor` time slot.
 - Visit each type-wide bind target once per directive and resolution pass,

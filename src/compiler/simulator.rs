@@ -288,7 +288,8 @@ thread_local! {}
 // §11.4: typed conditionals, compact instructions, and four-state-safe folds.
 // §11.5.1: compiled dynamic stores to bits of unpacked-array elements.
 // §6.21, §25.9: restore a static virtual interface local's binding.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31bf;
+// §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31c1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -727,7 +728,8 @@ macro_rules! write_sig {
 // §7.4.2, §10.3.2: continuous assignments retain the storage of nested struct array members.
 // §11.4.9: a constant reduction in a select or replication count folds to its result.
 // §9.4.2.2, §29: literal port wakes, sized select dependencies and UDP LUTs.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB107";
+// §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB10B";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

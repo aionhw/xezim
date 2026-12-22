@@ -116,3 +116,7 @@ mod struct_member_read_copies;
 mod array_elem_dyn_bit_store;
 #[path = "perf/sva_packed_member_clocks.rs"]
 mod sva_packed_member_clocks;
+#[path = "perf/pkg_call_loop.rs"]
+mod pkg_call_loop;
+#[path = "perf/pkg_call_scope.rs"]
+mod pkg_call_scope;
