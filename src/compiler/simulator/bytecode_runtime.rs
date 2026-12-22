@@ -577,7 +577,11 @@ impl Simulator {
                 Insn::LoadProcessStatus(dest, _) => {
                     vm_regs[*dest as usize] = Value::new(1);
                 }
-                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                Insn::LoadStaticLocal(..)
+                | Insn::StoreStaticLocal(..)
+                | Insn::MethodStaticUnset(..)
+                | Insn::LoadMethodStatic(..)
+                | Insn::StoreMethodStatic(..) => {
                     debug_assert!(false, "static-local insn in isolated exec");
                     break;
                 }
@@ -1078,7 +1082,11 @@ impl Simulator {
                     vm_regs[*dest as usize] = Value::new(1);
                     unsupported = true;
                 }
-                Insn::LoadStaticLocal(..) | Insn::StoreStaticLocal(..) => {
+                Insn::LoadStaticLocal(..)
+                | Insn::StoreStaticLocal(..)
+                | Insn::MethodStaticUnset(..)
+                | Insn::LoadMethodStatic(..)
+                | Insn::StoreMethodStatic(..) => {
                     unsupported = true;
                     break;
                 }
@@ -3252,6 +3260,32 @@ impl Simulator {
                         None => {
                             self.sig_insert(name.to_string(), value);
                         }
+                    }
+                }
+                // §6.21: a subroutine's static local lives in the cell the
+                // interpreter keys by class, specialization and subroutine
+                // (`static_local_storage_key`), shared by every call.
+                Insn::MethodStaticUnset(d) => {
+                    let unset = self
+                        .static_local_storage_key(&d.name)
+                        .is_none_or(|key| !self.static_local_vars.contains_key(&key));
+                    self.vm_regs[d.dest as usize] = Value::from_u64(unset as u64, 1);
+                }
+                Insn::LoadMethodStatic(d) => {
+                    if let Some(value) = self
+                        .static_local_storage_key(&d.name)
+                        .and_then(|key| self.static_local_vars.get(&key))
+                    {
+                        self.vm_regs[d.dest as usize] = value.clone();
+                    }
+                }
+                Insn::StoreMethodStatic(d) => {
+                    let value = self.vm_regs[d.src as usize].clone();
+                    if let Some(key) = self.static_local_storage_key(&d.name) {
+                        self.static_local_vars.insert(key, value.clone());
+                    }
+                    if let Some(frame) = self.local_stack.last_mut() {
+                        frame.make_mut().insert(d.name.to_string(), value);
                     }
                 }
                 Insn::LoadProcessStatus(dest, handle) => {

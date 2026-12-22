@@ -2791,6 +2791,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
                 | Insn::StoreStaticLocal(..)
+                | Insn::StoreMethodStatic(..)
                 | Insn::CovHit(..)
         )
     }

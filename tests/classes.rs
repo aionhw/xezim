@@ -79,6 +79,8 @@ mod array_concat_call_item_2249;
 mod compiled_method_member_array_compare;
 #[path = "classes/compiled_method_static_locals.rs"]
 mod compiled_method_static_locals;
+#[path = "classes/static_local_init_once.rs"]
+mod static_local_init_once;
 #[path = "classes/class_param_default_scope.rs"]
 mod class_param_default_scope;
 #[path = "classes/class_param_string_ref_formal_key_walk.rs"]

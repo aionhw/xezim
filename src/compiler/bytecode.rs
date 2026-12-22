@@ -515,6 +515,20 @@ struct LocalArrayBind {
     elem_signed: Option<bool>,
 }
 
+/// §6.21: how a method body's static local with an initializer lowers
+/// (`emit_static_local_init`).
+#[derive(Clone, Copy, Debug)]
+struct StaticInitPlan {
+    /// Declared directly in the body: the declaration runs on every call, so
+    /// the dispatch shell may persist the register on exit (the initializer
+    /// has run by then).
+    top_level: bool,
+    /// The body never writes it after the initializer
+    /// (`static_local_never_written`): its value cannot change, so the block
+    /// loads it itself and a call out of the block cannot see it stale.
+    frozen: bool,
+}
+
 /// A fixed unpacked local addressed by constant numeric index.
 #[derive(Clone, Copy)]
 struct LocalArrayBank {
@@ -823,6 +837,9 @@ pub struct BytecodeCompiler<'a> {
     /// every call. `(name, reg, default)`: `default` is the first-call
     /// seed, exactly the AST declaration's.
     method_static_locals: Vec<(String, RegId, Value)>,
+    /// §6.21: the method body's static locals declared with an
+    /// initializer, by declarator name offset (see `StaticInitPlan`).
+    method_static_inits: HashMap<usize, StaticInitPlan>,
     /// class-perf P2: method names returning `string` in every declaring
     /// class — string-concat operand typing for method-call operands.
     method_string_ret_names: HashSet<String>,
@@ -1411,6 +1428,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_handle_names: std::collections::HashSet::default(),
             method_handle_local_types: HashMap::default(),
             method_static_locals: Vec::new(),
+            method_static_inits: HashMap::default(),
             method_string_ret_names: HashSet::default(),
             pkg_enum_consts: HashMap::default(),
             class_shadow_names: HashSet::default(),

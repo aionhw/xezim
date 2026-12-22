@@ -248,6 +248,31 @@ impl<'a> BytecodeCompiler<'a> {
         // (the compiler cannot see the class table). Stash the names so the
         // VarDecl arm treats them as handle locals.
         self.class_local_names = class_locals.clone();
+        // §6.21: plan each static local declared with an initializer. A
+        // declaration preceded only by declarations runs on every call.
+        self.method_static_inits.clear();
+        let mut inits: Vec<(usize, String, bool)> = Vec::new();
+        let mut leading = true;
+        for st in body {
+            leading &= matches!(
+                st.kind,
+                StatementKind::VarDecl { .. }
+                    | StatementKind::ParamDecl { .. }
+                    | StatementKind::Typedef(_)
+                    | StatementKind::Null
+            );
+            Self::collect_static_inits(st, leading, &mut inits);
+        }
+        for (at, name, top_level) in inits {
+            let frozen = super::locals::static_local_never_written(
+                body,
+                at,
+                &name,
+                class_locals.contains(&name),
+            );
+            self.method_static_inits
+                .insert(at, StaticInitPlan { top_level, frozen });
+        }
         self.class_method_names = class_method_names.clone();
         self.super_method_names = super_method_names.clone();
         self.method_class_parent = method_class_parent.clone();
@@ -481,5 +506,59 @@ impl<'a> BytecodeCompiler<'a> {
         // returned block is the only artifact.
         let result_reg = result_reg?;
         Some((block, this_reg, Some(result_reg), return_val_reg))
+    }
+}
+
+impl BytecodeCompiler<'_> {
+    /// §6.21: every `static` local declared with an initializer in `st`, as
+    /// (declarator name offset, name, declared directly in the body). Nested
+    /// declarations are found in blocks, branches and loops; one anywhere
+    /// else is left out, and its declaration then keeps the method on the
+    /// interpreter.
+    fn collect_static_inits(
+        st: &crate::ast::stmt::Statement,
+        top_level: bool,
+        out: &mut Vec<(usize, String, bool)>,
+    ) {
+        use crate::ast::stmt::StatementKind as K;
+        match &st.kind {
+            K::VarDecl {
+                lifetime: Some(crate::ast::types::Lifetime::Static),
+                declarators,
+                ..
+            } => out.extend(
+                declarators
+                    .iter()
+                    .filter(|d| d.init.is_some())
+                    .map(|d| (d.name.span.start as usize, d.name.name.clone(), top_level)),
+            ),
+            K::SeqBlock { stmts, .. } => {
+                for s in stmts.iter() {
+                    Self::collect_static_inits(s, false, out);
+                }
+            }
+            K::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::collect_static_inits(then_stmt, false, out);
+                if let Some(e) = else_stmt {
+                    Self::collect_static_inits(e, false, out);
+                }
+            }
+            K::Case { items, .. } => {
+                for it in items {
+                    Self::collect_static_inits(&it.stmt, false, out);
+                }
+            }
+            K::For { body, .. }
+            | K::Foreach { body, .. }
+            | K::While { body, .. }
+            | K::DoWhile { body, .. }
+            | K::Repeat { body, .. }
+            | K::Forever { body } => Self::collect_static_inits(body, false, out),
+            _ => {}
+        }
     }
 }

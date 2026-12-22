@@ -301,7 +301,9 @@ thread_local! {}
 // §6.18, §8.23: a class-local typedef resolves in its declaring class.
 // §8.10, §12.7.3: static-method lint scopes foreach/for-init shadows.
 // Compiled `$sformatf` templates carry the leading-zero width flag.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d0;
+// §6.21: a class method's static local with an initializer compiles; the initializer runs once.
+// §6.21, §8.7: a constructor call keeps a method whose static local it writes on the interpreter.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
