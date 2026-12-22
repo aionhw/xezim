@@ -114,3 +114,7 @@ mod struct_operand_type_probe;
 mod struct_member_read_copies;
 #[path = "perf/class_param_dims_sharing.rs"]
 mod class_param_dims_sharing;
+#[path = "perf/array_elem_dyn_bit_store.rs"]
+mod array_elem_dyn_bit_store;
+#[path = "perf/sva_packed_member_clocks.rs"]
+mod sva_packed_member_clocks;

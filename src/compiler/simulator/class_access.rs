@@ -210,7 +210,16 @@ impl Simulator {
             return;
         }
         if let Some((tn, args)) = self.monitor.clone() {
-            self.sync_table_to_hashmap();
+            // No `sync_table_to_hashmap()` here: this runs at the end of
+            // EVERY time slot, and the sync mirrors the whole design
+            // (every signal and array element) into the name-keyed copy
+            // whenever anything was written — O(design) per slot, so a
+            // $monitor beside a 64K-entry memory made simulation ~1000x
+            // slower than the same design without one. Argument reads
+            // consult `signal_table` first (see `lookup_signal_value` /
+            // `get_signal_value_by_name`), exactly as the $strobe drain
+            // already relies on; the mirror is only for dump/inspection
+            // paths, which sync on demand.
             // LRM §21.2.3: $monitor prints once when armed, then again only
             // when one of its monitored arguments changes — EXCLUDING the time
             // functions (otherwise it would print every time step). Snapshot
