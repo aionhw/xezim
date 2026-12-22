@@ -309,7 +309,8 @@ thread_local! {}
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d6;
+// §11.6.1, §26.3: a package constant counts in an expression's width.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31d7;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -764,7 +765,7 @@ macro_rules! write_sig {
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB115";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB116";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -2801,13 +2802,13 @@ pub struct Simulator {
     /// may take its memo without hashing the set. Only ever a false-positive
     /// filter: a saturated word falls back to the exact `contains` lookup.
     pkg_ambiguous_filter: u64,
-    /// §26.3: every package enum member as `pkg::member` -> (value, width),
+    /// §26.3: every package enum member as `pkg::member` -> value,
     /// for the bytecode compiler. The inliner spells a member two packages
     /// both declare as `pkg.member`; compiled blocks used to resolve that to
     /// the bare signal twin (last package registered wins), so CVA6's `alu`
     /// compared against `fpnew_pkg::ADD` (2) instead of `ariane_pkg::ADD` (0)
     /// and never took the ADD arm.
-    pkg_enum_consts: HashMap<String, (u64, u32)>,
+    pkg_enum_consts: HashMap<String, Value>,
     /// §26.3: the package VARIABLE names among `pkg_ambiguous_names` (see
     /// `split_contested_package_vars`): only these resolve through a design
     /// unit's imports or a package class's package.

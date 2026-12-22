@@ -795,12 +795,12 @@ pub struct BytecodeCompiler<'a> {
     /// with a bare local name (`mem_valid`) is first tried verbatim, then
     /// with this prefix applied (`testbench.mem_valid`).
     pub scope_hint: Option<String>,
-    /// §26.3: `pkg::member` -> (value, width) of every package enum member,
+    /// §26.3: `pkg::member` -> value of every package enum member,
     /// shared by the module-code compilers (`pkg_enum_consts` is the
     /// method-mode snapshot). A member two packages both declare reaches
     /// the compiler as the two-segment `pkg.member` the inliner spells it
     /// with; resolving that by name landed on the bare signal twin.
-    pkg_enum_consts_ref: Option<&'a HashMap<String, (u64, u32)>>,
+    pkg_enum_consts_ref: Option<&'a HashMap<String, Value>>,
     /// Enum literals visible in the method's lexical class (before global names).
     pub(crate) method_enum_constants: HashMap<String, Value>,
     /// `Class::MEMBER` enum literals of every class (method mode).
@@ -867,7 +867,7 @@ pub struct BytecodeCompiler<'a> {
     /// for `uvm_pkg::UVM_NONE`-style report-macro arguments. Width>64
     /// entries are omitted (those decline to the AST, which reads the
     /// full Value from the parameter table).
-    pkg_enum_consts: HashMap<String, (u64, u32)>,
+    pkg_enum_consts: HashMap<String, Value>,
     /// Names declared as members/statics by the method's class OR any
     /// ENCLOSING class (so a nested method can lexically reach an outer
     /// static). In method mode a BARE Ident matching one of these names must
@@ -1858,7 +1858,7 @@ impl<'a> BytecodeCompiler<'a> {
         self.scope_hint = scope;
     }
 
-    pub fn set_pkg_enum_consts(&mut self, m: &'a HashMap<String, (u64, u32)>) {
+    pub fn set_pkg_enum_consts(&mut self, m: &'a HashMap<String, Value>) {
         self.pkg_enum_consts_ref = Some(m);
     }
 

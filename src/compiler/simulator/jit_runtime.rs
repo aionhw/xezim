@@ -820,7 +820,7 @@ impl Simulator {
                         }
                     }
                 }
-                None
+                self.constant_width(expr)
             }
             // Unary, Binary, `inside`, and Conditional operator shapes are
             // owned by the oracle (`expression_self_width_opt`), so this leaf
@@ -945,6 +945,10 @@ impl Simulator {
                     .then(|| self.eval_expr(expr).width)
              },
             ExprKind::MemberAccess(_bx_member_access) => {
+                // §26.3: `pkg::P` in a subroutine body, and `pkg::S.m`.
+                if let Some(v) = self.package_constant(expr, None) {
+                    return (!v.is_real && v.width > 0).then_some(v.width);
+                }
                 // §11.4.2: a read through a side-effect select is sized by a
                 // copy that runs none (`member_read_width_probe`).
                 if Self::is_effect_select_read(expr) {
@@ -1037,6 +1041,99 @@ impl Simulator {
     /// it depends on are all side-effect free by construction.
     pub(super) fn lrm_self_width(&mut self, expr: &Expression) -> Option<u32> {
         super::elaborate::expression_self_width_opt(expr, self)
+    }
+
+    /// §11.6.1, §26.3: the width of a constant. Without one,
+    /// `(a + b) > pkg::P` added at the width of `a` and `b`.
+    fn constant_width(&self, expr: &Expression) -> Option<u32> {
+        let value = self.constant_value(expr)?;
+        (!value.is_real && value.width > 0).then_some(value.width)
+    }
+
+    /// The constant that `expr` names: a parameter by its bare name, or
+    /// `pkg::P`, a parameter or enum member of a package, with the members of
+    /// a struct parameter after it (§26.3). `expr` is an identifier, or the
+    /// member access that the same name is in a subroutine body.
+    pub(super) fn constant_value(&self, expr: &Expression) -> Option<Value> {
+        self.constant_member_value(expr, None)
+    }
+
+    /// The package constant that the member access `expr`, or `expr.member`,
+    /// names in a subroutine body (§26.3). It comes before any lookup by the
+    /// member's own name: a signal `s` gave `pkg::S.s` its width. None when a
+    /// variable or a property of the running class has the package's name.
+    pub(super) fn package_constant(
+        &self,
+        expr: &Expression,
+        member: Option<&str>,
+    ) -> Option<Value> {
+        let mut base = expr;
+        let mut first = member;
+        while let ExprKind::MemberAccess(access) = &base.kind {
+            first = Some(access.member.name.as_str());
+            base = &access.expr;
+        }
+        let ExprKind::Ident(h) = &base.kind else {
+            return None;
+        };
+        let root = h.path.first()?.name.name.as_str();
+        if !self.module.packages.contains(root)
+            || self.sig_contains_key(root)
+            || self.frame_bound_bare_name(h).is_some()
+        {
+            return None;
+        }
+        let first = h.path.get(1).map(|s| s.name.name.as_str()).or(first)?;
+        if self.property_has_member(root, first) {
+            return None;
+        }
+        self.constant_member_value(expr, member)
+    }
+
+    /// Whether `prop.member` reads a property of the running method's class
+    /// (§8.11): the property is not a handle, or its class declares `member`.
+    pub(super) fn property_has_member(&self, prop: &str, member: &str) -> bool {
+        let Some(class) = self.lexical_class() else {
+            return false;
+        };
+        if !self.prop_owners(&class).contains_key(prop) {
+            return false;
+        }
+        self.prop_class_type_from_class(&class, prop, None)
+            .is_none_or(|c| self.prop_owners(&c).contains_key(member))
+    }
+
+    fn constant_member_value(&self, expr: &Expression, member: Option<&str>) -> Option<Value> {
+        let mut names: Vec<&str> = member.into_iter().collect();
+        let mut base = expr;
+        while let ExprKind::MemberAccess(access) = &base.kind {
+            names.push(access.member.name.as_str());
+            base = &access.expr;
+        }
+        let ExprKind::Ident(h) = &base.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        names.extend(h.path.iter().rev().map(|s| s.name.name.as_str()));
+        names.reverse();
+        match names.as_slice() {
+            [name] => self.module.parameters.get(*name).cloned(),
+            [pkg, name, members @ ..] if self.module.packages.contains(*pkg) => {
+                let mut key = format!("{pkg}::{name}");
+                for m in members {
+                    key.push('.');
+                    key.push_str(m);
+                }
+                let param = self.module.parameters.get(&key).cloned();
+                match members {
+                    [] => param.or_else(|| self.package_enum_member(pkg, name)),
+                    _ => param,
+                }
+            }
+            _ => None,
+        }
     }
 
     /// Declaration-table width of a class-member / handle-member / select

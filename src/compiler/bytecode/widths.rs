@@ -498,6 +498,9 @@ impl<'a> BytecodeCompiler<'a> {
                 self.decl_signedness(&fd.return_type, Some(name.as_str()))
             }
             ExprKind::MemberAccess(bx_member_access4) if self.method_mode => {let (base, member) = (&bx_member_access4.expr, &bx_member_access4.member);
+                if let Some(v) = self.member_constant(e) {
+                    return Some(v.is_signed);
+                }
                 self.handle_member_width(base, &member.name)?;
                 let class = self.method_handle_chain_class(base)?;
                 Some(self.class_field_signed(&class, &member.name))
@@ -909,10 +912,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // width too; 0 here sized `(burst << 3) != line` (members on
                 // both sides) at one bit and truncated the shift.
                 .or_else(|| self.bare_member_width(hier))
+                .or_else(|| self.constant_width(hier))
                 .unwrap_or(0),
             ExprKind::MemberAccess(bx_member_access9) if self.method_mode => { let (base, member) = (&bx_member_access9.expr, &bx_member_access9.member); self
                 .handle_member_width(base, &member.name)
                 .or_else(|| self.class_scoped_enum(base, &member.name).map(|v| v.width))
+                .or_else(|| self.member_constant(expr).map(|v| v.width))
                 .unwrap_or(0) },
             ExprKind::Number(n) => self.eval_number_static(n).map(|v| v.width).unwrap_or(32),
             ExprKind::Binary { op, left, right } => {
@@ -1172,10 +1177,57 @@ impl<'a> BytecodeCompiler<'a> {
                 });
                 self.packed_struct_member_target(&h)
                     .map(|(_, _, mw)| mw)
+                    .or_else(|| self.member_constant(expr).map(|v| v.width))
                     .unwrap_or(0)
             }
             _ => 0,
         }
+    }
+
+    /// §26.3: the constant that a member access names in a subroutine body,
+    /// where `pkg::P` and `pkg::S.m` parse as accesses on the bare name
+    /// `pkg`. None when a local or a signal has that name.
+    fn member_constant(&self, expr: &Expression) -> Option<Value> {
+        let mut members = Vec::new();
+        let mut base = expr;
+        while let ExprKind::MemberAccess(access) = &base.kind {
+            members.push(&access.member);
+            base = &access.expr;
+        }
+        let ExprKind::Ident(root) = &base.kind else {
+            return None;
+        };
+        if members.is_empty()
+            || root.root.is_some()
+            || root.path.iter().any(|s| !s.selects.is_empty())
+            || self.local_var_reg_of(root).is_some()
+            || self.lookup_signal_id(root).is_some()
+        {
+            return None;
+        }
+        let mut key = format!("{}::", root.path[0].name.name);
+        let tail = root.path[1..].iter().map(|s| &s.name);
+        for (i, name) in tail.chain(members.into_iter().rev()).enumerate() {
+            if i > 0 {
+                key.push('.');
+            }
+            key.push_str(&name.name);
+        }
+        self.params?
+            .get(key.as_str())
+            .or_else(|| self.pkg_enum_consts.get(&key))
+            .filter(|v| !v.is_real)
+            .cloned()
+    }
+
+    /// §11.6.1, §26.3: the width of a parameter, a package's constant
+    /// (`pkg::P`) or enum member, or a member of a struct parameter. Counted
+    /// as 0 bits, `(a + b) > pkg::P` added at the width of `a` and `b`.
+    fn constant_width(&self, h: &HierarchicalIdentifier) -> Option<u32> {
+        self.lookup_param_value(h)
+            .or_else(|| self.const_param_member_path(h))
+            .filter(|v| !v.is_real)
+            .map(|v| v.width)
     }
 }
 

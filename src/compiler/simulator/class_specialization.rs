@@ -5060,14 +5060,13 @@ impl Simulator {
     /// returned 0. Consulting the package's own member list fixes both.
     pub(super) fn package_enum_member(&self, pkg: &str, member: &str) -> Option<Value> {
         let (val, width) = *self.module.package_enum_members.get(pkg)?.get(member)?;
-        // §6.19 wide base: the table stores u64; elaboration parks the full
-        // Value under the qualified spelling in `parameters` for these.
-        if width > 64 {
-            if let Some(v) = self.module.parameters.get(&format!("{}::{}", pkg, member)) {
-                return Some(v.clone());
-            }
-        }
-        Some(Value::from_u64(val, width.max(1)))
+        // §6.19: the table stores u64 and no sign; elaboration parks the
+        // typed Value under the qualified spelling in `parameters`.
+        let typed = self.module.parameters.get(&format!("{}::{}", pkg, member));
+        Some(match typed {
+            Some(v) if width > 64 || v.width == width => v.clone(),
+            _ => Value::from_u64(val, width.max(1)),
+        })
     }
 
     pub(super) fn class_scoped_const(&mut self, start_class: &str, member: &str) -> Option<Value> {

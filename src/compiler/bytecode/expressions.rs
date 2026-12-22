@@ -369,12 +369,9 @@ impl<'a> BytecodeCompiler<'a> {
                     && hier.path.iter().all(|seg| seg.selects.is_empty())
                 {
                     let key = format!("{}::{}", hier.path[0].name.name, hier.path[1].name.name);
-                    if let Some(&(val, width)) = self.pkg_enum_consts.get(&key) {
+                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
                         let r = self.alloc_reg();
-                        self.emit(Insn::LoadConst(
-                            r,
-                            Box::new(Value::from_u64(val, width.max(1))),
-                        ));
+                        self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
                     }
                 }
@@ -3211,12 +3208,9 @@ impl<'a> BytecodeCompiler<'a> {
                     && h.path[0].selects.is_empty()
                 {
                     let key = format!("{}::{}", h.path[0].name.name, member.name);
-                    if let Some(&(val, width)) = self.pkg_enum_consts.get(&key) {
+                    if let Some(v) = self.pkg_enum_consts.get(&key).cloned() {
                         let r = self.alloc_reg();
-                        self.emit(Insn::LoadConst(
-                            r,
-                            Box::new(Value::from_u64(val, width.max(1))),
-                        ));
+                        self.emit(Insn::LoadConst(r, Box::new(v)));
                         return Some(r);
                     }
                 }

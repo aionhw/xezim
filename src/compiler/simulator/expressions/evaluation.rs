@@ -3126,15 +3126,17 @@ impl Simulator {
                     // signedness — `x ? s : x` with `shortint s = -1` and
                     // `int unsigned x` is 65535, not -1. Only the taken branch
                     // is evaluated for its VALUE; the other is consulted for
-                    // its type — and only when it is a bare identifier or
-                    // literal. That keeps the probe side-effect-free AND cheap:
+                    // its type — and only when it is a bare identifier, a
+                    // literal or a package's constant. That keeps the probe
+                    // side-effect-free AND cheap:
                     // probing an arbitrary expression re-evaluated it, which
                     // doubles the work in hot loops and goes EXPONENTIAL on
                     // nested ternaries (each level probes a branch that itself
                     // probes both of its branches — two ivtest cases went from
                     // pass to TIMEOUT before this was narrowed).
                     let other_is_cheap =
-                        matches!(&other.kind, ExprKind::Ident(_) | ExprKind::Number(_));
+                        matches!(&other.kind, ExprKind::Ident(_) | ExprKind::Number(_))
+                            || self.package_constant(other, None).is_some();
                     if !str_result && !v.is_real && other_is_cheap {
                         let o = self.eval_expr_ctx(other, ctx_width);
                         if !o.is_real {

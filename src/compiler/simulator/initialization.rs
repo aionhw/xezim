@@ -3810,8 +3810,9 @@ impl Simulator {
         }
 
         // §26.3: package enum members under their qualified spelling, for
-        // the bytecode compiler (see `Simulator::pkg_enum_consts`).
-        let pkg_enum_consts: HashMap<String, (u64, u32)> = module
+        // the bytecode compiler (see `Simulator::pkg_enum_consts`). The
+        // parameter table has each one with its type's sign (§6.19).
+        let pkg_enum_consts: HashMap<String, Value> = module
             .package_enum_members
             .iter()
             .flat_map(|(pkg, members)| {
@@ -3819,6 +3820,13 @@ impl Simulator {
                     .iter()
                     .filter(|(_, (_, w))| *w > 0 && *w <= 64)
                     .map(move |(m, (v, w))| (format!("{}::{}", pkg, m), (*v, *w)))
+            })
+            .map(|(key, (val, width))| {
+                let typed = module.parameters.get(&key).filter(|v| v.width == width);
+                let v = typed
+                    .cloned()
+                    .unwrap_or_else(|| Value::from_u64(val, width));
+                (key, v)
             })
             .collect();
 

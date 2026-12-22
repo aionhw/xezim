@@ -35,6 +35,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
 - Keep division, remainder and power results four-state when their operands
   alone cannot rule out an unknown result (§11.4.3).
+- Give a package constant its own width and sign beside a narrower operand
+  (§11.6.1, §11.8.1, §26.3). `(a + b) > pkg::LIMIT` over 3-bit `a` and `b`
+  added at 3 bits, so 5 + 5 compared as 2. Read `pkg::ENUM` of a signed enum
+  as signed. Let a class property hide a package of the same name in a method
+  (§8.11): `cfg.m` read the constant `cfg::m`.
 
 - Wake an edge-triggered block on a VPI deposit that matures in the
   Active region, such as a zero-delay `vpiInertialDelay` write from

@@ -300,14 +300,20 @@ impl super::elaborate::TypeEnv for Simulator {
                         })
                 });
                 if hint.is_none() && h.path.len() >= 2 {
-                    return self.member_signed_hint(expr);
+                    return self
+                        .member_signed_hint(expr)
+                        .or_else(|| self.constant_value(expr).map(|v| v.is_signed));
                 }
                 hint
             }
-            ExprKind::MemberAccess(_bx_member_access3) => { self.member_signed_hint(expr).or_else(|| {
-                self.get_expr_type_name(expr)
-                    .and_then(|name| self.concrete_type_signed(&name))
-            }) },
+            ExprKind::MemberAccess(_) => self
+                .package_constant(expr, None)
+                .map(|v| v.is_signed)
+                .or_else(|| self.member_signed_hint(expr))
+                .or_else(|| {
+                    self.get_expr_type_name(expr)
+                        .and_then(|name| self.concrete_type_signed(&name))
+                }),
             ExprKind::Index { .. } => {
                 let mut root = expr;
                 let mut indices = 0;
