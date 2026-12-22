@@ -149,7 +149,7 @@ impl Simulator {
         env: &mut HashMap<String, Value>,
     ) -> bool {
         match &expr.kind {
-            ExprKind::Number(NumberLiteral::Integer { .. }) => true,
+            ExprKind::Number(num) => matches!(num.as_ref(), NumberLiteral::Integer { .. }),
             ExprKind::Paren(inner) => self.static_index_env(inner, scope, env),
             ExprKind::Ident(h)
                 if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
@@ -213,13 +213,13 @@ impl Simulator {
             return None;
         }
         let mut fixed = (**index).clone();
-        fixed.kind = ExprKind::Number(NumberLiteral::Integer {
+        fixed.kind = ExprKind::Number(Box::new(NumberLiteral::Integer {
             size: Some(64),
             signed: false,
             base: NumberBase::Decimal,
             value: label.to_string(),
             cached_val: Default::default(),
-        });
+        }));
         let mut selected = expr.clone();
         selected.kind = ExprKind::Index {
             expr: base.clone(),
@@ -312,14 +312,14 @@ fn update_constants<const COUNT: bool>(
                 }
             }
         }
-        Insn::Select(dst, condition, then_reg, else_reg) => {
+        Insn::Select(select) => {
             let result = known
-                .get(&Key(*condition))
-                .and_then(|&c| known.get(&Key(*if c == 0 { else_reg } else { then_reg })))
+                .get(&Key(select.cond))
+                .and_then(|&c| known.get(&Key(if c == 0 { select.r#else } else { select.r#then })))
                 .copied();
-            known.remove(&Key(*dst));
+            known.remove(&Key(select.dest));
             if let Some(value) = result {
-                known.insert(Key(*dst), value);
+                known.insert(Key(select.dest), value);
             }
         }
         _ => known.clear(),
@@ -340,7 +340,10 @@ fn instruction<const COUNT: bool>(
     match insn {
         LoadSignal(_, s) | LoadSignalSigned(_, s) => push(reads, Region::Whole { sid: sid(*s)? })?,
         LoadSignalBit(_, s, b) => push(reads, bits(*s as usize, *b, *b, widths)?)?,
-        LoadSignalRange(_, s, l, r) => push(reads, bits(*s as usize, *l, *r, widths)?)?,
+        LoadSignalRange(range) => push(
+            reads,
+            bits(range.signal_id as usize, range.left, range.right, widths)?,
+        )?,
         BranchIfSignalFalse(s, _, b) => {
             push(
                 reads,
@@ -351,23 +354,27 @@ fn instruction<const COUNT: bool>(
                 },
             )?;
         }
-        LoadSignalRangeDyn(_, s, _, _) => {
+        LoadSignalRangeDyn(range) => {
             *precision = Precision::Conservative(ConservativeReason::DynamicIndex);
-            push(reads, Region::Whole { sid: sid(*s)? })?;
+            push(reads, Region::Whole { sid: range.signal_id })?;
         }
         BlockingAssign(s, _, _) => push(writes, Region::Whole { sid: sid(*s)? })?,
-        BlockingAssignRange(s, l, r, _) => {
+        BlockingAssignRange(range) => {
             // §10.3 / §11.5.1: preserving the other destination bits is VM
             // bookkeeping, not a value input of this assignment.
-            push(writes, bits(*s as usize, *l, *r, widths)?)?;
+            push(writes, bits(range.signal_id as usize, range.hi, range.lo, widths)?)?;
         }
         BlockingAssignBitDyn(s, index, _) if known.contains_key(&Key(*index)) => {
             let bit = known[&Key(*index)];
             push(writes, bits(*s as usize, bit, bit, widths)?)?;
         }
-        BlockingAssignBitDyn(s, ..) | BlockingAssignRangeDyn(s, ..) => {
+        BlockingAssignBitDyn(s, ..) => {
             *precision = Precision::Conservative(ConservativeReason::DynamicIndex);
             push(writes, Region::Whole { sid: sid(*s)? })?;
+        }
+        BlockingAssignRangeDyn(range) => {
+            *precision = Precision::Conservative(ConservativeReason::DynamicIndex);
+            push(writes, Region::Whole { sid: range.signal_id })?;
         }
         NbaAssign(..)
         | NbaAssignRange(..)
@@ -571,9 +578,9 @@ fn analyze<const COUNT: bool>(
                 input = inner;
             }
             match &input.kind {
-                ExprKind::Number(
-                    NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_),
-                ) => {}
+                ExprKind::Number(num)
+                    if matches!(num.as_ref(), NumberLiteral::Integer { .. } | NumberLiteral::UnbasedUnsized(_)) =>
+                {}
                 _ => {
                     let src = resolve_bit(input, scope).ok_or(Reason::Opaque)?;
                     push(reads, bits(src.sig_id as usize, src.bit, src.bit, widths)?)?;
