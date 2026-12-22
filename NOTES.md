@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate a constant select's index, bounds and width at their own width in
+  compiled code. `v[3'd7:(3'd7 + 3'd2)]` is `v[7:1]`, and
+  `v[1 +: (2'd3 + 2'd3)]` is two bits wide. Replication counts and cast sizes
+  follow the same rule, and a constant index of more than 32 bits reads x
+  (§11.5.1, §11.6.1).
 - Resolve UDP terminal indices using SystemVerilog expression widths.
 - Resolve each continuous unpacked-slice driver per element and model trireg
   charge decay.
@@ -96,6 +101,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile stores through a bit-select or a constant part-select of a vector
+  with an ascending range (`logic [0:63] v; assign v[0:7] = a;`), and into a
+  whole element of an unpacked array of such vectors (§7.4.1, §11.5.1).
 - Share UDP definitions and compact UDP lookup tables.
 - Avoid mirroring the full signal table for each `$monitor` time slot.
 - Visit each type-wide bind target once per directive and resolution pass,

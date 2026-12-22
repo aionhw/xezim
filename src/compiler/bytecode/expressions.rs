@@ -1523,8 +1523,8 @@ impl<'a> BytecodeCompiler<'a> {
                 if let ExprKind::Ident(h) = &expr.kind {
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
                         if let Some(&bank) = self.local_array_regs.get(&h.path[0].name.name) {
-                            if let Some(iv) = self.fold_const(index).and_then(|v| v.to_u64()) {
-                                let slot = (iv as i64) - bank.lo;
+                            if let Some(iv) = self.fold_select_i64(index) {
+                                let slot = iv - bank.lo;
                                 if slot < 0 || slot as usize >= bank.len {
                                     self.bail("local_array_oob");
                                     return None;
@@ -1772,7 +1772,7 @@ impl<'a> BytecodeCompiler<'a> {
                         // 0 here, so the run-time path below takes it.
                         if !self.is_xz_literal(index)
                             && let Some(idx) = self.plain_const_index(index).or_else(|| {
-                                self.fold_const(index).as_ref().and_then(Self::exact_index_value)
+                                self.fold_select_i64(index)
                             })
                         {
                             let base = self.compile_expr(expr, 0)?;
@@ -1983,21 +1983,20 @@ impl<'a> BytecodeCompiler<'a> {
                     ExprKind::Ident(h) => self.declared_low_bound(h),
                     _ => 0,
                 };
-                if let Some(idx) = self.eval_const_expr(index) {
+                if let Some(idx) = self.eval_const_bound(index) {
                     let dest = self.alloc_reg();
-                    // Saturate rather than wrap: an out-of-range declared index
-                    // is already x-valued, and a negative operand would read as
-                    // a huge unsigned bit position.
+                    // An index of more than 32 bits names no bit; neither does
+                    // one below the declared low bound.
                     let phys = match sel_dim {
-                        Some(d) => Self::label_to_phys(d, idx as i64),
-                        None => idx as i64 - base_lo,
+                        _ if idx.unsigned_abs() > u64::from(u32::MAX) => None,
+                        Some(d) => u32::try_from(Self::label_to_phys(d, idx)).ok(),
+                        None => u32::try_from(idx - base_lo).ok(),
                     };
-                    if phys < 0 {
-                        // §11.5.1: below the declared low bound reads x.
-                        self.emit(Insn::LoadConst(dest, Box::new(Value::new(1))));
-                        return Some(dest);
-                    }
-                    self.emit(Insn::BitSelectConst(dest, base, phys as u32));
+                    // §11.5.1: such a select reads x.
+                    self.emit(match phys {
+                        Some(phys) => Insn::BitSelectConst(dest, base, phys),
+                        None => Insn::LoadConst(dest, Box::new(Value::new(1))),
+                    });
                     return Some(dest);
                 }
                 let idx = self.compile_expr(index, 0)?;
@@ -2173,7 +2172,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // `sig[idx +: W]` / `sig[idx -: W]` — W must be constant.
                     // Emit idx register, then compute hi/lo via Add/Sub with a
                     // const (W-1), and reuse existing RangeSelect insn.
-                    let width = match self.eval_const_expr(right) {
+                    let width = match self.eval_const_self(right) {
                         Some(w) if w > 0 => w,
                         _ => {
                             self.bail("RangeSelect_width_nonconst");
@@ -2204,7 +2203,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // A constant base index (genvar-unrolled `x[n*W +: W]`)
                     // gives static bounds: select the range directly instead
                     // of computing `idx*W + W-1` in registers on every eval.
-                    if let Some(c) = self.fold_const(left).and_then(|v| v.to_i64()) {
+                    if let Some(c) = self.fold_select_i64(left) {
                         let (l, r) = if *kind == RangeKind::IndexedUp {
                             (c + width as i64 - 1, c)
                         } else {
@@ -2285,7 +2284,7 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("Repl_string");
                     return None;
                 }
-                let n = match self.eval_const_expr(count) {
+                let n = match self.eval_const_self(count) {
                     Some(val) => val,
                     _ => {
                         self.bail("Replication_nonconst_count");
@@ -2483,8 +2482,8 @@ impl<'a> BytecodeCompiler<'a> {
                 // `{<<N{…}}`: N must be a constant to know the chunking.
                 let slice = match slice_size {
                     None => 1u32,
-                    Some(e) => match self.fold_const(e).and_then(|v| v.to_u64()) {
-                        Some(n) if n > 0 && n <= u32::MAX as u64 => n as u32,
+                    Some(e) => match self.fold_select_i64(e) {
+                        Some(n) if n > 0 && n <= i64::from(u32::MAX) => n as u32,
                         _ => {
                             self.bail("Stream_slice_nonconst");
                             return None;
@@ -2638,7 +2637,7 @@ impl<'a> BytecodeCompiler<'a> {
                 "$__xz_size_cast" => {
                     // §6.24.1 `N'(x)`: evaluate x in context width N,
                     // then resize. N is a constant expression, folded here.
-                    let n = args.first().and_then(|a| self.eval_const_expr(a));
+                    let n = args.first().and_then(|a| self.eval_const_self(a));
                     let Some(n) = n.filter(|&n| n > 0) else {
                         self.bail("SystemCall_size_cast_width");
                         return None;

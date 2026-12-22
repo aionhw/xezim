@@ -1853,8 +1853,12 @@ impl<'a> BytecodeCompiler<'a> {
             let bounds = if decl.dimensions.len() == 1 {
                 match &decl.dimensions[0] {
                     UD::Range { left, right, .. } => {
-                        let l = self.fold_const(left).and_then(|v| v.to_u64());
-                        let r = self.fold_const(right).and_then(|v| v.to_u64());
+                        let l = self
+                            .fold_select_i64(left)
+                            .and_then(|v| u64::try_from(v).ok());
+                        let r = self
+                            .fold_select_i64(right)
+                            .and_then(|v| u64::try_from(v).ok());
                         match (l, r) {
                             (Some(l), Some(r)) => {
                                 let (lo, hi) = (l.min(r) as i64, l.max(r) as i64);
@@ -1864,8 +1868,8 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     UD::Expression { expr, .. } => self
-                        .fold_const(expr)
-                        .and_then(|v| v.to_u64())
+                        .fold_select_i64(expr)
+                        .and_then(|n| u64::try_from(n).ok())
                         .filter(|&n| n > 0)
                         .map(|n| (0i64, n as usize, false)),
                     _ => None,

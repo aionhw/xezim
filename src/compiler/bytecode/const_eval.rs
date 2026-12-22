@@ -242,13 +242,20 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         let pv = self.lookup_param_value(h)?;
-        let (_, layout) = self.packed_struct_layout_for_hier(h)?;
+        let (key, layout) = self.packed_struct_layout_for_hier(h)?;
         let f = layout.get(member)?;
         let (off, w) = (f.offset, f.width);
         if w == 0 || off.checked_add(w)? > pv.width {
             return None;
         }
-        Some(pv.range_select((off + w - 1) as usize, off as usize))
+        let mut v = pv.range_select((off + w - 1) as usize, off as usize);
+        // §7.2.1, §6.11.3: the member has its declared sign.
+        v.is_signed = self
+            .param_decl_types
+            .and_then(|t| t.get(&key).or_else(|| t.get(&h.path.last()?.name.name)))
+            .and_then(|dt| self.decl_member_signed(dt, member))
+            .unwrap_or(false);
+        Some(v)
     }
 
     /// `fold_const` as a signed 64-bit integer (x/z or too wide: None).
@@ -272,21 +279,57 @@ impl<'a> BytecodeCompiler<'a> {
     /// 4294967295 and a write like `x[4:-1] = v` was dropped with a width
     /// of -4 (§11.5.1 keeps the in-range bits).
     pub(super) fn eval_const_bound(&self, e: &Expression) -> Option<i64> {
+        // §11.6.1: a bound is evaluated at its own width, so in
+        // `v[(3'd7 + 3'd2):3'd7]` the sum is 1. One that lies outside `i64`
+        // names no bit of any vector and does not fold.
+        match self.fold_self_index(e) {
+            Some(v) => i64::try_from(v).ok(),
+            None => self.eval_const_bound_wide(e),
+        }
+    }
+
+    /// §11.5.1, §11.6.1: a constant that nothing around it sizes: an index, a
+    /// bound or the width of a select, a replication count, the size of a
+    /// cast. It is evaluated at its own width as a bound is: `(2'd3 + 2'd3)`
+    /// is 2. `None` unless it folds to a value that fits `u32`.
+    pub(super) fn eval_const_self(&self, e: &Expression) -> Option<u32> {
+        match self.fold_self_index(e) {
+            Some(v) => u32::try_from(v).ok(),
+            None => self.eval_const_expr(e),
+        }
+    }
+
+    /// §11.5.1, §11.6.1: a constant index, base or width of a select at its
+    /// own width, as `eval_const_bound` takes a bound; as `fold_const` has it
+    /// for what `fold_self_index` does not model. A constant folded from the
+    /// leaves up gives each operator its operands' width, so in
+    /// `(P + P) / 1` with a 3-bit `P` of 5 the sum was 2 instead of 10.
+    pub(super) fn fold_select_i64(&mut self, e: &Expression) -> Option<i64> {
+        match self.fold_self_index(e) {
+            Some(v) => i64::try_from(v).ok(),
+            None => self.fold_const_i64(e),
+        }
+    }
+
+    /// `eval_const_bound` in 64-bit integers, for an expression with a part
+    /// that `fold_self_index` does not model. Its other parts fold here too:
+    /// their own widths are not the whole expression's (§11.6.1).
+    fn eval_const_bound_wide(&self, e: &Expression) -> Option<i64> {
         match &e.kind {
-            ExprKind::Paren(inner) => self.eval_const_bound(inner),
+            ExprKind::Paren(inner) => self.eval_const_bound_wide(inner),
             ExprKind::Unary {
                 op: UnaryOp::Minus,
                 operand,
-            } => Some(self.eval_const_bound(operand)?.wrapping_neg()),
+            } => Some(self.eval_const_bound_wide(operand)?.wrapping_neg()),
             ExprKind::Unary {
                 op: UnaryOp::Plus,
                 operand,
-            } => self.eval_const_bound(operand),
+            } => self.eval_const_bound_wide(operand),
             ExprKind::Binary { op, left, right }
                 if matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul) =>
             {
-                let l = self.eval_const_bound(left)?;
-                let r = self.eval_const_bound(right)?;
+                let l = self.eval_const_bound_wide(left)?;
+                let r = self.eval_const_bound_wide(right)?;
                 Some(match op {
                     BinaryOp::Add => l.wrapping_add(r),
                     BinaryOp::Sub => l.wrapping_sub(r),
@@ -315,15 +358,408 @@ impl<'a> BytecodeCompiler<'a> {
             // type cast. A bound that did not fold sized the target as 32
             // bits, so `assign a[unsigned'(63):0] = v` wrote half of `a`.
             ExprKind::SystemCall(bx_system_call3) if bx_system_call3.name.as_str() == "$unsigned" && bx_system_call3.args.len() == 1 => {
-                self.eval_const_bound(&bx_system_call3.args[0]).filter(|&v| v >= 0)
+                self.eval_const_bound_wide(&bx_system_call3.args[0]).filter(|&v| v >= 0)
             }
             ExprKind::SystemCall(bx_system_call4) if bx_system_call4.name.as_str() == "$__xz_type_cast" && bx_system_call4.args.len() == 2 => {
                 let bits = cast_target_int_bits(&bx_system_call4.args[0])?;
-                let v = self.eval_const_bound(&bx_system_call4.args[1])?;
+                let v = self.eval_const_bound_wide(&bx_system_call4.args[1])?;
                 (v >= 0 && (bits >= 64 || v < (1i64 << (bits - 1)))).then_some(v)
             }
             _ => self.eval_const_expr(e).map(|v| v as i64),
         }
+    }
+
+    /// §11.5.1, §11.6.1, §11.8.1: the value of a constant index or
+    /// part-select bound, evaluated at its own self-determined width and
+    /// signedness: `P7 + 3'd1` with a 3-bit `P7` of 7 is 0, `-3'd1` is 7,
+    /// `3'sb111` is -1 and `33'h1_0000_0003` keeps bit 32. `eval_const_bound_wide`
+    /// folds in 64-bit integers and `eval_const_expr` in 32 bits, so neither
+    /// gives that value. `None` for an operand with an x or z bit, one wider
+    /// than 64 bits, and any operator not modelled here; such an index stays
+    /// a run-time one.
+    pub(super) fn fold_self_index(&self, e: &Expression) -> Option<i128> {
+        let (w, signed) = self.self_index_type(e)?;
+        self.self_index_value(e, w, signed)
+    }
+
+    /// The bits, width and signedness of a constant operand of an index: a
+    /// literal, a parameter or an unrolled loop's index.
+    fn self_index_leaf(&self, e: &Expression) -> Option<(u64, u32, bool)> {
+        let v = match &e.kind {
+            ExprKind::Number(n) => self.eval_number_static(n)?,
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let name = h.path[0].name.name.as_str();
+                // A `foreach` index is an `int` (§12.7.3).
+                if let Some(&k) = self.const_var_binds.get(name) {
+                    return Some((u64::from(k as u32), 32, true));
+                }
+                match self.local_const_vars.get(name) {
+                    Some(v) => v.clone(),
+                    None if self.frame_bound_target(e) || self.local_var_reg_of(h).is_some() => {
+                        return None;
+                    }
+                    None => self.lookup_param_value(h)?,
+                }
+            }
+            ExprKind::Ident(h) => self
+                .lookup_param_value(h)
+                .or_else(|| self.const_param_member_path(h))?,
+            ExprKind::MemberAccess(m) => self.const_param_member(&m.expr, &m.member.name)?,
+            _ => return None,
+        };
+        if v.has_xz() || v.is_real || v.is_fill || v.width == 0 || v.width > 64 {
+            return None;
+        }
+        Some((v.to_u64()?, v.width, v.is_signed))
+    }
+
+    /// §11.6.1, §11.8.1: the self-determined width and signedness of a
+    /// constant index expression `fold_self_index` evaluates.
+    fn self_index_type(&self, e: &Expression) -> Option<(u32, bool)> {
+        let t = match &e.kind {
+            ExprKind::Number(_) | ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                let (_, w, s) = self.self_index_leaf(e)?;
+                (w, s)
+            }
+            ExprKind::Paren(inner) => self.self_index_type(inner)?,
+            ExprKind::Unary {
+                op: UnaryOp::Plus | UnaryOp::Minus | UnaryOp::BitNot,
+                operand,
+            } => self.self_index_type(operand)?,
+            ExprKind::Binary { op, left, right } => match op {
+                BinaryOp::Add
+                | BinaryOp::Sub
+                | BinaryOp::Mul
+                | BinaryOp::Div
+                | BinaryOp::Mod
+                | BinaryOp::BitAnd
+                | BinaryOp::BitOr
+                | BinaryOp::BitXor
+                | BinaryOp::BitXnor => {
+                    let (lw, ls) = self.self_index_type(left)?;
+                    let (rw, rs) = self.self_index_type(right)?;
+                    (lw.max(rw), ls && rs)
+                }
+                // The shift amount and the exponent are self-determined
+                // (§11.4.10, §11.6.1).
+                BinaryOp::Power
+                | BinaryOp::ShiftLeft
+                | BinaryOp::ShiftRight
+                | BinaryOp::ArithShiftLeft
+                | BinaryOp::ArithShiftRight => {
+                    self.self_index_type(right)?;
+                    self.self_index_type(left)?
+                }
+                // A comparison or logical operator gives one unsigned bit.
+                BinaryOp::Eq
+                | BinaryOp::Neq
+                | BinaryOp::CaseEq
+                | BinaryOp::CaseNeq
+                | BinaryOp::Lt
+                | BinaryOp::Leq
+                | BinaryOp::Gt
+                | BinaryOp::Geq
+                | BinaryOp::LogAnd
+                | BinaryOp::LogOr => {
+                    self.self_index_type(left)?;
+                    self.self_index_type(right)?;
+                    (1, false)
+                }
+                _ => return None,
+            },
+            // §11.4.9: a reduction gives one unsigned bit, as `!` does.
+            ExprKind::Unary {
+                op:
+                    UnaryOp::LogNot
+                    | UnaryOp::BitAnd
+                    | UnaryOp::BitNand
+                    | UnaryOp::BitOr
+                    | UnaryOp::BitNor
+                    | UnaryOp::BitXor
+                    | UnaryOp::BitXnor,
+                operand,
+            } => {
+                self.self_index_type(operand)?;
+                (1, false)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.self_index_type(condition)?;
+                let (tw, ts) = self.self_index_type(then_expr)?;
+                let (ew, es) = self.self_index_type(else_expr)?;
+                (tw.max(ew), ts && es)
+            }
+            ExprKind::Concatenation(parts) if !parts.is_empty() => {
+                let mut w = 0u32;
+                for p in parts {
+                    w += self.self_index_type(p)?.0;
+                }
+                (w, false)
+            }
+            ExprKind::SystemCall(call) if call.args.len() == 1 => match call.name.as_str() {
+                "$clog2" => (32, true),
+                name @ ("$signed" | "$unsigned") => {
+                    (self.self_index_type(&call.args[0])?.0, name == "$signed")
+                }
+                name if Self::is_int_query(name) => (32, true),
+                _ => return None,
+            },
+            ExprKind::SystemCall(call) if Self::is_int_query(call.name.as_str()) => (32, true),
+            ExprKind::SystemCall(call)
+                if call.name.as_str() == "$__xz_type_cast" && call.args.len() == 2 =>
+            {
+                self.self_index_type(&call.args[1])?;
+                let ExprKind::TypeLiteral(dt) = &call.args[0].kind else {
+                    return None;
+                };
+                let signed = crate::compiler::elaborate::is_type_signed(dt);
+                (cast_target_int_bits(&call.args[0])?, signed)
+            }
+            _ => return None,
+        };
+        (t.0 > 0 && t.0 <= 64).then_some(t)
+    }
+
+    /// The value of `e` with its context-determined operands extended to
+    /// `w` bits, signed or not (§11.8.2), and every result kept to `w` bits.
+    fn self_index_value(&self, e: &Expression, w: u32, signed: bool) -> Option<i128> {
+        let mask = (1i128 << w) - 1;
+        let fit = |v: i128| {
+            let v = v & mask;
+            if signed && (v >> (w - 1)) & 1 == 1 {
+                v - (1i128 << w)
+            } else {
+                v
+            }
+        };
+        // An operand evaluated at its own width and signedness.
+        let own = |x: &Expression| {
+            let (xw, xs) = self.self_index_type(x)?;
+            Some((self.self_index_value(x, xw, xs)?, xw))
+        };
+        Some(match &e.kind {
+            ExprKind::Number(_) | ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                let (bits, lw, _) = self.self_index_leaf(e)?;
+                let v = i128::from(bits);
+                // Signed only when the whole expression is (§11.8.1).
+                if signed && (bits >> (lw - 1)) & 1 == 1 {
+                    fit(v - (1i128 << lw))
+                } else {
+                    fit(v)
+                }
+            }
+            ExprKind::Paren(inner) => self.self_index_value(inner, w, signed)?,
+            ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                operand,
+            } => i128::from(own(operand)?.0 == 0),
+            ExprKind::Unary {
+                op:
+                    op @ (UnaryOp::BitAnd
+                    | UnaryOp::BitNand
+                    | UnaryOp::BitOr
+                    | UnaryOp::BitNor
+                    | UnaryOp::BitXor
+                    | UnaryOp::BitXnor),
+                operand,
+            } => {
+                let (v, xw) = own(operand)?;
+                let all = (1i128 << xw) - 1;
+                let bits = v & all;
+                i128::from(match op {
+                    UnaryOp::BitAnd => bits == all,
+                    UnaryOp::BitNand => bits != all,
+                    UnaryOp::BitOr => bits != 0,
+                    UnaryOp::BitNor => bits == 0,
+                    UnaryOp::BitXor => bits.count_ones() % 2 == 1,
+                    _ => bits.count_ones() % 2 == 0,
+                })
+            }
+            ExprKind::Unary { op, operand } => {
+                let v = self.self_index_value(operand, w, signed)?;
+                match op {
+                    UnaryOp::Plus => v,
+                    UnaryOp::Minus => fit(v.wrapping_neg()),
+                    UnaryOp::BitNot => fit(!v),
+                    _ => return None,
+                }
+            }
+            ExprKind::Binary {
+                op: op @ (BinaryOp::LogAnd | BinaryOp::LogOr),
+                left,
+                right,
+            } => {
+                let (l, r) = (own(left)?.0 != 0, own(right)?.0 != 0);
+                let and = *op == BinaryOp::LogAnd;
+                i128::from(if and { l && r } else { l || r })
+            }
+            // §11.8.1: the operands of a comparison take their common width
+            // and sign among themselves.
+            ExprKind::Binary {
+                op:
+                    op @ (BinaryOp::Eq
+                    | BinaryOp::Neq
+                    | BinaryOp::CaseEq
+                    | BinaryOp::CaseNeq
+                    | BinaryOp::Lt
+                    | BinaryOp::Leq
+                    | BinaryOp::Gt
+                    | BinaryOp::Geq),
+                left,
+                right,
+            } => {
+                let (lw, ls) = self.self_index_type(left)?;
+                let (rw, rs) = self.self_index_type(right)?;
+                let (cw, cs) = (lw.max(rw), ls && rs);
+                let l = self.self_index_value(left, cw, cs)?;
+                let r = self.self_index_value(right, cw, cs)?;
+                i128::from(match op {
+                    BinaryOp::Eq | BinaryOp::CaseEq => l == r,
+                    BinaryOp::Neq | BinaryOp::CaseNeq => l != r,
+                    BinaryOp::Lt => l < r,
+                    BinaryOp::Leq => l <= r,
+                    BinaryOp::Gt => l > r,
+                    _ => l >= r,
+                })
+            }
+            ExprKind::Binary { op, left, right } => {
+                let l = self.self_index_value(left, w, signed)?;
+                match op {
+                    // §11.4.3: a negative exponent is left to the run time.
+                    BinaryOp::Power => {
+                        let (mut n, _) = own(right)?;
+                        if n < 0 {
+                            return None;
+                        }
+                        let (mut base, mut power) = (l & mask, 1i128);
+                        while n > 0 {
+                            if n & 1 == 1 {
+                                power = Self::mul_mod_bits(power, base, w);
+                            }
+                            base = Self::mul_mod_bits(base, base, w);
+                            n >>= 1;
+                        }
+                        fit(power)
+                    }
+                    BinaryOp::ShiftLeft
+                    | BinaryOp::ShiftRight
+                    | BinaryOp::ArithShiftLeft
+                    | BinaryOp::ArithShiftRight => {
+                        // The amount is unsigned whatever its type (§11.4.10).
+                        let (a, aw) = own(right)?;
+                        let a = (a & ((1i128 << aw) - 1)) as u128;
+                        let arith = signed && *op == BinaryOp::ArithShiftRight;
+                        match op {
+                            _ if a >= u128::from(w) => {
+                                if arith && l < 0 {
+                                    -1
+                                } else {
+                                    0
+                                }
+                            }
+                            BinaryOp::ShiftLeft | BinaryOp::ArithShiftLeft => fit(l << a),
+                            _ if arith => l >> a,
+                            _ => fit((l & mask) >> a),
+                        }
+                    }
+                    _ => {
+                        let r = self.self_index_value(right, w, signed)?;
+                        match op {
+                            BinaryOp::Add => fit(l.wrapping_add(r)),
+                            BinaryOp::Sub => fit(l.wrapping_sub(r)),
+                            BinaryOp::Mul => fit(l.wrapping_mul(r)),
+                            // §11.4.2: a zero divisor gives x.
+                            BinaryOp::Div => fit(l.checked_div(r)?),
+                            BinaryOp::Mod => fit(l.checked_rem(r)?),
+                            BinaryOp::BitAnd => fit(l & r),
+                            BinaryOp::BitOr => fit(l | r),
+                            BinaryOp::BitXor => fit(l ^ r),
+                            BinaryOp::BitXnor => fit(!(l ^ r)),
+                            _ => return None,
+                        }
+                    }
+                }
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                let pick = if own(condition)?.0 != 0 {
+                    then_expr
+                } else {
+                    else_expr
+                };
+                self.self_index_value(pick, w, signed)?
+            }
+            ExprKind::Concatenation(parts) => {
+                let mut v = 0i128;
+                for p in parts {
+                    let (pv, pw) = own(p)?;
+                    v = (v << pw) | (pv & ((1i128 << pw) - 1));
+                }
+                fit(v)
+            }
+            ExprKind::SystemCall(call) => match call.name.as_str() {
+                "$clog2" => fit(i128::from(self.fold_clog2(&call.args[0])?)),
+                name if Self::is_int_query(name) => return None,
+                // §6.24.1: the value a variable of the type holds once the
+                // operand is assigned to it, so the operand is evaluated at
+                // the wider of the two (§10.7).
+                "$__xz_type_cast" => {
+                    let (tw, ts) = self.self_index_type(e)?;
+                    let (xw, xs) = self.self_index_type(&call.args[1])?;
+                    let v = self.self_index_value(&call.args[1], tw.max(xw), xs)?;
+                    let bits = v & ((1i128 << tw) - 1);
+                    // Signed only when the whole expression is (§11.8.1).
+                    if ts && signed && (bits >> (tw - 1)) & 1 == 1 {
+                        fit(bits - (1i128 << tw))
+                    } else {
+                        fit(bits)
+                    }
+                }
+                _ => {
+                    let (v, aw) = own(&call.args[0])?;
+                    let bits = v & ((1i128 << aw) - 1);
+                    if signed && (bits >> (aw - 1)) & 1 == 1 {
+                        fit(bits - (1i128 << aw))
+                    } else {
+                        fit(bits)
+                    }
+                }
+            },
+            _ => return None,
+        })
+    }
+
+    /// §20.6.2, §20.7, §20.9: a system function that returns an `int`. Only
+    /// its type is known here, which is enough where its value isn't used:
+    /// in the arm that a constant condition does not select.
+    fn is_int_query(name: &str) -> bool {
+        matches!(
+            name,
+            "$bits"
+                | "$size"
+                | "$left"
+                | "$right"
+                | "$low"
+                | "$high"
+                | "$increment"
+                | "$dimensions"
+                | "$unpacked_dimensions"
+                | "$countones"
+                | "$countbits"
+        )
+    }
+
+    /// The low `w` (at most 64) bits of `a * b`, both within `w` bits.
+    fn mul_mod_bits(a: i128, b: i128, w: u32) -> i128 {
+        ((a as u128).wrapping_mul(b as u128) & ((1u128 << w) - 1)) as i128
     }
 
     /// §20.8.1: the operand of a `$clog2` that folds, as the unsigned value
@@ -386,8 +822,25 @@ impl<'a> BytecodeCompiler<'a> {
             // producing wrong results for `|(a[N-1:0] & b[N-1:0])`-shape
             // expressions. (Bug seen on c910 axi_fifo pop_req.)
             ExprKind::Binary { op, left, right } => {
-                // §11.8.1: relational operands determine their signedness
-                // and width among themselves, even in a select.
+                // §11.8.1: the operands of a comparison take their common
+                // width and sign among themselves, and those of `&&` and
+                // `||` their own, whatever is around them.
+                if matches!(
+                    op,
+                    BinaryOp::Eq
+                        | BinaryOp::Neq
+                        | BinaryOp::CaseEq
+                        | BinaryOp::CaseNeq
+                        | BinaryOp::Lt
+                        | BinaryOp::Leq
+                        | BinaryOp::Gt
+                        | BinaryOp::Geq
+                        | BinaryOp::LogAnd
+                        | BinaryOp::LogOr
+                ) && let Some(v) = self.fold_self_index(e)
+                {
+                    return u32::try_from(v).ok();
+                }
                 if matches!(op, BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq) {
                     let mut bindings = HashMap::default();
                     self.bind_relational_constants(e, &mut bindings)?;
@@ -509,8 +962,12 @@ impl<'a> BytecodeCompiler<'a> {
                 then_expr,
                 else_expr,
             } => {
-                let c = self.eval_const_expr(condition)?;
-                if c != 0 {
+                // §11.4.11: the condition is self-determined.
+                let c = match self.fold_self_index(condition) {
+                    Some(v) => v != 0,
+                    None => self.eval_const_expr(condition)? != 0,
+                };
+                if c {
                     self.eval_const_expr(then_expr)
                 } else {
                     self.eval_const_expr(else_expr)

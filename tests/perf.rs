@@ -116,3 +116,5 @@ mod struct_member_read_copies;
 mod array_elem_dyn_bit_store;
 #[path = "perf/sva_packed_member_clocks.rs"]
 mod sva_packed_member_clocks;
+#[path = "perf/ascending_select_stores.rs"]
+mod ascending_select_stores;

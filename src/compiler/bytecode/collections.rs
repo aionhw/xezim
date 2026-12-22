@@ -1661,8 +1661,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
         };
         // Constant index: a fixed slice [slot*ew +: ew].
-        if let Some(iv) = self.fold_const(index).and_then(|v| v.to_u64()) {
-            let d = i64::try_from(iv).ok()?;
+        if let Some(d) = self.fold_select_i64(index) {
             if d < lo_b || d > hi_b {
                 self.bail("member_coll_elem_packed_select");
                 return None;

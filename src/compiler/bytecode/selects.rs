@@ -82,12 +82,12 @@ impl<'a> BytecodeCompiler<'a> {
         base: &'e Expression,
         index: &Expression,
     ) -> Option<(&'e HierarchicalIdentifier, Vec<i64>)> {
-        let mut idxs = vec![self.eval_const_expr(index)? as i64];
+        let mut idxs = vec![i64::from(self.eval_const_self(index)?)];
         let mut cur = base;
         loop {
             match &cur.kind {
                 ExprKind::Index { expr, index } => {
-                    idxs.push(self.eval_const_expr(index)? as i64);
+                    idxs.push(i64::from(self.eval_const_self(index)?));
                     cur = expr.as_ref();
                 }
                 ExprKind::Ident(h) => {
@@ -431,7 +431,7 @@ impl<'a> BytecodeCompiler<'a> {
             .iter()
             .map(|e| {
                 (!self.is_xz_literal(e))
-                    .then(|| self.eval_const_expr(e).map(|v| v as i64))
+                    .then(|| self.eval_const_self(e).map(i64::from))
                     .flatten()
             })
             .collect();
