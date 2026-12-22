@@ -595,6 +595,12 @@ fn analyze<const COUNT: bool>(
                 push(reads, bits(src.sig_id as usize, src.bit, src.bit, widths)?)?;
                 push(writes, bits(dst.sig_id as usize, dst.bit, dst.bit, widths)?)?;
             }
+            FusedGate::UdpCombLut { dst, ref inputs, .. } => {
+                for input in inputs.iter() {
+                    push(reads, bits(input.sig_id as usize, input.bit, input.bit, widths)?)?;
+                }
+                push(writes, bits(dst.sig_id as usize, dst.bit, dst.bit, widths)?)?;
+            }
             FusedGate::Bin2 { .. } | FusedGate::Mux2 { .. } | FusedGate::UdpLut3 { .. } => {
                 return Err(Reason::UnsupportedEntry);
             }
