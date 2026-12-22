@@ -828,12 +828,23 @@ impl Simulator {
                 self.record_ast_loop_heat(rp_it);
             }
             StatementKind::Forever { body } => {
+                let loop_limit = procedural_loop_limit();
                 let mut i: u64 = 0;
                 loop {
-                    if i > 100000 || self.finished || self.time > self.max_time {
+                    if self.finished || self.time > self.max_time {
                         break;
                     }
                     i += 1;
+                    // §12.7.2: a `forever` genuinely runs to the end of the
+                    // simulation; the only guard is the opt-in
+                    // `XEZIM_LOOP_LIMIT` this loop shares with `for`/`while`/
+                    // `do-while` (a timing-free `forever` that never yields
+                    // would otherwise spin for ever). Unset, there is no
+                    // limit but Ctrl-C still stops it.
+                    if i > loop_limit {
+                        self.report_loop_limit("forever", stmt, loop_limit);
+                        break;
+                    }
                     if i & LOOP_INTERRUPT_POLL_MASK == 0 && loop_stop_requested() {
                         self.take_interrupt();
                         break;
@@ -3425,17 +3436,25 @@ impl Simulator {
     }
 }
 
-/// §12.7: a `for`, `while` or `do-while` loop runs until its condition is
-/// false, however many passes that takes. `XEZIM_LOOP_LIMIT=<n>` opts into a
-/// guard against a zero-delay loop that never ends; without it there is no
-/// limit. Ctrl-C still stops a loop that never ends.
+/// §12.7: a `for`, `while`, `do-while` or `forever` loop runs until its
+/// condition ends (for `forever`, until a `break` or the end of the
+/// simulation), however many passes that takes. `XEZIM_LOOP_LIMIT=<n>` opts
+/// into a guard against a zero-delay loop that never ends; without it there
+/// is no limit (the default is effectively unlimited, `u64::MAX`), and an
+/// explicit `XEZIM_LOOP_LIMIT=0` likewise disables the guard. Ctrl-C still
+/// stops a loop that never ends.
 fn procedural_loop_limit() -> u64 {
     static LOOP_LIMIT_ENV: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     *LOOP_LIMIT_ENV.get_or_init(|| {
-        std::env::var("XEZIM_LOOP_LIMIT")
+        // Unset, unparseable, and an explicit 0 all mean "guard off" (no
+        // limit); any other value is the pass cap.
+        match std::env::var("XEZIM_LOOP_LIMIT")
             .ok()
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(u64::MAX)
+            .and_then(|s| s.trim().parse::<u64>().ok())
+        {
+            None | Some(0) => u64::MAX,
+            Some(n) => n,
+        }
     })
 }
 
@@ -3443,7 +3462,8 @@ impl Simulator {
     /// The `XEZIM_LOOP_LIMIT` guard tripped. Cutting the loop short and
     /// running on would leave whatever state the unfinished loop had made,
     /// so end the run with an error that names the loop, as a timing-free
-    /// `forever` that never yields does.
+    /// `forever` that never yields (and never advances the simulation)
+    /// does.
     #[cold]
     #[inline(never)]
     fn report_loop_limit(&mut self, kind: &str, stmt: &Statement, limit: u64) {
@@ -3456,7 +3476,7 @@ impl Simulator {
             self.time
         );
         eprintln!(
-            "               Unset XEZIM_LOOP_LIMIT, or raise it, to let the loop run to its end (§12.7)."
+            "               Unset XEZIM_LOOP_LIMIT, set it to 0, or raise it, to let the loop run to its end (§12.7)."
         );
         self.abort_run();
     }

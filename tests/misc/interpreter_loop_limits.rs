@@ -1,6 +1,10 @@
-//! §12.7: a `for`, `while` or `do-while` loop runs until its condition is
-//! false. Verify the final memory write and check that the opt-in
-//! `XEZIM_LOOP_LIMIT` guard reports an error when exceeded.
+//! §12.7: a `for`, `while`, `do-while` or `forever` loop runs until its
+//! condition ends (for `forever`, until a `break` or the end of the
+//! simulation). The interpreter used to stop a `forever` after a hard-coded
+//! 100,000 passes and cut `for`/`while`/`do-while` loops short (leaving the
+//! top of a >10M-word cleared memory x). `XEZIM_LOOP_LIMIT` is now an opt-in
+//! guard: off by default (unset or 0), a value of at least 1 caps the passes
+//! and a trip ends the run with an error.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -75,21 +79,9 @@ impl Drop for ScratchDir {
 }
 
 fn run_with_limit(src: &str, limit: &str) -> (bool, String) {
-    let dir = ScratchDir::new();
-    let sv_path = dir.0.join("top.sv");
-    std::fs::write(&sv_path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
-        .env("XEZIM_LOOP_LIMIT", limit)
-        .arg("--no-cache")
-        .arg("-s")
-        .arg("top")
-        .arg(&sv_path)
-        .output()
-        .expect("failed to run xezim");
-    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
-    s.push_str(&String::from_utf8_lossy(&out.stderr));
-    (out.status.success(), s)
+    run_with_limit_to(src, Some(limit))
 }
+
 
 /// `FIT` is a loop of exactly the limit's passes, which must end; `OVER` is
 /// a loop of the same kind one pass longer, which must trip the guard.
@@ -148,4 +140,108 @@ fn opt_in_guard_ends_the_run_with_an_error() {
         );
         assert!(!ok, "{kind}: the run fails\n{out}");
     }
+}
+
+/// A `forever` has no condition to size against, so the loop-limit guard and
+/// the lack of any hard-coded cap are exercised with the loop inside a cold
+/// (interpreted) task, where the interpreter's `Forever` arm runs. The task
+/// must end with a real control break; the value it breaks at is the lever
+/// for the reported location.
+#[test]
+fn forever_runs_past_the_old_cap_and_guards_when_opted_in() {
+    // Naturally ends at 150000, past the old hard-coded 100000-pass cut.
+    let natural = r#"
+module top;
+  int last = 0;
+  task automatic runit();
+    int n = 0;
+    forever begin
+      n++;
+      last = n;
+      if (n == 150000) break;
+    end
+  endtask
+  initial begin
+    runit();
+    $display("N %0d", last);
+  end
+endmodule
+"#;
+    // Default: no limit (the 100000 cap is gone) — runs to its natural end.
+    let (ok, out) = run_with_limit_to(natural, None);
+    assert!(ok && out.contains("N 150000"), "no cap: {out}");
+
+    // Opt-in guard: trips before an over-limit forever can break.
+    let over = r#"
+module top;
+  int last = 0;
+  task automatic runit();
+    int n = 0;
+    forever begin
+      n++;
+      last = n;
+      if (n == 5000) break;
+    end
+  endtask
+  initial begin
+    runit();
+    $display("OVER DONE %0d", last);
+  end
+endmodule
+"#;
+    let (ok, out) = run_with_limit_to(over, Some("2000"));
+    assert!(
+        out.contains("a `forever` loop") && out.contains("XEZIM_LOOP_LIMIT=2000"),
+        "names the loop and the limit: {out}"
+    );
+    assert!(!out.contains("OVER DONE"), "nothing runs after the cut loop: {out}");
+    assert!(!ok, "the run fails: {out}");
+
+    // A forever that breaks at exactly the limit ends cleanly.
+    let fit = r#"
+module top;
+  int last = 0;
+  task automatic runit();
+    int n = 0;
+    forever begin
+      n++;
+      last = n;
+      if (n == 1000) break;
+    end
+  endtask
+  initial begin
+    runit();
+    $display("FIT DONE %0d", last);
+  end
+endmodule
+"#;
+    let (ok, out) = run_with_limit_to(fit, Some("1000"));
+    assert!(ok && out.contains("FIT DONE 1000"), "a loop of exactly the limit ends: {out}");
+
+    // An explicit 0 disables the guard: a loop that would trip a positive
+    // limit runs to its natural end instead.
+    let (ok, out) = run_with_limit_to(over, Some("0"));
+    assert!(ok && out.contains("OVER DONE 5000"), "0 disables the guard: {out}");
+}
+
+/// Like `run_with_limit` but with an optional limit; `None` leaves the env
+/// var unset (guard off by default).
+fn run_with_limit_to(src: &str, limit: Option<&str>) -> (bool, String) {
+    let dir = ScratchDir::new();
+    let sv_path = dir.0.join("top.sv");
+    std::fs::write(&sv_path, src).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_xezim"));
+    if let Some(l) = limit {
+        cmd.env("XEZIM_LOOP_LIMIT", l);
+    }
+    let out = cmd
+        .arg("--no-cache")
+        .arg("-s")
+        .arg("top")
+        .arg(&sv_path)
+        .output()
+        .expect("failed to run xezim");
+    let mut s = String::from_utf8_lossy(&out.stdout).into_owned();
+    s.push_str(&String::from_utf8_lossy(&out.stderr));
+    (out.status.success(), s)
 }

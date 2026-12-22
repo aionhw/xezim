@@ -141,6 +141,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Forget a collected object's packed property shapes when a sweep frees its
   handle. An object that took the handle could read its packed properties
   with the old object's dimensions or signedness (§7.4.1, §8.4).
+- Run an interpreted `forever` to its natural end instead of stopping it
+  after a hard-coded 100,000 passes: a `forever` that counts past 100,000
+  to a real control `break` used to cut short (or, with a leaked `break`
+  flag, run nothing after the loop). It now shares the opt-in
+  `XEZIM_LOOP_LIMIT=<n>` guard with `for`/`while`/`do-while`: a loop still
+  running after `n` passes ends the simulation with an error naming it,
+  and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
+  guard (§12.7).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
