@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve UDP terminal indices using SystemVerilog expression widths.
+- Resolve each continuous unpacked-slice driver per element and model trireg
+  charge decay.
+- Evaluate independent UPF supply handles and voltage-specific PST states.
+  Apply isolation exclusions per lane.
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
@@ -85,8 +90,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
+**Command line**
+
+- Recompile artifacts and regenerate checkpoints for the updated format.
+
 **Performance**
 
+- Share UDP definitions and compact UDP lookup tables.
+- Avoid mirroring the full signal table for each `$monitor` time slot.
 - Compile a continuous assignment with one run-time delay, such as
   `assign #(d) y = a;` with a `real d` (§10.3.3), when its target is a whole
   net or a constant bit- or part-select of a vector, and a whole-net

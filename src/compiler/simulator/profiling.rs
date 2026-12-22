@@ -1181,6 +1181,12 @@ impl Simulator {
                                 r.push(bref(&inputs[i]));
                             }
                         }
+                        FusedGate::UdpCombLut { dst, inputs, .. } => {
+                            w.push(bref(dst));
+                            for b in inputs.iter() {
+                                r.push(bref(b));
+                            }
+                        }
                         #[allow(unreachable_patterns)]
                         _ => {
                             ranged = false;
@@ -2105,6 +2111,11 @@ impl Simulator {
                     add_bit(out, *b);
                 }
             }
+            FusedGate::UdpCombLut { inputs, .. } => {
+                for b in inputs.iter() {
+                    add_bit(out, *b);
+                }
+            }
         };
         // A delayed (SDF) gate re-schedules its output on every evaluation;
         // keep such designs on whole-signal edges.
@@ -2391,7 +2402,7 @@ impl Simulator {
             for e in self.comb_entries.iter_mut() {
                 if let CombItem::CtlGate { slot } = e.item {
                     e.item = CombItem::FusedGate {
-                        op: self.ctl_gates[slot as usize].op,
+                        op: self.ctl_gates[slot as usize].op.clone(),
                     };
                 }
             }
@@ -2579,7 +2590,7 @@ impl Simulator {
             picked.push((
                 eidx,
                 CtlGate {
-                    op: *op,
+                    op: op.clone(),
                     other,
                     hot: hot.sig_id,
                     pos: k as u32,
@@ -2625,7 +2636,7 @@ impl Simulator {
         edges: &mut [DepEdge],
         in_settle: bool,
     ) -> Option<BitRef> {
-        let g = self.ctl_gates[slot as usize];
+        let g = self.ctl_gates[slot as usize].clone();
         let o = self.signal_table[g.other.sig_id as usize].get_bit_code(g.other.bit as usize);
         let controlled = o == g.ctl;
         let (dst, new_bit) = match g.op {
@@ -2755,7 +2766,7 @@ impl Simulator {
     }
 
     pub(super) fn ctl_rearm(&mut self, slot: u32) {
-        let g = self.ctl_gates[slot as usize];
+        let g = &self.ctl_gates[slot as usize];
         let (lo, hi) = (g.pos as usize, (g.pos + g.npos) as usize);
         if let Some(es) = self.comb_dep_edges.get_mut(lo..hi) {
             for e in es {
@@ -4420,7 +4431,8 @@ impl Simulator {
                     FusedGate::Buf1 { dst, .. }
                     | FusedGate::Bin2 { dst, .. }
                     | FusedGate::Mux2 { dst, .. }
-                    | FusedGate::UdpLut3 { dst, .. } => *dst,
+                    | FusedGate::UdpLut3 { dst, .. }
+                    | FusedGate::UdpCombLut { dst, .. } => *dst,
                 };
                 let id = dst.sig_id as usize;
                 if self.signal_widths.get(id).copied().unwrap_or(1) > 1 {
@@ -5164,7 +5176,8 @@ impl Simulator {
                                 FusedGate::Buf1 { dst, .. }
                                 | FusedGate::Bin2 { dst, .. }
                                 | FusedGate::Mux2 { dst, .. }
-                                | FusedGate::UdpLut3 { dst, .. },
+                                | FusedGate::UdpLut3 { dst, .. }
+                                | FusedGate::UdpCombLut { dst, .. },
                             ) => dst.sig_id as usize,
                             None => 0,
                         };
@@ -5175,7 +5188,8 @@ impl Simulator {
                             FusedGate::Buf1 { dst, .. }
                             | FusedGate::Bin2 { dst, .. }
                             | FusedGate::Mux2 { dst, .. }
-                            | FusedGate::UdpLut3 { dst, .. } => dst.sig_id as usize,
+                            | FusedGate::UdpLut3 { dst, .. }
+                            | FusedGate::UdpCombLut { dst, .. } => dst.sig_id as usize,
                         };
                         self.name_for_id(id)
                     }
