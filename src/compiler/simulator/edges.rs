@@ -2412,6 +2412,33 @@ impl Simulator {
                 .map(|v| v == "1")
                 .unwrap_or(false)
         });
+        // A dirty-driven pass over no edge position (no edge-sensitive
+        // signal was written since the last detect) triggers no block: of
+        // the pass, only the covergroup sampling and the event-waiter drain
+        // at its end have work, so go there directly. The detect set-up
+        // costs more than the rest of such a pass, and most passes of a
+        // time step are like this.
+        if !waiters_first
+            && detect_subset.is_some_and(|s| s.is_empty())
+            && self.edge_blocks_with_iff.is_empty()
+            && self.edge_forced_fire.is_empty()
+        {
+            self.in_edge_block = true;
+            self.sample_edge_covergroups();
+            let _t_w = self.profile_timing.then(std::time::Instant::now);
+            let triggered_conts = self.drain_triggered_event_waiters();
+            if let Some(t) = _t_w {
+                self.prof_edge_waiters += t.elapsed().as_nanos() as u64;
+            }
+            self.edge_pass_depth -= 1;
+            self.in_edge_block = !outermost_pass;
+            // Part releases made in the pass are refreshed by the next settle.
+            if outermost_pass && !self.pending_repin_ids.is_empty() {
+                self.dirty_any = true;
+            }
+            self.run_edge_pass_conts(triggered_conts, false);
+            return;
+        }
         if waiters_first {
             // §19.5: event-driven covergroups sample the values current at
             // the clocking event — BEFORE same-edge process continuations
@@ -3957,6 +3984,16 @@ impl Simulator {
             self.dirty_any = true;
         }
 
+        self.run_edge_pass_conts(triggered_conts, waiters_first);
+    }
+
+    /// The end of an edge pass: run the event-waiter continuations it woke,
+    /// then any waiter those (or the pass's blocks) woke in turn.
+    fn run_edge_pass_conts(
+        &mut self,
+        triggered_conts: Vec<(usize, ProcCont)>,
+        waiters_first: bool,
+    ) {
         // Run the triggered waiter continuations IMMEDIATELY (active
         // region of current time-step, before apply_nba commits) so
         // their NBA pushes join the same nba_fast queue as the
