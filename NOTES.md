@@ -50,6 +50,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A known 1 in the condition of `?:` selects the first arm when other bits
   of the condition are x or z. Compiled continuous assignments and clocked
   blocks merged the two arms (§11.4.11).
+- Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
+  (overlapping conditions, and no-true-with-no-trailing-else) and fix the
+  §12.5.3 `priority case` false positive (overlapping case items are allowed;
+  only unique/unique0 flag multiple matches). Qualified `if`/`case` statements
+  are lowered back to the interpreter so the diagnostic checks are never dropped.
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
