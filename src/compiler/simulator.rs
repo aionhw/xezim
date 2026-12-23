@@ -442,6 +442,25 @@ macro_rules! sim_dbg_eprintln {
     };
 }
 
+/// `Value::raw_bits` with the inline case read in place. The core method is
+/// a call into another crate on every use, and edge detection, the NBA commit,
+/// the two-state loads and stores and the write bookkeeping read the planes of
+/// a (nearly always inline) signal value once per access. Same result for
+/// every storage kind: the inline planes, else the core method.
+pub(crate) trait RawBitsInline {
+    fn raw_bits_fast(&self) -> (u64, u64);
+}
+
+impl RawBitsInline for Value {
+    #[inline(always)]
+    fn raw_bits_fast(&self) -> (u64, u64) {
+        match self.inline_planes() {
+            Some(planes) => planes,
+            None => self.raw_bits(),
+        }
+    }
+}
+
 /// Write `signal_table[id]` and update the parallel `signal_has_xz`
 /// byte that the JIT inline X/Z prelude reads. Must be used in place
 /// of bare `write_sig!(self, id, val);` so the JIT bitmap stays
@@ -662,11 +681,13 @@ macro_rules! write_sig {
         {
             let __wsig_changed = $self.signal_table[__wsig_id] != __wsig_val;
             if __wsig_id < $self.signal_has_xz.len() {
-                $self.signal_has_xz[__wsig_id] = if __wsig_val.raw_bits().1 != 0 {
-                    1u8
-                } else {
-                    0u8
-                };
+                $self.signal_has_xz[__wsig_id] =
+                    if $crate::compiler::simulator::RawBitsInline::raw_bits_fast(&__wsig_val).1 != 0
+                    {
+                        1u8
+                    } else {
+                        0u8
+                    };
             }
             // JIT-redesign Stage 1 maintenance: keep signal_inline_bits in
             // sync with signal_table for the future JIT codegen path that

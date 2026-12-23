@@ -333,7 +333,7 @@ impl Simulator {
                 continue;
             }
             let lead = *slot;
-            if self.signal_table[sid].raw_bits() != self.signal_table[lead].raw_bits()
+            if self.signal_table[sid].raw_bits_fast() != self.signal_table[lead].raw_bits_fast()
                 || self.prev_val[sid] != self.prev_val[lead]
                 || self.prev_xz[sid] != self.prev_xz[lead]
             {
@@ -1968,7 +1968,7 @@ impl Simulator {
         if id >= self.signal_table.len() || id >= self.prev_val.len() || id >= self.prev_xz.len() {
             return;
         }
-        let (v, x) = self.signal_table[id].raw_bits();
+        let (v, x) = self.signal_table[id].raw_bits_fast();
         self.prev_val[id] = v;
         self.prev_xz[id] = x;
         if self.signal_widths.get(id).copied().unwrap_or(0) > 64 {
@@ -2512,7 +2512,7 @@ impl Simulator {
                 let Some(&sid) = self.edge_signal_ids.get(pos) else {
                     continue;
                 };
-                let (cur_v, cur_x) = self.signal_table[sid].raw_bits();
+                let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
                 let prev_v = self.prev_val[sid];
                 let prev_x = self.prev_xz[sid];
                 let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {
@@ -3030,7 +3030,7 @@ impl Simulator {
                     };
                     // Compute edge-fired booleans for this signal using SoA u64
                     // pairs; falls back to full Value compare for wide signals.
-                    let (cur_v, cur_x) = signal_table[sid].raw_bits();
+                    let (cur_v, cur_x) = signal_table[sid].raw_bits_fast();
                     let prev_v = prev_val_t[sid];
                     let prev_x = prev_xz_t[sid];
                     let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {

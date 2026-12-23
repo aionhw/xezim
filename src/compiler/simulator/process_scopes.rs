@@ -6585,7 +6585,7 @@ impl Simulator {
             prev_xz: &mut [u64],
             prev_wide: &mut HashMap<usize, Value>,
         ) {
-            let (v, x) = signal_table[id].raw_bits();
+            let (v, x) = signal_table[id].raw_bits_fast();
             prev_val[id] = v;
             prev_xz[id] = x;
             if signal_widths[id] > 64 {
@@ -6621,7 +6621,7 @@ impl Simulator {
                 if id >= lim {
                     // Out of range for at least one table: keep the original
                     // (indexing, therefore panicking) behavior.
-                    let (v, x) = st[id].raw_bits();
+                    let (v, x) = st[id].raw_bits_fast();
                     pv[id] = v;
                     px[id] = x;
                     if widths[id] > 64 {
@@ -6631,7 +6631,7 @@ impl Simulator {
                 }
                 // SAFETY: `id < lim <= len` of each of the four slices.
                 let sv = unsafe { st.get_unchecked(id) };
-                let (v, x) = sv.raw_bits();
+                let (v, x) = sv.raw_bits_fast();
                 unsafe {
                     *pv.get_unchecked_mut(id) = v;
                     *px.get_unchecked_mut(id) = x;
@@ -6692,7 +6692,7 @@ impl Simulator {
         prev_x: u64,
         prev_wide: Option<&Value>,
     ) -> bool {
-        let (cur_v, cur_x) = self.signal_table[id].raw_bits();
+        let (cur_v, cur_x) = self.signal_table[id].raw_bits_fast();
         // LogicBit at bit 0: One iff v&1==1 && x&1==0; Zero iff v&1==0 && x&1==0.
         let cb_one = (cur_v & 1) == 1 && (cur_x & 1) == 0;
         let cb_zero = (cur_v & 1) == 0 && (cur_x & 1) == 0;
