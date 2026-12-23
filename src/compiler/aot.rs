@@ -690,6 +690,16 @@ fn emit_insn_rust(
         }
     };
     let sref = |id: u32| -> String { sref64(id as u64) };
+    // §10.7, §11.8.1: the planes of `r` as a store writes them, a signed
+    // value sign-extended from its own width (see the cranelift
+    // `store_planes`). None when a signed value's width is unknown.
+    let st = |r: u16| -> Option<(String, String)> {
+        match (rs(r), rw(r)) {
+            (false, _) | (true, 64..) => Some((format!("r{r}v"), format!("r{r}x"))),
+            (true, 0) => None,
+            (true, w) => Some((format!("sext(r{r}v, {w})"), format!("sext(r{r}x, {w})"))),
+        }
+    };
     match insn {
         Nop | SetSigned(_) | ClearSigned(_) => {}
         DropXz(reg) => {
@@ -1211,6 +1221,7 @@ fn emit_insn_rust(
             );
         }
         BlockingAssign(sig, val, width) => {
+            let (sv, sx) = st(*val)?;
             // Native no-change precheck only when the store width matches
             // the signal's declared width (plane compare is exact then);
             // width 0 means "signal width" in the bridge, same condition.
@@ -1223,27 +1234,27 @@ fn emit_insn_rust(
                 } else {
                     (1u64 << effw) - 1
                 };
-                let _ = writeln!(w, "st4(sim, {sig}, r{val}v, r{val}x, {width}, {mask:#x});");
+                let _ = writeln!(w, "st4(sim, {sig}, {sv}, {sx}, {width}, {mask:#x});");
             } else {
-                let _ = writeln!(w, "(br().store4s)(sim, {sig}, r{val}v, r{val}x, {width});");
+                let _ = writeln!(w, "(br().store4s)(sim, {sig}, {sv}, {sx}, {width});");
             }
         }
         NbaAssign(sig, val, width) => {
+            let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
-            let _ = writeln!(w, "(br().nba4s)(sim, {sig}, r{val}v, r{val}x, {width});");
+            let _ = writeln!(w, "(br().nba4s)(sim, {sig}, {sv}, {sx}, {width});");
         }
         Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig, hi, lo, val) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
+            let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
-            let _ = writeln!(
-                w,
-                "(br().blk_range)(sim, {sig}, {hi}, {lo}, r{val}v, r{val}x);"
-            );
+            let _ = writeln!(w, "(br().blk_range)(sim, {sig}, {hi}, {lo}, {sv}, {sx});");
         }
         Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
+            let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
-                "(br().blk_range)(sim, {sig}, r{hi_r}v, r{lo_r}v, r{val}v, r{val}x);"
+                "(br().blk_range)(sim, {sig}, r{hi_r}v, r{lo_r}v, {sv}, {sx});"
             );
         }
         BlockingAssignBitDyn(sig, idx_r, val) => {
@@ -1263,24 +1274,29 @@ fn emit_insn_rust(
             if v.is_fill || v.is_real || v.width > 64 {
                 return None;
             }
-            let (vb, xb) = v.raw_bits();
+            let (mut vb, mut xb) = v.raw_bits();
+            // §10.7: a signed constant extends by its sign.
+            if v.is_signed && (1..64).contains(&v.width) {
+                let sh = 64 - v.width;
+                vb = (((vb << sh) as i64) >> sh) as u64;
+                xb = (((xb << sh) as i64) >> sh) as u64;
+            }
             let _ = writeln!(
                 w,
                 "(br().nba4s)(sim, {sig}, {vb:#x}u64, {xb:#x}u64, {width});"
             );
         }
         Insn::NbaAssignRange(b_nba_assign_range) => {let (sig, hi, lo, val) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
+            let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
-            let _ = writeln!(
-                w,
-                "(br().nba_range)(sim, {sig}, {hi}, {lo}, r{val}v, r{val}x);"
-            );
+            let _ = writeln!(w, "(br().nba_range)(sim, {sig}, {hi}, {lo}, {sv}, {sx});");
         }
         Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig, hi_r, lo_r, val) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
+            let (sv, sx) = st(*val)?;
             let sig = sref(*sig);
             let _ = writeln!(
                 w,
-                "(br().nba_range)(sim, {sig}, r{hi_r}v, r{lo_r}v, r{val}v, r{val}x);"
+                "(br().nba_range)(sim, {sig}, r{hi_r}v, r{lo_r}v, {sv}, {sx});"
             );
         }
         NbaAssignBitDyn(sig, idx_r, val) => {
@@ -1332,12 +1348,13 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
+            let (sv, sx) = st(*val_reg)?;
             let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
                  if r{idx_reg}x == 0 && eff >= {lo} && eff <= {hi} {{\n\
-                   (br().store4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{val_reg}v, r{val_reg}x, {width});\n\
+                   (br().store4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, {sv}, {sx}, {width});\n\
                  }}"
             );
         }
@@ -1351,12 +1368,13 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
+            let (sv, sx) = st(*val_reg)?;
             let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
                  if r{idx_reg}x == 0 && eff >= {lo} && eff <= {hi} {{\n\
-                   (br().nba4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{val_reg}v, r{val_reg}x, {width});\n\
+                   (br().nba4s)(sim, ({first_id} as i64 + (eff - {lo})) as u64, {sv}, {sx}, {width});\n\
                  }}"
             );
         }
@@ -1372,11 +1390,20 @@ fn emit_insn_rust(
                 first_id,
                 lo,
                 hi,
+                elem_w,
+                elem_signed,
                 elem_two_state,
                 ..
             } = arr.as_ref()
             else {
                 return None;
+            };
+            // §10.7: a signed element extends by its sign.
+            let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
+            let (ev, ex) = match (*elem_signed, ew) {
+                (false, _) | (true, 64..) => ("e.0".to_string(), "e.1".to_string()),
+                (true, 0) => return None,
+                (true, w) => (format!("sext(e.0, {w})"), format!("sext(e.1, {w})")),
             };
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
@@ -1393,7 +1420,7 @@ fn emit_insn_rust(
                  let eff = (t.0 & !t.1) as i64;\n\
                  if t.1 == 0 && eff >= {lo} && eff <= {hi} {{\n\
                    let e = ld(sim, ({first_id} as i64 + (eff - {lo})) as u64);\n\
-                   (br().nba4s)(sim, {dst_sig}, e.0, e.1, {width});\n\
+                   (br().nba4s)(sim, {dst_sig}, {ev}, {ex}, {width});\n\
                  }} else {{ (br().nba4s)(sim, {dst_sig}, 0u64, {xall:#x}u64, {width}); }}"
             );
         }
@@ -1409,12 +1436,13 @@ fn emit_insn_rust(
             // A dense array's BASE id is mapped like any other signal id: the
             // element address is base + (index - lo), so mapping the base
             // relocates the whole array for this block's instance.
+            let (sv, sx) = st(*val_reg)?;
             let first_id = sref64(*first_id as u64);
             let _ = writeln!(
                 w,
                 "let eff = (r{idx_reg}v & !r{idx_reg}x) as i64;\n\
                  if (r{idx_reg}x | r{hi_reg}x | r{lo_reg}x) == 0 && eff >= {lo} && eff <= {hi} {{\n\
-                   (br().nba_range)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{hi_reg}v, r{lo_reg}v, r{val_reg}v, r{val_reg}x);\n\
+                   (br().nba_range)(sim, ({first_id} as i64 + (eff - {lo})) as u64, r{hi_reg}v, r{lo_reg}v, {sv}, {sx});\n\
                  }}"
             );
         }

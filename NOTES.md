@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Extend a signed value narrower than its target by its sign in natively
+  compiled stores (`XEZIM_JIT=1`, `XEZIM_AOT=1`), and by an x or z sign bit in
+  nonblocking stores into array elements and parts of vectors (§10.7, §11.8.1).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
