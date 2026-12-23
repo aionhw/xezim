@@ -779,8 +779,8 @@ impl Simulator {
     }
 
     /// IEEE 1800-2023 §10.6.2: a constant bit- or part-select of a whole
-    /// NET (`w[0]`, `w[7:6]`, `w[i +: 2]`), or a member of a packed-struct
-    /// net (`w.a`, `u.o.hdr.v`): the net's id, its base identifier
+    /// continuously driven signal (`w[0]`, `w[7:6]`, `w[i +: 2]`), or a member of a packed-struct
+    /// signal (`w.a`, `u.o.hdr.v`): the signal id, its base identifier
     /// expression, and the physical (lo bit, width) selected.
     pub(in crate::compiler::simulator) fn force_select_range(
         &mut self,
@@ -813,8 +813,7 @@ impl Simulator {
             return None;
         }
         let name = self.resolve_hier_name(h).to_string();
-        if !self.module.nets.contains(&name)
-            || self.has_array_entry(&name)
+        if self.has_array_entry(&name)
             || self
                 .module
                 .packed_signal_elem_widths
@@ -826,7 +825,9 @@ impl Simulator {
             return None;
         }
         let id = *self.signal_name_to_id.get(name.as_str())?;
-        if is_packed_id(id) || id >= self.signal_widths.len() {
+        if is_packed_id(id) || id >= self.signal_widths.len()
+            || (!self.module.nets.contains(&name) && !self.cont_driven.contains(&id))
+        {
             return None;
         }
         let phys = |lab: i64| -> i64 {
@@ -853,12 +854,12 @@ impl Simulator {
         Some((id, (**base).clone(), lo as u32, (hi - lo + 1) as u32))
     }
 
-    /// IEEE 1800-2023 §10.6.2: a member of a packed-struct NET
+    /// IEEE 1800-2023 §10.6.2: a continuously driven packed member
     /// (`force w.a = 1`, `force u.o.hdr.v = 0`, nested members included).
     /// The member is a contiguous run of the net's bits (§7.2.1), so it is
     /// forced like a constant part-select: those bits take the forcing
     /// expression and the others keep following the net's drivers. `None`
-    /// for a whole signal, a non-struct member chain or a variable.
+    /// for a whole signal, a non-struct member chain or a procedurally driven variable.
     fn force_member_range(&mut self, lv: &Expression) -> Option<(usize, Expression, u32, u32)> {
         if let ExprKind::Ident(h) = &lv.kind
             && h.path.len() < 2
@@ -866,11 +867,13 @@ impl Simulator {
             return None;
         }
         let (name, lo, width) = self.packed_struct_member_slice(lv)?;
-        if width == 0 || !self.module.nets.contains(&name) || self.has_array_entry(&name) {
+        if width == 0 || self.has_array_entry(&name) {
             return None;
         }
         let id = *self.signal_name_to_id.get(name.as_str())?;
-        if is_packed_id(id) || id >= self.signal_widths.len() {
+        if is_packed_id(id) || id >= self.signal_widths.len()
+            || (!self.module.nets.contains(&name) && !self.cont_driven.contains(&id))
+        {
             return None;
         }
         if lo.checked_add(width)? > self.signal_widths[id] {

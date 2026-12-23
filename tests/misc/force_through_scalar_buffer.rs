@@ -150,3 +150,47 @@ module tb; mid i(); endmodule
     assert!(text.contains("F dc 33 33, 7f 73 73, 00 33"), "{text}");
     assert!(text.contains("R dc dc dc, 7f 7f 7f, 00 00"), "{text}");
 }
+
+/// §10.6.2: forcing a packed member must not modify the source of the
+/// continuous assignment or another destination fed by that source.
+#[test]
+fn force_on_a_struct_member_keeps_the_source_independent() {
+    let text = run(r#"
+typedef struct packed { logic [3:0] we, nx; } fields_t;
+module tb;
+  logic [7:0] src = 8'h12, other;
+  fields_t s;
+  assign s = src;
+  assign other = src;
+  initial begin
+    #1 force s.nx = 4'h9;
+    #1 $display("forced %h %h %h", src, other, s);
+    release s.nx;
+    #1 $display("released %h %h %h", src, other, s);
+    $finish;
+  end
+endmodule
+"#);
+    assert!(text.contains("forced 12 12 19"), "{text}");
+    assert!(text.contains("released 12 12 12"), "{text}");
+}
+
+#[test]
+fn forced_slice_tracks_unforced_bits_and_resumes_its_driver() {
+    let text = run(r#"
+module tb;
+  logic [7:0] src = 8'h12, dst;
+  assign dst = src;
+  initial begin
+    #1 force dst[3:0] = 4'h9;
+    #1 src = 8'h34;
+    #1 $display("changed %h %h", src, dst);
+    release dst[3:0];
+    #1 $display("released %h %h", src, dst);
+    $finish;
+  end
+endmodule
+"#);
+    assert!(text.contains("changed 34 39"), "{text}");
+    assert!(text.contains("released 34 34"), "{text}");
+}
