@@ -29,6 +29,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Validate UPF supply, isolation, and retention options and restrict
   PARTIAL_ON translation to supply-set and domain state evaluation
   (IEEE 1801 §6.14, §6.26, §6.41, §6.46, §6.49).
+- Keep the other bits of a formal, local or result of an inlined function
+  through a bit, part or member store: each z beside the written bits, and
+  each z in the stored value, turned into x (§6.3.1, §11.5.1).
 - Preserve signed and wide bit-select indices, including driver targets,
   event controls, and array element writes. Avoid overflowing signed
   constant division and remainder during elaboration (§5.7.1, §11.4.3,
