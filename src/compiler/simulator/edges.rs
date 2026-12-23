@@ -3867,36 +3867,46 @@ impl Simulator {
                     } else {
                         Some(self.take_process_context())
                     };
-                    let saved_hint = self.name_resolve_hint.borrow().clone();
                     // Same activation-scope install as run_process_stmts:
                     // the fallback stmts execute as THIS block's activation
                     // ("" for a top block — its own names are the
                     // bare keys), ratchet-proof against a mid-block
                     // hierarchical reference redirecting the block's bare
                     // names downward into an instance.
-                    let saved_activation_scope = self.activation_scope.replace(Some(
-                        self.edge_block_scope
-                            .get(bi)
-                            .cloned()
-                            .flatten()
-                            .unwrap_or_default(),
-                    ));
+                    //
                     // $time/%t in the fallback body must scale to THIS
                     // block's module timescale, and its assertions report
                     // THIS block's source file (see current_module_def,
                     // current_src_file): "" for a top block, so it does not
                     // take the unit of whichever process ran last.
-                    let scope = self.edge_block_scope.get(bi).cloned().flatten();
-                    if let Some(scope) = &scope {
-                        *self.name_resolve_hint.borrow_mut() = Some(scope.clone());
-                    }
-                    self.timescale_scope_override = Some(scope.unwrap_or_default());
+                    //
+                    // The three copies of the block's scope come from the
+                    // hint string pool and go back to it afterwards, so a
+                    // block in an instance allocates nothing per wake.
+                    let scope = self.edge_block_scope.get(bi).and_then(|s| s.as_deref());
+                    let activation =
+                        Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                    let ts_scope =
+                        Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                    let saved_hint = match scope {
+                        Some(scope) => {
+                            let hint = Self::pooled_string(&mut self.hint_string_pool, scope);
+                            self.name_resolve_hint.replace(Some(hint))
+                        }
+                        None => self.name_resolve_hint.borrow().clone(),
+                    };
+                    let saved_activation_scope = self.activation_scope.replace(Some(activation));
+                    self.timescale_scope_override = Some(ts_scope);
                     if !self.exec_bytecode(bi) {
                         self.exec_statement(&blocks[bi].stmt);
                     }
-                    self.timescale_scope_override = None;
-                    *self.name_resolve_hint.borrow_mut() = saved_hint;
-                    *self.activation_scope.borrow_mut() = saved_activation_scope;
+                    let pool = &mut self.hint_string_pool;
+                    Self::recycle_string(pool, self.timescale_scope_override.take());
+                    Self::recycle_string(pool, self.name_resolve_hint.replace(saved_hint));
+                    Self::recycle_string(
+                        pool,
+                        self.activation_scope.replace(saved_activation_scope),
+                    );
                     if let Some(ctx) = saved_context {
                         self.restore_process_context(ctx);
                     }
