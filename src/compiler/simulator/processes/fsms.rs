@@ -344,7 +344,7 @@ impl Simulator {
 
     pub(in crate::compiler::simulator) fn run_proc_fsm_inner(&mut self, pid: usize) {
         self.current_pid = pid;
-        if self.delay_pids.remove(&pid).is_none() {
+        if self.delay_pids.is_empty() || self.delay_pids.remove(&pid).is_none() {
             self.flush_deferred_asserts(pid);
         } else if !self.sva_proc_pending.is_empty() {
             self.sva_proc_pending.retain(|p| p.1 != pid);

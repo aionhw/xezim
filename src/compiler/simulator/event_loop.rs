@@ -810,18 +810,22 @@ impl Simulator {
     /// unchanged write is not progress. Explicit limits remain hard caps.
     pub(super) fn stall_pid_tripped(&mut self, pid: usize, current: Option<&ProcCont>) -> bool {
         let hits = self.stall_pid_hits.entry(pid).or_insert(0);
-        if *hits >= self.stall_limit {
-            if self.stall_limit_explicit {
-                return true;
-            }
-            let now = self.progress_state_hash(current).unwrap_or(0);
-            if now != 0 && self.stall_pid_state.get(&pid) == Some(&now) {
-                return true;
-            }
-            self.stall_pid_state.insert(pid, now);
-            self.stall_pid_hits.insert(pid, 0);
+        // Under the limit (every activation but a spinning one's): count it
+        // through the same probe.
+        if *hits < self.stall_limit {
+            *hits += 1;
+            return false;
         }
-        *self.stall_pid_hits.entry(pid).or_insert(0) += 1;
+        if self.stall_limit_explicit {
+            return true;
+        }
+        let now = self.progress_state_hash(current).unwrap_or(0);
+        if now != 0 && self.stall_pid_state.get(&pid) == Some(&now) {
+            return true;
+        }
+        self.stall_pid_state.insert(pid, now);
+        // The window starts over with this activation as its first hit.
+        self.stall_pid_hits.insert(pid, 1);
         false
     }
 
