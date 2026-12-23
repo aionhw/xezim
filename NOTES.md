@@ -423,6 +423,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   only commits delayed updates. The event-floor micro-benchmarks run 10–32%
   fewer instructions per wake (`XEZIM_EDGE_SMALL_PASS=0` and
   `XEZIM_QUIET_TICK=0` turn the first and last off for A/B checks).
+- Lower it again: an edge block's compiled delayed write or time read takes
+  its scope's timescale from a lookup made once per block, with no `log10`,
+  and such a block skips the scope set-up an AST fallback needs; a process
+  resumes without probing its empty bookkeeping tables; and the hot paths
+  read an inline signal value's planes without a call. The event-floor
+  micro-benchmarks (`bench/event_floor/`) run 2–10% fewer instructions per
+  wake, and a clocked RTL pipeline and an NBA fan-out 3% fewer per cycle.
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
