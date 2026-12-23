@@ -4626,6 +4626,11 @@ pub struct Simulator {
     /// `TsInsn::SaveSig` records (signal, value bits, x bits) for the
     /// evaluation in progress; restored on a bail, truncated on success.
     ts_save_list: Vec<(u32, u64, u64)>,
+    /// `TsInsn::DelayNba` schedules of the evaluation in progress, with the
+    /// value and delay `Value`s read when the instruction ran: made when the
+    /// run completes, dropped when it bails (the four-state re-run makes
+    /// them instead).
+    ts_dnba: Vec<(super::bytecode::NbaAssignDelayedRegData, Value, Value)>,
     /// Comb entry whose two-state stream is executing (u32::MAX for an
     /// edge block, whose runner sets the scope itself): a `TsInsn::Fallback`
     /// sets the `%m` buffer and the resolve hint from its scope, as the

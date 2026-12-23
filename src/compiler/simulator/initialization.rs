@@ -6404,6 +6404,7 @@ impl Simulator {
             ts_exec_aborted: false,
             ts_xread_bail: false,
             ts_save_list: Vec::new(),
+            ts_dnba: Vec::new(),
             ts_cur_eidx: u32::MAX,
             settle_entries_view: (std::ptr::null(), 0),
             #[cfg(feature = "opcode-census")]
