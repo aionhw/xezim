@@ -170,3 +170,5 @@ mod ascending_elem_selects;
 mod type_param_new_compiled;
 #[path = "perf/unpacked_array_copy_compiled.rs"]
 mod unpacked_array_copy_compiled;
+#[path = "perf/two_state_x_const_join.rs"]
+mod two_state_x_const_join;

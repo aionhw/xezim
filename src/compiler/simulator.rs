@@ -778,7 +778,8 @@ macro_rules! write_sig {
 // §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
 // §7.4.1, §11.5.1: selects of ascending-range array elements compile to bytecode.
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB11F";
+// §10.4.1, §12.4, §12.5: a block that reads an x or z preset after a join stays off the two-state path.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB120";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
