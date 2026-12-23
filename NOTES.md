@@ -50,6 +50,19 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A known 1 in the condition of `?:` selects the first arm when other bits
   of the condition are x or z. Compiled continuous assignments and clocked
   blocks merged the two arms (§11.4.11).
+- Parse and evaluate IEEE 1800-2023 §12.6.2/.3 `cond_predicate` chains —
+  pattern `matches` clauses and `&&&`-joined sequential-conjunction predicates —
+  in both `if` conditions and conditional `?:` predicates. Each successful clause
+  makes its `.name` pattern bindings visible to the remaining clauses and to the
+  then-branch / `?:` consequent (never into else), with short-circuiting on a
+  definite false clause and an ambiguous-X Boolean filter still exposing its
+  bindings. `a && &b` (whitespace-separated) is still parsed as logical-AND plus
+  an unary reduction, not as a `&&&` predicate.
+- Reject illegal IEEE 1800-2023 §12.8 jump statements: `break`/`continue`
+  outside a loop and inside a fork-join controlling an enclosing loop, and
+  `return` outside a task/function or inside a fork-join (matching
+  reference-simulator diagnostics); `randsequence`'s lowered `break` is exempt
+  and loops nested in a fork still accept their own break/continue.
 - Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
   (overlapping conditions, and no-true-with-no-trailing-else) and fix the
   §12.5.3 `priority case` false positive (overlapping case items are allowed;
