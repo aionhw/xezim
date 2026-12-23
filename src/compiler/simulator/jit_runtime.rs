@@ -1878,14 +1878,20 @@ impl Simulator {
     /// are unsized decimal literals. The flag says whether the answer may be
     /// kept on the node (`frame_var_width_static`).
     pub(super) fn frame_select_width(&self, expr: &Expression) -> Option<(u32, bool)> {
-        let lit = |e: &Expression| match &e.kind {
-            ExprKind::Number(bx_number2) => { let NumberLiteral::Integer {
+        let lit = |e: &Expression| {
+            let ExprKind::Number(number) = &e.kind else {
+                return None;
+            };
+            // Sized and based literals need the general width evaluator.
+            let NumberLiteral::Integer {
                 size: None,
                 base: NumberBase::Decimal,
                 value,
                 ..
-             } = &**bx_number2 else { unreachable!() }; value.replace('_', "").parse::<i64>().ok() },
-            _ => None,
+            } = &**number else {
+                return None;
+            };
+            value.replace('_', "").parse::<i64>().ok()
         };
         let (base, w) = match &expr.kind {
             ExprKind::Index { expr: base, .. } => (base, 1),
