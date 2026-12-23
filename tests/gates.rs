@@ -163,6 +163,8 @@ mod resistive_tran_strength;
 mod trireg_charge_decay;
 #[path = "gates/trireg_charge_strength.rs"]
 mod trireg_charge_strength;
+#[path = "gates/terminal_const_index.rs"]
+mod terminal_const_index;
 
 #[path = "gates/alias_implicit_net.rs"]
 mod alias_implicit_net;

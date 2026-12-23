@@ -170,15 +170,11 @@ impl Simulator {
                 );
             }
             // Resolve output + input terminals to single bit refs. A constant
-            // arithmetic bit-select (`z[(g+5)%32]`, `v[W-1]`) is pre-folded to
-            // a literal index first: `try_resolve_bit_ref` resolves a plain
-            // literal index but deliberately leaves arithmetic indices
-            // unresolved (the JIT lane coalescer relies on that, so the fold
-            // must stay scoped to UDP terminals).
-            let out_folded = self
-                .fold_const_select_index(&inst.output, "")
-                .unwrap_or_else(|| inst.output.clone());
-            let out_ref = match self.try_resolve_bit_ref(&out_folded, None) {
+            // arithmetic bit-select (`z[(g+5)%32]`, `v[W-1]`) is folded to a
+            // literal index in `resolve_terminal_bit`, not in
+            // `try_resolve_bit_ref`: the JIT lane coalescer relies on that
+            // leaving arithmetic indices unresolved.
+            let out_ref = match self.resolve_terminal_bit(&inst.output) {
                 Some(b) => {
                     if pv {
                         eprintln!(
@@ -206,12 +202,7 @@ impl Simulator {
             let mut in_refs = Vec::with_capacity(inst.inputs.len());
             let mut bad: Option<(usize, String)> = None;
             for (ti, e) in inst.inputs.iter().enumerate() {
-                // Pre-fold a constant arithmetic bit-select index to a literal
-                // so `x[(g+5)%32]` resolves to a single 1-bit net.
-                let folded = self
-                    .fold_const_select_index(e, "")
-                    .unwrap_or_else(|| e.clone());
-                if let Some(b) = self.try_resolve_bit_ref(&folded, None) {
+                if let Some(b) = self.resolve_terminal_bit(e) {
                     if self
                         .module
                         .implicit_nets
@@ -236,6 +227,21 @@ impl Simulator {
                 // encode it as a sentinel BitRef — sig_id=u32::MAX, bit =
                 // the 4-state code — read directly by eval_udp and skipped
                 // by dependency registration (a constant never changes).
+                // §11.5.1: so is a select that names no bit, which reads x.
+                if self.const_select_names_no_bit(e) {
+                    if pv {
+                        eprintln!(
+                            "[primitive-verbose]   in#{} -> constant x (the select names no bit)",
+                            ti
+                        );
+                    }
+                    pv_const_terms += 1;
+                    in_refs.push(BitRef {
+                        sig_id: u32::MAX,
+                        bit: 2,
+                    });
+                    continue;
+                }
                 let mut ce: &Expression = e;
                 while let ExprKind::Paren(inner) = &ce.kind {
                     ce = inner;
