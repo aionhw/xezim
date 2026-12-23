@@ -1858,12 +1858,15 @@ impl Simulator {
     /// kept on the node (`frame_var_width_static`).
     pub(super) fn frame_select_width(&self, expr: &Expression) -> Option<(u32, bool)> {
         let lit = |e: &Expression| match &e.kind {
-            ExprKind::Number(bx_number2) => { let NumberLiteral::Integer {
-                size: None,
-                base: NumberBase::Decimal,
-                value,
-                ..
-             } = &**bx_number2 else { unreachable!() }; value.replace('_', "").parse::<i64>().ok() },
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::Integer {
+                    size: None,
+                    base: NumberBase::Decimal,
+                    value,
+                    ..
+                } => value.replace('_', "").parse::<i64>().ok(),
+                _ => None,
+            },
             _ => None,
         };
         let (base, w) = match &expr.kind {

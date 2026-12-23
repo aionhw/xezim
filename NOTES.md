@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Accept sized and based literals as the bounds of a part-select of a formal
+  or a block variable (`d[4'd7:4'd4]`). They ended the run with an internal
+  error (§11.5.1, §5.7.1).
 - Preserve signed and wide bit-select indices, including driver targets,
   event controls, and array element writes. Avoid overflowing signed
   constant division and remainder during elaboration (§5.7.1, §11.4.3,

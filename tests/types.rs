@@ -1063,3 +1063,6 @@ mod nested_string_concat_param;
 mod submodule_struct_array_member_writes;
 #[path = "types/loop_variable_from_x.rs"]
 mod loop_variable_from_x;
+
+#[path = "types/sized_select_bounds.rs"]
+mod sized_select_bounds;
