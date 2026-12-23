@@ -4853,29 +4853,40 @@ impl<'a> BytecodeCompiler<'a> {
     }
 }
 
-/// §23.10: parameters as seen from inside the instance at `scope`: its own
-/// (`scope.W`) first, then the design's bare names.
+/// §23.10, §27.5: parameters as a declaration in `scope` sees them. A name
+/// is the innermost enclosing scope's (`u.g.W`, then `u.W` for a declaration
+/// in the generate block `u.g`), then the design's bare one.
 struct InstanceParams<'a> {
     scope: &'a str,
     base: &'a HashMap<String, Value>,
 }
 
 impl InstanceParams<'_> {
-    /// The instance's own rows, under their names inside the instance.
+    /// `scope` and the scopes around it, innermost first.
+    fn scopes(&self) -> impl Iterator<Item = &str> {
+        std::iter::successors(Some(self.scope), |s| {
+            s.rsplit_once('.').map(|(outer, _)| outer)
+        })
+    }
+
+    /// The enclosing scopes' own rows, innermost first, under their names
+    /// inside their scope.
     fn own_rows(&self) -> impl Iterator<Item = (&str, &Value)> {
-        self.base.iter().filter_map(|(k, v)| {
-            k.strip_prefix(self.scope)
-                .and_then(|r| r.strip_prefix('.'))
-                .filter(|r| !r.contains('.'))
-                .map(|r| (r, v))
+        self.scopes().flat_map(|scope| {
+            self.base.iter().filter_map(move |(k, v)| {
+                k.strip_prefix(scope)
+                    .and_then(|r| r.strip_prefix('.'))
+                    .filter(|r| !r.contains('.'))
+                    .map(|r| (r, v))
+            })
         })
     }
 }
 
 impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
     fn get(&self, key: &str) -> Option<&Value> {
-        self.base
-            .get(&format!("{}.{}", self.scope, key))
+        self.scopes()
+            .find_map(|scope| self.base.get(&cat_dot(scope, key)))
             .or_else(|| self.base.get(key))
     }
     fn keys(&self) -> HashSet<&str> {
