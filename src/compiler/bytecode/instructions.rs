@@ -879,6 +879,24 @@ pub enum Insn {
     /// signal by the delayed-slice scheduler. Kept last for the same reason.
     /// (signal_id, value_reg, delay_reg, lo, width, precision_diff)
     BlockingAssignDelayedSliceReg(Box<BlockingAssignDelayedSliceRegData>),
+    /// §20.3: `$time`, `$stime` or `$realtime` with no arguments, read into
+    /// `dest` in the time unit of the executing scope, exactly as the
+    /// interpreter reads it (`rounded_time_in_current_unit` /
+    /// `time_in_current_unit`). Kept last for the same reason. Only the
+    /// four-state VM executes it; every other executor and optimizer treats
+    /// it as unsupported, as it treated the expression fallback it replaces.
+    TimeRead(RegId, TimeReadKind),
+}
+
+/// Which system function an `Insn::TimeRead` reads (§20.3.1–§20.3.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TimeReadKind {
+    /// `$time`: 64-bit integer, rounded to the scope's time unit.
+    Time,
+    /// `$stime`: the low 32 bits of `$time`.
+    STime,
+    /// `$realtime`: real, in the scope's time unit.
+    RealTime,
 }
 
 /// The element a `StoreDynElem` writes.
@@ -2184,7 +2202,8 @@ impl Insn {
             | StoreDynElem(..)
             | AssignPendingColl(..)
             | AssertImm(..)
-            | EvalExprFallback(..) => return false,
+            | EvalExprFallback(..)
+            | TimeRead(..) => return false,
         }
         true
     }
@@ -2322,5 +2341,6 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::StmtFallback(..) => "Fallback",
         Insn::InitLocalColl(..) => "InitColl",
         Insn::EvalExprFallback(..) => "EvalExpr",
+        Insn::TimeRead(..) => "TimeRead",
     }
 }

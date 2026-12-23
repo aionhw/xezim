@@ -2131,11 +2131,15 @@ impl<'a> BytecodeCompiler<'a> {
         // the signal-level analyses as a statement fallback. #1920: so is a
         // lowered immediate assertion — its tally and report read the
         // executing block's scope (see `vm_assert_imm`), so every
-        // has_fallback-gated context install must cover it too.
+        // has_fallback-gated context install must cover it too. §20.3: so
+        // is a time read, which scales to the executing block's time unit.
         let has_fallback = self.insns.iter().any(|i| {
             matches!(
                 i,
-                Insn::StmtFallback(..) | Insn::StoreDynElem(..) | Insn::AssertImm(..)
+                Insn::StmtFallback(..)
+                    | Insn::StoreDynElem(..)
+                    | Insn::AssertImm(..)
+                    | Insn::TimeRead(..)
             )
         });
         // Any signal written nonblockingly twice — counting the partial forms,

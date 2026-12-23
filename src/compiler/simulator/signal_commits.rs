@@ -1791,9 +1791,11 @@ impl Simulator {
             for insn in &cb.instructions {
                 match insn {
                     // A counted block must run on every edge, and so must one
-                    // whose static local carries a value between fires.
+                    // whose static local carries a value between fires, or
+                    // that reads the time (§20.3).
                     Insn::StmtFallback(..)
                     | Insn::EvalExprFallback(..)
+                    | Insn::TimeRead(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
                     | Insn::StoreDynElem(..)

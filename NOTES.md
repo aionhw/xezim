@@ -238,6 +238,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
+- Compile `$time`, `$stime` and `$realtime` reads, so a timed process that
+  reads the time can run as a process state machine under
+  `XEZIM_PROC_FSM=1` (§20.3).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

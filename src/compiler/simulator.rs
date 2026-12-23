@@ -325,7 +325,8 @@ thread_local! {}
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
 // §26.3: an inlined package body calls the subroutines its package names.
 // §6.21, §13.4: an inlined body's own names have their declared widths.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3194;
+// §20.3: `$time`, `$stime` and `$realtime` with no arguments compile to `Insn::TimeRead`.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -838,7 +839,7 @@ macro_rules! write_sig {
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
 // §26.3: an inlined package body calls the subroutines its package names.
 // §6.21, §13.4: an inlined body's own names have their declared widths.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB12D";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB12E";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
