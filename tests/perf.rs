@@ -160,6 +160,8 @@ mod pkg_call_scope;
 
 #[path = "perf/ascending_select_stores.rs"]
 mod ascending_select_stores;
+#[path = "perf/inlined_name_widths.rs"]
+mod inlined_name_widths;
 
 #[path = "perf/hier_array_query_fold.rs"]
 mod hier_array_query_fold;

@@ -900,25 +900,28 @@ impl<'a> BytecodeCompiler<'a> {
             return Self::formal_member_chain_width_of(dims, idx.len());
         }
         match &expr.kind {
+            // A BLOCK-LOCAL declaration — a `for (int i = ...)` header
+            // variable, a `begin`-block temp, an inlined function's formal or
+            // result — is a REGISTER, not a signal. The old fallback of 0
+            // made every self-determined use of it 1 bit wide. In an array
+            // INDEX (compiled at ctx_width 0) that collapsed a shift's
+            // operand width to `max(0, 0).max(1)` = 1, so
+            // `arr[(i << 6) + off]` truncated `i` to one bit and the shift
+            // masked the result away: every iteration read `arr[off]`.
+            // `local_var_regs` already carries the declared width. §23.9: it
+            // shadows a signal of its name, as `compile_expr` reads it, so it
+            // is looked up first: a `longint k` formal beside a 4-bit module
+            // `k` sized `(k - 1) >> 32` at 32 bits.
             ExprKind::Ident(hier) => self
-                .lookup_signal_id(hier)
-                .map(|id| self.signal_widths[id])
+                .local_var_reg_of(hier)
+                .map(|(_, w)| w)
+                .or_else(|| self.lookup_signal_id(hier).map(|id| self.signal_widths[id]))
                 // A packed-struct MEMBER read (`req.addr`) is not a signal of
                 // its own, so the lookup above misses and the old fallback of
                 // 0 made every SELF-DETERMINED use of it 1 bit wide: inside a
                 // concatenation, `{(req.addr >> 5), lsbs}` resized the shift's
                 // operand to 1 bit and the whole term evaluated to 0.
                 .or_else(|| self.packed_struct_member_target(hier).map(|(_, _, mw)| mw))
-                // A BLOCK-LOCAL declaration — a `for (int i = ...)` header
-                // variable or a `begin`-block temp — is a REGISTER, not a
-                // signal, so both lookups above miss. The old fallback of 0
-                // then made every self-determined use of it 1 bit wide. In an
-                // array INDEX (compiled at ctx_width 0) that collapsed a
-                // shift's operand width to `max(0, 0).max(1)` = 1, so
-                // `arr[(i << 6) + off]` truncated `i` to one bit and the shift
-                // masked the result away: every iteration read `arr[off]`.
-                // `local_var_regs` already carries the declared width.
-                .or_else(|| self.local_var_reg_of(hier).map(|(_, w)| w))
                 // A bare instance member in a method body has its declared
                 // width too; 0 here sized `(burst << 3) != line` (members on
                 // both sides) at one bit and truncated the shift.
