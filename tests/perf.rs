@@ -166,3 +166,5 @@ mod hier_array_query_fold;
 
 #[path = "perf/ascending_elem_selects.rs"]
 mod ascending_elem_selects;
+#[path = "perf/type_param_new_compiled.rs"]
+mod type_param_new_compiled;
