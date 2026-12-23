@@ -423,6 +423,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   that calls them, run without interpreter fallbacks (§20.8.2, §9.4.5).
   The delayed assignment also runs on the two-state executor, so an integer
   block that re-arms itself stays there.
+- Run real arithmetic on the two-state executor: an event-driven block of
+  `real` variables, `$realtime`, real math functions and delayed
+  nonblocking assignments no longer falls back to the four-state VM. An
+  exact-update block of about 100 real operations per wake runs in half the
+  instructions (§6.12, §20.3, §20.8.2).
   `XEZIM_REAL_MATH_BYTECODE=0` and `XEZIM_NBA_DELAY_BYTECODE=0` restore the
   interpreter for A/B checks.
 - Compile edge blocks with `real` arithmetic, `$time`/`$stime`/`$realtime`,
