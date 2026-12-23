@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Read and write a multidimensional member of an associative-array element
+  (`aa[k].m[i][j]`) in that element, and keep it apart from a module array of
+  the member's name (§7.4.2, §7.8).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).

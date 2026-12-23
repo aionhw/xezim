@@ -81,7 +81,18 @@ impl Simulator {
                     return None;
                 };
                 let name = self.multidim_array_store(hier, base, &has_shape);
-                has_shape(self, &name).then(|| name.into_owned().into())
+                // §7.4.2: a receiver's element (`aa[k].m`, `q[0].m`) has its
+                // own store. The path without its selects names another array,
+                // such as a module's own `m`.
+                let selects: usize = hier.path.iter().map(|seg| seg.selects.len()).sum();
+                let unselected = name.matches('[').count() < selects && {
+                    let path = hier.path.iter().map(|seg| seg.name.name.as_str());
+                    let path = path.collect::<Vec<_>>().join(".");
+                    path == *name
+                        || path.strip_suffix(&*name).is_some_and(|s| s.ends_with('.'))
+                        || name.strip_suffix(&path).is_some_and(|s| s.ends_with('.'))
+                };
+                (!unselected && has_shape(self, &name)).then(|| name.into_owned().into())
             }
             _ => None,
         }

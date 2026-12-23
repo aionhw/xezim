@@ -714,6 +714,61 @@ endmodule
     );
 }
 
+/// A module array named like the member is another array: an element's
+/// `aa[k].mm` neither reads nor writes it, whatever container holds the
+/// element, a constant or a variable index alike.
+#[test]
+fn multidim_member_beside_a_module_array_of_its_name() {
+    let o = tagged(
+        r#"
+typedef struct { bit [7:0] sd [2]; bit [7:0] mm [2][2]; bit [7:0] nn [2][2][2]; } us_t;
+class holder; us_t ca[int]; us_t cq[$]; endclass
+
+module tb;
+  bit [7:0] mm [2][2];
+  bit [7:0] nn [2][2][2];
+  us_t v, w, aa[int], as[string], q[$], f[2], d[];
+  holder h = new;
+  int i = 1, j = 0;
+  initial begin
+    foreach (mm[x, y]) mm[x][y] = 8'hf0;
+    foreach (nn[x, y, z]) nn[x][y][z] = 8'hf1;
+    v.sd[1] = 8'h11; v.mm[1][1] = 8'h22; v.nn[1][1][1] = 8'h33;
+    aa[5] = v; as["a"] = v; q.push_back(v); f[1] = v; d = new[2]; d[1] = v;
+    h.ca[5] = v; h.cq.push_back(v);
+    $display("T|int %h %h %h", aa[5].sd[1], aa[5].mm[1][1], aa[5].nn[1][1][1]);
+    $display("T|string %h %h", as["a"].mm[1][1], as["a"].nn[1][1][1]);
+    $display("T|variable %h %h %h", aa[5].mm[i][i], aa[5].nn[i][i][1], as["a"].mm[i][j + 1]);
+    $display("T|queue %h %h", q[0].mm[1][1], q[0].nn[1][1][1]);
+    $display("T|arrays %h %h", f[1].mm[1][1], d[1].nn[1][1][1]);
+    $display("T|class %h %h", h.ca[5].mm[1][1], h.cq[0].nn[1][1][1]);
+    aa[5].mm[0][0] = 8'hee; aa[5].nn[0][1][0] = 8'hed; aa[5].mm[i][j] = 8'hec;
+    q[0].mm[0][1] = 8'heb; d[1].mm[0][0] = 8'hea;
+    w = aa[5];
+    $display("T|written %h %h %h %h", w.mm[0][0], w.nn[0][1][0], w.mm[1][0], w.mm[1][1]);
+    $display("T|written %h %h", q[0].mm[0][1], d[1].mm[0][0]);
+    $display("T|module %p", mm);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        o,
+        [
+            "T|int 11 22 33",
+            "T|string 22 33",
+            "T|variable 22 33 22",
+            "T|queue 22 33",
+            "T|arrays 22 33",
+            "T|class 22 33",
+            "T|written ee ed ec 22",
+            "T|written eb ea",
+            "T|module '{'{'hf0, 'hf0}, '{'hf0, 'hf0}}",
+        ],
+        "{o:#?}"
+    );
+}
+
 /// A nonblocking whole-struct assignment updates every member leaf (scalar
 /// ones included) in the NBA region, and 2-state array members default to 0.
 #[test]
