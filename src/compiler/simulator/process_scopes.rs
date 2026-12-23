@@ -5526,14 +5526,24 @@ impl Simulator {
         // `a[0] <= #8 1; a <= #4 0;` would commit `a=1` instead of `a=0`.)
         if !self.delayed_nba_map.is_empty() {
             let now = self.time;
-            // Retain entries with `(due, seq) <= (now, u64::MAX)` — all
-            // due-at/before-`now` entries — and split the strictly-later
-            // suffix (every due > now, plus any normalized-overflow key)
-            // into `pending`. Overflow-safe: never computes `now + 1`.
-            let pending = self.delayed_nba_map.split_off(&(now, u64::MAX));
-            let matured = std::mem::take(&mut self.delayed_nba_map);
-            self.delayed_nba_map = pending;
-            for (_, payload) in matured {
+            // Take every entry due at or before `now` off the front, in key
+            // order, before committing any: the map holds only the
+            // strictly-later ones while they commit. Popping, rather than
+            // splitting the map in two, allocates nothing when one update
+            // matures (the usual case) and keeps the map's node for the
+            // next insert.
+            let take_due = |map: &mut std::collections::BTreeMap<(u64, u64), DelayedNba>| {
+                let entry = map.first_entry()?;
+                (entry.key().0 <= now).then(|| entry.remove())
+            };
+            let first = take_due(&mut self.delayed_nba_map);
+            let mut rest = Vec::new();
+            if first.is_some() {
+                while let Some(payload) = take_due(&mut self.delayed_nba_map) {
+                    rest.push(payload);
+                }
+            }
+            for payload in first.into_iter().chain(rest) {
                 match payload {
                     DelayedNba::Whole { id, mut val } => {
                         val.is_signed = self.signal_signed[id];
