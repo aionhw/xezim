@@ -63,10 +63,12 @@ impl VpiPutQueue {
         self.0.state.lock().unwrap_or_else(|err| err.into_inner())
     }
 
+    #[inline]
     pub(super) fn is_empty(&self) -> bool {
         !self.0.has_entries.load(Ordering::Relaxed)
     }
 
+    #[inline]
     pub(super) fn next_time(&self) -> Option<u64> {
         if self.is_empty() {
             return None;

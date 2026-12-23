@@ -365,7 +365,17 @@ impl Simulator {
     /// §19.5 event-driven covergroup sampling for the edges fired this
     /// pass. Split out of check_edges_inner so waiters-first mode can run it
     /// before process continuations (and classic mode after edge blocks).
+    #[inline]
     pub(super) fn sample_edge_covergroups(&mut self) {
+        // Idle: the body below would return at once.
+        if self.cg_event_waiters.is_empty() && !self.profile_timing {
+            return;
+        }
+        self.sample_edge_covergroups_slow()
+    }
+
+    #[inline(never)]
+    fn sample_edge_covergroups_slow(&mut self) {
         let _t_cg = self.profile_timing.then(std::time::Instant::now);
         for i in 0..self.cg_event_waiters.len() {
             let handle = self.cg_event_waiters[i].0;

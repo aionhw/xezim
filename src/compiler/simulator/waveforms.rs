@@ -1330,7 +1330,22 @@ impl Simulator {
     /// Flush every active dump writer for this time slot, then retire the
     /// shared dirty set. The writers only READ `dump_dirty` (they each need the
     /// same list), so the clear + epoch bump happens exactly once, here.
+    #[inline]
     pub(super) fn dump_write_changes(&mut self) {
+        // Idle: no dump, trace or coverage is open, so the body below does nothing.
+        if (!self.vcd_enabled || self.vcd_writer.is_none() || self.vcd_limit_hit)
+            && self.xtrace_writer.is_none()
+            && self.fst_writer.is_none()
+            && self.code_cov.is_none()
+            && !self.dump_dirty_active
+        {
+            return;
+        }
+        self.dump_write_changes_slow()
+    }
+
+    #[inline(never)]
+    fn dump_write_changes_slow(&mut self) {
         self.vcd_write_changes();
         if self.xtrace_writer.is_some() {
             self.xtrace_write_changes();

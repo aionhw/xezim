@@ -205,7 +205,17 @@ impl Simulator {
         self.subroutine_m_entry(key, span.unwrap_or_else(crate::ast::Span::dummy), None)
     }
 
+    #[inline]
     pub(super) fn check_monitor(&mut self) {
+        // Idle: the body below would return at once.
+        if self.monitor_paused || self.monitor.is_none() {
+            return;
+        }
+        self.check_monitor_slow()
+    }
+
+    #[inline(never)]
+    fn check_monitor_slow(&mut self) {
         if self.monitor_paused {
             return;
         }

@@ -735,7 +735,18 @@ impl Simulator {
     /// the (pid, continuation) pairs to run. Shared by the classic
     /// post-edge-block drain and the pre-edge-block drain (see
     /// XEZIM_WAITERS_FIRST in check_edges_inner).
+    #[inline]
     pub(super) fn drain_triggered_event_waiters(&mut self) -> Vec<(usize, ProcCont)> {
+        // Idle: nothing is parked or woken early.
+        if self.event_waiters.is_empty() && self.event_waiters.early_woken.is_empty() {
+            self.event_waiters.toggled_events.clear();
+            return Vec::new();
+        }
+        self.drain_triggered_event_waiters_slow()
+    }
+
+    #[inline(never)]
+    fn drain_triggered_event_waiters_slow(&mut self) -> Vec<(usize, ProcCont)> {
         self.event_waiters.toggled_events.clear();
         let early = std::mem::take(&mut self.event_waiters.early_woken);
         if self.event_waiters.is_empty() {

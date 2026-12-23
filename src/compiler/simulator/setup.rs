@@ -641,7 +641,17 @@ impl Simulator {
     /// Toggle the generators due now — with `ready_only`, only those whose
     /// FIFO rank (`ClockGen::ahead`) has been reached. Returns whether a due
     /// generator was left for later in this slot.
+    #[inline]
     pub(super) fn fire_due_clocks(&mut self, ready_only: bool) -> bool {
+        // Idle: the body below would return at once.
+        if self.finished || (self.clock_generators.is_empty() && self.cg_tree_roots_buf.is_empty()) {
+            return false;
+        }
+        self.fire_due_clocks_slow(ready_only)
+    }
+
+    #[inline(never)]
+    fn fire_due_clocks_slow(&mut self, ready_only: bool) -> bool {
         if self.finished {
             return false;
         }

@@ -211,7 +211,17 @@ impl Simulator {
         }
     }
 
+    #[inline]
     pub(super) fn promote_true_ungated_waiters(&mut self) -> bool {
+        // Idle: the body below would return at once.
+        if self.condition_waiters.is_empty() {
+            return !self.ready_condition_waiters.is_empty();
+        }
+        self.promote_true_ungated_waiters_slow()
+    }
+
+    #[inline(never)]
+    fn promote_true_ungated_waiters_slow(&mut self) -> bool {
         if self.condition_waiters.is_empty() {
             return !self.ready_condition_waiters.is_empty();
         }
@@ -335,7 +345,17 @@ impl Simulator {
     /// promoted continuations observe post-NBA values — matching the
     /// commercial consensus: an NBA posted before
     /// a `#0` is visible after it in the same time slot.
+    #[inline]
     pub(super) fn promote_inactive_to_active(&mut self) -> bool {
+        // Idle: the body below would return at once.
+        if self.inactive_queue.is_empty() {
+            return false;
+        }
+        self.promote_inactive_to_active_slow()
+    }
+
+    #[inline(never)]
+    fn promote_inactive_to_active_slow(&mut self) -> bool {
         if self.inactive_queue.is_empty() {
             return false;
         }
@@ -450,7 +470,23 @@ impl Simulator {
     /// §4.5: the Active and Inactive regions alternate until both are empty,
     /// and only then does the NBA region run. A `#0` continuation the
     /// Inactive drain resumes may fork, which queues Active work again.
+    #[inline]
     pub(super) fn drain_pre_nba_regions(&mut self) {
+        // Idle: no `#0` continuation, delayed or VPI update, rescan position or
+        // Active process is pending, so both drains below would return at once.
+        if self.inactive_queue.is_empty()
+            && self.delayed_updates.is_empty()
+            && self.vpi_puts.is_empty()
+            && self.edge_exec_wrote.is_empty()
+            && self.event_queue.next_time() != Some(self.time)
+        {
+            return;
+        }
+        self.drain_pre_nba_regions_slow()
+    }
+
+    #[inline(never)]
+    fn drain_pre_nba_regions_slow(&mut self) {
         if !self.active_pre_nba_allowed() {
             self.drain_inactive_pre_nba();
             return;
@@ -1710,7 +1746,20 @@ impl Simulator {
     ///     properties / method locals) keep exact same-timestamp semantics —
     ///     their read-bits intersect the store-write mask the moment a late
     ///     region writes them.
+    #[inline]
     pub(super) fn drain_condition_waiters(&mut self, pre_inactive: bool, from_repass: bool) {
+        // Idle: the loop below would not start.
+        if (self.condition_waiters.is_empty() && self.ready_condition_waiters.is_empty())
+            || self.finished
+            || self.zero_delay_defer_pending
+        {
+            return;
+        }
+        self.drain_condition_waiters_slow(pre_inactive, from_repass)
+    }
+
+    #[inline(never)]
+    fn drain_condition_waiters_slow(&mut self, pre_inactive: bool, from_repass: bool) {
         let mut guard = 0u32;
         let mut guard_state = 0;
         while (!self.condition_waiters.is_empty() || !self.ready_condition_waiters.is_empty())
@@ -3002,16 +3051,15 @@ impl Simulator {
             } else {
                 None
             };
-            let scheduled_time = [
-                next_eq_time,
-                next_clk_time,
-                next_delayed,
-                next_nba_time,
-                self.next_timer_time(),
-            ]
-            .into_iter()
-            .flatten()
-            .min();
+            // The earliest of the five, folded by hand: `[..].into_iter()
+            // .flatten().min()` stayed a loop, run on every time step.
+            let mut scheduled_time = next_eq_time;
+            for t in [next_clk_time, next_delayed, next_nba_time, self.next_timer_time()] {
+                scheduled_time = match (scheduled_time, t) {
+                    (Some(a), Some(b)) => Some(a.min(b)),
+                    (a, b) => a.or(b),
+                };
+            }
             let next_time = scheduled_time.unwrap_or({
                 if (has_waiters && self.deferred_asserts.is_empty()) || has_reactive {
                     self.time

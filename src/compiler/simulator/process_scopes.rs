@@ -5451,7 +5451,17 @@ impl Simulator {
     /// does (the index is about to be wiped anyway).
     ///
     /// No-op when `jit_nba_side_len == 0` (default path / no JIT).
+    #[inline]
     pub(super) fn drain_jit_nba_side_queue(&mut self) {
+        // Idle: the body below would return at once.
+        if self.jit_nba_side_len == 0 {
+            return;
+        }
+        self.drain_jit_nba_side_queue_slow()
+    }
+
+    #[inline(never)]
+    fn drain_jit_nba_side_queue_slow(&mut self) {
         let n = self.jit_nba_side_len as usize;
         if n == 0 {
             return;
