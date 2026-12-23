@@ -29,6 +29,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Validate UPF supply, isolation, and retention options and restrict
   PARTIAL_ON translation to supply-set and domain state evaluation
   (IEEE 1801 §6.14, §6.26, §6.41, §6.46, §6.49).
+- Size the expressions of an inlined function by its formals and locals, not
+  by module signals with the same names: `(k - 1) >> 32` of a `longint k`
+  formal gave 0 beside a 4-bit module signal `k` (§11.6.1, §23.9).
 - Preserve signed and wide bit-select indices, including driver targets,
   event controls, and array element writes. Avoid overflowing signed
   constant division and remainder during elaboration (§5.7.1, §11.4.3,
