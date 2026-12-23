@@ -843,7 +843,6 @@ impl Simulator {
             || ca.delay_off().is_some()
             || ca.delay_exprs().is_some()
             || ca.gate_delay_fall().is_some()
-            || ca.rhs_parent_scoped
         {
             return None;
         }
@@ -903,6 +902,7 @@ impl Simulator {
         bool,
         Option<Arc<str>>,
         HashSet<String>,
+        bool,
     )> {
         let (ca0, _, base_name, _) = run.first()?;
         let mut cur = &ca0.rhs;
@@ -925,7 +925,15 @@ impl Simulator {
         for &(_, id, _, _) in run {
             writes.insert(self.name_for_id(id).to_string());
         }
-        let scope_hint = if self.signal_name_to_id.contains_key(base_name.as_str()) {
+        // §6.6.7: the nettype pass folds every driver of a user-defined
+        // nettype net into one resolver call per member,
+        // `n.m = res('{d0, d1, ...}).m`, with the actuals named in the scope
+        // that declares the net (`rhs_parent_scoped`). Those names resolve
+        // as written, exactly as the uncoalesced path resolves them.
+        let parent_scoped = ca0.rhs_parent_scoped;
+        let scope_hint = if parent_scoped {
+            None
+        } else if self.signal_name_to_id.contains_key(base_name.as_str()) {
             base_name
                 .rsplit_once('.')
                 .map(|(sc, _)| sc.to_string())
@@ -1002,7 +1010,28 @@ impl Simulator {
         };
 
         let item = match item {
+            // §6.6.7: a compiled (so pure) resolver whose members each depend
+            // only on the same member of the drivers is better left one
+            // assign per member, each pruned to its own inputs
+            // (`udn_fieldwise`): a write to one driver member then re-runs
+            // one member's sum, not the whole resolver.
+            Some(CombItem::CompiledContAssign { ref compiled })
+                if parent_scoped
+                    && std::env::var_os("XEZIM_NO_UDN_FIELDWISE").is_none()
+                    && super::udn_fieldwise::store_slices(&compiled.instructions).is_some_and(
+                        |s| s.len() == run.len() && super::udn_fieldwise::disjoint(&s),
+                    ) =>
+            {
+                for &(_, id, _, _) in run {
+                    self.udn_fieldwise_leaves.insert(id);
+                }
+                return None;
+            }
             Some(compiled) => compiled,
+            // A resolver the compiled form declined (an impure one among
+            // them) keeps one assign per member, so it is called as often
+            // as it was before members were coalesced.
+            None if parent_scoped => return None,
             None => {
                 // Interpreted single-eval fallback: evaluate `f(args)` ONCE in
                 // `CombItem::ContAssign` via `spread_into_unpacked_struct`,
@@ -1058,6 +1087,7 @@ impl Simulator {
             ca_time0_effects,
             origin_scope,
             frame_local_reads,
+            parent_scoped,
         ))
     }
 
@@ -2572,6 +2602,7 @@ impl Simulator {
                             call0 = expr;
                         }
                         if basek == *base0
+                            && ca.rhs_parent_scoped == ca0.rhs_parent_scoped
                             && Self::exprs_structurally_eq(call0, callk)
                             && !pending_run
                                 .iter()
@@ -2630,6 +2661,7 @@ impl Simulator {
                     ca_time0_effects,
                     origin_scope_preset,
                     frame_local_reads,
+                    parent_scoped,
                 )) = coalesced
                 {
                     (
@@ -2641,7 +2673,7 @@ impl Simulator {
                         ca_span,
                         ca_time0_effects,
                         None,
-                        false,
+                        parent_scoped,
                         origin_scope_preset,
                         frame_local_reads,
                     )
@@ -3414,9 +3446,23 @@ impl Simulator {
                 let width = self.signal_widths[dst_id];
                 let mut compiler = new_compiler();
                 if compiler.compile_cont_assign(&ca.lhs, &ca.rhs, dst_id, width, 0) {
-                    CombItem::CompiledContAssign {
-                        compiled: compiler.finish(),
+                    let mut compiled = compiler.finish();
+                    // §6.6.7: one member of a field-separable resolver (see
+                    // `try_coalesce_struct_call_run`): keep only the
+                    // instructions feeding this member's store, and depend
+                    // only on the driver members they load.
+                    if self.udn_fieldwise_leaves.contains(&dst_id)
+                        && let Some(slice) =
+                            super::udn_fieldwise::store_slices(&compiled.instructions)
+                                .and_then(|s| s.into_iter().find(|s| s.sig == dst_id))
+                    {
+                        compiled.instructions = slice.insns;
+                        reads.clear();
+                        for id in slice.loads {
+                            reads.insert(self.name_for_id(id).to_string());
+                        }
                     }
+                    CombItem::CompiledContAssign { compiled }
                 } else {
                     if std::env::var("XEZIM_COMPILE_FAIL_STATS").is_ok()
                         && !self.cont_assign_lhs_is_noop(&ca.lhs)

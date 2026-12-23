@@ -834,6 +834,7 @@ mod collections;
 mod conditional_aggregates;
 mod comb_compilation;
 mod comb_dependencies;
+mod udn_fieldwise;
 mod compilation;
 mod compiled_methods;
 mod constraint_domains;
@@ -2959,6 +2960,21 @@ pub struct Simulator {
     /// `"<Class>::<name>"`; the set is the cheap gate that keeps every
     /// unshadowed access on the bare-name fast path.
     shadowed_prop_names: HashSet<String>,
+    /// §7.2: per signal id, whether a procedural `s.m = v` may store into
+    /// that member's signal directly (see `struct_member_store_id`):
+    /// 0 not judged yet, 1 yes, 2 no. A cache of a fixed property of the
+    /// elaborated design, so it is not checkpointed; a restored run rebuilds
+    /// it on first use.
+    struct_member_direct: Vec<u8>,
+    /// §10.9.2: per module-scope unpacked struct, its member signal ids in
+    /// declaration order when `s = '{...}` may store them directly (see
+    /// `struct_pattern_store_ids`), else None. A cache like
+    /// `struct_member_direct`, not checkpointed.
+    struct_pattern_ids: HashMap<String, Option<Arc<[usize]>>>,
+    /// §6.6.7: member leaves of struct nettype nets whose resolver splits
+    /// into independent per-member slices (`udn_fieldwise`). Their member
+    /// assigns are compiled one per member and pruned to their own slice.
+    udn_fieldwise_leaves: HashSet<usize>,
     /// `meta_key_bits` of every name in `shadowed_prop_names`: a prefilter that
     /// spares the hot member-access paths a hash per access.
     shadowed_prop_mask: u64,
