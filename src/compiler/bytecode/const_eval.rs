@@ -310,7 +310,57 @@ impl<'a> BytecodeCompiler<'a> {
         // names no bit of any vector and does not fold.
         match self.fold_self_index(e) {
             Some(v) => i64::try_from(v).ok(),
+            // §11.5.1: an x or z bit names no bit either; folded in 64 bits
+            // as 0, `d[PX]` with a `PX` of `4'bx` read `d[0]`.
+            None if self.const_has_xz(e) => None,
             None => self.eval_const_bound_wide(e),
+        }
+    }
+
+    /// Whether a constant index or bound has a literal or parameter operand
+    /// with an x or z bit: a package parameter and a member of a structure
+    /// parameter included.
+    fn const_has_xz(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(n) => self.eval_number_static(n).is_some_and(|v| v.has_xz()),
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let name = h.path[0].name.name.as_str();
+                if self.const_var_binds.contains_key(name) {
+                    return false;
+                }
+                match self.local_const_vars.get(name) {
+                    Some(v) => v.has_xz(),
+                    None if self.frame_bound_target(e) || self.local_var_reg_of(h).is_some() => {
+                        false
+                    }
+                    None => self.lookup_param_value(h).is_some_and(|v| v.has_xz()),
+                }
+            }
+            ExprKind::Ident(h) => self
+                .lookup_param_value(h)
+                .or_else(|| self.const_param_member_path(h))
+                .is_some_and(|v| v.has_xz()),
+            ExprKind::MemberAccess(m) => self
+                .const_param_member(&m.expr, &m.member.name)
+                .is_some_and(|v| v.has_xz()),
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.const_has_xz(inner)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.const_has_xz(left) || self.const_has_xz(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.const_has_xz(condition)
+                    || self.const_has_xz(then_expr)
+                    || self.const_has_xz(else_expr)
+            }
+            _ => false,
         }
     }
 

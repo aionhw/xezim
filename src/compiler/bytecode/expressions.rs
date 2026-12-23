@@ -1829,15 +1829,12 @@ impl<'a> BytecodeCompiler<'a> {
                         // injecting X into whatever it fed (a lane-expander's
                         // per-lane status flops all went X on the first
                         // multi-lane advance).
-                        let idx_reg =
-                            self.emit_packed_slot_index(self.packed_outer_dim(hier), idx_reg);
-                        let elem_w_reg = self.alloc_reg();
-                        self.emit(Insn::LoadConst(
-                            elem_w_reg,
-                            Box::new(Value::from_u64(elem_w as u64, 32)),
-                        ));
-                        let lo_reg = self.alloc_reg();
-                        self.emit(Insn::Mul(lo_reg, idx_reg, elem_w_reg));
+                        let lo_reg = self.emit_packed_elem_offset(
+                            self.packed_outer_dim(hier),
+                            index,
+                            idx_reg,
+                            elem_w,
+                        );
                         if let Some(id) = sig {
                             let dest = self.alloc_reg();
                             self.emit(Insn::LoadSignalRangeDyn(LoadSignalRangeDynData::boxed(
@@ -1979,6 +1976,21 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("bit_sel_base_maps");
                     return None;
                 }
+                // §7.4.1, §11.5.1: a select of an element of an unpacked
+                // array of `[0:N]` vectors (`q[i][2]`) takes a constant index
+                // at its own width and sign (§11.6.1), and any other one, x
+                // included, at run time when its slot is exact
+                // (`elem_slot_exact`), where a label outside the element
+                // reads x.
+                let elem_dim = self.mapped_array_elem(expr);
+                let elem_label = elem_dim.and_then(|_| self.fold_self_index(index));
+                if let Some(d) = elem_dim
+                    && elem_label.is_none()
+                    && !self.elem_slot_exact(d, index, false)
+                {
+                    self.bail("bit_sel_base_maps");
+                    return None;
+                }
                 let base_start = self.insns.len();
                 let base_reg = self.next_reg;
                 let base = self.compile_expr(expr, 0)?;
@@ -2004,6 +2016,27 @@ impl<'a> BytecodeCompiler<'a> {
                     ExprKind::Ident(h) => self.declared_low_bound(h),
                     _ => 0,
                 };
+                if let Some(d) = elem_dim {
+                    let dest = self.alloc_reg();
+                    match elem_label {
+                        Some(c) => {
+                            let bit = i64::try_from(c)
+                                .ok()
+                                .filter(|c| c.unsigned_abs() < 1 << 62)
+                                .and_then(|c| u32::try_from(Self::label_to_phys(d, c)).ok());
+                            match bit {
+                                Some(b) => self.emit(Insn::BitSelectConst(dest, base, b)),
+                                None => self.emit(Insn::LoadConst(dest, Box::new(Value::new(1)))),
+                            }
+                        }
+                        None => {
+                            let idx = self.compile_expr(index, 0)?;
+                            let slot = self.emit_label_slot(d, index, idx);
+                            self.emit(Insn::BitSelect(dest, base, slot));
+                        }
+                    }
+                    return Some(dest);
+                }
                 if let Some(idx) = self.eval_const_bound(index) {
                     let dest = self.alloc_reg();
                     // An index of more than 32 bits names no bit; neither does
@@ -2026,6 +2059,12 @@ impl<'a> BytecodeCompiler<'a> {
                         let idx = self.widen_part_select_base(index, idx);
                         self.emit_packed_slot_index(Some(d), idx)
                     },
+                    // §11.5.1: a narrow signed index keeps its sign, so a
+                    // negative one names no bit: `v[s]` with a 6-bit `s` of
+                    // -29 read bit 35, not x.
+                    None if self.expr_signedness(index) == Some(true) => {
+                        self.widen_part_select_base(index, idx)
+                    }
                     None => idx,
                 };
                 let dest = self.alloc_reg();
@@ -2053,6 +2092,19 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("range_sel_base_maps");
                         return None;
                     }
+                    // §7.4.1, §11.6.1: on an element of an unpacked array of
+                    // `[0:N]` vectors the bounds are taken at their own width
+                    // and sign; bounds that do not fold keep the interpreter.
+                    let elem_bounds = match self.mapped_array_elem(expr) {
+                        Some(_) => match (self.elem_label(left), self.elem_label(right)) {
+                            (Some(l), Some(r)) => Some((l, r)),
+                            _ => {
+                                self.bail("range_sel_base_maps");
+                                return None;
+                            }
+                        },
+                        None => None,
+                    };
                     let base_start = self.insns.len();
                     let base_reg = self.next_reg;
                     let base = self.compile_expr(expr, 0)?;
@@ -2071,9 +2123,11 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("sel_base_interpreted");
                         return None;
                     }
-                    if let (Some(l), Some(r)) =
-                        (self.eval_const_bound(left), self.eval_const_bound(right))
-                    {
+                    let bounds = match elem_bounds {
+                        Some((l, r)) => (Some(l), Some(r)),
+                        None => (self.eval_const_bound(left), self.eval_const_bound(right)),
+                    };
+                    if let (Some(l), Some(r)) = bounds {
                         // §7.4.1: on a packed MULTI-D base (`logic [1:0][63:0]`
                         // or a packed array of a struct typedef), a constant
                         // range selects ELEMENTS — `pv[1:0]` is BOTH 64-bit
@@ -2198,10 +2252,33 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("range_sel_base_maps");
                         return None;
                     }
+                    // §7.4.1, §11.6.1: on an element of an unpacked array of
+                    // `[0:N]` vectors the width and a constant base are taken
+                    // at their own width and sign, and a run-time base maps
+                    // through `emit_label_slot` when its slot is exact
+                    // (`elem_slot_exact`); the rest keeps the interpreter.
+                    let elem_dim = self.mapped_array_elem(expr);
+                    let elem_width = match elem_dim {
+                        Some(d) => {
+                            let base_ok = match self.fold_self_index(left) {
+                                Some(_) => self.elem_label(left).is_some(),
+                                None => self.elem_slot_exact(d, left, true),
+                            };
+                            let w = self.elem_label(right).and_then(|w| u32::try_from(w).ok());
+                            match w.filter(|&w| w > 0 && base_ok) {
+                                Some(w) => Some(w),
+                                None => {
+                                    self.bail("range_sel_base_maps");
+                                    return None;
+                                }
+                            }
+                        }
+                        None => None,
+                    };
                     // `sig[idx +: W]` / `sig[idx -: W]` — W must be constant.
                     // Emit idx register, then compute hi/lo via Add/Sub with a
                     // const (W-1), and reuse existing RangeSelect insn.
-                    let width = match self.eval_const_self(right) {
+                    let width = match elem_width.or_else(|| self.eval_const_self(right)) {
                         Some(w) if w > 0 => w,
                         _ => {
                             self.bail("RangeSelect_width_nonconst");
@@ -2232,7 +2309,11 @@ impl<'a> BytecodeCompiler<'a> {
                     // A constant base index (genvar-unrolled `x[n*W +: W]`)
                     // gives static bounds: select the range directly instead
                     // of computing `idx*W + W-1` in registers on every eval.
-                    if let Some(c) = self.fold_select_i64(left) {
+                    let const_base = match elem_dim {
+                        Some(_) => self.elem_label(left),
+                        None => self.fold_select_i64(left),
+                    };
+                    if let Some(c) = const_base {
                         let (l, r) = if *kind == RangeKind::IndexedUp {
                             (c + width as i64 - 1, c)
                         } else {
@@ -2278,7 +2359,10 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     let idx = self.compile_expr(left, 0)?;
-                    let idx = self.widen_part_select_base(left, idx);
+                    let idx = match elem_dim {
+                        Some(d) => self.emit_label_slot(d, left, idx),
+                        None => self.widen_part_select_base(left, idx),
+                    };
                     // §7.4.6/§11.5.1: the base index is a DECLARED index, but
                     // `RangeSelect` takes physical bit offsets — rebase it for a
                     // non-zero-based vector exactly as the plain bit select
@@ -2287,6 +2371,7 @@ impl<'a> BytecodeCompiler<'a> {
                     // `w[3 -: 2]` ran off the top of the signal and returned x.
                     let sel_dim = elem.map(|(d, _)| d).or_else(|| self.sel_base_dim(expr));
                     let idx = match sel_dim {
+                        Some(_) if elem_dim.is_some() => idx,
                         Some(d) => self.emit_packed_slot_index(Some(d), idx),
                         None => idx,
                     };

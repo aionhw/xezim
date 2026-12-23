@@ -50,6 +50,12 @@ pub(crate) struct FbScan<'a> {
     pub bad: Option<&'static str>,
     /// Formal directions of the subroutines the fragment calls.
     pub callee_inputs: Option<CalleeInputs<'a>>,
+    /// Walk the value of a `return` rather than refuse it, for a caller
+    /// that wants only the names a subroutine body uses, not a fragment to
+    /// carry locals across (`selects_offset_range_var`).
+    pub reads_returns: bool,
+    /// Inside the value of a `return` read that way.
+    in_return: bool,
     loop_depth: u32,
     /// Inside the arguments of a deferred system task (see `DEFER`).
     defer: u32,
@@ -210,7 +216,7 @@ impl FbScan<'_> {
             // so a register local that shares a member's name is not used.
             // A select applied to the name (`foreach (p.q[i])`) selects
             // the last segment, not the head.
-            let sel = if head.selects.is_empty() { 0 } else { SEL };
+            let sel = if head.selects.is_empty() || self.in_return { 0 } else { SEL };
             self.note(&head.name.name, (flags & !SEL) | sel | HIER);
         }
         for seg in &h.path {
@@ -416,8 +422,17 @@ impl FbScan<'_> {
                     self.expr(r);
                 }
             }
-            ExprKind::MemberAccess(bx_member_access2) => {let expr = &bx_member_access2.expr;
-                self.expr_with(expr, HIER);
+            ExprKind::MemberAccess(bx_member_access2) => {
+                let mut base = &bx_member_access2.expr;
+                // §7.4.1: a member of an element (`return a[i].s`) compiles with
+                // the element's label mapped, so the array is not `SEL` here.
+                while self.in_return
+                    && let ExprKind::Index { expr, index } = &base.kind
+                {
+                    self.expr(index);
+                    base = expr;
+                }
+                self.expr_with(base, HIER);
             }
             ExprKind::Specialization(bx_specialization) => { let base = &bx_specialization.base; self.expr_with(base, HIER) },
             ExprKind::Index { expr, index } => {
@@ -631,6 +646,13 @@ impl FbScan<'_> {
             StatementKind::Break | StatementKind::Continue => {
                 if self.loop_depth == 0 {
                     self.refuse("fb_break_outer");
+                }
+            }
+            StatementKind::Return(value) if self.reads_returns => {
+                if let Some(e) = value {
+                    self.in_return = true;
+                    self.expr(e);
+                    self.in_return = false;
                 }
             }
             StatementKind::Return(_) => self.refuse("fb_return"),

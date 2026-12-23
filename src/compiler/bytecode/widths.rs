@@ -524,6 +524,17 @@ impl<'a> BytecodeCompiler<'a> {
             // regardless of their operands (§11.8.1).
             ExprKind::Index { .. } if self.packed_named_select_signed(e) => Some(true),
             ExprKind::Index { expr, .. } => {
+                // §11.8.1: a select inside an element of a one-dimensional
+                // unpacked array (`q[i][3]`) is unsigned, whatever the
+                // element's sign: `q[i] + q[i][3]` of `logic signed [15:0]
+                // q [4]` sign-extended `q[i]`.
+                if let ExprKind::Index { expr: arr, .. } = &expr.kind
+                    && let ExprKind::Ident(h) = &arr.kind
+                    && self.lookup_array_name(h).is_some()
+                    && !self.is_multi_dim_array(h)
+                {
+                    return Some(false);
+                }
                 // §7.4: an unpacked element retains its declared type; only
                 // a packed bit-select is necessarily unsigned (§11.8.1).
                 if let ExprKind::Ident(h) = &expr.kind

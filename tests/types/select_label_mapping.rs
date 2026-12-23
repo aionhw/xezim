@@ -241,7 +241,8 @@ endmodule
         .output()
         .unwrap();
     let trace = String::from_utf8_lossy(&out.stderr).to_string();
-    // Only the unpacked-array element keeps the interpreter path.
+    // §7.4.1: none keeps the interpreter path; the unpacked-array element
+    // with the `[8:1]` dimension compiles too.
     let sites: Vec<&str> = trace
         .lines()
         .filter(|l| l.starts_with("[FALLBACK]"))
@@ -249,7 +250,7 @@ endmodule
         .collect();
     assert_eq!(
         sites.len(),
-        1,
+        0,
         "unexpected fallbacks:\n{}",
         sites.join("\n")
     );
