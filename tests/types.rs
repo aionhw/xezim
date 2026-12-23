@@ -1074,3 +1074,5 @@ mod ch6_state_real_lifetime;
 mod ch6_typedef_params;
 #[path = "types/enum_ch6_semantics.rs"]
 mod enum_ch6_semantics;
+#[path = "types/inlined_name_widths.rs"]
+mod inlined_name_widths;
