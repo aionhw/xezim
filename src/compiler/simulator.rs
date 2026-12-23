@@ -930,6 +930,7 @@ pub use code_cov::{
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
+pub use module_paths::set_path_pulse;
 pub use timing_checks::{set_no_notifier, set_no_tchk_msg, set_no_timing_checks};
 
 /// `XEZIM_MEM_CENSUS` helper: serialized size of any serde value behind a

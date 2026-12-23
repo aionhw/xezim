@@ -85,7 +85,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
 // §12.7.3: a foreach whose body waits retains its struct-keyed loop variable.
 // §8.9: Simulator::has_static_class_arrays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x48";
+// §30.7: PathRt::pulse_limits, PathRt::pulse_style and ModulePaths::pulsed.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x49";
 
 #[derive(Default)]
 struct Session {
