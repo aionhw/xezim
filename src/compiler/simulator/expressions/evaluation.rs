@@ -510,13 +510,23 @@ impl Simulator {
 
             // §13.5.2: an indexed / part-selected read through a `ref` formal
             // reads the caller's actual (see `ref_formal_redirect_hier`).
-            if matches!(
-                expr.kind,
-                ExprKind::Index { .. } | ExprKind::RangeSelect(_)
-            ) && self.ref_redirect_possible()
-            {
-                if let Some(rewritten) = self.ref_formal_redirect_inner(expr, false) {
-                    return self.eval_expr_ctx(&rewritten, ctx_width);
+            if self.ref_redirect_possible() {
+                if matches!(
+                    expr.kind,
+                    ExprKind::Index { .. } | ExprKind::RangeSelect(_)
+                ) {
+                    if let Some(rewritten) = self.ref_formal_redirect_inner(expr, false) {
+                        return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                }
+                if let Some((fname, storage)) = self.ref_frame_selected_formal(expr)
+                    && let Some(live) = self.ref_alias_read(&storage)
+                    && let Some(slot) = self
+                        .local_stack
+                        .last_mut()
+                        .and_then(|f| f.make_mut().get_mut(&fname))
+                {
+                    *slot = live;
                 }
                 if let Some((name, _)) = self.ref_frame_select_target(expr) {
                     self.ref_alias_refresh_slot(&name);

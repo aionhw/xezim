@@ -151,6 +151,62 @@ impl Simulator {
         self.ref_formal_redirect_inner(e, false)
     }
 
+    /// §13.5.2: a selected access (`v[i]`, `v[m:l]`, `v[i][j]`, `v.f`) whose
+    /// root is a `ref` formal aliased to a caller's automatic frame slot
+    /// (`__xz_ref_frame:...`). `ref_formal_redirect_hier` declines frame
+    /// storage because the raw `__xz_ref_frame:` prefix is not a routable
+    /// identifier, so callers sync the formal's frame copy with
+    /// `ref_alias_read`/`ref_alias_write` instead.
+    pub(in crate::compiler::simulator) fn ref_frame_selected_formal(
+        &self,
+        e: &Expression,
+    ) -> Option<(String, String)> {
+        if !self.ref_redirect_possible() {
+            return None;
+        }
+        let mut selected = false;
+        let mut cur = e;
+        loop {
+            match &cur.kind {
+                ExprKind::Paren(inner) => cur = inner,
+                ExprKind::Index { expr, .. } => {
+                    selected = true;
+                    cur = expr;
+                }
+                ExprKind::RangeSelect(rs) => {
+                    selected = true;
+                    cur = &rs.expr;
+                }
+                ExprKind::MemberAccess(ma) => {
+                    selected = true;
+                    cur = &ma.expr;
+                }
+                ExprKind::Ident(h) => {
+                    if h.root.is_some() || h.path.is_empty() {
+                        return None;
+                    }
+                    if !selected && h.path.len() == 1 && h.path[0].selects.is_empty() {
+                        return None;
+                    }
+                    let fname = h.path[0].name.name.as_str();
+                    let storage = self.ref_alias_stack.last()?.get(fname)?;
+                    if Self::ref_frame_parts(storage).is_none() {
+                        return None;
+                    }
+                    if !self
+                        .local_stack
+                        .last()
+                        .is_some_and(|f| f.contains_key(fname))
+                    {
+                        return None;
+                    }
+                    return Some((fname.to_string(), storage.clone()));
+                }
+                _ => return None,
+            }
+        }
+    }
+
     /// IEEE 1800-2023 §13.5.2: a `ref` formal names the actual's storage,
     /// so an event control on it (`@(posedge sig)`, `@(sig)`, `@(b[2])`)
     /// waits for a change of the ACTUAL. The formal itself is a frame value
