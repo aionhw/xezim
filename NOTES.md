@@ -69,7 +69,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   only unique/unique0 flag multiple matches). The diagnostic pre-pass runs on
   the interpreted path; a compiled method still compiles a qualified `if`/`case`
   as an ordinary one (never AST-fallback the whole method), so the hot RISC-V
-  `unique casez` decoder keeps `fallbacks == 0`.
+  `unique casez` decoder keeps `fallbacks == 0`. Per §12.4.2.1/§12.5.3.1 the
+  reports are now deferred to the Observed region: they are queued per-process at
+  execution time and mature only once the Active region set settles, unless a
+  flush point (a process resume after an `@event`/`wait`, or an
+  `always_comb`/`always_latch` dependent-signal re-execution) clears the queue
+  first — making the checks immune to zero-delay glitches such as the transient
+  `a`/`not_a` overlap in the LRM example.
 - Admit the members of an anonymous enum used as a class parameter or
   `localparam` type (`parameter enum {PA, PB} P = PA`) as class-scope constants so `Cls::PA`
   and a bare `PA` in a method resolve instead of being rejected as "not a member
