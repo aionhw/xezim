@@ -11,39 +11,7 @@
 //! Expected : shown at each site. Validated byte-for-byte against reference
 //! simulators (both the carry form and the gate-propagated forms).
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "xezim_pa_width_settle_{}_{}",
-        tag,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn run(tag: &str, args: &[&str], src: &str) -> Vec<String> {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(args)
-        .arg("tb.sv")
-        .output()
-        .expect("run xezim");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect()
-}
+use super::assignment_runner::run;
 
 #[test]
 fn force_rhs_uses_target_width_context() {
@@ -60,7 +28,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("width_force", &["-s", "top"], src);
+    let got = run("width_force", src);
     assert_eq!(got, vec!["sum=100"], "{got:?}");
 }
 
@@ -77,7 +45,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("width_assign", &["-s", "top"], src);
+    let got = run("width_assign", src);
     assert_eq!(got, vec!["sum=101"], "{got:?}");
 }
 
@@ -102,6 +70,6 @@ module top;
   end
 endmodule
 "#;
-    let got = run("gate_settle", &["-s", "top"], src);
+    let got = run("gate_settle", src);
     assert_eq!(got, vec!["s1=1 s2=0"], "{got:?}");
 }

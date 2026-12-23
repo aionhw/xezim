@@ -39,7 +39,12 @@ Open an issue on [GitHub](https://github.com/aionhw/xezim/issues) with:
 ## Test suites
 
 Each grouped suite is one test binary, `tests/<suite>.rs`, with its cases in
-`tests/<suite>/`. The 0.11.8 default suite passes 9,906 tests, including
+`tests/<suite>/`. Register new modules in that suite to avoid linking another
+copy of the simulator. Run a single module with a filter such as
+`cargo test --test scheduling proc_assign_nba_fifo`. The coverage database
+path test runs separately because it changes process-wide settings.
+
+The 0.11.8 default suite passes 9,906 tests, including
 9,691 integration tests, 214 unit tests and one documentation test. Three
 more are ignored by default. One uses an external UVM distribution, one
 records a deliberate scheduling difference, and one covers an open type

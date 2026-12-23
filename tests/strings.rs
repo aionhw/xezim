@@ -246,3 +246,6 @@ mod display_null_argument;
 mod percent_p_string_property;
 #[path = "strings/vpi_put_batch.rs"]
 mod vpi_put_batch;
+
+#[path = "strings/ch6_strings.rs"]
+mod ch6_strings;
