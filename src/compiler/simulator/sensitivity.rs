@@ -3086,13 +3086,10 @@ impl Simulator {
         value.to_u64()
     }
 
-    /// Resolve a UDP terminal's constant index under its declared
-    /// SystemVerilog sizing and signedness rules (§11.6.1, §29.8).
-    pub(super) fn fold_const_select_index(
-        &self,
-        expr: &Expression,
-        scope: &str,
-    ) -> Option<Expression> {
+    /// The value of a constant select index (`v[P - 1]`, `v[64'd1]`), its
+    /// literals and parameters taken at their own width and sign (§11.6.1).
+    /// None when the index is not a constant integral expression.
+    fn const_select_index_value(&self, index: &Expression, scope: &str) -> Option<Value> {
         fn bind(
             sim: &Simulator,
             expr: &Expression,
@@ -3121,25 +3118,31 @@ impl Simulator {
             }
         }
 
-        let ExprKind::Index { expr: base, index } = &Self::unparen(expr).kind else {
-            return None;
-        };
         let mut params = HashMap::default();
         bind(self, index, scope, &mut params)?;
         let value = super::elaborate::eval_const_expr_val_env(index, &params);
-        if value.is_real
-            || (32..value.width).any(|bit| value.get_bit(bit as usize) == LogicBit::One)
-        {
+        (!value.is_real).then_some(value)
+    }
+
+    /// Fold the constant index of a UDP or timing-check terminal to a signed
+    /// 64-bit literal of the label it names, which may be negative (`n[-1]`
+    /// of `wire [3:-4] n`) (§11.6.1, §29.8, §31.3).
+    pub(super) fn fold_const_select_index(
+        &self,
+        expr: &Expression,
+        scope: &str,
+    ) -> Option<Expression> {
+        let ExprKind::Index { expr: base, index } = &Self::unparen(expr).kind else {
             return None;
-        }
-        let index_value = u32::try_from(value.to_index()?).ok()?;
+        };
+        let label = self.const_select_index_value(index, scope)?.to_index()? as u64;
         let lit = Expression::new(
             ExprKind::Number(Box::new(NumberLiteral::Integer {
-                size: Some(32),
-                signed: false,
+                size: Some(64),
+                signed: true,
                 base: NumberBase::Decimal,
-                value: index_value.to_string(),
-                cached_val: crate::ast::cache::LiteralCache::new(Some((index_value.into(), 0, 32))),
+                value: label.to_string(),
+                cached_val: crate::ast::cache::LiteralCache::new(Some((label, 0, 64))),
             })),
             index.span,
         );
@@ -3147,6 +3150,47 @@ impl Simulator {
             ExprKind::Index { expr: base.clone(), index: Box::new(lit) },
             expr.span,
         ))
+    }
+
+    /// A UDP or timing-check terminal as one bit: a 1-bit net, or a bit of a
+    /// vector selected by a constant expression.
+    pub(super) fn resolve_terminal_bit(&self, expr: &Expression) -> Option<BitRef> {
+        match self.fold_const_select_index(expr, "") {
+            Some(folded) => self.try_resolve_bit_ref(&folded, None),
+            None => self.try_resolve_bit_ref(expr, None),
+        }
+    }
+
+    /// §11.5.1: is `expr` a constant bit-select of a packed vector whose
+    /// index is x or a label its range lacks? Such a select reads x.
+    pub(super) fn const_select_names_no_bit(&self, expr: &Expression) -> bool {
+        let ExprKind::Index { expr: base, index } = &Self::unparen(expr).kind else {
+            return false;
+        };
+        let ExprKind::Ident(hier) = &base.kind else {
+            return false;
+        };
+        let name = Self::resolve_hier_name_static(hier, &self.module);
+        let Some(id) = self.resolve_ident_id(hier, None) else {
+            return false;
+        };
+        let elem_w = self.module.packed_signal_elem_widths.get(&name).or_else(|| {
+            self.module.packed_signal_elem_widths.get(self.bare_signal_name(hier, id)?)
+        });
+        !self.has_array_entry(&name)
+            && !self.has_dynamic_array(&name)
+            && !self.has_assoc_entry(&name)
+            && elem_w.is_none_or(|&w| w <= 1)
+            && self.const_select_index_value(index, "").is_some()
+            && self.resolve_terminal_bit(expr).is_none()
+    }
+
+    /// The last segment of `hier`, which names signal `id`, as a key to its
+    /// packed dimensions. None when another signal has that name: `u.bus`
+    /// must not take the dimensions of the top's own `bus` (§23.6).
+    fn bare_signal_name<'a>(&self, hier: &'a HierarchicalIdentifier, id: usize) -> Option<&'a str> {
+        let bare = hier.path.last()?.name.name.as_str();
+        self.signal_name_to_id.get(bare).is_none_or(|&i| i == id).then_some(bare)
     }
 
     /// Try to resolve `expr` to a single-bit reference (sig_id, bit_index).
@@ -3199,23 +3243,17 @@ impl Simulator {
                 // index came out wrong and no output valid ever asserted. Let
                 // these fall through to compile_cont_assign_lhs, which emits a
                 // correct elem_w-wide range read/write.
+                let id = self.resolve_ident_id(hier, scope_hint)?;
+                let bare = self.bare_signal_name(hier, id);
                 let elem_w = self
                     .module
                     .packed_signal_elem_widths
                     .get(&name)
-                    .copied()
-                    .or_else(|| {
-                        hier.path.last().and_then(|s| {
-                            self.module
-                                .packed_signal_elem_widths
-                                .get(s.name.name.as_str())
-                                .copied()
-                        })
-                    });
+                    .or_else(|| self.module.packed_signal_elem_widths.get(bare?))
+                    .copied();
                 if elem_w.map_or(false, |w| w > 1) {
                     return None;
                 }
-                let id = self.resolve_ident_id(hier, scope_hint)?;
                 let bit = Self::try_const_i64(index)?;
                 // §7.4.1: `bit` is a DECLARED index but `BitRef` addresses a
                 // PHYSICAL bit. A descending `logic [3:1] w` keeps declared
@@ -3233,11 +3271,7 @@ impl Simulator {
                             .as_ref()
                             .and_then(|k| self.module.packed_full_dims.get(k))
                     })
-                    .or_else(|| {
-                        hier.path
-                            .last()
-                            .and_then(|s| self.module.packed_full_dims.get(s.name.name.as_str()))
-                    })
+                    .or_else(|| self.module.packed_full_dims.get(bare?))
                     .and_then(|d| d.first())
                     .copied()
                     .or_else(|| {
@@ -3249,11 +3283,7 @@ impl Simulator {
                                     .as_ref()
                                     .and_then(|k| self.module.ascending_packed.get(k))
                             })
-                            .or_else(|| {
-                                hier.path.last().and_then(|s| {
-                                    self.module.ascending_packed.get(s.name.name.as_str())
-                                })
-                            })
+                            .or_else(|| self.module.ascending_packed.get(bare?))
                             .copied()
                     });
                 let phys = match dim {

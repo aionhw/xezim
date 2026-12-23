@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Build timing checks on bits selected by a parameter or an expression, name
+  negative labels in UDP and timing-check terminals (`n[-1]`), and read x from
+  a UDP input whose select names no bit. A terminal such as `u.bus[1]` takes
+  the range of `u.bus`, not of a top-level `bus` (§11.5.1, §11.6.1, §23.6).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
