@@ -2302,7 +2302,7 @@ impl Simulator {
                     .get(handle.unwrap_or(0))
                     .and_then(|o| o.as_ref())
                     .and_then(|i| i.type_bindings().get(tn).cloned())
-                    .or_else(|| self.resolve_type_param_binding(tn))
+                    .or_else(|| self.resolve_type_param_with(tn, &self.current_spec))
                     .unwrap_or_else(|| tn.clone());
                 self.module
                     .typedef_types
