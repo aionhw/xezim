@@ -317,27 +317,15 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// `inlined_body_callee` in the body of a subroutine that `pkg` declares.
     pub(super) fn pkg_body_callee(&self, pkg: &str, bare: String) -> Option<String> {
-        let declared = |pkg: &str| {
-            let key = format!("{pkg}::{bare}");
-            (self.functions.is_some_and(|f| f.contains_key(&key))
-                || self.tasks.is_some_and(|t| t.contains_key(&key)))
-            .then_some(key)
+        let declared = |key: &str| {
+            self.functions.is_some_and(|f| f.contains_key(key))
+                || self.tasks.is_some_and(|t| t.contains_key(key))
         };
-        if let Some(own) = declared(pkg) {
-            return Some(own);
-        }
-        let imports = self.pkg_imports.and_then(|all| all.get(pkg));
-        let from = |explicit: bool| {
-            imports.into_iter().flatten().find_map(|(src, item)| {
-                let supplies = match item {
-                    Some(name) => explicit && *name == bare,
-                    None => !explicit,
-                };
-                supplies.then(|| declared(src)).flatten()
-            })
-        };
-        if let Some(imported) = from(true).or_else(|| from(false)) {
-            return Some(imported);
+        if let Some(key) = self
+            .pkg_imports
+            .and_then(|all| super::package_subroutine_key(all, declared, pkg, &bare))
+        {
+            return Some(key);
         }
         let elsewhere = self
             .pkg_callee_owners

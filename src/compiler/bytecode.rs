@@ -16,6 +16,7 @@ mod fallbacks;
 mod inlining;
 mod locals;
 mod lookup;
+pub(in crate::compiler) use lookup::package_subroutine_key;
 mod loops;
 mod packed_members;
 mod patterns;

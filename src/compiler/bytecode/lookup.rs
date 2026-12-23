@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// §26.3, §26.6: the table key of the subroutine that `name` names in the code
+/// of package `pkg`: the package's own, else one it imports, perhaps through a
+/// package that re-exports it. `declared` answers for a `P::name` key.
+pub(in crate::compiler) fn package_subroutine_key(
+    imports: &HashMap<String, Vec<(String, Option<String>)>>,
+    declared: impl Fn(&str) -> bool,
+    pkg: &str,
+    name: &str,
+) -> Option<String> {
+    let mut packages = vec![pkg];
+    let mut next = 0;
+    while let Some(&pkg) = packages.get(next) {
+        next += 1;
+        let key = format!("{pkg}::{name}");
+        if declared(&key) {
+            return Some(key);
+        }
+        let list = imports.get(pkg).map_or(&[][..], Vec::as_slice);
+        // An explicit import of the name hides the wildcard ones.
+        let explicit = list.iter().find(|(_, item)| item.as_deref() == Some(name));
+        let wildcards = list.iter().filter(|(_, item)| explicit.is_none() && item.is_none());
+        for (src, _) in explicit.into_iter().chain(wildcards) {
+            if !packages.contains(&src.as_str()) {
+                packages.push(src);
+            }
+        }
+    }
+    None
+}
+
 impl<'a> BytecodeCompiler<'a> {
     /// `pkg::member` of a two-segment identifier naming a package enum
     /// member, from either enum table.
