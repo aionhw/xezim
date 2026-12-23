@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Send a `break` or `continue` that comes before a nested loop with constant
+  bounds to its own target in compiled code. It went to the start of the
+  subroutine, which never returned or ran its first statements again
+  (§12.7, §12.8).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).

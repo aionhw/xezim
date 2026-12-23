@@ -2118,6 +2118,11 @@ impl<'a> BytecodeCompiler<'a> {
                             init,
                             data_type,
                         } if self.try_unroll_for(name, data_type, init, condition, step, body) => {
+                            // §12.8: an unrolled loop holds no jump of its own,
+                            // so its patch lists are empty; left pushed, the
+                            // enclosing loop pops them in place of its own.
+                            self.loop_break_patches.pop();
+                            self.loop_continue_patches.pop();
                             self.for_loop_var_ids = saved_for_vars;
                             self.local_var_regs = saved_locals;
                             return true;
