@@ -317,7 +317,8 @@ thread_local! {}
 // §7.8.5, §8.7, §12.7.3: compile typed associative keys and preserve constructor execution.
 // §20.7, §20.6.2: array queries and $bits of a hierarchical name fold to its declared dimensions.
 // §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31df;
+// §6.21, §13.4: an inlined body's own names have their declared widths.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3185;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -774,7 +775,8 @@ macro_rules! write_sig {
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
 // §20.7, §20.6.2: array queries and $bits of a hierarchical name fold to its declared dimensions.
 // §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB11C";
+// §6.21, §13.4: an inlined body's own names have their declared widths.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB124";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
