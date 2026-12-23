@@ -11,36 +11,7 @@
 //! assert the LRM-conformant single evaluation (`i=1`), not the reference's
 //! doubled count; the width/value results match the reference exactly.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("xezim_proc_lvalue_{}_{}", tag, std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// Run `src` with top `top`, returning the simulation's `R|` lines.
-fn run(tag: &str, src: &str) -> Vec<String> {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect()
-}
+use super::assignment_runner::run;
 
 #[test]
 fn assignment_as_expression_width_and_once() {

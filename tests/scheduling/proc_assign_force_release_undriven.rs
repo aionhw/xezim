@@ -5,39 +5,7 @@
 //!
 //! Expected lines validated byte-for-byte against reference simulators.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "xezim_pa_release_undriven_{}_{}",
-        tag,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn run(tag: &str, src: &str) -> String {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+use super::assignment_runner::run;
 
 #[test]
 fn release_undriven_net_returns_to_natural() {
@@ -58,7 +26,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("undriven", src);
+    let got = run("undriven", src).join("\n");
     assert_eq!(got, "forced w=1 t0=1 t1=0\nafter w=z t0=0 t1=1", "{got}");
 }
 
@@ -82,7 +50,7 @@ module top;
   initial #30 $finish;
 endmodule
 "#;
-    let got = run("edge_release", src);
+    let got = run("edge_release", src).join("\n");
     assert!(
         got.lines().all(|l| l == "forced w=0" || l == "edge w=1 clk=1"),
         "{got}"
