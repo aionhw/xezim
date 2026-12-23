@@ -1870,8 +1870,15 @@ mod enabled {
                 let n_e = lut.table.len();
                 let mut vt: Vec<u64> = Vec::with_capacity(n_e + 1);
                 let mut xt: Vec<u64> = Vec::with_capacity(n_e + 1);
+                // §10.7: a store extends the entry it picks by that entry's
+                // own sign and width; a register holds one sign and width.
+                let d0 = &lut.default;
+                let mixed = lut
+                    .table
+                    .iter()
+                    .any(|e| e.is_signed != d0.is_signed || (d0.is_signed && e.width != d0.width));
                 for e in lut.table.iter().chain(std::iter::once(&lut.default)) {
-                    if e.is_fill || e.is_real || e.width > 64 {
+                    if mixed || e.is_fill || e.is_real || e.width > 64 {
                         return Err(());
                     }
                     let (ev, ex) = e.raw_bits();
@@ -2283,13 +2290,13 @@ mod enabled {
                 st2(builder, pointer_type, regs, xz, *reg, nv, zero);
             }
             BlockingAssign(sig_id, val_reg, width) => {
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let w = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(store_4s_ref, &[sim_ptr, id, v, x, w]);
             }
             Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
                 let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
@@ -2318,7 +2325,7 @@ mod enabled {
             // Constant-bounds forms of the same stores: materialize the
             // bounds and share the dynamic bridges.
             Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
                 let lo_v = builder.ins().iconst(types::I64, *lo as i64);
@@ -2336,7 +2343,8 @@ mod enabled {
                     .call(blk_range_ref, &[sim_ptr, id, idx, idx, v, x]);
             }
             NbaAssign(sig_id, val_reg, width) => {
-                let (nv, nx) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (nv, nx) =
+                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let nid = builder.ins().iconst(types::I64, *sig_id as i64);
                 let nw = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(nba_4s_ref, &[sim_ptr, nid, nv, nx, nw]);
@@ -2344,7 +2352,14 @@ mod enabled {
             // Fused LoadConst + NbaAssign: both planes are compile-time
             // constants. The gate rejected fill/real constants.
             Insn::NbaAssignConst(b_nba_assign_const) => {let (sig_id, k, width) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width);
-                let (kv, kx) = k.raw_bits();
+                let (mut kv, mut kx) = k.raw_bits();
+                // §10.7: a signed constant extends by its sign, as
+                // `store_planes` extends a register.
+                if k.is_signed && (1..64).contains(&k.width) {
+                    let sh = 64 - k.width;
+                    kv = (((kv << sh) as i64) >> sh) as u64;
+                    kx = (((kx << sh) as i64) >> sh) as u64;
+                }
                 let vc = builder.ins().iconst(types::I64, kv as i64);
                 let xc = builder.ins().iconst(types::I64, kx as i64);
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
@@ -2362,7 +2377,8 @@ mod enabled {
                     return Err(());
                 };
                 let (iv, ix) = ld2(builder, pointer_type, regs, xz, *idx_reg);
-                let (vv, vx) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (vv, vx) =
+                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let nix = builder.ins().bnot(ix);
                 let eff = builder.ins().band(iv, nix);
                 let lo_c = builder.ins().iconst(types::I64, *lo);
@@ -2399,12 +2415,18 @@ mod enabled {
                     first_id,
                     lo,
                     hi,
+                    elem_w,
+                    elem_signed,
                     elem_two_state,
                     ..
                 } = arr.as_ref()
                 else {
                     return Err(());
                 };
+                // §10.7: a signed element narrower than the target extends
+                // by its sign, as `store_planes` extends a register.
+                let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
+                let esigned = *elem_signed;
                 let (iv, ix) = match raw_sig_loads(builder, pointer_type, inline_storage, *idx_sig)
                 {
                     Some(p) => p,
@@ -2444,6 +2466,14 @@ mod enabled {
                         (ev, builder.inst_results(excall)[0])
                     }
                 };
+                let (ev, ex) = if esigned {
+                    if ew == 0 {
+                        return Err(());
+                    }
+                    sext_planes(builder, ev, ex, ew)
+                } else {
+                    (ev, ex)
+                };
                 let zero = builder.ins().iconst(types::I64, 0);
                 let minus1 = builder.ins().iconst(types::I64, -1);
                 let inb_mask = builder.ins().select(inb, minus1, zero);
@@ -2461,7 +2491,7 @@ mod enabled {
                 builder.ins().call(nba_4s_ref, &[sim_ptr, dc, v, x, wc]);
             }
             Insn::NbaAssignRange(b_nba_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
                 let lo_v = builder.ins().iconst(types::I64, *lo as i64);
@@ -2470,7 +2500,7 @@ mod enabled {
                     .call(nba_range_ref, &[sim_ptr, id, hi_v, lo_v, v, x]);
             }
             Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
-                let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 let id = builder.ins().iconst(types::I64, *sig_id as i64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
                 let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
@@ -2938,7 +2968,8 @@ mod enabled {
                     return Err(());
                 };
                 let (iv, ix) = ld2(builder, pointer_type, regs, xz, *idx_reg);
-                let (vv, vx) = ld2(builder, pointer_type, regs, xz, *val_reg);
+                let (vv, vx) =
+                    store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
                 // Same index rules as the load.
                 let nix = builder.ins().bnot(ix);
                 let eff = builder.ins().band(iv, nix);
@@ -3166,7 +3197,9 @@ mod enabled {
             SetSigned(r) => reg_s[*r as usize] = true,
             ClearSigned(r) => reg_s[*r as usize] = false,
             Concat(d, _) => reg_s[*d as usize] = false,
-            Replicate(d, ..) => reg_s[*d as usize] = false, CaseLut(b_cmp_branch_const) => { let (d, _, _, _) = (&b_cmp_branch_const.dest, &b_cmp_branch_const.base, &b_cmp_branch_const.table, &b_cmp_branch_const.default); reg_s[*d as usize] = false },
+            Replicate(d, ..) => reg_s[*d as usize] = false,
+            // `emit_insn` compiles no table that mixes signs.
+            CaseLut(lut) => reg_s[lut.dest as usize] = lut.default.is_signed,
             MoveResize(d, sr, _) => reg_s[*d as usize] = reg_s[*sr as usize],
             CmpBranch(b_cmp_branch_const) => { let (_, _, _, tmp, _) = (&b_cmp_branch_const.kind, &b_cmp_branch_const.l, &b_cmp_branch_const.r, &b_cmp_branch_const.r#tmp, &b_cmp_branch_const.target); {
                 reg_s[*tmp as usize] = false
@@ -3198,6 +3231,12 @@ mod enabled {
             Shl(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize], Shr(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize], AShr(d, l, _) => reg_s[*d as usize] = reg_s[*l as usize],
             Eq(d, ..) => reg_s[*d as usize] = false, Neq(d, ..) => reg_s[*d as usize] = false, CaseEq(d, ..) => reg_s[*d as usize] = false, CasezEq(d, ..) => reg_s[*d as usize] = false, CasexEq(d, ..) => reg_s[*d as usize] = false, Lt(d, ..) => reg_s[*d as usize] = false, Leq(d, ..) => reg_s[*d as usize] = false, Gt(d, ..) => reg_s[*d as usize] = false, Geq(d, ..) => reg_s[*d as usize] = false, LogAnd(d, ..) => reg_s[*d as usize] = false, LogOr(d, ..) => reg_s[*d as usize] = false, LogNot(d, _) => reg_s[*d as usize] = false, ReduceAnd(d, _) => reg_s[*d as usize] = false, ReduceOr(d, _) => reg_s[*d as usize] = false, ReduceXor(d, _) => reg_s[*d as usize] = false, BitSelect(d, ..) => reg_s[*d as usize] = false, BitSelectConst(d, ..) => reg_s[*d as usize] = false,
             Insn::Select(b_select1) => { let (d, _, t, e) = (&b_select1.dest, &b_select1.cond, &b_select1.r#then, &b_select1.r#else); reg_s[*d as usize] = reg_s[*t as usize] && reg_s[*e as usize]},
+            // §11.8.1: a bit- or part-select is unsigned. Registers are reused,
+            // so a select left out here kept the sign of an earlier value.
+            LoadSignalBit(d, ..) => reg_s[*d as usize] = false,
+            LoadSignalRange(b) => reg_s[b.dest as usize] = false,
+            RangeSelect(b) => reg_s[b.dest as usize] = false,
+            RangeSelectConst(b) => reg_s[b.dest as usize] = false,
             _ => {}
         }
         update_reg_width_only(insn, reg_w, sig_w);
@@ -3226,6 +3265,8 @@ mod enabled {
             // this table to derive that width by the same rules, and only these
             // two and `Select` were missing.
             Insn::RangeSelectConst(b_range_select_const1) => { let (d, _, hi, lo) = (&b_range_select_const1.dest, &b_range_select_const1.base, &b_range_select_const1.left, &b_range_select_const1.right); set(reg_w, d, hi.abs_diff(*lo) + 1)},
+            // Its bounds, and so its width, are known only at run time.
+            RangeSelect(b) => set(reg_w, &b.dest, 0),
             // Both `?:` outcomes and the X-condition `merge_unknown` are
             // `max(then, else)` wide; unknown unless the two branches agree.
             Insn::Select(b_select2) => {let (d, _, t, e) = (&b_select2.dest, &b_select2.cond, &b_select2.r#then, &b_select2.r#else);
@@ -3344,6 +3385,32 @@ mod enabled {
 
     fn mask_of(w: u32) -> u64 {
         if w >= 64 { !0 } else { (1u64 << w) - 1 }
+    }
+
+    /// §10.7, §11.8.1: the planes of `r`, the value a store writes, with a
+    /// signed value sign-extended from its own width to 64 bits. A store
+    /// extends its value to the target's width by the value's own
+    /// signedness; a JIT register is zero-extended and the store bridges
+    /// take its low bits, so `v <= s` of a 2-bit `s` of -2 wrote 8'h02.
+    /// Err when a signed value's width is unknown.
+    #[allow(clippy::too_many_arguments)]
+    fn store_planes(
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+        regs: &[StackSlot],
+        xz: &[StackSlot],
+        reg_w: &[u32],
+        reg_s: &[bool],
+        r: u16,
+    ) -> Result<(Value, Value), ()> {
+        let (v, x) = ld2(builder, pointer_type, regs, xz, r);
+        if !reg_s.get(r as usize).copied().unwrap_or(false) {
+            return Ok((v, x));
+        }
+        match reg_w.get(r as usize).copied().unwrap_or(0) {
+            0 => Err(()),
+            w => Ok(sext_planes(builder, v, x, w)),
+        }
     }
 
     /// Sign-extend both planes of a (v, x) pair from bit `w-1` to 64 bits.

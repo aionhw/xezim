@@ -718,7 +718,7 @@ impl Simulator {
                         continue;
                     }
                     let w = high - low + 1;
-                    let val = vm_regs[*val_reg as usize].resize(w);
+                    let val = vm_regs[*val_reg as usize].resize_for_assign(w);
                     let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                     if let Some(i) = existing {
                         // In-flight queue entry — merge into it.  Don't try
@@ -894,7 +894,8 @@ impl Simulator {
                         signal_name_to_id,
                     );
                     if let Some(eid) = id {
-                        let val = vm_regs[*val_reg as usize].resize(*width);
+                        // §10.7: a signed value whose sign bit is x or z extends by it.
+                        let val = vm_regs[*val_reg as usize].resize_for_assign(*width);
                         // §10.4.2 last-write-wins: see the NbaAssign arm.
                         if let Some(i) = if nba_dup {
                             nba_out.iter().rposition(|n| n.signal_id == eid)
@@ -1455,7 +1456,7 @@ impl Simulator {
                         continue;
                     }
                     let w = high - low + 1;
-                    let val = vm_regs[*val_reg as usize].resize(w);
+                    let val = vm_regs[*val_reg as usize].resize_for_assign(w);
                     let existing = nba_out.iter().rposition(|n| n.signal_id == *sig_id);
                     if let Some(i) = existing {
                         // In-place range patch (#1872 P2 item 5): no whole-wide
@@ -1558,7 +1559,7 @@ impl Simulator {
                             unsupported = true;
                             break;
                         }
-                        let val = vm_regs[*val_reg as usize].resize(*width);
+                        let val = vm_regs[*val_reg as usize].resize_for_assign(*width);
                         // §10.4.2 last-write-wins: see the NbaAssign arm.
                         if let Some(i) = if nba_dup {
                             nba_out.iter().rposition(|n| n.signal_id == eid)
@@ -4260,7 +4261,7 @@ impl Simulator {
                         continue;
                     }
                     let w = high - low + 1;
-                    let mut val = self.vm_regs[*val_reg as usize].resize(w);
+                    let mut val = self.vm_regs[*val_reg as usize].resize_for_assign(w);
                     let id = *sig_id;
                     if self.signal_two_state.get(id).copied().unwrap_or(false) && val.has_xz() {
                         val = val.to_two_state();
@@ -4356,7 +4357,7 @@ impl Simulator {
                             .shift_right(&Value::from_u64(below as u64, 32))
                             .resize(w)
                     } else {
-                        self.vm_regs[*val_reg as usize].resize(w)
+                        self.vm_regs[*val_reg as usize].resize_for_assign(w)
                     };
                     let id = *sig_id;
                     if self.signal_two_state.get(id).copied().unwrap_or(false) && val.has_xz() {
@@ -5085,7 +5086,7 @@ impl Simulator {
                         &self.array_first_id,
                         &self.signal_name_to_id,
                     ) {
-                        let val = self.vm_regs[*val_reg as usize].resize(*width);
+                        let val = self.vm_regs[*val_reg as usize].resize_for_assign(*width);
                         // §10.4.2 last-write-wins, THEN eval-time elision: an
                         // earlier NBA in this evaluation must be OVERWRITTEN,
                         // and the elision may only compare against the
@@ -5186,7 +5187,7 @@ impl Simulator {
                         };
                         let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
                         let w = high - low + 1;
-                        let val = self.vm_regs[*val_reg as usize].resize(w);
+                        let val = self.vm_regs[*val_reg as usize].resize_for_assign(w);
                         if is_packed_id(eid) {
                             // Issue #147: no signal_widths/table slot for an
                             // arena id (the indexing below would panic).
