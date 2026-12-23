@@ -347,6 +347,8 @@ mod delay_always_compound_body;
 #[path = "scheduling/delayed_struct_array_member.rs"] mod delayed_struct_array_member;
 #[path = "scheduling/delayed_write_pending_semantics.rs"]
 mod delayed_write_pending_semantics;
+#[path = "scheduling/select_driver_pulses.rs"]
+mod select_driver_pulses;
 #[path = "scheduling/edge_skip_shared_output.rs"]
 mod edge_skip_shared_output;
 #[path = "scheduling/finish_with_live_fork_child.rs"]
