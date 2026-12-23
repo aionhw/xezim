@@ -718,8 +718,9 @@ are not listed: their toggles are the testbench's.
   subexpressions used outside control-flow guards: procedural and continuous
   assignment right-hand sides, and `return` expressions.
 - Each `&&`, `||` and `!` compound node owns a `logical` site; its atomic
-  relational, equality, `inside`, `matches` or bare-identifier operand owns an
-  `assign` or `return` site. A subexpression with x or z bits counts for neither
+  relational, equality, `inside` or `matches` expression owns an
+  `assign` or `return` site. An identifier gets a site only as a logical
+  operand, so whole-array copies keep their original semantics. A subexpression with x or z bits counts for neither
   outcome.
 - A site reports its `true` and `false` counts in an `expressions[]` row; the
   expression total is the two outcomes, and the covered total adds the outcomes

@@ -204,3 +204,29 @@ endmodule
     assert!(results(&on).contains("\"expressions\""));
     assert!(!results(&off).contains("\"expressions\""));
 }
+
+/// §7.6. An ordinary assignment can copy a whole collection.
+#[test]
+fn coverage_preserves_whole_collection_copies() {
+    let src = r#"
+module tb;
+  int a[2], b[2], q[$], dest[$];
+  initial begin
+    a[0] = 42; a[1] = 55; b = a;
+    q.push_back(91); dest = q;
+    $display("copy %0d %0d %0d %0d", b[0], b[1], dest.size(), dest[0]);
+    $finish;
+  end
+endmodule
+"#;
+    for (tag, args) in [
+        ("plain", &[][..]),
+        ("expr", &["--code-coverage=expression"][..]),
+        ("all", &["--code-coverage=all"][..]),
+    ] {
+        let out = run(&scratch(tag), src, args);
+        assert!(out.status.success(), "{tag}: {out:?}");
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("copy 42 55 1 91"), "{tag}: {stdout}");
+    }
+}

@@ -958,7 +958,16 @@ impl Instr<'_> {
         if self.kinds & KIND_EXPRESSION == 0 {
             return;
         }
-        self.probe_expression(e, label);
+        // §7.6: an identifier alone can be a whole-array copy. Wrapping
+        // it in a scalar counter call loses its collection identity.
+        // Identifiers under logical operators still have boolean context.
+        let mut root = &*e;
+        while let ExprKind::Paren(inner) = &root.kind {
+            root = inner;
+        }
+        if !matches!(root.kind, ExprKind::Ident(_)) {
+            self.probe_expression(e, label);
+        }
     }
 
     fn probe_expression(&mut self, e: &mut Expression, label: &'static str) {
