@@ -204,6 +204,83 @@ impl Simulator {
         }
     }
 
+    /// §13.5.2: the `ref` formal that `e` selects from (`v[3]`, `v[7:4]`,
+    /// `v.f`), with its storage, when that is an automatic variable of the
+    /// caller. No name reaches such a variable from here, so
+    /// `ref_formal_redirect_hier` can't rewrite the select onto it: the
+    /// select works on the frame copy.
+    pub(in crate::compiler::simulator) fn ref_frame_select_target(
+        &self,
+        e: &Expression,
+    ) -> Option<(String, String)> {
+        let mut root = e;
+        let mut selected = false;
+        loop {
+            root = match &root.kind {
+                ExprKind::Index { expr, .. } => expr,
+                ExprKind::RangeSelect(select) => &select.expr,
+                ExprKind::MemberAccess(access) => &access.expr,
+                ExprKind::Paren(inner) => {
+                    root = inner;
+                    continue;
+                }
+                _ => break,
+            };
+            selected = true;
+        }
+        let ExprKind::Ident(h) = &root.kind else {
+            return None;
+        };
+        let seg = h.path.first()?;
+        if h.root.is_some() || !(selected || h.path.len() > 1 || !seg.selects.is_empty()) {
+            return None;
+        }
+        let (name, storage) = self
+            .ref_alias_stack
+            .last()?
+            .get_key_value(seg.name.name.as_str())?;
+        Self::ref_frame_parts(storage)?;
+        Some((name.clone(), storage.clone()))
+    }
+
+    /// `assign_value` for a select of the `ref` formal `name` that
+    /// `ref_frame_select_target` found: bring the frame copy up to date,
+    /// write the select there, and store the result in the caller's variable.
+    #[inline(never)]
+    pub(in crate::compiler::simulator) fn assign_ref_frame_select(
+        &mut self,
+        name: &str,
+        storage: &str,
+        lhs: &Expression,
+        val: &Value,
+    ) -> bool {
+        // An index that calls a function can write the caller's variable, so
+        // evaluate the indices before taking the copy.
+        let Some(lhs) = self.frozen_select_target(lhs) else {
+            return false;
+        };
+        let lhs = &*lhs;
+        self.ref_alias_refresh_slot(name);
+        // Without its alias the formal is a plain local of the frame.
+        let Some(depth) = self.ref_alias_stack.len().checked_sub(1) else {
+            return false;
+        };
+        self.ref_alias_stack[depth].remove(name);
+        let changed = if val.has_xz() {
+            self.assign_value_xz(lhs, val)
+        } else {
+            self.assign_value_inner(lhs, val)
+        };
+        if let Some(v) = self.local_stack.last().and_then(|f| f.get(name)).cloned() {
+            self.ref_alias_write(storage, &v);
+        }
+        self.ref_alias_stack[depth].insert(name.to_string(), storage.to_string());
+        if changed && !self.condition_waiters.is_empty() {
+            self.check_condition_waiters_for_write(lhs);
+        }
+        changed
+    }
+
     /// Cheap reject for the hot paths: only a call with an aliased or an
     /// identity-bound `ref` formal can redirect anything.
     #[inline(always)]

@@ -567,6 +567,8 @@ mod real_inside_equality;
 mod rtoi_out_of_range;
 #[path = "types/ref_formal_element_write.rs"]
 mod ref_formal_element_write;
+#[path = "types/ref_formal_local_select.rs"]
+mod ref_formal_local_select;
 #[path = "types/select_label_mapping.rs"]
 mod select_label_mapping;
 #[path = "types/self_named_typedef_alias.rs"]

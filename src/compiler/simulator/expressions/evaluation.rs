@@ -501,6 +501,9 @@ impl Simulator {
                 if let Some(rewritten) = self.ref_formal_redirect_inner(expr, false) {
                     return self.eval_expr_ctx(&rewritten, ctx_width);
                 }
+                if let Some((name, _)) = self.ref_frame_select_target(expr) {
+                    self.ref_alias_refresh_slot(&name);
+                }
             }
             // §7.2/§13.4.2: a leaf of an unpacked struct the innermost call frame
             // OWNS — `s.a`, `s.inner.x`, `s.arr[2]`. Read it from the frame, as the
@@ -746,6 +749,9 @@ impl Simulator {
                     if let Some(nh) = self.ref_formal_redirect_hier(hier, false) {
                         let rewritten = Expression::new(ExprKind::Ident(Box::new(nh)), expr.span);
                         return self.eval_expr_ctx(&rewritten, ctx_width);
+                    }
+                    if let Some((name, _)) = self.ref_frame_select_target(expr) {
+                        self.ref_alias_refresh_slot(&name);
                     }
                 }
                 if hier.path.len() == 3 && hier.path[1].name.name == "type_option" {

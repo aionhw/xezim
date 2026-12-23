@@ -77,6 +77,15 @@ impl Simulator {
         {
             return self.assign_static_select(n, &key, lhs, val);
         }
+        if self.ref_redirect_possible()
+            && let Some((n, storage)) = self.ref_frame_select_target(lhs)
+        {
+            // A member of a class handle formal lives in the object.
+            if self.frame_class_handle(&n).is_none() {
+                return self.assign_ref_frame_select(&n, &storage, lhs, val);
+            }
+            self.ref_alias_refresh_slot(&n);
+        }
         // §7.2: `s.m = v` on a module-scope unpacked struct whose member has
         // its own signal: store into that signal by id, as a scalar write
         // does. The general path below reaches the same store only after
@@ -312,19 +321,11 @@ impl Simulator {
         val: &Value,
     ) -> bool {
         // An index that calls a function can write the same static, so
-        // evaluate the indices (once, §11.4.1) before taking the copy. An
-        // x/z index selects nothing, so the write is discarded (§11.5.1).
-        let frozen;
-        let lhs = if Self::select_indices_plain(lhs) {
-            lhs
-        } else {
-            let mut bad = false;
-            frozen = self.freeze_select_indices(lhs, &mut bad);
-            if bad {
-                return false;
-            }
-            &frozen
+        // evaluate the indices before taking the copy.
+        let Some(lhs) = self.frozen_select_target(lhs) else {
+            return false;
         };
+        let lhs = &*lhs;
         self.static_cell_sync(name, key, false);
         let changed = if val.has_xz() {
             self.assign_value_xz(lhs, val)
@@ -336,6 +337,20 @@ impl Simulator {
             self.check_condition_waiters_for_write(lhs);
         }
         changed
+    }
+
+    /// The select target `lhs` with its indices evaluated, once (§11.4.1).
+    /// None when one is x/z: that write is discarded (§11.5.1).
+    pub(super) fn frozen_select_target<'a>(
+        &mut self,
+        lhs: &'a Expression,
+    ) -> Option<std::borrow::Cow<'a, Expression>> {
+        if Self::select_indices_plain(lhs) {
+            return Some(std::borrow::Cow::Borrowed(lhs));
+        }
+        let mut bad = false;
+        let frozen = self.freeze_select_indices(lhs, &mut bad);
+        (!bad).then_some(std::borrow::Cow::Owned(frozen))
     }
 
     /// `assign_value_inner` for a value carrying X/Z: a 2-state procedural
