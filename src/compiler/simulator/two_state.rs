@@ -2315,12 +2315,40 @@ impl Simulator {
         );
         let ok = self.exec_two_state_wide_inner(insns, &mut regs, bank.as_chunks_mut::<N>().0);
         self.ts_regs = regs;
+        if !self.ts_dnba.is_empty() {
+            self.ts_finish_dnba(ok);
+        }
         if N == 2 {
             self.ts_wregs = bank;
         } else {
             self.ts_wregs8 = bank;
         }
         ok
+    }
+
+    /// §9.4.5: make the delayed NBAs a completed two-state run recorded
+    /// (`TsInsn::DelayNba`), in order, through the VM's own scheduling call;
+    /// a run that bailed drops them, since the four-state re-run makes them.
+    /// Deferring them to here is exact: the lowering admits no other NBA
+    /// queue operation after a delayed NBA, and the schedule reads nothing
+    /// else a later instruction can change.
+    #[inline(never)]
+    pub(super) fn ts_finish_dnba(&mut self, ok: bool) {
+        let pending = std::mem::take(&mut self.ts_dnba);
+        if ok {
+            // A comb entry's scope (the delay's precision) is installed only
+            // around its out-of-line calls, as for a `TsInsn::Fallback`.
+            let saved = self.ts_fallback_enter();
+            for (data, val, delay) in &pending {
+                self.exec_compiled_delayed_nba(data, delay, val.clone());
+            }
+            self.ts_fallback_exit(saved);
+        }
+        let mut pending = pending;
+        pending.clear();
+        if self.ts_dnba.is_empty() {
+            self.ts_dnba = pending;
+        }
     }
 
     /// Detach scratch registers so a fallback can safely use its own bank.
@@ -2934,6 +2962,7 @@ impl Simulator {
                 | TsInsn::RangeFillXW { .. }
                 | TsInsn::RangeFillNbaXW { .. }
                 | TsInsn::ConstStoreNbaX(..)
+                | TsInsn::DelayNba(..)
                 | TsInsn::LoopPoll) => match unsafe { self.ts_exec_dyn(insn, regs.as_mut_ptr()) } {
                     0 => {}
                     1 => return false,
@@ -3485,6 +3514,9 @@ impl Simulator {
             self.exec_two_state_line_inner::<true>(insns, &mut regs)
         };
         self.ts_regs = regs;
+        if !self.ts_dnba.is_empty() {
+            self.ts_finish_dnba(ok);
+        }
         ok
     }
 
@@ -4023,6 +4055,7 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
                         1 => return false,
@@ -4956,6 +4989,23 @@ impl Simulator {
                     self.ts_wide_range_fill_nba_xz(*sig as usize, *lo, *hi, *v);
                     0
                 }
+                // §9.4.5: the VM's own scheduling call, on the `Value`s its
+                // registers would hold.
+                TsInsn::DelayNba(p) => {
+                    let mk = |(r, w, sg, real): (u16, u32, bool, bool)| {
+                        let bits = *regs.add(r as usize);
+                        if real {
+                            Value::from_f64(f64::from_bits(bits))
+                        } else {
+                            let mut v = Value::from_u64(bits, w);
+                            v.is_signed = sg;
+                            v
+                        }
+                    };
+                    let (val, delay) = (mk(p.val), mk(p.delay));
+                    self.ts_dnba.push((p.data.clone(), val, delay));
+                    0
+                }
                 TsInsn::ConstStoreNbaX(p) => {
                     let w = p.hi.saturating_sub(p.lo) + 1;
                     let (v, x) = self.ts_scrub_two_state(p.sig as usize, p.v, p.x);
@@ -5116,6 +5166,9 @@ impl Simulator {
             self.exec_two_state_ctrl_inner::<true>(insns, &mut regs, start)
         };
         self.ts_regs = regs;
+        if !self.ts_dnba.is_empty() {
+            self.ts_finish_dnba(ok);
+        }
         ok
     }
 
@@ -5723,6 +5776,7 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll) => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
                         1 => return false,

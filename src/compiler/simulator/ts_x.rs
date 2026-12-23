@@ -1105,7 +1105,10 @@ impl Simulator {
                     | TsInsn::WRepl { .. }
                     | TsInsn::WElemLoad(..)
                     | TsInsn::WElemStore(..)
-                    | TsInsn::WElemStoreNba(..) => return false,
+                    | TsInsn::WElemStoreNba(..)
+                    // Not undoable; the lowering keeps such streams off
+                    // this executor (`tsx_insn_ok`).
+                    | TsInsn::DelayNba(..) => return false,
                 }
             }
         }

@@ -1027,6 +1027,21 @@ pub enum TsInsn {
     WElemStore(Box<TsElemOp>),
     /// Wide (65..=512-bit) dynamic array-element non-blocking write.
     WElemStoreNba(Box<TsElemOp>),
+    /// `lhs <= #(d) rhs` (`Insn::NbaAssignDelayedReg`, §9.4.5): the value
+    /// and delay are read here and scheduled, by the VM's own call, when
+    /// the run completes (`ts_finish_dnba`); a bail drops it.
+    DelayNba(Box<TsDelayNba>),
+}
+
+/// Payload of `TsInsn::DelayNba`: the four-state instruction's data plus
+/// the static shape of the value and delay registers, from which the
+/// executor rebuilds the `Value`s the VM would hold in them.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct TsDelayNba {
+    pub data: NbaAssignDelayedRegData,
+    /// (register, width, signed, real) of the value and the delay.
+    pub val: (u16, u32, bool, bool),
+    pub delay: (u16, u32, bool, bool),
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1107,6 +1122,36 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WElemLoad(..)
             | TsInsn::WElemStore(..)
             | TsInsn::WElemStoreNba(..)
+            | TsInsn::DelayNba(..)
+    )
+}
+
+/// Does `i` touch the NBA queue, or may it (an AST fallback)? A delayed
+/// NBA is made when its two-state run completes (`ts_finish_dnba`), so no
+/// such instruction may follow one in the stream: it would see the queue
+/// without it.
+pub fn ts_insn_queues_nba(i: &TsInsn) -> bool {
+    matches!(
+        i,
+        TsInsn::StoreNba { .. }
+            | TsInsn::ConstStoreNba { .. }
+            | TsInsn::ConstStoreNbaX(..)
+            | TsInsn::RangeStoreNba { .. }
+            | TsInsn::RangeStoreNbaW { .. }
+            | TsInsn::RangeStoreNbaDyn { .. }
+            | TsInsn::BitStoreNbaDyn { .. }
+            | TsInsn::RangeFillNbaW { .. }
+            | TsInsn::RangeFillNbaXW { .. }
+            | TsInsn::ElemStoreNba(..)
+            | TsInsn::ElemStoreNbaFromSig(..)
+            | TsInsn::WElemStoreNba(..)
+            | TsInsn::NbaFromElem(..)
+            | TsInsn::WNbaFromElem(..)
+            | TsInsn::WStoreNba { .. }
+            | TsInsn::WRangeStoreNba { .. }
+            | TsInsn::Fallback(..)
+            | TsInsn::WaitEdge { .. }
+            | TsInsn::WaitDelayRaw { .. }
     )
 }
 
@@ -1284,6 +1329,8 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Fallback(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
+            // A scheduled future write is not a set of signal bits.
+            | TsInsn::DelayNba(..)
             | TsInsn::CovHit(..) => return None,
             TsInsn::Const { .. }
             | TsInsn::Bit { .. }
@@ -5521,6 +5568,33 @@ pub fn lower_two_state(
             // The executors note each count on the save list, so a bail takes
             // it back before the four-state re-run counts again.
             Insn::CovHit(c) => out.push(TsInsn::CovHit(*c)),
+            // §9.4.5, §10.4.2: `lhs <= #(d) rhs`, scheduled out of line by
+            // the VM's own call (`exec_compiled_delayed_nba`) on the values
+            // the VM would hold: the registers' bits at their static width
+            // and signedness. Before this, the instruction kept the whole
+            // block on the four-state VM.
+            Insn::NbaAssignDelayedReg(dn) => {
+                if dn.signal_id as usize >= signal_widths.len() {
+                    gate!("delayed nba dest oob");
+                }
+                let shape = |r: RegId| -> Option<(u16, u32, bool, bool)> {
+                    let ru = r as usize;
+                    let w = rw[ru]?;
+                    if w == 0 || w > 64 || xc[ru].is_some() {
+                        return None;
+                    }
+                    Some((r as u16, w, sg[ru], false))
+                };
+                let (Some(val), Some(delay)) = (shape(dn.value_reg), shape(dn.delay_reg)) else {
+                    gate!("delayed nba operand shape");
+                };
+                side_effects = true;
+                out.push(TsInsn::DelayNba(Box::new(TsDelayNba {
+                    data: (**dn).clone(),
+                    val,
+                    delay,
+                })));
+            }
             _ => return None,
         }
     }
@@ -5566,6 +5640,23 @@ pub fn lower_two_state(
                 }
             }
             _ => {}
+        }
+    }
+    // §9.4.5: the executors make a run's delayed NBAs when it completes
+    // (a bail drops them; the four-state re-run makes them), so nothing
+    // after the first one in the stream may use the NBA queue. A loop
+    // running one several times records them in order.
+    if let Some(p) = out.iter().position(|i| matches!(i, TsInsn::DelayNba(..))) {
+        let back = out.iter().enumerate().any(|(i, ins)| match ins {
+            TsInsn::Jmp { t } | TsInsn::BrFalse { t, .. } | TsInsn::BrNz { t, .. } => {
+                (*t as usize) <= i
+            }
+            TsInsn::BrSigFalse { t, .. } => (*t as usize) <= i,
+            _ => false,
+        });
+        let after = if back { &out[..] } else { &out[p + 1..] };
+        if after.iter().any(ts_insn_queues_nba) {
+            gate!("nba queue use after a delayed nba");
         }
     }
     // A block that stores nothing is useless to run in 2-state.
@@ -5615,6 +5706,7 @@ pub fn lower_two_state(
                 | TsInsn::WNbaFromElem { .. }
                 | TsInsn::WStore { .. }
                 | TsInsn::WStoreNba { .. }
+                | TsInsn::DelayNba(..)
         )
     }) {
         gate!("bare bail at bytecode.rs:16633");
@@ -5720,6 +5812,7 @@ pub fn lower_two_state(
             | TsInsn::WRangeStoreNba { sig, .. }
             | TsInsn::WStore { sig, .. }
             | TsInsn::WStoreNba { sig, .. } => writes.push(*sig),
+            TsInsn::DelayNba(p) => writes.push(p.data.signal_id),
             TsInsn::RangeStoreX(p) | TsInsn::RangeStoreXW(p) | TsInsn::ConstStoreNbaX(p) => {
                 writes.push(p.sig)
             }
