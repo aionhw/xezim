@@ -387,10 +387,10 @@ impl Simulator {
                 self.exec_nonblocking_assign_parts(stmt, lvalue, delay.as_deref(), rvalue, None);
             }
             StatementKind::If {
+                unique_priority,
                 condition,
                 then_stmt,
                 else_stmt,
-                ..
             } => {
                 // §12.6: `if (e matches p) ...` — the pattern's `.name` bindings
                 // are visible in the then-branch. The parser used to discard the
@@ -405,6 +405,21 @@ impl Simulator {
                         self.exec_statement(el);
                     }
                     return;
+                }
+                // IEEE 1800-2023 §12.4.2/.2.1: the unique/unique0/priority
+                // qualifier applies to the whole if-else-if chain. Pre-pass the
+                // conditions (= the case pre-pass below): report whether more
+                // than one is true (violated unless priority) and whether none
+                // is true with no trailing else (violated for unique/priority).
+                if sv_parser::is_sv2023()
+                    && unique_priority.is_some()
+                    && self.unique_check_enabled(unique_priority.as_ref())
+                {
+                    self.report_unique_priority_if(
+                        unique_priority.as_ref(),
+                        condition,
+                        else_stmt.as_deref(),
+                    );
                 }
                 if self.eval_expr(condition).is_true() {
                     self.exec_statement(then_stmt);
@@ -453,7 +468,13 @@ impl Simulator {
                         Some(UniquePriority::Priority) => "priority",
                         None => "",
                     };
-                    if match_count > 1 {
+                    // IEEE 1800-2023 §12.5.3: only unique/unique0 flag
+                    // overlapping case_items; a priority-case acts on the first
+                    // match only and overlapping items are allowed (the value-
+                    // selection loop below already takes the first match).
+                    if match_count > 1
+                        && !matches!(unique_priority, Some(UniquePriority::Priority))
+                    {
                         self.record_output(format!(
                             "[SV-2023 §12.5.3] {} case: multiple items matched ({})",
                             qual, match_count
@@ -3479,5 +3500,88 @@ impl Simulator {
             "               Unset XEZIM_LOOP_LIMIT, set it to 0, or raise it, to let the loop run to its end (§12.7)."
         );
         self.abort_run();
+    }
+
+    /// IEEE 1800-2023 §12.4.2/.2.1: unique/unique0/priority-if violation
+    /// reporting over the whole else-if chain. Called by both the interpreter's
+    /// `StatementKind::If` handler and the process statement runner so a check
+    /// is not lost when the runner selects a branch directly. Evaluates every
+    /// chain condition once (mirroring the `case` pre-pass) and reports an
+    /// overlap (unique/unique0 only) or a no-true-with-no-trailing-else
+    /// (unique/priority only). Pattern-matching chains are left to the
+    /// pattern-if binding path and reported nothing here.
+    pub(crate) fn report_unique_priority_if(
+        &mut self,
+        unique_priority: Option<&UniquePriority>,
+        condition: &Expression,
+        else_stmt: Option<&Statement>,
+    ) {
+        let mut true_count = 0usize;
+        let mut has_final_else = false;
+        let mut any_matches = false;
+        let (mut c_cond, mut c_else) = (condition, else_stmt);
+        loop {
+            if matches!(c_cond.kind, ExprKind::Matches { .. }) {
+                any_matches = true;
+            }
+            if self.eval_expr(c_cond).is_true() {
+                true_count += 1;
+            }
+            match c_else {
+                Some(Statement {
+                    kind:
+                        StatementKind::If {
+                            condition: ic,
+                            else_stmt: inner_else,
+                            ..
+                        },
+                    ..
+                }) => {
+                    c_cond = ic;
+                    c_else = inner_else.as_deref();
+                }
+                Some(_) => {
+                    has_final_else = true;
+                    break;
+                }
+                None => break,
+            }
+        }
+        if any_matches {
+            return;
+        }
+        // Only unique/unique0 flag overlapping conditions; a priority-if may
+        // overlap (first true wins).
+        if true_count > 1
+            && !matches!(unique_priority, Some(UniquePriority::Priority))
+        {
+            let qual = match unique_priority {
+                Some(UniquePriority::Unique) => "unique",
+                Some(UniquePriority::Unique0) => "unique0",
+                Some(UniquePriority::Priority) => "priority",
+                None => "",
+            };
+            self.record_output(format!(
+                "[SV-2023 §12.4.2] {} if: multiple conditions true ({})",
+                qual, true_count
+            ));
+        } else if true_count == 0
+            && !has_final_else
+            && matches!(
+                unique_priority,
+                Some(UniquePriority::Unique) | Some(UniquePriority::Priority)
+            )
+        {
+            let qual = match unique_priority {
+                Some(UniquePriority::Unique) => "unique",
+                Some(UniquePriority::Unique0) => "unique0",
+                Some(UniquePriority::Priority) => "priority",
+                None => "",
+            };
+            self.record_output(format!(
+                "[SV-2023 §12.4.2] {} if: no condition matched and no else",
+                qual
+            ));
+        }
     }
 }

@@ -1215,11 +1215,19 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
             StatementKind::If {
+                unique_priority,
                 condition,
                 then_stmt,
                 else_stmt,
                 ..
             } => {
+                // §12.5.3 (by way of §12.4.2): a unique/unique0/priority-if
+                // violation check (overlap / no-true-with-no-else) lives in the
+                // interpreter's `StatementKind::If` handler; leave it there
+                // rather than lower the qualifier away.
+                if unique_priority.is_some() {
+                    return false;
+                }
                 // §12.6 `if (e matches p)` binds the pattern's `.name`s for the
                 // then-branch. That needs the AST interpreter — compiling it to
                 // a conditional jump would evaluate the match but drop the
@@ -1253,8 +1261,18 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             StatementKind::Case {
-                kind, expr, items, ..
+                unique_priority,
+                kind,
+                expr,
+                items,
+                ..
             } => {
+                // §12.5.3: the unique/unique0/priority violation checks live in
+                // the interpreter's `StatementKind::Case` handler; leave the
+                // statement there rather than lower the qualifier away.
+                if unique_priority.is_some() {
+                    return false;
+                }
                 // §12.5.4: `case inside` matches each item with the `inside`
                 // operator: a range by `>=`/`<=`, a value by `==?` (the
                 // item's x/z bits are wildcards) and a real by `==`

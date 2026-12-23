@@ -1200,6 +1200,185 @@ fn test_sv2023_unique_case_no_match_warns() {
 }
 
 #[test]
+fn test_sv2023_priority_case_overlap_is_not_a_violation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3: a priority-case acts on the first match only;
+    // overlapping case_items are allowed and must NOT report a violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] x;
+            initial begin
+                x = 4'b0011;
+                priority case (x)
+                    4'b0001, 4'b0011: $display("first");
+                    4'b0011: $display("second");
+                endcase
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter()
+            .any(|m| m.contains("§12.5.3") && m.contains("multiple")),
+        "priority-case overlap must not report a violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "first"),
+        "first match should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_priority_case_no_match_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3: a priority-case with no matching item and no
+    // default is a violation (like unique).
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] x;
+            initial begin
+                x = 4'b1111;
+                priority case (x)
+                    4'b0000: $display("a");
+                    4'b0001: $display("b");
+                endcase
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("§12.5.3") && m.contains("priority") && m.contains("no item") }),
+        "missing priority no-match violation: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_overlap_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: unique-if with two true else-if conditions is a
+    // violation (overlap is not allowed for unique).
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b0011;
+                unique if (a == 4'b0011) $display("one");
+                else if (a > 4'b0001) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("§12.4.2") && m.contains("unique") && m.contains("multiple") }),
+        "missing unique-if overlap violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "one"),
+        "first true branch should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_priority_if_overlap_not_a_violation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a priority-if may overlap; multiple true
+    // conditions are allowed and the first wins; no violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b0011;
+                priority if (a == 4'b0011) $display("one");
+                else if (a > 4'b0001) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter()
+            .any(|m| m.contains("§12.4.2") && m.contains("multiple")),
+        "priority-if overlap must not report a violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "one"),
+        "first true branch should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_no_match_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a unique-if with no true condition and no
+    // trailing else is a violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b1111;
+                unique if (a == 4'b0001) $display("one");
+                else if (a == 4'b0010) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("§12.4.2") && m.contains("unique") && m.contains("no condition") }),
+        "missing unique-if no-match violation: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_no_match_with_else_ok() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a trailing else covers the remaining values, so
+    // a unique-if whose final else runs must NOT report a no-match violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b1111;
+                unique if (a == 4'b0001) $display("one");
+                else if (a == 4'b0010) $display("two");
+                else $display("other");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2") && m.contains("no condition")),
+        "trailing else must cover the no-match case: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "other"), "{:?}", all);
+}
+
+#[test]
 fn test_sv2023_type_param_extends_constraint() {
     sv_parser::set_sv2023(true);
     // IEEE 1800-2023 §6.20.2.1: type parameter with `extends` constraint.
