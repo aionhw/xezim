@@ -97,6 +97,12 @@ mod condition_coverage;
 mod expression_coverage;
 #[path = "misc/comb_regvar_loop_fallback.rs"]
 mod comb_regvar_loop_fallback;
+#[path = "misc/compiled_delayed_nba.rs"]
+mod compiled_delayed_nba;
+#[path = "misc/compiled_realtime_expr.rs"]
+mod compiled_realtime_expr;
+#[path = "misc/compiled_timed_loop.rs"]
+mod compiled_timed_loop;
 #[path = "misc/compiled_write_path_gates.rs"]
 mod compiled_write_path_gates;
 #[path = "misc/compliance_tests.rs"]
