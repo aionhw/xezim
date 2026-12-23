@@ -7972,6 +7972,7 @@ impl Simulator {
                 for insn in &cb.instructions {
                     let id = match insn {
                         super::bytecode::Insn::NbaAssign(id, _, _) => *id, super::bytecode::Insn::NbaAssignConst(b_nba_assign_const1) => { let (id, _, _) = (&b_nba_assign_const1.signal_id, &b_nba_assign_const1.val, &b_nba_assign_const1.width); *id }, super::bytecode::Insn::NbaAssignRange(b_nba_assign_range1) => { let (id, _, _, _) = (&b_nba_assign_range1.signal_id, &b_nba_assign_range1.hi, &b_nba_assign_range1.lo, &b_nba_assign_range1.value_reg); *id }, super::bytecode::Insn::NbaAssignBitDyn(id, _, _) => *id, super::bytecode::Insn::NbaAssignArrayRead(b_nba_assign_array_read1) => { let (id, _, _, _) = (&b_nba_assign_array_read1.dst_sig, &b_nba_assign_array_read1.array, &b_nba_assign_array_read1.idx_sig, &b_nba_assign_array_read1.width); *id }, super::bytecode::Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn1) => { let (id, _, _, _) = (&b_nba_assign_range_dyn1.signal_id, &b_nba_assign_range_dyn1.hi_reg, &b_nba_assign_range_dyn1.lo_reg, &b_nba_assign_range_dyn1.value_reg); *id },
+                        super::bytecode::Insn::NbaAssignDelayedReg(d) => d.signal_id,
                         _ => continue,
                     };
                     let id = id as usize;
@@ -7992,6 +7993,8 @@ impl Simulator {
                             | super::bytecode::Insn::CovHit(..)
                             | super::bytecode::Insn::EvalExprFallback(..)
                             | super::bytecode::Insn::TimeRead(..)
+                            | super::bytecode::Insn::RealMath(..)
+                            | super::bytecode::Insn::NbaAssignDelayedReg(..)
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
@@ -8027,6 +8030,8 @@ impl Simulator {
                         | BcInsn::CovHit(..)
                         | BcInsn::EvalExprFallback(..)
                         | BcInsn::TimeRead(..)
+                        | BcInsn::RealMath(..)
+                        | BcInsn::NbaAssignDelayedReg(..)
                         | BcInsn::LoadStaticLocal(..)
                         | BcInsn::StoreStaticLocal(..)
                         | BcInsn::MethodStaticUnset(..)
@@ -8168,6 +8173,8 @@ impl Simulator {
                         Insn::StmtFallback(..) => 0,
                         Insn::EvalExprFallback(..)
                         | Insn::TimeRead(..)
+                        | Insn::RealMath(..)
+                        | Insn::NbaAssignDelayedReg(..)
                         | Insn::LoadDynElem(..)
                         | Insn::QueuePop(..)
                         | Insn::StoreDynElem(..) => 0,
@@ -8222,6 +8229,7 @@ impl Simulator {
                 for insn in &cb.instructions {
                     let id = match insn {
                         Insn::NbaAssign(id, _, _) => *id, Insn::NbaAssignConst(b_nba_assign_const4) => { let (id, _, _) = (&b_nba_assign_const4.signal_id, &b_nba_assign_const4.val, &b_nba_assign_const4.width); *id }, Insn::NbaAssignRange(b_nba_assign_range3) => { let (id, _, _, _) = (&b_nba_assign_range3.signal_id, &b_nba_assign_range3.hi, &b_nba_assign_range3.lo, &b_nba_assign_range3.value_reg); *id }, Insn::NbaAssignBitDyn(id, _, _) => *id, Insn::NbaAssignArrayRead(b_nba_assign_array_read4) => { let (id, _, _, _) = (&b_nba_assign_array_read4.dst_sig, &b_nba_assign_array_read4.array, &b_nba_assign_array_read4.idx_sig, &b_nba_assign_array_read4.width); *id }, Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn2) => { let (id, _, _, _) = (&b_nba_assign_range_dyn2.signal_id, &b_nba_assign_range_dyn2.hi_reg, &b_nba_assign_range_dyn2.lo_reg, &b_nba_assign_range_dyn2.value_reg); *id },
+                        Insn::NbaAssignDelayedReg(d) => d.signal_id,
                         _ => continue,
                     };
                     let id = id as usize;
@@ -8255,6 +8263,8 @@ impl Simulator {
                             | Insn::CovHit(..)
                             | Insn::EvalExprFallback(..)
                             | Insn::TimeRead(..)
+                            | Insn::RealMath(..)
+                            | Insn::NbaAssignDelayedReg(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
                             | Insn::StoreDynElem(..)

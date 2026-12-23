@@ -3613,6 +3613,99 @@ impl<'a> BytecodeCompiler<'a> {
         true
     }
 
+    /// §9.4.5, §10.4.2: compile `lhs <= #(d) rhs` (the pre-parse marker
+    /// `lhs <= $__xz_intra_delay(d, rhs)`) to an `NbaAssignDelayedReg`
+    /// when the target is a whole module variable named by one plain
+    /// identifier and neither operand has an effect. The delay compiles
+    /// self-determined and before the right-hand side, the order the
+    /// interpreter's nonblocking-assignment arm evaluates them in; the
+    /// right-hand side compiles as for an `NbaAssign` to the same target.
+    /// Every other shape (`<= @(e)`, `<= ##n`, `1step`, selects, members,
+    /// strings, unpacked aggregates, patterns, a real target given an
+    /// integral value, a subroutine or method body) returns false and
+    /// stays on the interpreter. Nothing is emitted on false.
+    pub(super) fn compile_nba_intra_delay(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> bool {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let on = *ON.get_or_init(|| {
+            !matches!(std::env::var("XEZIM_NBA_DELAY_BYTECODE").as_deref(), Ok("0"))
+        });
+        if !on || self.method_mode || !self.inlining_stack.is_empty() {
+            return false;
+        }
+        let ExprKind::SystemCall(call) = &rvalue.kind else {
+            return false;
+        };
+        if call.name != crate::intra_delay::INTRA_DELAY_MARKER || call.args.len() != 2 {
+            return false;
+        }
+        let (delay, rhs) = (&call.args[0], &call.args[1]);
+        if Self::is_one_step_delay(delay)
+            || Self::is_intra_timing_marker(rhs)
+            || Self::expr_has_effect(delay)
+            || Self::expr_has_effect(rhs)
+            || matches!(
+                rhs.kind,
+                ExprKind::AssignmentPattern(..) | ExprKind::TypedPattern { .. }
+            )
+        {
+            return false;
+        }
+        let ExprKind::Ident(h) = &lvalue.kind else {
+            return false;
+        };
+        if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+            return false;
+        }
+        let Some(id) = self.lookup_signal_id(h) else {
+            return false;
+        };
+        // A `PackedMem` element id (at or above `PACKED_BASE`, 2^48) has no
+        // `SigId` form; the interpreter schedules those through its slow
+        // path, so they stay there.
+        if id > SigId::MAX as usize {
+            return false;
+        }
+        if self.frame_bound_target(lvalue)
+            || self.expr_has_string_type_static(lvalue)
+            || self.names_unpacked_collection(lvalue)
+            || self.names_unpacked_collection(rhs)
+            || self.is_event_expr(lvalue)
+            || (self.lvalue_is_real(lvalue) && !self.expr_is_real_static(rhs))
+        {
+            return false;
+        }
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let rollback = |me: &mut Self| {
+            me.truncate_insns(start);
+            me.next_reg = start_reg;
+            false
+        };
+        let Some(delay_reg) = self.compile_delay_reg(delay) else {
+            return rollback(self);
+        };
+        let width = self.infer_lhs_width(lvalue);
+        let rctx = self.assign_rhs_ctx(lvalue, width);
+        let Some(val_reg) = self.compile_expr(rhs, rctx) else {
+            return rollback(self);
+        };
+        if self.register_overflow {
+            return rollback(self);
+        }
+        self.emit(Insn::NbaAssignDelayedReg(NbaAssignDelayedRegData::boxed(
+            as_sig_id(id),
+            val_reg,
+            delay_reg,
+            width,
+            (delay.span.start, delay.span.end),
+        )));
+        true
+    }
+
     /// §3.14.3: `1step` is one unrounded tick, which only the interpreter's
     /// delay path knows.
     fn is_one_step_delay(delay: &Expression) -> bool {

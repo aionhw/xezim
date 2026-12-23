@@ -241,6 +241,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Compile `$time`, `$stime` and `$realtime` reads, so a timed process that
   reads the time can run as a process state machine under
   `XEZIM_PROC_FSM=1` (§20.3).
+- Compile the real math functions (`$exp`, `$sqrt`, `$pow`, ...) and
+  `lhs <= #(d) rhs` to a whole variable, so an event-driven block that
+  re-arms itself with a delayed nonblocking assignment, and a timed loop
+  that calls them, run without interpreter fallbacks (§20.8.2, §9.4.5).
+  `XEZIM_REAL_MATH_BYTECODE=0` and `XEZIM_NBA_DELAY_BYTECODE=0` restore the
+  interpreter for A/B checks.
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

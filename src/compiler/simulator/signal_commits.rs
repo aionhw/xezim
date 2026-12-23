@@ -1575,6 +1575,14 @@ impl Simulator {
                             block_writes[bi].insert(id);
                             block_spans[bi].push((id, *lo.min(hi), *lo.max(hi)));
                         } }
+                        // §9.4.5: a delayed NBA writes its whole target, as
+                        // the statement fallback it replaces did through the
+                        // AST census.
+                        Insn::NbaAssignDelayedReg(d) => {
+                            let id = d.signal_id as usize;
+                            block_writes[bi].insert(id);
+                            block_spans[bi].push((id, 0, whole_hi(&self.signal_widths, id)));
+                        }
                         Insn::StmtFallback(..)
                         | Insn::EvalExprFallback(..)
                         | Insn::QueuePop(..)
@@ -1796,6 +1804,8 @@ impl Simulator {
                     Insn::StmtFallback(..)
                     | Insn::EvalExprFallback(..)
                     | Insn::TimeRead(..)
+                    | Insn::RealMath(..)
+                    | Insn::NbaAssignDelayedReg(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
                     | Insn::StoreDynElem(..)

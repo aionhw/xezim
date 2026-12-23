@@ -979,6 +979,11 @@ impl<'a> BytecodeCompiler<'a> {
                 // unknown system call that yields its RHS with the delay
                 // silently dropped (issue #160).
                 if Self::is_intra_timing_marker(rvalue) {
+                    // §9.4.5: a whole module variable with a run-time
+                    // `#(d)` compiles; every other form stays here.
+                    if self.compile_nba_intra_delay(lvalue, rvalue) {
+                        return true;
+                    }
                     self.bail("nba_intra_timing");
                     return self.emit_fallback(stmt);
                 }

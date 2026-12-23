@@ -180,6 +180,41 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §20.8.2: `name(args)` for a real math function with its full
+    /// operand list, each operand compiled self-determined (the
+    /// interpreter's `eval_expr` of the argument). None, with nothing
+    /// emitted, when an operand does not compile; the caller then keeps
+    /// the expression fallback.
+    pub(super) fn compile_real_math(&mut self, name: &str, args: &[Expression]) -> Option<RegId> {
+        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        if !*ON.get_or_init(|| {
+            !matches!(std::env::var("XEZIM_REAL_MATH_BYTECODE").as_deref(), Ok("0"))
+        }) {
+            return None;
+        }
+        let (op, _) = RealMathOp::from_name(name)?;
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let bail = self.bail_reason;
+        let operands = (|| {
+            let a = self.compile_expr(&args[0], 0)?;
+            let b = match args.get(1) {
+                Some(x) => self.compile_expr(x, 0)?,
+                None => a,
+            };
+            (!self.register_overflow).then_some((a, b))
+        })();
+        let Some((a, b)) = operands else {
+            self.truncate_insns(start);
+            self.next_reg = start_reg;
+            self.bail_reason = bail;
+            return None;
+        };
+        let r = self.alloc_reg();
+        self.emit(Insn::RealMath(r, a, b, op));
+        Some(r)
+    }
+
     /// One real-operator instruction over two real registers.
     fn emit_real_binop(&mut self, op: BinaryOp, l: RegId, r: RegId) -> RegId {
         let dest = self.alloc_reg();

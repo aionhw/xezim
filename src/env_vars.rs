@@ -667,6 +667,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Count string-keyed name lookups per site (UVM runtime-ID investigation)",
     ),
     (
+        "XEZIM_NBA_DELAY_BYTECODE",
+        "Processes: set to 0 to keep `lhs <= #(d) rhs` to a whole variable on the AST interpreter instead of the NbaAssignDelayedReg bytecode (differential A/B validation)",
+    ),
+    (
         "XEZIM_NBA_DENSE",
         "NBA queue: use dense per-signal slots instead of hash map (0/1)",
     ),
@@ -842,6 +846,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     (
         "XEZIM_RANGE_COPY",
         "Comb settle: lower direct constant-range assignments to slice copies (1 enables)",
+    ),
+    (
+        "XEZIM_REAL_MATH_BYTECODE",
+        "Bytecode: set to 0 to evaluate the real math functions ($exp, $sqrt, $pow, ...) on the AST interpreter instead of the RealMath bytecode (differential A/B validation)",
     ),
     (
         "XEZIM_REF_DBG",

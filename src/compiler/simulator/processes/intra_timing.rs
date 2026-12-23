@@ -38,6 +38,17 @@ impl Simulator {
         {
             return 1;
         }
+        self.delay_value_to_ticks_at(v, d.span, precision_diff)
+    }
+
+    /// [`Self::delay_value_to_ticks`] for a delay other than `1step`,
+    /// given the delay expression's source span (for the warning).
+    pub(in crate::compiler::simulator) fn delay_value_to_ticks_at(
+        &mut self,
+        v: &Value,
+        span: crate::ast::Span,
+        precision_diff: i32,
+    ) -> u64 {
         let raw = if v.is_real {
             let f = v.to_f64();
             // Diagnose a pathological real delay: non-finite (NaN/inf) or
@@ -47,10 +58,10 @@ impl Simulator {
             // produced inf/NaN. Warn once per site so the offending delay names
             // itself in the log instead of silently freezing a clock.
             if (!f.is_finite() || f >= 1e15)
-                && self.warned_delay_spikes.insert(d.span.start as usize)
+                && self.warned_delay_spikes.insert(span.start as usize)
             {
                 let loc = self
-                    .span_file_line_in(d.span, None)
+                    .span_file_line_in(span, None)
                     .map(|l| format!(" at {}", l))
                     .unwrap_or_default();
                 self.warn_delay_spike(f, &loc);
@@ -73,6 +84,52 @@ impl Simulator {
         // values is not), and `round_time_units` keeps a half-grid delay
         // that arrived as x.49999999999996 from rounding the wrong way.
         Self::quantize_delay_ticks(raw, precision_diff)
+    }
+
+    /// §9.4.5, §10.4.2: a compiled `lhs <= #(d) rhs` to a whole variable
+    /// (`Insn::NbaAssignDelayedReg`), scheduled exactly as
+    /// `exec_nonblocking_assign_parts` and `exec_nba_value_assign` schedule
+    /// the same statement: the delay rounded to the executing scope's
+    /// precision (`eval_delay_ticks`), a zero delay into this time step's
+    /// NBA region, any other into the delayed-NBA map `d` ticks out.
+    pub(in crate::compiler::simulator) fn exec_compiled_delayed_nba(
+        &mut self,
+        d: &crate::compiler::bytecode::NbaAssignDelayedRegData,
+        delay_val: &Value,
+        val: Value,
+    ) {
+        let id = d.signal_id as usize;
+        // `compile_nba_intra_delay` admits only ids that fit a `SigId`, so
+        // never a `PackedMem` element id.
+        debug_assert!(!super::packed_mem::is_packed_id(id));
+        let (_, prec_exp) = self.current_timescale_exp();
+        let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);
+        let span = crate::ast::Span::new(d.delay_span.0, d.delay_span.1);
+        let ticks = self.delay_value_to_ticks_at(delay_val, span, precision_diff);
+        if ticks == 0 {
+            let value = val.resize_for_assign(d.width);
+            if self.nba_behind_queued_partial(id) {
+                self.queue_slow_nba(NbaEntry {
+                    value,
+                    resolved_id: Some(id),
+                    slow: None,
+                });
+            } else {
+                self.nba_fast_index.insert(id, self.nba_fast.len());
+                self.nba_fast.push(NbaFast {
+                    block_index: 0,
+                    signal_id: id,
+                    value,
+                    mask: None,
+                });
+            }
+        } else {
+            let v = self.fit_value_to_signal(id, &val);
+            let seq = self.nba_seq_counter;
+            self.nba_seq_counter += 1;
+            self.delayed_nba_map
+                .insert((self.time + ticks, seq), DelayedNba::Whole { id, val: v });
+        }
     }
 
     fn warn_delay_spike(&self, f: f64, loc: &str) {

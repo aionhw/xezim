@@ -200,6 +200,11 @@ impl Opcode {
             | Insn::QueuePop(..)
             | Insn::StoreDynElem(..)
             | Insn::TimeRead(..) => Self::StmtFallback,
+            // Census classes only: a real math call is counted with `Pow`
+            // (the other real-valued arithmetic opcode) and a delayed NBA
+            // with `NbaAssign`; `insn_opcode_name` names them exactly.
+            Insn::RealMath(..) => Self::Pow,
+            Insn::NbaAssignDelayedReg(..) => Self::NbaAssign,
             Insn::SetSigned(_) => Self::SetSigned,
             Insn::ClearSigned(_) => Self::ClearSigned,
             Insn::DropXz(_) => Self::DropXz,
