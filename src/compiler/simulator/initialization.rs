@@ -5782,7 +5782,7 @@ impl Simulator {
             preserve_sdf_wiring,
             delayed_updates: super::delayed_queue::DelayedQueue::new(),
             delayed_slice_chains: false,
-            delayed_nba_map: std::collections::BTreeMap::new(),
+            delayed_nba_map: DelayedNbaQueue::default(),
             nba_seq_counter: 0,
             packed_nba: Vec::new(),
             packed_nba_index: HashMap::default(),

@@ -5537,19 +5537,13 @@ impl Simulator {
         if !self.delayed_nba_map.is_empty() {
             let now = self.time;
             // Take every entry due at or before `now` off the front, in key
-            // order, before committing any: the map holds only the
-            // strictly-later ones while they commit. Popping, rather than
-            // splitting the map in two, allocates nothing when one update
-            // matures (the usual case) and keeps the map's node for the
-            // next insert.
-            let take_due = |map: &mut std::collections::BTreeMap<(u64, u64), DelayedNba>| {
-                let entry = map.first_entry()?;
-                (entry.key().0 <= now).then(|| entry.remove())
-            };
-            let first = take_due(&mut self.delayed_nba_map);
+            // order, before committing any: the queue holds only the
+            // strictly-later ones while they commit. Popping allocates
+            // nothing when one update matures (the usual case).
+            let first = self.delayed_nba_map.pop_due(now);
             let mut rest = Vec::new();
             if first.is_some() {
-                while let Some(payload) = take_due(&mut self.delayed_nba_map) {
+                while let Some(payload) = self.delayed_nba_map.pop_due(now) {
                     rest.push(payload);
                 }
             }
@@ -6102,7 +6096,7 @@ impl Simulator {
         let a = self.delayed_updates.next_time();
         // The unified delayed-NBA map is ordered by due time, so the earliest
         // due is its first key — no linear scan (#1872 P2 item 2).
-        let b = self.delayed_nba_map.keys().next().map(|(t, _)| *t);
+        let b = self.delayed_nba_map.first_key().map(|(t, _)| t);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -6138,9 +6132,8 @@ impl Simulator {
     /// Any future-time NBA matured at (or before) the current time?
     pub(super) fn delayed_nba_due(&self) -> bool {
         self.delayed_nba_map
-            .keys()
-            .next()
-            .is_some_and(|(t, _)| *t <= self.time)
+            .first_key()
+            .is_some_and(|(t, _)| t <= self.time)
     }
 
     /// Schedule a delayed signal update (inertial delay model).

@@ -2081,12 +2081,13 @@ pub struct Simulator {
     /// §4.9.4 ENTRIES: future-time NBA updates (`a <= #d v`). Kept
     /// SEPARATE from `delayed_updates` (gate/CA transport, an ACTIVE-region
     /// event at maturity): these commit in the target slot's NBA region,
-    /// after that slot's Active reads. ONE ordered map for whole writes and
+    /// after that slot's Active reads. ONE ordered queue for whole writes and
     /// partial/context writes (see `DelayedNba`) so the §4.6/§10.4.2
-    /// FIFO-of-scheduling order is the map's natural `(due_time, seq)`
+    /// FIFO-of-scheduling order is the queue's natural `(due_time, seq)`
     /// iteration order and `next_delayed_time`/`delayed_nba_due` are O(1)
     /// instead of linear scans of two disjoint `Vec`s (#1872 P2 item 2).
-    delayed_nba_map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
+    /// See `DelayedNbaQueue`.
+    delayed_nba_map: DelayedNbaQueue,
     /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
     /// stamped with the next value when it is scheduled so the NBA region
     /// can restore §4.6/§10.4.2 FIFO order across the unified delayed map

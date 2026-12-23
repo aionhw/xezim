@@ -100,6 +100,125 @@ pub(super) enum DelayedNba {
     Partial(NbaEntry),
 }
 
+/// The future-time NBAs (`Simulator::delayed_nba_map`), ordered by
+/// `(due_time, seq)` as one `BTreeMap` would order them.
+///
+/// Most designs schedule them in key order (one delay, or delays that never
+/// undercut a pending update), so an update whose key follows the last one
+/// queued goes on the back of a FIFO; only one that would land before it
+/// goes to the ordered map. Each part is sorted, and every read merges the
+/// two by key, so the order seen is exactly the single map's.
+#[derive(Debug, Clone, Default)]
+pub(super) struct DelayedNbaQueue {
+    fifo: std::collections::VecDeque<((u64, u64), DelayedNba)>,
+    map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
+}
+
+impl DelayedNbaQueue {
+    /// Queue `nba` under `key` (`seq` is unique, so a key is never queued
+    /// twice).
+    #[inline]
+    pub(super) fn insert(&mut self, key: (u64, u64), nba: DelayedNba) {
+        if self.fifo.back().is_none_or(|(last, _)| *last < key) {
+            self.fifo.push_back((key, nba));
+        } else {
+            self.map.insert(key, nba);
+        }
+    }
+
+    #[inline]
+    pub(super) fn is_empty(&self) -> bool {
+        self.fifo.is_empty() && self.map.is_empty()
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.fifo.len() + self.map.len()
+    }
+
+    /// The smallest key queued.
+    #[inline]
+    pub(super) fn first_key(&self) -> Option<(u64, u64)> {
+        let f = self.fifo.front().map(|(k, _)| *k);
+        let m = self.map.first_key_value().map(|(k, _)| *k);
+        match (f, m) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// Remove and return the update with the smallest key when it is due at
+    /// or before `now`.
+    #[inline]
+    pub(super) fn pop_due(&mut self, now: u64) -> Option<DelayedNba> {
+        let f = self.fifo.front().map(|(k, _)| *k);
+        let m = self.map.first_key_value().map(|(k, _)| *k);
+        let from_fifo = match (f, m) {
+            (Some(a), Some(b)) => a < b,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => return None,
+        };
+        if from_fifo {
+            if f?.0 > now {
+                return None;
+            }
+            self.fifo.pop_front().map(|(_, nba)| nba)
+        } else {
+            let entry = self.map.first_entry()?;
+            (entry.key().0 <= now).then(|| entry.remove())
+        }
+    }
+
+    pub(super) fn get(&self, key: &(u64, u64)) -> Option<&DelayedNba> {
+        match self.fifo.binary_search_by_key(key, |(k, _)| *k) {
+            Ok(i) => Some(&self.fifo[i].1),
+            Err(_) => self.map.get(key),
+        }
+    }
+
+    pub(super) fn get_mut(&mut self, key: &(u64, u64)) -> Option<&mut DelayedNba> {
+        match self.fifo.binary_search_by_key(key, |(k, _)| *k) {
+            Ok(i) => Some(&mut self.fifo[i].1),
+            Err(_) => self.map.get_mut(key),
+        }
+    }
+
+    /// Every update in key order.
+    pub(super) fn iter(&self) -> impl Iterator<Item = (&(u64, u64), &DelayedNba)> {
+        let mut fifo = self.fifo.iter().map(|(k, v)| (k, v)).peekable();
+        let mut map = self.map.iter().peekable();
+        std::iter::from_fn(move || match (fifo.peek(), map.peek()) {
+            (Some((a, _)), Some((b, _))) if a < b => fifo.next(),
+            (Some(_), Some(_)) | (None, Some(_)) => map.next(),
+            (Some(_), None) => fifo.next(),
+            (None, None) => None,
+        })
+    }
+}
+
+/// Encoded as the `BTreeMap` it stands for, so checkpoints and heap traces
+/// see the same bytes.
+impl serde::Serialize for DelayedNbaQueue {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut m = serializer.serialize_map(Some(self.len()))?;
+        for (k, v) in self.iter() {
+            m.serialize_entry(k, v)?;
+        }
+        m.end()
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DelayedNbaQueue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let map = std::collections::BTreeMap::deserialize(deserializer)?;
+        Ok(Self {
+            fifo: std::collections::VecDeque::new(),
+            map,
+        })
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct JoinWaiter {
     pub(super) parent_pid: usize,

@@ -81,7 +81,7 @@ impl Simulator {
             // The unified delayed-NBA map is ordered by (due_time, seq); only
             // the due-now window matters, and within it only partial entries
             // select bits (a whole write is handled as a plain whole drive).
-            for (&(t, seq), payload) in &self.delayed_nba_map {
+            for (&(t, seq), payload) in self.delayed_nba_map.iter() {
                 if t == when {
                     if let DelayedNba::Partial(e) = payload
                         && self.nba_entry_writes(e, id)
