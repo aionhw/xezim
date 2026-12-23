@@ -235,6 +235,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile calls of functions that select a formal, local or result declared
+  with an ascending range or one that does not end at 0 (`input [0:7] a;`).
+  Each select is mapped to its bit position when the call is inlined
+  (§7.4.1, §13.4). Selects that can't be mapped exactly, such as a part-select
+  with a run-time base, keep the interpreter.
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
