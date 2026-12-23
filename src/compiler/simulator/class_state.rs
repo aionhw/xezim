@@ -3,7 +3,7 @@
 use super::*;
 
 /// A class object's property map. Reads deref to the plain map; every
-/// mutating entry point notes the property name in `STORE_WRITE_MASK`, so no
+/// mutating entry point notes the property name in `STORE_WRITES`, so no
 /// write site can be missed by the condition-waiter gate.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct PropMap(pub(super) HashMap<String, Value>);
@@ -11,12 +11,12 @@ pub(super) struct PropMap(pub(super) HashMap<String, Value>);
 impl PropMap {
     #[inline]
     pub(super) fn insert(&mut self, k: String, v: Value) -> Option<Value> {
-        note_store_write(name_bit(&k));
+        note_store_write(name_key(&k));
         self.0.insert(k, v)
     }
     #[inline]
     pub(super) fn get_mut(&mut self, k: &str) -> Option<&mut Value> {
-        note_store_write(name_bit(k));
+        note_store_write(name_key(k));
         self.0.get_mut(k)
     }
 }
@@ -28,7 +28,7 @@ pub(super) struct StaticMap(HashMap<String, Value>);
 impl StaticMap {
     #[inline]
     pub(super) fn insert(&mut self, k: String, v: Value) -> Option<Value> {
-        note_store_write(name_bit(k.rsplit("::").next().unwrap_or(&k)));
+        note_store_write(name_key(k.rsplit("::").next().unwrap_or(&k)));
         self.0.insert(k, v)
     }
 }
@@ -1098,13 +1098,13 @@ pub(super) struct ClassLayout {
     /// The pre-folded constant default for slot `i` (`keys[i]`). Mirrors the
     /// `base_props` values computed by `inst_template`.
     pub(super) defaults: Vec<Value>,
-    /// Condition-waiter write gate bit for slot `i`, from the UNQUALIFIED
+    /// Condition-waiter write gate key for slot `i`, from the UNQUALIFIED
     /// property name (`Base::v` -> `v`). A slot-indexed store calls
-    /// `note_store_write(write_bits[i])` with no String allocation; hashing the
-    /// unqualified name matches how `cond_gate_for`/`signal_key_bits` wake
+    /// `note_store_write(write_keys[i])` with no String allocation; hashing the
+    /// unqualified name matches how `cond_gate_for`/`note_signal_key_write` wake
     /// waiters (hashing `Base::v` instead silently missed `wait(v)` on a
     /// shadowed property).
-    pub(super) write_bits: Vec<u64>,
+    pub(super) write_keys: Vec<NameKey>,
     /// Precomputed coercion metadata for slot `i`, parallel to `keys`.
     pub(super) fits: Vec<SlotFit>,
     /// Slotted per-object collection members (associative arrays, plain 1-D
@@ -1112,10 +1112,10 @@ pub(super) struct ClassLayout {
     /// `u16` slot in `ClassInstance::collections`.
     pub(super) coll_slots: Vec<CollSlotDef>,
     /// Condition-waiter write gate bits for collection slot `i`, from its
-    /// unqualified member name as `write_bits` is for a property slot: a
+    /// unqualified member name as `write_keys` is for a property slot: a
     /// write through `coll_at_mut` or `ensure_coll_slot` notes them with one
     /// OR and no hashing.
-    pub(super) coll_write_bits: Vec<u64>,
+    pub(super) coll_write_keys: Vec<NameKey>,
     /// Lazy `ClassMeta` table ID (`0` = uncomputed, `id + 1` = cached, `u32::MAX` = none).
     #[serde(skip)]
     pub(super) meta_id: std::cell::Cell<u32>,
@@ -1181,20 +1181,20 @@ impl ClassInstance {
         self.collections.as_deref()?.slots.get(slot as usize)
     }
 
-    /// Note a write to collection slot `slot` in `STORE_WRITE_MASK`, by the
-    /// member's name (`ClassLayout::coll_write_bits`): `coll_at_mut` and
+    /// Note a write to collection slot `slot` in `STORE_WRITES`, by the
+    /// member's name (`ClassLayout::coll_write_keys`): `coll_at_mut` and
     /// `ensure_coll_slot` are the only ways to the slots' storage, so the
     /// condition-waiter gate sees every change to an associative array, queue
     /// or array property of an object (§9.4.3, §7.8, §7.10). A slot the
-    /// layout does not name notes every bit.
+    /// layout does not name notes every name.
     #[inline]
     fn note_coll_slot_write(&self, slot: u16) {
-        let bits = self
+        let key = self
             .layout
             .as_deref()
-            .and_then(|l| l.coll_write_bits.get(slot as usize).copied())
-            .unwrap_or(u64::MAX);
-        note_store_write(bits);
+            .and_then(|l| l.coll_write_keys.get(slot as usize).copied())
+            .unwrap_or(NameKey::ANY);
+        note_store_write(key);
     }
 
     #[inline]
@@ -1228,13 +1228,13 @@ impl ClassInstance {
     /// spelled from, as a runtime signal-map key does.
     #[inline]
     pub(super) fn extra_coll_mut(&mut self, rel: &str) -> Option<&mut ExtraCollection> {
-        note_store_write(signal_key_bits(rel));
+        note_signal_key_write(rel);
         self.collections.as_deref_mut()?.extra.get_mut(rel)
     }
 
     #[inline]
     pub(super) fn extra_collection_mut_or_insert(&mut self, rel: &str) -> &mut ExtraCollection {
-        note_store_write(signal_key_bits(rel));
+        note_signal_key_write(rel);
         if !self.collections.as_deref().is_some_and(|c| c.extra.contains_key(rel)) {
             // Lazy materialization of an element row (at any depth) of a
             // per-object fixed-of-collection (`dd[0]`, `two[0][5]`, `signedarr[0]`)
@@ -1656,15 +1656,13 @@ impl ClassInstance {
             return 0;
         };
         let before = c.extra.len();
-        let mut bits = 0u64;
         c.extra.retain(|k, _| {
             let drop = pred(k);
             if drop {
-                bits |= signal_key_bits(k);
+                note_signal_key_write(k);
             }
             !drop
         });
-        note_store_write(bits);
         before - c.extra.len()
     }
 
@@ -1976,7 +1974,7 @@ impl ClassInstance {
         self.properties = snap.properties.clone();
         self.collections = snap.collections.clone();
         // Any property or collection may have changed.
-        note_store_write(u64::MAX);
+        note_store_write(NameKey::ANY);
     }
 
     /// Yield every `(key, &value)` property the instance owns, in slot order
@@ -2034,12 +2032,12 @@ impl ClassInstance {
     #[inline]
     pub(super) fn write_prop(&mut self, key: &str, value: Value) -> bool {
         if let Some(slot) = self.slot_for_key(key) {
-            let write_bit = self.layout.as_ref().unwrap().write_bits[slot as usize];
-            note_store_write(write_bit);
+            let write_key = self.layout.as_ref().unwrap().write_keys[slot as usize];
+            note_store_write(write_key);
             self.fields[slot as usize] = value;
             true
         } else {
-            note_store_write(name_bit(key));
+            note_store_write(name_key(key));
             self.properties
                 .get_or_insert_with(Default::default)
                 .0
@@ -2064,14 +2062,14 @@ impl ClassInstance {
         let Some(slot) = self.slot_for_key(key) else {
             return false;
         };
-        let (fit, write_bit) = {
+        let (fit, write_key) = {
             let layout = self.layout.as_ref().unwrap();
-            (layout.fits[slot as usize], layout.write_bits[slot as usize])
+            (layout.fits[slot as usize], layout.write_keys[slot as usize])
         };
         let Some(fitted) = fit.apply(val) else {
             return false;
         };
-        note_store_write(write_bit);
+        note_store_write(write_key);
         self.fields[slot as usize] = fitted;
         true
     }
@@ -2093,11 +2091,11 @@ impl ClassInstance {
                 .is_some_and(|k| k.as_str() == key)
         {
             let slot = slot_hint as usize;
-            let (fit, write_bit) = (layout.fits[slot], layout.write_bits[slot]);
+            let (fit, write_key) = (layout.fits[slot], layout.write_keys[slot]);
             let Some(fitted) = fit.apply(val) else {
                 return false;
             };
-            note_store_write(write_bit);
+            note_store_write(write_key);
             self.fields[slot] = fitted;
             return true;
         }
@@ -2127,9 +2125,9 @@ impl ClassInstance {
     /// removed from `properties`.
     pub(super) fn remove_prop(&mut self, key: &str) {
         if let Some(slot) = self.slot_for_key(key) {
-            note_store_write(self.layout.as_ref().unwrap().write_bits[slot as usize]);
+            note_store_write(self.layout.as_ref().unwrap().write_keys[slot as usize]);
         } else {
-            note_store_write(name_bit(key));
+            note_store_write(name_key(key));
         }
         if let Some(props) = self.properties.as_deref_mut() {
             props.0.remove(key);
@@ -2385,20 +2383,20 @@ mod tests {
                 Value::from_u64(2, 8),
                 Value::from_u64(3, 8),
             ],
-            write_bits: vec![
-                name_bit("z"),
-                name_bit("v"), // unqualified: shadowed Base::v wakes wait(v)
-                name_bit("w"),
-                name_bit("v"),
+            write_keys: vec![
+                name_key("z"),
+                name_key("v"), // unqualified: shadowed Base::v wakes wait(v)
+                name_key("w"),
+                name_key("v"),
             ],
             fits: vec![SlotFit::Dynamic; 4],
             coll_slots: Vec::new(),
-            coll_write_bits: Vec::new(),
+            coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
         };
         // Shadowed Base::v must wake the SAME waiters as the unqualified name.
-        assert_eq!(layout.write_bits[1], name_bit("v"));
-        assert_ne!(layout.write_bits[1], name_bit("Base::v"));
+        assert_eq!(layout.write_keys[1], name_key("v"));
+        assert_ne!(layout.write_keys[1], name_key("Base::v"));
         let base_v = layout.slot_of("Base::v");
         let derived_v = layout.slot_of("v");
         let base_slot = base_v.expect("shadowed Base::v must have a slot") as usize;
@@ -2429,10 +2427,10 @@ mod tests {
             class_name: ClassName::new("Derived"),
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
-            write_bits: vec![name_bit("x"), name_bit("w")],
+            write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
             coll_slots: Vec::new(),
-            coll_write_bits: Vec::new(),
+            coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
         };
         // A real object: layout attached, fields seeded from the defaults.
@@ -2472,10 +2470,10 @@ mod tests {
             class_name: ClassName::new("C"),
             keys: vec!["x".to_string(), "Y::w".to_string()],
             defaults: vec![Value::from_u64(7, 8), Value::from_u64(9, 16)],
-            write_bits: vec![name_bit("x"), name_bit("w")],
+            write_keys: vec![name_key("x"), name_key("w")],
             fits: vec![SlotFit::Dynamic; 2],
             coll_slots: Vec::new(),
-            coll_write_bits: Vec::new(),
+            coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -2565,7 +2563,7 @@ mod tests {
                 "dyn_t".to_string(),
             ],
             defaults: vec![Value::zero(8), Value::from_f64(0.0), Value::zero(32)],
-            write_bits: vec![name_bit("byte_s"), name_bit("pass_real"), name_bit("dyn_t")],
+            write_keys: vec![name_key("byte_s"), name_key("pass_real"), name_key("dyn_t")],
             fits: vec![
                 SlotFit::Fixed {
                     width: 8,
@@ -2580,7 +2578,7 @@ mod tests {
                 SlotFit::Dynamic,
             ],
             coll_slots: Vec::new(),
-            coll_write_bits: Vec::new(),
+            coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell("C".to_string(), String::new());
@@ -2638,7 +2636,7 @@ mod tests {
             class_name: ClassName::new("C"),
             keys: vec!["a".to_string(), "b".to_string()],
             defaults: vec![Value::from_u64(1, 8), Value::from_u64(2, 8)],
-            write_bits: vec![name_bit("a"), name_bit("b")],
+            write_keys: vec![name_key("a"), name_key("b")],
             fits: vec![
                 SlotFit::Fixed {
                     width: 8,
@@ -2652,7 +2650,7 @@ mod tests {
                 },
             ],
             coll_slots: Vec::new(),
-            coll_write_bits: Vec::new(),
+            coll_write_keys: Vec::new(),
             meta_id: std::cell::Cell::new(0),
         });
         let mut obj = ClassInstance::shell(layout.class_name.clone(), String::new());

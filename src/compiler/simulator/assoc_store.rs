@@ -2246,7 +2246,7 @@ impl Simulator {
         {
             if let Some((_, rest)) = name.split_once('#') {
                 let member = rest.split('[').next().unwrap_or(rest);
-                note_store_write(name_bit(member));
+                note_store_write(name_key(member));
             }
             let inst = self.heap[handle].as_deref_mut()?;
             if is_fixed {
@@ -2292,7 +2292,7 @@ impl Simulator {
         if let Some((handle, rel, indices, elem_width)) =
             self.parse_class_extra_fixed_scalar_elem(&name)
         {
-            note_store_write(name_bit(rel));
+            note_store_write(name_key(rel));
             let is_string = self
                 .heap
                 .get(handle)

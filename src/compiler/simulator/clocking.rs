@@ -1066,7 +1066,7 @@ impl Simulator {
         }
         let table_mod_before = self.table_modified;
         self.table_modified = false;
-        let store_writes_before = STORE_WRITE_MASK.with(|m| m.get());
+        let store_writes_before = store_writes();
         let mut guard = 0u32;
         let mut guard_state = 0;
         let mut ran_any = false;
@@ -1121,7 +1121,7 @@ impl Simulator {
         }
         if ran_any
             && (wrote_signals
-                || STORE_WRITE_MASK.with(|m| m.get()) != store_writes_before
+                || store_writes() != store_writes_before
                 || !self.nba_fast.is_empty()
                 || !self.nba_queue.is_empty()
                 || !self.pending_nba_triggers.is_empty()

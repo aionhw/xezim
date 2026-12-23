@@ -744,7 +744,7 @@ impl Simulator {
         }
         let mut keys: Vec<String> = Vec::new();
         let mut defaults: Vec<Value> = Vec::new();
-        let mut write_bits: Vec<u64> = Vec::new();
+        let mut write_keys: Vec<NameKey> = Vec::new();
         let mut fits: Vec<SlotFit> = Vec::new();
         for cdef in chain.iter().rev() {
             // Deterministic iteration order: declaration order first, then any
@@ -819,7 +819,7 @@ impl Simulator {
                         // property name so a slot write wakes the same waiters
                         // `wait(prop)` compiled against the bare name does
                         // (shadowed `Base::v` must wake `wait(v)`).
-                        write_bits.push(name_bit(
+                        write_keys.push(name_key(
                             prop_name.rsplit("::").next().unwrap_or(prop_name),
                         ));
                         fits.push(fit);
@@ -949,23 +949,23 @@ impl Simulator {
         }
         let id = self.next_class_id.get();
         self.next_class_id.set(id.wrapping_add(1));
-        // Each slot's gate bit is its unqualified member name's, as in
-        // `write_bits`: a `wait(q.size())` is gated on the bare name. The
+        // Each slot's gate key is its unqualified member name's, as in
+        // `write_keys`: a `wait(q.size())` is gated on the bare name. The
         // filters above keep qualified names out of `coll_slots`; the split
         // holds the rule if one is ever let in.
-        let coll_write_bits = coll_slots
+        let coll_write_keys = coll_slots
             .iter()
-            .map(|d| name_bit(d.name.rsplit("::").next().unwrap_or(&d.name)))
+            .map(|d| name_key(d.name.rsplit("::").next().unwrap_or(&d.name)))
             .collect();
         ClassLayout {
             class_id: ClassId(id),
             class_name: ClassName::new(&chain[0].name),
             keys,
             defaults,
-            write_bits,
+            write_keys,
             fits,
             coll_slots,
-            coll_write_bits,
+            coll_write_keys,
             meta_id: std::cell::Cell::new(0),
         }
     }

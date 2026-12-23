@@ -1765,11 +1765,11 @@ impl Simulator {
                             !dirty_sigs.is_empty() && Self::cond_sigs_hit_dirty(sigs, &dirty_sigs);
                         let name_hit = matches!(
                             self.cond_waiter_gate.get(cpid),
-                            Some(Some(bits)) if bits.iter().any(|&b| written & b == b)
+                            Some(Some(keys)) if keys.iter().any(|&k| written.may_have(k))
                         );
                         sig_hit || name_hit
-                    } else if let Some(Some(bits)) = self.cond_waiter_gate.get(cpid) {
-                        bits.iter().any(|&b| written & b == b)
+                    } else if let Some(Some(keys)) = self.cond_waiter_gate.get(cpid) {
+                        keys.iter().any(|&k| written.may_have(k))
                     } else {
                         !(from_repass && self.cond_repass_recheck.get(cpid) == Some(&self.time))
                     }

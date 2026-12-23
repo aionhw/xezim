@@ -810,7 +810,7 @@ impl Simulator {
                             other.local_stack.get_mut(i).and_then(|f| f.make_mut().get_mut(k))
                         {
                             *slot = v.clone();
-                            note_store_write(name_bit(k));
+                            note_store_write(name_key(k));
                             written.push(k.to_string());
                         }
                     }

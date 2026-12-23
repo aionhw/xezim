@@ -3619,7 +3619,7 @@ impl Simulator {
         // a hash of `pkg_ambiguous_names` for every bare name it resolves.
         let pkg_ambiguous_filter = pkg_ambiguous_names
             .iter()
-            .map(|n| crate::compiler::simulator::write_tracking::name_bit(n))
+            .map(|n| crate::compiler::simulator::write_tracking::name_bits(n))
             .fold(0u64, |acc, bits| acc | bits);
 
         // §9.7: register built-in `process::state` / `std::process::state`

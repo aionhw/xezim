@@ -800,3 +800,96 @@ fn ref_argument_waits_wake_on_the_callers_writes() {
     let (lines, _) = run(REF_ARGUMENT_DESIGN);
     assert_eq!(lines, expected(REF_ARGUMENT_EXPECTED));
 }
+
+/// Fifty idle waiters, ten on each of five properties, while a method writes
+/// 48 other properties on every step, as a UVM test bench does. The filter of
+/// written names was 64 bits wide: with that many names in it most of the
+/// idle waits matched by accident and were re-checked every step. Each waiter
+/// must still wake on the one write of its own property.
+const MANY_NAMES_DESIGN: &str = r#"
+class busy;
+  int w00_count, w01_addr, w02_data, w03_kind, w04_state, w05_len;
+  int w06_mode, w07_mask, w08_head, w09_tail, w10_count, w11_addr;
+  int w12_data, w13_kind, w14_state, w15_len, w16_mode, w17_mask;
+  int w18_head, w19_tail, w20_count, w21_addr, w22_data, w23_kind;
+  int w24_state, w25_len, w26_mode, w27_mask, w28_head, w29_tail;
+  int w30_count, w31_addr, w32_data, w33_kind, w34_state, w35_len;
+  int w36_mode, w37_mask, w38_head, w39_tail, w40_count, w41_addr;
+  int w42_data, w43_kind, w44_state, w45_len, w46_mode, w47_mask;
+  function void step(int n);
+    w00_count = n; w01_addr = n; w02_data = n; w03_kind = n;
+    w04_state = n; w05_len = n; w06_mode = n; w07_mask = n;
+    w08_head = n; w09_tail = n; w10_count = n; w11_addr = n;
+    w12_data = n; w13_kind = n; w14_state = n; w15_len = n;
+    w16_mode = n; w17_mask = n; w18_head = n; w19_tail = n;
+    w20_count = n; w21_addr = n; w22_data = n; w23_kind = n;
+    w24_state = n; w25_len = n; w26_mode = n; w27_mask = n;
+    w28_head = n; w29_tail = n; w30_count = n; w31_addr = n;
+    w32_data = n; w33_kind = n; w34_state = n; w35_len = n;
+    w36_mode = n; w37_mask = n; w38_head = n; w39_tail = n;
+    w40_count = n; w41_addr = n; w42_data = n; w43_kind = n;
+    w44_state = n; w45_len = n; w46_mode = n; w47_mask = n;
+  endfunction
+endclass
+
+class idle;
+  int stop_all, jump_forward, jump_back;
+  bit phases_done;
+  int pending[$];
+  int woken;
+  task park();
+    fork
+      begin wait (stop_all != 0); woken++; end
+      begin wait (jump_forward || jump_back); woken++; end
+      begin wait (jump_back == 3); woken++; end
+      begin wait (phases_done == 1); woken++; end
+      begin wait (pending.size() != 0); woken++; end
+    join_none
+  endtask
+endclass
+
+module top;
+  busy b;
+  idle w[10];
+  int total;
+  function automatic void show(string what);
+    total = 0;
+    foreach (w[i]) total += w[i].woken;
+    $display("T|%s woken=%0d", what, total);
+  endfunction
+  initial begin
+    b = new;
+    foreach (w[i]) begin w[i] = new; w[i].park(); end
+    for (int n = 1; n <= 400; n++) begin
+      #1 b.step(n);
+    end
+    #1 show("idle");
+    foreach (w[i]) w[i].stop_all = 1;
+    #1 show("stop_all");
+    foreach (w[i]) w[i].jump_back = 3;
+    #1 show("jump_back");
+    foreach (w[i]) w[i].phases_done = 1;
+    #1 show("phases_done");
+    foreach (w[i]) w[i].pending.push_back(i);
+    #1 show("pending");
+    $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn many_written_names_do_not_recheck_idle_waiters() {
+    let (lines, rechecks) = run(MANY_NAMES_DESIGN);
+    assert_eq!(
+        lines,
+        expected(
+            "\
+T|idle woken=0
+T|stop_all woken=10
+T|jump_back woken=30
+T|phases_done woken=40
+T|pending woken=50"
+        )
+    );
+    assert!(rechecks <= 2000, "condition_waiter_rechecks={rechecks}");
+}

@@ -6577,13 +6577,13 @@ impl Simulator {
 
     /// Resolve a `wait(expr)` condition that `cond_gate_for` declined into a
     /// sorted, deduplicated list of `signal_table` `signal_id`s (plus any
-    /// handle/property `name_bit`s for virtual-interface receivers or hybrid
+    /// handle/property `name_key`s for virtual-interface receivers or hybrid
     /// class-property operands). Returns `None` if any operand cannot be
     /// safely resolved or has side effects, leaving the waiter ungated.
     pub(super) fn cond_signal_gate(
         &mut self,
         cond: &Expression,
-    ) -> Option<(Vec<usize>, Option<Box<[u64]>>)> {
+    ) -> Option<(Vec<usize>, Option<Box<[NameKey]>>)> {
         if !Self::cond_triggered_monotone(cond) {
             return None;
         }
@@ -6622,7 +6622,7 @@ impl Simulator {
         let extra_bits = if extra_names.is_empty() {
             None
         } else {
-            Some(extra_names.iter().map(|n| name_bit(n)).collect())
+            Some(extra_names.iter().map(|n| name_key(n)).collect())
         };
         Some((sig_ids, extra_bits))
     }
@@ -7560,17 +7560,17 @@ impl Simulator {
     /// Can the bulk re-schedule skip this waiter until a write notes one of
     /// the names its condition reads? Only when every operand lives in the
     /// string-keyed stores, whose every mutation notes its name in
-    /// `STORE_WRITE_MASK`: a property or static of the parking process's
+    /// `STORE_WRITES`: a property or static of the parking process's
     /// `this` object, a local of the running method (fork children note
     /// their writes into it on merge), a property reached through such a
     /// handle, or a collection builtin on one of them. Anything else (an RTL
     /// signal, a `ref` formal, a call, a system function) keeps the
-    /// unconditional re-schedule. Returns the `name_bit`s of each of `reads`.
+    /// unconditional re-schedule. Returns the `name_key` of each of `reads`.
     pub(super) fn cond_gate_for(
         &self,
         cond: &Expression,
         reads: &HashSet<String>,
-    ) -> Option<Box<[u64]>> {
+    ) -> Option<Box<[NameKey]>> {
         // The running method's object, or (in a static method) none: then
         // only the class's statics count as its members.
         let handle = self
@@ -7593,7 +7593,7 @@ impl Simulator {
         {
             return None;
         }
-        Some(reads.iter().map(|n| name_bit(n)).collect())
+        Some(reads.iter().map(|n| name_key(n)).collect())
     }
 
     /// `<ev>.triggered` as a whole operand: a two-or-more segment name ending

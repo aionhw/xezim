@@ -2819,7 +2819,7 @@ pub struct Simulator {
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
     /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
-    /// (see [`write_tracking::name_bit`]). A leaf whose two bits are not both
+    /// (see [`write_tracking::name_bits`]). A leaf whose two bits are not both
     /// set in this word names no ambiguous package name, so `resolve_hier_name`
     /// may take its memo without hashing the set. Only ever a false-positive
     /// filter: a saturated word falls back to the exact `contains` lookup.
@@ -3994,14 +3994,14 @@ pub struct Simulator {
     cond_waiter_reads: HashMap<usize, HashSet<String>>,
     /// Wait condition expression for each parked waiter.
     cond_waiter_conditions: HashMap<usize, Expression>,
-    /// Per parked condition waiter: `Some(bits)` when everything its
+    /// Per parked condition waiter: `Some(keys)` when everything its
     /// condition reads lives in the string-keyed stores (see
-    /// `cond_gate_for`), with the `name_bit`s of each name it reads. Such a
-    /// waiter is skipped by the bulk re-schedule until a write notes all the
-    /// bits of one of those names — nothing it can observe has changed; a
+    /// `cond_gate_for`), with the `name_key` of each name it reads. Such a
+    /// waiter is skipped by the bulk re-schedule until a write notes one
+    /// of those names — nothing it can observe has changed; a
     /// constant condition (`wait(0)`) reads no name and is never re-checked.
     /// `None` keeps the unconditional re-schedule (RTL signals, calls).
-    cond_waiter_gate: HashMap<usize, Option<Box<[u64]>>>,
+    cond_waiter_gate: HashMap<usize, Option<Box<[NameKey]>>>,
     /// Per signal-gated parked condition waiter: watched `signal_id`s in
     /// `signal_table` (sorted & deduped). Kept indexed in `event_waiters`
     /// (`WATCH_COND`) so the waiter is only woken when one of those signals
