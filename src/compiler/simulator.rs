@@ -320,6 +320,7 @@ thread_local! {}
 // §7.4.1, §11.5.1: selects of ascending-range array elements compile to bytecode.
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
 // §20.7, §27.5: a generate block's variable is sized by its enclosing scopes' parameters.
+// §12.8: jumps before an unrolled nested loop keep their own targets.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3182;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
@@ -781,6 +782,7 @@ macro_rules! write_sig {
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
 // §10.4.1, §12.4, §12.5: a block that reads an x or z preset after a join stays off the two-state path.
 // §20.7, §27.5: a generate block's variable is sized by its enclosing scopes' parameters.
+// §12.8: jumps before an unrolled nested loop keep their own targets.
 const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB120";
 
 // Register the actual names written to each table, including dynamically

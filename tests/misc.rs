@@ -798,3 +798,6 @@ mod lifetime_virtual_interface;
 
 #[path = "misc/non_ascii_source.rs"]
 mod non_ascii_source;
+
+#[path = "misc/unrolled_loop_after_jump.rs"]
+mod unrolled_loop_after_jump;
