@@ -6099,6 +6099,7 @@ impl Simulator {
             bitsel_edge_sens: HashMap::default(),
             bitsel_sid_bits: Vec::new(),
             edge_triggered_bitmap: Vec::new(),
+            edge_small_pass_cfg: false,
             edge_triggered_list: Vec::new(),
             edge_fired_snap: Vec::new(),
             edge_fired_wide: Vec::new(),

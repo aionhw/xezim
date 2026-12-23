@@ -3200,6 +3200,10 @@ pub struct Simulator {
     /// `vec![false; blocks.len()]` to avoid ~10 K-byte alloc/drop on every
     /// settle iter (8938 iters × ~10 K blocks = 89 MB churn on c910 hello).
     edge_triggered_bitmap: Vec<bool>,
+    /// The fixed part of `small_edge_pass_ok`: no diagnostic or legacy
+    /// edge mode, `iff` guard or bit-select term is in use. Set when the
+    /// event loop starts.
+    edge_small_pass_cfg: bool,
     /// Reusable work buffers for `check_edges`; populated directly while
     /// walking fired edge signals so we do not scan the whole bitmap to
     /// discover triggered blocks.

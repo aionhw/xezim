@@ -389,6 +389,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     ("XEZIM_EDGE_SCAN_STATS", "Print edge-scan cost statistics"),
     (
+        "XEZIM_EDGE_SMALL_PASS",
+        "Scheduling: 0 sends every edge pass through the general detect instead of the lean pass for a few changed signals (default 1)",
+    ),
+    (
         "XEZIM_ELAB_STATS",
         "Elab: print elaboration statistics (instances, signals, timing)",
     ),
