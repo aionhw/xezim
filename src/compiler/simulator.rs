@@ -3410,6 +3410,12 @@ pub struct Simulator {
     /// needs `name_resolve_hint` to be set for AST-exec). When false, the
     /// save/restore clone of the RefCell string can be skipped.
     edge_block_needs_hint: Vec<bool>,
+    /// Per edge block: compiled, and its only scope-dependent instructions
+    /// read the timescale (`TimeRead`, `NbaAssignDelayedReg`). Its
+    /// sequential dispatch installs `timescale_scope_override` alone, not
+    /// the activation scope, name-resolution hint and process context an
+    /// AST fallback needs (`edge_block_needs_hint` stays set for it).
+    edge_block_ts_only: Vec<bool>,
     /// Per edge block: it has a timescale instruction (`TimeRead`,
     /// `NbaAssignDelayedReg`); its dispatch installs `timescale_block_memo`.
     edge_block_reads_timescale: Vec<bool>,
@@ -3417,6 +3423,10 @@ pub struct Simulator {
     /// exponents of its scope (§3.14.2), as `current_timescale_exp` gives
     /// them with the block's `timescale_scope_override` installed.
     edge_block_ts_exp: Vec<Option<(i32, i32)>>,
+    /// `run_triggered_edge_blocks`' choice of the serial executor for the
+    /// parallel-eligible blocks: the environment switches and the loaded
+    /// partition, fixed once the event loop starts (`None` before).
+    edge_parallel_disabled: Option<bool>,
     /// Per edge block: no fallback, no `Format`, compiled — the block can
     /// neither resolve a bare name nor print `%m`, so the per-firing scope
     /// bookkeeping in `exec_bytecode` (a String clone into

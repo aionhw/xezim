@@ -2791,6 +2791,7 @@ impl Simulator {
             }
         }
         self.edge_small_pass_cfg = self.edge_small_pass_config();
+        self.edge_parallel_disabled = Some(self.edge_parallel_disabled_now());
         let trace_loop = std::env::var("XEZIM_TRACE_INIT").ok().as_deref() == Some("1");
         if trace_loop {
             eprintln!(

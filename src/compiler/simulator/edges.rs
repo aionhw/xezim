@@ -3803,6 +3803,19 @@ impl Simulator {
     /// Phase 2 of an edge pass: run the blocks it triggered, in `triggered`
     /// order except that parallel-eligible blocks run first (on worker
     /// threads when calibration found that to pay).
+    /// Whether `run_triggered_edge_blocks` runs the parallel-eligible blocks
+    /// on the serial executor, which preserves block order and allocates no
+    /// chunks: `XEZIM_NO_PARALLEL=1`, or isolated dispatch serialized
+    /// (the default) with no loaded partition and no `XEZIM_FORCE_PARALLEL=1`.
+    pub(super) fn edge_parallel_disabled_now(&self) -> bool {
+        let use_partition =
+            self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
+        parallel_disabled_by_env()
+            || (parallel_serialize_enabled()
+                && !use_partition
+                && !env_is_one_cached!("XEZIM_FORCE_PARALLEL"))
+    }
+
     fn run_triggered_edge_blocks(&mut self, blocks: &[EdgeSensitiveBlock], triggered: &[usize]) {
         let t1 = self.profile_timing.then(std::time::Instant::now);
         if self.edge_block_stats_enabled {
@@ -3815,13 +3828,10 @@ impl Simulator {
 
         // Separate into parallel-eligible and sequential blocks
         const PAR_CAL_TICKS: u32 = 64;
-        let use_partition =
-            self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
-        // The serial executor preserves block order and avoids chunk allocation.
-        let parallel_disabled = parallel_disabled_by_env()
-            || (parallel_serialize_enabled()
-                && !use_partition
-                && !env_is_one_cached!("XEZIM_FORCE_PARALLEL"));
+        let parallel_disabled = match self.edge_parallel_disabled {
+            Some(disabled) => disabled,
+            None => self.edge_parallel_disabled_now(),
+        };
         let mut parallel_blocks = std::mem::take(&mut self.edge_parallel_work);
         let mut sequential_blocks = std::mem::take(&mut self.edge_sequential_work);
         parallel_blocks.clear();
@@ -4205,6 +4215,14 @@ impl Simulator {
             }
             let needs_hint =
                 bi < self.edge_block_needs_hint.len() && self.edge_block_needs_hint[bi];
+            // A block whose compiled body is in place (it is taken out while
+            // it runs, so a re-entrant fire takes the fallback path below).
+            let ts_only = needs_hint
+                && self.edge_block_ts_only.get(bi).copied().unwrap_or(false)
+                && self
+                    .compiled_edge_blocks
+                    .get(bi)
+                    .is_some_and(Option::is_some);
             let t_seq = if self.edge_block_stats_enabled {
                 Some(std::time::Instant::now())
             } else {
@@ -4229,7 +4247,26 @@ impl Simulator {
             // pending yet, and pids are per-process.
             self.flush_deferred_asserts(block_pid);
             let own = self.begin_own_writes(bi);
-            if needs_hint {
+            if ts_only {
+                // §3.14.2, §20.3: a compiled block whose only scope-dependent
+                // instructions read the timescale (`$time`, `lhs <= #d rhs`)
+                // needs the block's scope for them and nothing else: it runs
+                // no AST statement, so the activation scope, the process
+                // context and the hint the fallback branch below installs
+                // are never read. The hint is still saved and restored:
+                // `exec_bytecode` sets it for this block and the fallback
+                // branch leaves the caller's in place afterwards.
+                let scope = self.edge_block_scope.get(bi).and_then(|s| s.as_deref());
+                let ts_scope = Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                let saved_hint = self.name_resolve_hint.take();
+                self.timescale_scope_override = Some(ts_scope);
+                let saved_memo = self.enter_block_timescale(bi);
+                self.exec_bytecode(bi);
+                self.timescale_block_memo = saved_memo;
+                let pool = &mut self.hint_string_pool;
+                Self::recycle_string(pool, self.timescale_scope_override.take());
+                Self::recycle_string(pool, self.name_resolve_hint.replace(saved_hint));
+            } else if needs_hint {
                 // §6.21: an AST fallback belongs to this always process,
                 // not to a suspended task that caused edge dispatch.
                 let saved_context = if self.process_context_is_default() {

@@ -8302,6 +8302,7 @@ impl Simulator {
         self.edge_block_parallel.clear();
         self.edge_block_scope.clear();
         self.edge_block_needs_hint.clear();
+        self.edge_block_ts_only.clear();
         self.edge_block_reads_timescale.clear();
         self.edge_block_ts_exp.clear();
         self.edge_block_light.clear();
@@ -8492,6 +8493,8 @@ impl Simulator {
             // Non-compiled blocks (AST-only) always need hint.
             self.edge_block_needs_hint
                 .push(has_fallback || cb.is_none());
+            self.edge_block_ts_only
+                .push(cb.is_some() && has_timescale_insn && !has_scope_fallback);
             self.edge_block_reads_timescale.push(has_timescale_insn);
             let has_format = cb.as_ref().is_some_and(|cb| {
                 cb.instructions
