@@ -1942,3 +1942,114 @@ fn xplus_zero_guarded_on_live_signal() {
     fold(&mut b);
     assert!(matches!(b[3], Insn::Move(2, 0)), "{:?}", b[3]);
 }
+
+/// §6.12.2: `ts_real_to_bits` is `Value::from_real_wrapped`'s low word at
+/// every width up to 64: ties away from zero, two's complement wrap,
+/// NaN and infinities to 0, including magnitudes past 2^63.
+#[test]
+fn ts_real_to_bits_matches_from_real_wrapped() {
+    let vals = [
+        0.0,
+        -0.0,
+        0.5,
+        -0.5,
+        1.5,
+        2.5,
+        -2.5,
+        -7.49,
+        300.0,
+        -129.5,
+        4503599627370495.5,
+        9.223372036854775e18,
+        9.223372036854775808e18,
+        -9.223372036854775808e18,
+        1.0e19,
+        -1.0e19,
+        1.8446744073709552e19,
+        3.0e19,
+        1.0e30,
+        -1.0e30,
+        f64::MAX,
+        f64::MIN,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::MIN_POSITIVE,
+    ];
+    for &f in &vals {
+        for w in [1u32, 4, 8, 16, 31, 32, 33, 63, 64] {
+            let mask = if w == 64 { u64::MAX } else { (1u64 << w) - 1 };
+            let want = Value::from_real_wrapped(f, w).raw_bits();
+            assert_eq!(
+                (ts_real_to_bits(f) & mask, 0),
+                want,
+                "f={f:e} w={w}"
+            );
+        }
+    }
+}
+
+/// §6.12: a block of real arithmetic lowers with real registers: a real
+/// load, a real constant, `+`, a compare against an integral operand
+/// (converted, signed), a conditional over reals, and a real store; a real
+/// operand of an integral-only operation keeps the block on the VM.
+#[test]
+fn real_block_lowers_to_real_instructions() {
+    let real = |f: f64| Box::new(Value::from_f64(f));
+    let cb = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, real(1.5)),
+            Insn::Add(2, 0, 1),
+            Insn::LoadSignalSigned(3, 1),
+            Insn::Lt(4, 2, 3),
+            Insn::Negate(5, 2),
+            Insn::Select(Box::new(SelectData {
+                dest: 6,
+                cond: 4,
+                r#then: 5,
+                r#else: 2,
+                kind: SelectKind::Bits,
+            })),
+            Insn::Resize(6, 64),
+            Insn::BlockingAssign(0, 6, 64),
+        ],
+        num_regs: 7,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    let ts = lower_two_state(&cb, &[64, 8], &[false, true], &[true, false], &HashMap::default())
+        .expect("real block lowers");
+    assert!(!ts.tsx, "real blocks stay off the x-plane executor");
+    assert!(ts.insns.iter().any(|i| matches!(i, TsInsn::FAdd { .. })));
+    assert!(ts.insns.iter().any(|i| matches!(
+        i,
+        TsInsn::IToF { sh: 56, signed: true, .. }
+    )));
+    assert!(ts.insns.iter().any(|i| matches!(i, TsInsn::FCmp { kind: 0, .. })));
+    assert!(ts.insns.iter().any(|i| matches!(i, TsInsn::FNeg { .. })));
+    assert!(ts.insns.iter().any(|i| matches!(i, TsInsn::FStore { sig: 0, .. })));
+    assert_eq!(&*ts.writes, &[0]);
+    // The integral operand's conversion lands in a scratch register.
+    assert_eq!(ts.num_regs, 9);
+
+    let bitand = CompiledBlock {
+        instructions: vec![
+            Insn::LoadSignalSigned(0, 0),
+            Insn::LoadConst(1, Box::new(Value::from_u64(1, 8))),
+            Insn::BitAnd(2, 0, 1),
+            Insn::BlockingAssign(1, 2, 8),
+        ],
+        num_regs: 3,
+        has_fallback: false,
+        nba_dup_targets: false,
+        foreach_slots: 0,
+        static_locals: Box::new([]),
+    };
+    assert!(
+        lower_two_state(&bitand, &[64, 8], &[false, false], &[true, false], &HashMap::default())
+            .is_none()
+    );
+}
