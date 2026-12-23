@@ -728,26 +728,23 @@ impl Simulator {
                         return w;
                     }
                 }
+                // §11.6.1 (#565): a subroutine formal or local is not a
+                // module-scope signal, and hides one of its name (§6.21); its
+                // frame value carries the declared width (`logic [8:0] s` as a
+                // formal sizes `s === x + y`).
+                if let Some(name) = self.frame_bound_bare_name(h)
+                    && let Some(v) = self.local_stack.last().and_then(|f| f.get(name))
+                    && !v.is_real
+                    && v.width > 0
+                {
+                    return Some(v.width);
+                }
                 let n = self.resolve_hier_name(h);
                 if let Some(w) = self
                     .lookup_signal_width(&n)
                     .or_else(|| self.packed_field_width(&n))
                 {
                     return Some(w);
-                }
-                // §11.6.1 (#565): a subroutine formal or local is not a
-                // module-scope signal; its frame value carries the declared
-                // width (`logic [8:0] s` as a formal sizes `s === x + y`).
-                if h.path.len() == 1
-                    && h.path[0].selects.is_empty()
-                    && let Some(v) = self
-                        .local_stack
-                        .last()
-                        .and_then(|f| f.get(&h.path[0].name.name))
-                    && !v.is_real
-                    && v.width > 0
-                {
-                    return Some(v.width);
                 }
                 // §11.6.1 (#564): a dotted path rooted at a class VARIABLE
                 // (`e.st.sa`, `e.arr[0]`) is sized by walking the declared
