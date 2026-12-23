@@ -411,6 +411,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   sent the whole function to the interpreter at every call (§7.4.1, §11.5.1).
   A signed local, the function's result variable, an ascending or offset
   range and a run-time part-select base still do.
+- Lower the fixed cost of a process wake: skip the combinational settle
+  when no written signal has a continuous-assignment reader, go straight to
+  the waiter drain in an edge pass with no edge to detect, and commit matured
+  delayed nonblocking updates without splitting their queue. Event-floor
+  micro-benchmarks (`bench/event_floor/`) run 4–13% fewer instructions per
+  wake.
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
