@@ -3576,6 +3576,9 @@ impl Simulator {
         self.push_queue_frame();
         self.open_decl_shadow_frame();
         self.exec_statement(&stmt);
+        // §4.4.2, §16.14.1: what the action writes reaches its readers in
+        // this slot. This is past the slot's settle and edge pass.
+        self.clocking_edge_drive_dirty = true;
         self.close_decl_shadow_frame();
         self.pop_and_restore_queue_frame();
         self.pop_local_frame();

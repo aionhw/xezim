@@ -838,3 +838,5 @@ mod proc_assign_nba_wide_partial;
 
 #[path = "scheduling/event_double_trigger_wakeup.rs"]
 mod event_double_trigger_wakeup;
+#[path = "scheduling/assertion_action_writes.rs"]
+mod assertion_action_writes;

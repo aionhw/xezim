@@ -1691,9 +1691,10 @@ pub struct Simulator {
     /// slot's edge detection, and the next iteration's snapshot would
     /// otherwise absorb the change and swallow the `@(cb.sig)` event.
     clocking_mirror_dirty: bool,
-    /// Set when `tick_clocking_blocks` drove an edge-skew output, so the
-    /// caller settles and runs one more edge pass: the drive lands after this
-    /// slot's edge detection, and its fan-out must still wake in this slot.
+    /// Set when `tick_clocking_blocks` drove an edge-skew output, or a
+    /// concurrent assertion's action block ran, so the caller settles and
+    /// runs one more edge pass: the write lands after this slot's edge
+    /// detection, and its fan-out must still wake in this slot.
     clocking_edge_drive_dirty: bool,
     /// §14.16 `cb.out <= ##N v` drives awaiting N further clocking events:
     /// cb → [(remaining_cycles, clockvar, net, value, target)]. Decremented at each edge of that
