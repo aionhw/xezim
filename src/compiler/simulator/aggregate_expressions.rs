@@ -6468,7 +6468,8 @@ impl Simulator {
                             {
                                 self.eval_expr(&args[0]).to_u64().unwrap_or(32).max(1) as u32
                             } else {
-                                0
+                                // §8.25: a class type parameter.
+                                self.bound_type_name_width(nm).unwrap_or(0)
                             }
                         }
                         None => 0,

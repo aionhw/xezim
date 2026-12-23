@@ -2380,14 +2380,24 @@ impl Simulator {
                 // member layout. Enum members become named constants.
                 // §8.5: in a class method, by the class's own constants too.
                 let spec = self.class_type_env(&td.data_type);
-                let w = {
+                let (w, data_type) = {
                     let params = self.spec_param_env(&spec);
-                    super::elaborate::resolve_type_width_env(
+                    let w = super::elaborate::resolve_type_width_env(
                         &td.data_type,
                         Some(&params),
                         Some(&self.module.typedefs),
-                    )
+                    );
+                    // The table holds no class parameters: fold them in.
+                    let data_type = match spec {
+                        Some(_) => Self::fold_packed_dims_with_params(&td.data_type, &params),
+                        None => td.data_type.clone(),
+                    };
+                    (w, data_type)
                 };
+                // §6.18: it hides a typedef of the class in this method.
+                if matches!(self.class_context_stack.last(), Some(Some(_))) {
+                    self.record_local_typedef_type(&td.name.name, &td.name.name);
+                }
                 self.type_tables_gen += 1;
                 self.declaration_typedefs.get_or_insert_with(|| {
                     (
@@ -2398,7 +2408,7 @@ impl Simulator {
                 self.module.typedefs.insert(td.name.name.clone(), w);
                 self.module
                     .typedef_types
-                    .insert(td.name.name.clone(), td.data_type.clone());
+                    .insert(td.name.name.clone(), data_type);
                 self.typedef_layouts_by_width = None;
                 if let Some(set) = self.plain_class_types.borrow_mut().as_mut() {
                     set.remove(&td.name.name);

@@ -1757,3 +1757,5 @@ mod property_specialization_width;
 
 #[path = "classes/class_element_stores.rs"]
 mod class_element_stores;
+#[path = "classes/class_typedef_cast.rs"]
+mod class_typedef_cast;

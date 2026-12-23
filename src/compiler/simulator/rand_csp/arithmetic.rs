@@ -691,6 +691,10 @@ impl Simulator {
                 }
                 // `T'(e)` with `T` a typedef/enum, or a constant size.
                 ("$__xz_named_cast", [t, inner]) => {
+                    if let Some(dt) = self.class_typedef_cast_type(t) {
+                        let (w, s) = (self.cast_context_width(&dt), is_type_signed(&dt));
+                        return self.csp_cast(csp, inner, w, Some(s), env);
+                    }
                     let nm = self.named_cast_key(t)?;
                     let nm = nm.as_str();
                     let (w, s) = if let Some(dt) = self.module.typedef_types.get(nm) {

@@ -1020,11 +1020,18 @@ impl Simulator {
             // `f8a() + f8b()` sized as None and the comparison against a
             // 9-bit RHS stayed 8-bit, so 200+100 wrapped to 44.
             ExprKind::Call(bx_call) => { let func = &bx_call.func; self.call_return_width(func) },
-            // §6.24.1: a size cast `N'(x)` is N bits wide.
+            // §6.24.1: a cast is as wide as its size or its type.
             ExprKind::SystemCall(bx_system_call3)
-                if bx_system_call3.name == "$__xz_size_cast" || bx_system_call3.name == "$__xz_named_cast" =>
+                if matches!(
+                    bx_system_call3.name.as_str(),
+                    "$__xz_size_cast" | "$__xz_named_cast" | "$__xz_type_cast"
+                ) =>
             {let (name, args) = (&bx_system_call3.name, &bx_system_call3.args);
+                if name == "$__xz_type_cast" {
+                    return self.type_cast_width(args.first()?);
+                }
                 self.size_cast_width(name, args)
+                    .or_else(|| self.type_cast_width(args.first()?))
             }
             // §11.4.12: the operands of a concatenation side by side, `count`
             // times over for a replication.
@@ -1962,6 +1969,41 @@ impl Simulator {
             return None;
         }
         u32::try_from(v.to_u64()?).ok().filter(|&w| w > 0)
+    }
+
+    /// The width of a cast to the integral type `target` (§6.24.1), as the
+    /// cast's evaluation sizes it. None for any other type, or no type.
+    fn type_cast_width(&mut self, target: &Expression) -> Option<u32> {
+        let named;
+        let dt = if let ExprKind::TypeLiteral(dt) = &target.kind {
+            &**dt
+        } else if let Some(dt) = self
+            .class_typedef_cast_type(target)
+            .or_else(|| self.resolve_specialized_class_typedef_expr(target))
+        {
+            named = dt;
+            &named
+        } else {
+            let key = self.named_cast_key(target)?;
+            if let Some(w) = self.scoped_typedef_width(&key) {
+                return Some(w);
+            }
+            if self.type_is_unpacked_collection_name(&key) {
+                return None;
+            }
+            let Some(dt) = self.module.typedef_types.get(&key) else {
+                // A typedef known by its width alone, or a type parameter.
+                let known = self.module.typedefs.get(&key).map(|&w| w.max(1));
+                return known.or_else(|| self.bound_type_name_width(&key));
+            };
+            named = dt.clone();
+            &named
+        };
+        if self.type_is_unpacked_collection(dt) {
+            return None;
+        }
+        self.bound_type_param_width(dt)
+            .or_else(|| Some(self.cast_context_width(dt)).filter(|&w| w > 0))
     }
 
     /// The width of a packed struct or union member (`s.f`), which has no

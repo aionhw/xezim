@@ -7269,7 +7269,7 @@ impl Simulator {
                         dimensions,
                         &flat_params,
                     );
-                    return Self::fold_packed_dims_with_params(&expanded, &flat_params);
+                    return Self::fold_packed_dims_with_params(&expanded, &env);
                 }
                 if depth < 16
                     && let Some(sib_dt) = self.resolve_spec_class_member_dt(
@@ -7285,10 +7285,10 @@ impl Simulator {
                         dimensions,
                         &flat_params,
                     );
-                    return Self::fold_packed_dims_with_params(&expanded, &flat_params);
+                    return Self::fold_packed_dims_with_params(&expanded, &env);
                 }
                 let _ = (root_cls, orig_cls, root_canon_sig);
-                Self::fold_packed_dims_with_params(target, &flat_params)
+                Self::fold_packed_dims_with_params(target, &env)
             }
             DataType::Struct(su) => {
                 let mut out = su.clone();
@@ -7307,7 +7307,7 @@ impl Simulator {
                     );
                 }
                 let wrapped = DataType::Struct(out);
-                Self::fold_packed_dims_with_params(&wrapped, &flat_params)
+                Self::fold_packed_dims_with_params(&wrapped, &env)
             }
             DataType::Enum(et) => {
                 let mut out = et.clone();
@@ -7326,10 +7326,47 @@ impl Simulator {
                     )));
                 }
                 let wrapped = DataType::Enum(out);
-                Self::fold_packed_dims_with_params(&wrapped, &flat_params)
+                Self::fold_packed_dims_with_params(&wrapped, &env)
             }
-            _ => Self::fold_packed_dims_with_params(target, &flat_params),
+            _ => Self::fold_packed_dims_with_params(target, &env),
         }
+    }
+
+    /// §6.18, §8.25: the packed type that the bare name in `o_t'(v)` has in a
+    /// class that declares or inherits it, with its ranges folded for the
+    /// active specialization. The design-wide table holds that typedef by its
+    /// leaf name, with the class's parameters unbound. `None` for any other
+    /// name.
+    pub(super) fn class_typedef_cast_type(&mut self, target: &Expression) -> Option<DataType> {
+        let class = self.class_context_stack.last()?.as_deref()?;
+        let ExprKind::Ident(h) = &Self::unparen(target).kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+            return None;
+        }
+        let name = h.path[0].name.name.as_str();
+        // A typedef of the method itself hides the class's.
+        if self.local_typedef_type_of_ref(name) == Some(name) {
+            return None;
+        }
+        let (owner, dt) = self.class_typedef_target_chain(class, name)?;
+        let packed = match dt {
+            DataType::IntegerVector { dimensions, .. } => !dimensions.is_empty(),
+            DataType::Struct(su) => su.packed,
+            DataType::Enum(_) => true,
+            _ => false,
+        };
+        if !packed || Self::typedef_dims_via_tables(&self.module, class, name).is_some() {
+            return None;
+        }
+        let (owner, dt) = (owner.to_string(), dt.clone());
+        let top = self.class_param_overlay(&owner);
+        let env = super::elaborate::ParamEnv::Overlay {
+            base: &self.module.parameters,
+            top: &top,
+        };
+        Some(Self::fold_packed_dims_with_params(&dt, &env))
     }
 
     pub(super) fn try_eval_specialized_named_cast(
@@ -7339,22 +7376,24 @@ impl Simulator {
         val_expr: &Expression,
         ctx_width: u32,
     ) -> Option<Value> {
-        let dt = self.resolve_specialized_class_typedef_expr(type_expr)?;
+        let dt = self
+            .class_typedef_cast_type(type_expr)
+            .or_else(|| self.resolve_specialized_class_typedef_expr(type_expr))?;
         let type_lit = Expression::new(ExprKind::TypeLiteral(Box::new(dt)), type_expr.span);
         let args = vec![type_lit, val_expr.clone()];
         let name = String::from("$__xz_type_cast");
         Some(self.eval_expr_system_call(call_expr, ctx_width, &name, &args))
     }
 
-    fn fold_packed_dims_with_params(
+    pub(super) fn fold_packed_dims_with_params(
         dt: &DataType,
-        params: &HashMap<String, Value>,
+        params: &super::elaborate::ParamEnv,
     ) -> DataType {
         let fold_dims = |dims: &[crate::ast::types::PackedDimension]| {
             dims.iter()
                 .map(|d| match d {
                     crate::ast::types::PackedDimension::Range { left, right, span } => {
-                        let l = super::elaborate::const_eval_i64_with_params(left, Some(params))
+                        let l = super::elaborate::const_eval_i64_with_params_env(left, Some(params))
                             .map(|v| {
                                 Box::new(Expression::new(
                                     ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
@@ -7368,7 +7407,7 @@ impl Simulator {
                                 ))
                             })
                             .unwrap_or_else(|| left.clone());
-                        let r = super::elaborate::const_eval_i64_with_params(right, Some(params))
+                        let r = super::elaborate::const_eval_i64_with_params_env(right, Some(params))
                             .map(|v| {
                                 Box::new(Expression::new(
                                     ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {

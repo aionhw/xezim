@@ -1082,3 +1082,5 @@ mod ch6_typedef_params;
 mod enum_ch6_semantics;
 #[path = "types/member_select_width.rs"]
 mod member_select_width;
+#[path = "types/cast_operand_width.rs"]
+mod cast_operand_width;
