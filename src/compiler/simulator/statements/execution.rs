@@ -392,17 +392,20 @@ impl Simulator {
                 then_stmt,
                 else_stmt,
             } => {
-                // §12.6: `if (e matches p) ...` — the pattern's `.name` bindings
-                // are visible in the then-branch. The parser used to discard the
-                // pattern and yield a literal 0, so the branch never ran.
-                if let ExprKind::Matches { expr, pattern } = &condition.kind {
-                    let mut binds: Vec<(String, Value)> = Vec::new();
-                    if self.match_pattern(expr, pattern, &mut binds) {
-                        let st = self.push_pattern_bindings(&binds);
+                // §12.6.2: `if (cond_predicate) ...` — single `matches` or
+                // `&&&`-chained clauses. Pattern `.name` bindings are pushed as
+                // each clause succeeds (visible to subsequent clauses and the
+                // then-branch) and popped afterwards.
+                if Self::cond_uses_pattern_match(condition) {
+                    let (val, frames) = self.eval_cond_predicate(condition);
+                    if val.is_true() {
                         self.exec_statement(then_stmt);
-                        self.pop_pattern_bindings(st);
-                    } else if let Some(el) = else_stmt {
-                        self.exec_statement(el);
+                        self.pop_pattern_binding_frames(frames);
+                    } else {
+                        self.pop_pattern_binding_frames(frames);
+                        if let Some(el) = else_stmt {
+                            self.exec_statement(el);
+                        }
                     }
                     return;
                 }
@@ -3521,7 +3524,7 @@ impl Simulator {
         let mut any_matches = false;
         let (mut c_cond, mut c_else) = (condition, else_stmt);
         loop {
-            if matches!(c_cond.kind, ExprKind::Matches { .. }) {
+            if Self::cond_uses_pattern_match(c_cond) {
                 any_matches = true;
             }
             if self.eval_expr(c_cond).is_true() {

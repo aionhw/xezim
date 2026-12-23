@@ -5195,18 +5195,34 @@ impl Simulator {
         if !self.expr_is_real_static(then_expr) && !self.expr_is_real_static(else_expr) {
             return None;
         }
-        let c = self.eval_expr(condition);
-        let mut arm = |e: &Expression| {
-            if self.expr_is_constant(e) {
-                self.eval_in_real_context(e)
+        let (c, frames) = if Self::cond_uses_pattern_match(condition) {
+            self.eval_cond_predicate(condition)
+        } else {
+            (self.eval_expr(condition), Vec::new())
+        };
+        let eval_arm = |sim: &mut Self, e: &Expression| {
+            if sim.expr_is_constant(e) {
+                sim.eval_in_real_context(e)
             } else {
-                self.real_operand(e)
+                sim.real_operand(e)
             }
         };
         Some(match c.is_nonzero() {
-            Some(true) => arm(then_expr),
-            Some(false) => arm(else_expr),
-            None => arm(then_expr).merge_unknown(&arm(else_expr)),
+            Some(true) => {
+                let v = eval_arm(self, then_expr);
+                self.pop_pattern_binding_frames(frames);
+                v
+            }
+            Some(false) => {
+                self.pop_pattern_binding_frames(frames);
+                eval_arm(self, else_expr)
+            }
+            None => {
+                let t = eval_arm(self, then_expr);
+                self.pop_pattern_binding_frames(frames);
+                let e = eval_arm(self, else_expr);
+                t.merge_unknown(&e)
+            }
         })
     }
 

@@ -1736,7 +1736,7 @@ impl Simulator {
                 // branch directly below (it does not re-enter `exec_statement`).
                 if sv_parser::is_sv2023()
                     && unique_priority.is_some()
-                    && !matches!(condition.kind, ExprKind::Matches { .. })
+                    && !Self::cond_uses_pattern_match(condition)
                     && self.unique_check_enabled(unique_priority.as_ref())
                 {
                     self.report_unique_priority_if(
@@ -1745,10 +1745,10 @@ impl Simulator {
                         else_stmt.as_deref(),
                     );
                 }
-                // `if (e matches p)` binds pattern variables, which only
-                // `exec_statement` does; evaluating it here would produce the
-                // match result without the bindings. Leave it alone.
-                if !matches!(condition.kind, ExprKind::Matches { .. }) {
+                // `if (e matches p)` / `if (... &&& ...)` binds pattern variables,
+                // which only `exec_statement` does; evaluating it here would
+                // produce the match result without the bindings. Leave it alone.
+                if !Self::cond_uses_pattern_match(condition) {
                     // The condition is evaluated EXACTLY ONCE. Deciding whether
                     // the chosen branch blocks used to evaluate it here and then
                     // fall through to `exec_statement`, which evaluated it again

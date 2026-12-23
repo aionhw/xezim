@@ -1560,3 +1560,274 @@ fn test_class_localparam_from_instance_method() {
     let m = &sim.output[0].message;
     assert!(m.contains("IW=7"), "got: {}", m);
 }
+
+#[test]
+fn test_sv2023_cond_predicate_if_chained_matches() {
+    // IEEE 1800-2023 §12.6.2: `&&&`-chained `cond_predicate` in `if`,
+    // nested tagged-union + struct patterns, Boolean filters, short-circuit,
+    // outer-local shadowing, and `a && &b` disambiguation.
+    let sim = sim_ok(
+        r#"
+        module top;
+            typedef union tagged {
+                int JmpU;
+                struct packed {
+                    int cc;
+                    int addr;
+                } JmpC;
+            } jmp_t;
+
+            typedef union tagged {
+                void Invalid;
+                jmp_t Jmp;
+                int Rf;
+            } inst_t;
+
+            inst_t e1, e2;
+            int side_cnt;
+
+            function automatic int bump();
+                side_cnt = side_cnt + 1;
+                return 1;
+            endfunction
+
+            initial begin
+                int j = 99;
+                // 3-clause chain (LRM §12.6.2 Ex 2 + Boolean filter)
+                e1 = tagged Jmp (tagged JmpC '{cc: 3, addr: 42});
+                if (e1 matches (tagged Jmp .j) &&&
+                    j matches (tagged JmpC '{cc: .c, addr: .a}) &&&
+                    (a > 10)) begin
+                    $display("NESTED3 c=%0d a=%0d", c, a);
+                end else begin
+                    $display("NESTED3 FAIL");
+                end
+                // Outer `j` must be restored after pattern scope ends
+                $display("SHADOW_AFTER j=%0d", j);
+
+                // Two-subject chain: both bindings visible in then-arm
+                e1 = tagged Rf 11;
+                e2 = tagged Rf 22;
+                if (e1 matches (tagged Rf .x) &&& e2 matches (tagged Rf .y))
+                    $display("PAIR sum=%0d", x + y);
+
+                // Short-circuit: failing clause 1 skips clause 2
+                side_cnt = 0;
+                e1 = tagged Invalid;
+                if (e1 matches (tagged Rf .r) &&& bump())
+                    $display("SC FAIL");
+                else
+                    $display("SC cnt=%0d", side_cnt);
+
+                // Boolean filter false path
+                e1 = tagged Rf 5;
+                if (e1 matches (tagged Rf .r) &&& (r > 10))
+                    $display("FILT FAIL");
+                else
+                    $display("FILT_ELSE");
+
+                // Whitespace-separated `&& &` stays LogAnd + unary reduction BitAnd
+                begin
+                    logic [3:0] a = 4'b0001;
+                    logic [3:0] b = 4'b1111;
+                    $display("AND_RED %0d %0d", (a && &b), (a && &4'b1011));
+                end
+
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let lines: Vec<&str> = sim.output.iter().map(|l| l.message.as_str()).collect();
+    assert!(lines.contains(&"NESTED3 c=3 a=42"), "{lines:?}");
+    assert!(lines.contains(&"SHADOW_AFTER j=99"), "{lines:?}");
+    assert!(lines.contains(&"PAIR sum=33"), "{lines:?}");
+    assert!(lines.contains(&"SC cnt=0"), "{lines:?}");
+    assert!(lines.contains(&"FILT_ELSE"), "{lines:?}");
+    assert!(lines.contains(&"AND_RED 1 0"), "{lines:?}");
+}
+
+#[test]
+fn test_sv2023_cond_predicate_ternary_matches() {
+    // IEEE 1800-2023 §12.6.3 & §11.4.11: pattern matching and `&&&` chains
+    // in `?:`, including ambiguous-X Boolean clause per-bit merge.
+    let sim = sim_ok(
+        r#"
+        module top;
+            typedef union tagged {
+                void Invalid;
+                int Rf;
+            } inst_t;
+
+            inst_t e;
+            int r1, r2, r3, r4;
+            logic [3:0] mx;
+
+            initial begin
+                e = tagged Rf 9;
+                r1 = (e matches (tagged Rf .r)) ? r : -1;
+                r2 = e matches (tagged Rf .r) &&& (r > 5) ? (r + 10) : -2;
+                r3 = e matches (tagged Rf .r) &&& (r > 20) ? (r + 10) : -3;
+
+                e = tagged Invalid;
+                r4 = (e matches (tagged Rf .r)) ? r : -5;
+
+                // Ambiguous X boolean filter: merges consequent (with binding) and alternate
+                e = tagged Rf 4'b1010;
+                mx = (e matches (tagged Rf .v) &&& 1'bx) ? v[3:0] : 4'b1001;
+
+                $display("R=%0d,%0d,%0d,%0d MX=%b", r1, r2, r3, r4, mx);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let m = &sim.output[0].message;
+    assert_eq!(m, "R=9,19,-3,-5 MX=10xx", "got: {m}");
+}
+
+#[test]
+fn test_sv2023_cond_predicate_else_scope_isolated() {
+    // IEEE 1800-2023 §12.6.2 / §12.6.3: pattern bindings extend only to
+    // subsequent clauses and the true-arm / consequent, never the else-arm.
+    let res_if = xezim::simulate(
+        r#"
+        module top;
+            typedef union tagged { void None; int Val; } opt_t;
+            opt_t o;
+            initial begin
+                o = tagged None;
+                if (o matches (tagged Val .v))
+                    $display("%0d", v);
+                else
+                    $display("%0d", v);
+                $finish;
+            end
+        endmodule
+    "#,
+        100_000,
+    );
+    assert!(res_if.is_err(), "expected undeclared identifier in else-arm");
+
+    let res_tern = xezim::simulate(
+        r#"
+        module top;
+            typedef union tagged { void None; int Val; } opt_t;
+            opt_t o;
+            int x;
+            initial begin
+                o = tagged None;
+                x = (o matches (tagged Val .v)) ? 1 : v;
+                $finish;
+            end
+        endmodule
+    "#,
+        100_000,
+    );
+    assert!(
+        res_tern.is_err(),
+        "expected undeclared identifier in ternary false-arm"
+    );
+}
+
+#[test]
+fn test_sv2023_jump_break_continue_outside_loop_rejected() {
+    // IEEE 1800-2023 §12.8: `break` and `continue` are only legal in a loop.
+    for (kw, src) in [
+        (
+            "break",
+            "module top; initial begin break; end endmodule",
+        ),
+        (
+            "continue",
+            "module top; initial begin continue; end endmodule",
+        ),
+        (
+            "break",
+            "module top; int x; initial begin case (x) 0: break; endcase end endmodule",
+        ),
+    ] {
+        let res = xezim::simulate(src, 100_000);
+        assert!(res.is_err(), "expected error for {kw} outside loop: {src}");
+        let msg = res.err().unwrap();
+        assert!(
+            msg.contains(kw) && msg.contains("loop"),
+            "unexpected diagnostic for {kw}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn test_sv2023_jump_break_continue_in_fork_rejected() {
+    // IEEE 1800-2023 §12.8: `break`/`continue` cannot be used inside a
+    // `fork..join` block to control an enclosing loop.
+    for kw in ["break", "continue"] {
+        let src = format!(
+            "module top; initial begin for (int i = 0; i < 3; i++) begin fork {kw}; join end end endmodule"
+        );
+        let res = xezim::simulate(&src, 100_000);
+        assert!(res.is_err(), "expected error for {kw} inside fork");
+        let msg = res.err().unwrap();
+        assert!(
+            msg.contains(kw) && msg.contains("fork"),
+            "unexpected diagnostic for {kw} in fork: {msg}"
+        );
+    }
+}
+
+#[test]
+fn test_sv2023_jump_return_outside_subroutine_rejected() {
+    // IEEE 1800-2023 §12.8 & §9.3.2: `return` is only legal in a subroutine
+    // and illegal inside a `fork..join` block.
+    for src in [
+        "module top; initial begin return; end endmodule",
+        "module top; logic clk; always @(posedge clk) begin return; end endmodule",
+        "module top; task t(); fork return; join endtask initial begin t(); $finish; end endmodule",
+    ] {
+        let res = xezim::simulate(src, 100_000);
+        assert!(res.is_err(), "expected error for illegal return: {src}");
+        let msg = res.err().unwrap();
+        assert!(msg.contains("return"), "unexpected diagnostic: {msg}");
+    }
+}
+
+#[test]
+fn test_sv2023_jump_legal_loops_and_subroutines() {
+    // IEEE 1800-2023 §12.8: legal `continue`/`break` inside loops (including a
+    // loop nested inside `fork..join`) and `return` inside tasks/functions.
+    let sim = sim_ok(
+        r#"
+        module top;
+            task automatic t();
+                $display("TASK_RET");
+                return;
+                $display("UNREACHABLE");
+            endtask
+
+            function automatic int f(int x);
+                if (x > 0) return x * 2;
+                return -1;
+            endfunction
+
+            initial begin
+                int k = 0;
+                for (;;) begin
+                    k = k + 1;
+                    if (k < 3) continue;
+                    break;
+                end
+                fork
+                    for (int i = 0; i < 5; i++) begin
+                        if (i == 2) break;
+                    end
+                join
+                t();
+                $display("OK k=%0d f=%0d", k, f(4));
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let lines: Vec<&str> = sim.output.iter().map(|l| l.message.as_str()).collect();
+    assert_eq!(lines, vec!["TASK_RET", "OK k=3 f=8"]);
+}

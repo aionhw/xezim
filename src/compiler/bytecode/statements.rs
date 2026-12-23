@@ -1231,11 +1231,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // So compile it as an ordinary conditional; the pre-pass fires
                 // only when the method runs interpreted.
                 let _ = unique_priority;
-                // §12.6 `if (e matches p)` binds the pattern's `.name`s for the
-                // then-branch. That needs the AST interpreter — compiling it to
-                // a conditional jump would evaluate the match but drop the
-                // bindings, so the branch ran with `n` unset.
-                if matches!(condition.kind, ExprKind::Matches { .. }) {
+                // §12.6 `if (e matches p)` / `if (... &&& ...)` binds the
+                // pattern's `.name`s for the then-branch. That needs the AST
+                // interpreter — compiling it to a conditional jump would
+                // evaluate the match but drop the bindings, so the branch ran
+                // with `n` unset.
+                if super::super::simulator::Simulator::cond_uses_pattern_match(condition) {
                     return false;
                 }
                 if let Some(cond_reg) = self.compile_expr(condition, 0) {

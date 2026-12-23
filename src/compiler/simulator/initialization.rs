@@ -5724,6 +5724,7 @@ impl Simulator {
             packed_struct_layouts: HashMap::default(),
             mixed_local_two_state: HashMap::default(),
             active_union_tag: HashMap::default(),
+            pattern_binding_types: HashMap::default(),
             tagged_union_strings: HashMap::default(),
             max_time,
             tick_s,

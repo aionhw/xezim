@@ -2286,6 +2286,14 @@ impl Simulator {
                 // `to_u64()`: a `>64`-bit operand whose low words are zero
                 // (e.g. `128'd1 << 64`) must still be treated as truthy
                 // (issue #2026 #3).
+                // §12.6.2 / §12.6.3: `&&&`-chained `cond_predicate` evaluated
+                // standalone as a boolean expression (bindings are scoped to
+                // the chain and popped before returning).
+                if matches!(op, BinaryOp::CondAnd) {
+                    let (v, frames) = self.eval_cond_predicate(expr);
+                    self.pop_pattern_binding_frames(frames);
+                    return v;
+                }
                 if matches!(
                     op,
                     BinaryOp::LogAnd | BinaryOp::LogOr | BinaryOp::LogImplies
@@ -3090,7 +3098,15 @@ impl Simulator {
                 {
                     return v;
                 }
-                let c = self.eval_expr(condition);
+                // §12.6.3: a conditional expression predicate may use `matches`
+                // and `&&&`; any pattern bindings stay in scope for `then_expr`
+                // (including the §11.4.11 ambiguous-condition merge) and are
+                // popped before evaluating `else_expr`.
+                let (c, pat_frames) = if Self::cond_uses_pattern_match(condition) {
+                    self.eval_cond_predicate(condition)
+                } else {
+                    (self.eval_expr(condition), Vec::new())
+                };
                 let arms_unsigned = unsigned_context
                     || self.expression_signed_hint(then_expr) == Some(false)
                     || self.expression_signed_hint(else_expr) == Some(false);
@@ -3114,6 +3130,7 @@ impl Simulator {
                     let e_is_string = self.operand_has_string_type(else_expr);
                     if t_is_string || e_is_string {
                         let t = self.eval_expr(then_expr);
+                        self.pop_pattern_binding_frames(pat_frames);
                         let e = self.eval_expr(else_expr);
                         let t = if t_is_string { t } else { t.sv_string_strip_nul() };
                         let e = if e_is_string { e } else { e.sv_string_strip_nul() };
@@ -3123,12 +3140,14 @@ impl Simulator {
                         || self.expr_is_class_handle(else_expr)
                     {
                         let t = self.eval_expr(then_expr);
+                        self.pop_pattern_binding_frames(pat_frames);
                         let e = self.eval_expr(else_expr);
                         return Value::merge_unknown_class_handle(&t, &e);
                     }
                     // IEEE 1800 §11.4.11 Table 11-21: per-bit merge — bit is known
                     // only where both branches agree; otherwise X.
                     let mut t = self.eval_expr_typed(then_expr, arm_ctx, arms_unsigned);
+                    self.pop_pattern_binding_frames(pat_frames);
                     let mut e = self.eval_expr_typed(else_expr, arm_ctx, arms_unsigned);
                     // §5.7.1: a fill branch widens to the other branch before
                     // the per-bit merge (resize consumes the fill flag).
@@ -3159,12 +3178,29 @@ impl Simulator {
                     }
                     t.merge_unknown(&e)
                 } else {
-                    let taken = if c.is_true() {
+                    let is_true = c.is_true();
+                    let taken = if is_true {
                         then_expr
                     } else {
-                        else_expr
+                        self.pop_pattern_binding_frames(pat_frames);
+                        let mut v = self.eval_expr_typed(else_expr, arm_ctx, arms_unsigned);
+                        let str_result = self.operand_has_string_type(then_expr)
+                            || self.operand_has_string_type(else_expr);
+                        if str_result && !v.is_real && !self.operand_has_string_type(else_expr) {
+                            v = v.sv_string_strip_nul();
+                        }
+                        if !str_result && !v.is_real {
+                            if arms_unsigned {
+                                v.is_signed = false;
+                            }
+                            if v.width < arm_ctx || (v.is_fill && arm_ctx != 0) {
+                                v = v.resize_for_assign(arm_ctx);
+                            }
+                        }
+                        return v;
                     };
                     let mut v = self.eval_expr_typed(taken, arm_ctx, arms_unsigned);
+                    self.pop_pattern_binding_frames(pat_frames);
                     let str_result = self.operand_has_string_type(then_expr)
                         || self.operand_has_string_type(else_expr);
                     if str_result && !v.is_real && !self.operand_has_string_type(taken) {
