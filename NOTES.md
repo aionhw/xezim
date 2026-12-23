@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Read x or z from a variable that is preset to x or z and overwritten on
+  only some paths, as in `y = 'x; if (c) y = a;`, also when its block or
+  function runs as two-state compiled code. It read the value of the previous
+  evaluation. A function that reads its `logic` local array at an
+  out-of-range run-time index gives x, not 0 (§10.4.1, §12.4, §12.5, §7.4.6).
 - Preserve signed and wide bit-select indices, including driver targets,
   event controls, and array element writes. Avoid overflowing signed
   constant division and remainder during elaboration (§5.7.1, §11.4.3,

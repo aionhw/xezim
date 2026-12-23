@@ -2451,6 +2451,79 @@ pub fn lower_two_state(
     // `{N{1'bx}}` wider than the banks, the x/z twin of `wfill`: the register
     // remembers (value bit, x bit); only a blocking store may consume it.
     let mut xfill: Vec<Option<(u8, u8)>> = vec![None; cb.num_regs as usize];
+    // §10.4.1, §12.4, §12.5: a register holding a folded constant (`xc`,
+    // `xfill`, `wfill`) is never written, so where paths meet (an `if`
+    // without `else`, a `case` without `default`, a jump table's default)
+    // one path can bring the fold and another a written value. The read
+    // after the join then saw the previous evaluation's value, not x. Each
+    // forward branch records the unwritten registers it carries to its
+    // targets (`um_at_target`, `None` for one already in doubt); a register
+    // whose state at a join differs by path is marked in `um_join` until
+    // its next definition, and a block that reads one stays on the
+    // four-state VM.
+    type Um = (Option<(u64, u64)>, Option<(u8, u8)>, Option<u8>);
+    let mut um_join: Vec<bool> = vec![false; cb.num_regs as usize];
+    // How many registers `um_join` marks: an instruction that may read any
+    // register (an AST fallback) reads a marked one when there is one.
+    let mut um_join_count: usize = 0;
+    // One past the last instruction that reads each register, and one past
+    // the last that may read any. A register no later instruction reads
+    // decides nothing more: `um_regs` drops it, and a branch stops carrying
+    // it, so a long `case` does not carry every earlier arm's constants.
+    let mut um_read_end: Vec<usize> = vec![0; cb.num_regs as usize];
+    let mut um_any_end: usize = 0;
+    for (j, ins) in insns.iter().enumerate() {
+        if !BytecodeCompiler::insn_read_regs(ins, &mut |r| {
+            if let Some(e) = um_read_end.get_mut(r as usize) {
+                *e = j + 1;
+            }
+        }) {
+            um_any_end = j + 1;
+        }
+    }
+    let mut um_seen: Vec<bool> = vec![false; cb.num_regs as usize];
+    let mut um_regs: Vec<RegId> = Vec::new();
+    let mut um_at_target: HashMap<usize, Vec<(RegId, Option<Um>)>> = HashMap::default();
+    // A back edge brings a fold made later in the loop to its head: every
+    // register a constant, a replicate or a copy of one may fold into. A
+    // chain of copies can run against program order (`t = z; z = y;` after
+    // `y`'s fold), one pass per link, so the marking runs to a fixed point.
+    let um_cand: Vec<RegId> = if back_branch {
+        let mut c = vec![false; cb.num_regs as usize];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for ins in insns.iter() {
+                let d = match ins {
+                    Insn::LoadConst(d, k) if k.has_xz() || k.is_fill => *d,
+                    Insn::Replicate(d, ..) => *d,
+                    Insn::Move(d, s) if c.get(*s as usize).copied().unwrap_or(false) => *d,
+                    _ => continue,
+                };
+                if let Some(slot) = c.get_mut(d as usize)
+                    && !*slot
+                {
+                    *slot = true;
+                    changed = true;
+                }
+            }
+        }
+        (0..c.len()).filter(|&r| c[r]).map(|r| r as RegId).collect()
+    } else {
+        Vec::new()
+    };
+    macro_rules! um_poison {
+        ($r:expr) => {{
+            let r = $r as usize;
+            xc[r] = None;
+            xfill[r] = None;
+            wfill[r] = None;
+            if !um_join[r] {
+                um_join[r] = true;
+                um_join_count += 1;
+            }
+        }};
+    }
     macro_rules! def {
         ($rw:ident, $r:expr, $w:expr) => {{
             let r = $r as usize;
@@ -2474,6 +2547,10 @@ pub fn lower_two_state(
             def_tc[r] = tcount[cur_i];
             rc[r] = None;
             xc[r] = None;
+            if um_join[r] {
+                um_join[r] = false;
+                um_join_count -= 1;
+            }
         }};
     }
     // Tracking costs one thread-local store per instruction, so it is armed
@@ -2569,6 +2646,41 @@ pub fn lower_two_state(
                     *slot = ins_i - 1;
                 }
             });
+            ts_for_each_reg_def(&insns[ins_i - 1], |r| {
+                let r = r as usize;
+                if r < um_seen.len()
+                    && !um_seen[r]
+                    && (xc[r].is_some() || xfill[r].is_some() || wfill[r].is_some())
+                {
+                    um_seen[r] = true;
+                    um_regs.push(r as RegId);
+                }
+            });
+        }
+        if let Some(carried) = um_at_target.remove(&ins_i) {
+            for (r, at_branch) in carried {
+                let ru = r as usize;
+                if at_branch != Some((xc[ru], xfill[ru], wfill[ru])) {
+                    um_poison!(r);
+                }
+            }
+        }
+        if let Some(branch) = earliest_branch[ins_i] {
+            for k in 0..um_regs.len() {
+                let r = um_regs[k] as usize;
+                if (xc[r].is_some() || xfill[r].is_some() || wfill[r].is_some())
+                    && walk_def[r] > branch
+                {
+                    um_poison!(r);
+                }
+            }
+        }
+        if back_branch && is_tgt[ins_i] {
+            for &r in &um_cand {
+                if last_def[r as usize] >= ins_i {
+                    um_poison!(r);
+                }
+            }
         }
         if let Some(branch) = earliest_branch[ins_i] {
             for r in 0..rc.len() {
@@ -2610,6 +2722,62 @@ pub fn lower_two_state(
                 .any(|&r| xc[r as usize].is_some() && BytecodeCompiler::insn_reads_reg(insn, r))
         {
             gate!("x-const consumed");
+        }
+        if um_join_count > 0 {
+            let mut hit = false;
+            let any = !BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                hit |= um_join.get(r as usize).copied().unwrap_or(false);
+            });
+            if hit || any {
+                gate!("x-const join");
+            }
+        }
+        if insn.is_branch() && !um_regs.is_empty() {
+            let from = ins_i + 1;
+            um_regs.retain(|&r| um_read_end[r as usize] > from || um_any_end > from);
+        }
+        if insn.is_branch() && !um_regs.is_empty() {
+            let carried: Vec<(RegId, Option<Um>)> = um_regs
+                .iter()
+                .filter_map(|&r| {
+                    let ru = r as usize;
+                    if um_join[ru] {
+                        return Some((r, None));
+                    }
+                    let u = (xc[ru], xfill[ru], wfill[ru]);
+                    (u != (None, None, None)).then_some((r, Some(u)))
+                })
+                .collect();
+            if !carried.is_empty() {
+                let mut targets: Vec<u32> = Vec::new();
+                match insn {
+                    Insn::BranchIfFalse(_, t)
+                    | Insn::BranchUnlessZero(_, t)
+                    | Insn::BranchIfSignalFalse(_, t, _)
+                    | Insn::Jump(t) => targets.push(*t),
+                    Insn::CmpBranch(bx) => targets.push(bx.target),
+                    Insn::CmpBranchConst(d) => targets.push(d.target),
+                    Insn::CaseJump(_, cj) => {
+                        targets.extend(cj.table.iter().copied());
+                        targets.push(cj.default);
+                    }
+                    Insn::CaseMaskJump(_, mj) => {
+                        targets.extend(mj.table.iter().copied());
+                        targets.push(mj.xz_path);
+                    }
+                    _ => {}
+                }
+                targets.sort_unstable();
+                targets.dedup();
+                for t in targets {
+                    if t as usize > ins_i {
+                        um_at_target
+                            .entry(t as usize)
+                            .or_default()
+                            .extend(carried.iter().copied());
+                    }
+                }
+            }
         }
         idx_map.push(out.len() as u32);
         if skip_next {

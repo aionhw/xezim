@@ -770,7 +770,8 @@ macro_rules! write_sig {
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB118";
+// §10.4.1, §12.4, §12.5: a block that reads an x or z preset after a join stays off the two-state path.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB11C";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
