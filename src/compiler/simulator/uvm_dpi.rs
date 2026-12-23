@@ -1265,7 +1265,7 @@ impl Simulator {
             // A second force replaces the first (§10.6.2): lift it so the
             // guarded write below lands, then re-arm with the new value.
             if let HdlObj::Slot(id) = t.obj {
-                self.unforce_cell(id);
+                vpi_value::lift_net_force(self, id);
             }
             self.forced_names.remove(&t.key);
             self.remove_active_force_expr(&t.key);
@@ -1308,6 +1308,9 @@ impl Simulator {
             HdlObj::Slot(id) => Some(id),
             HdlObj::Named(_) => None,
         };
+        if let Some(id) = id {
+            vpi_value::lift_net_force(self, id);
+        }
         self.release_override(Some((t.key.as_str(), id)));
         true
     }

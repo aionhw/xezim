@@ -743,8 +743,13 @@ pub unsafe extern "C" fn vpi_put_value(
             if sim.vpi_cb_mask != 0 {
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
-            // Release: remove from forced_signals and trigger settle
-            sim.forced_signals.remove(&sig_id);
+            // Release: lift the force and trigger settle. A handle to some
+            // bits leaves a `force` of the others alone.
+            if h.kind == VpiKind::Slice {
+                sim.forced_signals.remove(&sig_id);
+            } else {
+                lift_net_force(sim, sig_id);
+            }
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
                 let target = PutTarget::new(h);
@@ -855,11 +860,19 @@ pub unsafe extern "C" fn vpi_put_value(
         } else {
             value
         };
+        if h.kind != VpiKind::Slice {
+            lift_net_force(sim, sig_id);
+        }
         // Record the force before publishing the write so sticky deposits
         // cannot fill any high-impedance bits of the forced value.
         sim.forced_signals.insert(sig_id, value.clone());
         // Write directly to signal_table (write_sig! skips forced signals).
         if sig_id < sim.signal_table.len() {
+            // §10.6.2: what reads the signal takes the forced value.
+            if sim.signal_table[sig_id] != value {
+                sim.mark_dirty_id(sig_id);
+                sim.dirty_any = true;
+            }
             sim.signal_table[sig_id] = value.clone();
             sim.sync_mirror(sig_id);
             if sig_id < sim.signal_has_xz.len() {
@@ -884,6 +897,23 @@ pub unsafe extern "C" fn vpi_put_value(
         std::ptr::null_mut()
     })
     .unwrap_or(std::ptr::null_mut())
+}
+
+/// §10.6.2, §23.3.3.7: lift the force on signal `id`, for a force or a
+/// release from C code, and release those made through the other names of its
+/// net, which a port connection joins to it.
+pub(super) fn lift_net_force(sim: &mut Simulator, id: usize) {
+    for &peer in vpi_api::port_net_peers(sim, id).as_deref().unwrap_or_default() {
+        if peer != id && sim.forced_signals.contains_key(&peer) {
+            let name = sim.name_for_id(peer).to_string();
+            sim.release_override(Some((&name, Some(peer))));
+        }
+    }
+    sim.unforce_cell(id);
+    sim.partial_forces.remove(&id);
+    sim.force_active_ids.remove(&id);
+    let name = sim.name_for_id(id).to_string();
+    sim.remove_active_force_expr(&name);
 }
 
 /// §38.34: a deposit changes the value without adding a driver.

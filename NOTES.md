@@ -35,6 +35,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   §11.5.1).
 - Keep the unreleased bits of a forced net driven by its forcing expression
   after a partial release (§10.6.2).
+- A force from `vpi_put_value` reaches what reads the signal. It and
+  `uvm_hdl_force` replace a `force` made through another name of a
+  port-connected net (§10.6.2, §23.3.3.7, §38.34).
 - Construct class handles in event-controlled assignments and clear the
   old rows when a dynamic collection is replaced (§7.5.1, §8.7).
 - Record associative-array entries created by struct writes and preserve
