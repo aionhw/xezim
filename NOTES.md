@@ -187,6 +187,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile `$time`, `$stime` and `$realtime` reads, so a timed process that
+  reads the time can run as a process state machine under
+  `XEZIM_PROC_FSM=1` (§20.3).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

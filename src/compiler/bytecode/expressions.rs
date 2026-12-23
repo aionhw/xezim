@@ -3136,6 +3136,20 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
+                // §20.3: `$time`, `$stime` and `$realtime` read the clock in
+                // the time unit of the executing scope, which the runtime
+                // knows (the interpreter's own read); a read with arguments
+                // stays on the interpreter.
+                "$time" | "$stime" | "$realtime" if args.is_empty() => {
+                    let kind = match name.as_str() {
+                        "$time" => TimeReadKind::Time,
+                        "$stime" => TimeReadKind::STime,
+                        _ => TimeReadKind::RealTime,
+                    };
+                    let r = self.alloc_reg();
+                    self.emit(Insn::TimeRead(r, kind));
+                    Some(r)
+                }
                 other => {
                     let _ = other;
                     if std::env::var_os("XEZIM_PROBE_SYSCALL").is_some() {

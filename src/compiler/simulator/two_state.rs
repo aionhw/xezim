@@ -7991,6 +7991,7 @@ impl Simulator {
                         super::bytecode::Insn::StmtFallback(..)
                             | super::bytecode::Insn::CovHit(..)
                             | super::bytecode::Insn::EvalExprFallback(..)
+                            | super::bytecode::Insn::TimeRead(..)
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
@@ -8025,6 +8026,7 @@ impl Simulator {
                         BcInsn::StmtFallback(..)
                         | BcInsn::CovHit(..)
                         | BcInsn::EvalExprFallback(..)
+                        | BcInsn::TimeRead(..)
                         | BcInsn::LoadStaticLocal(..)
                         | BcInsn::StoreStaticLocal(..)
                         | BcInsn::MethodStaticUnset(..)
@@ -8165,6 +8167,7 @@ impl Simulator {
                     let c = match insn {
                         Insn::StmtFallback(..) => 0,
                         Insn::EvalExprFallback(..)
+                        | Insn::TimeRead(..)
                         | Insn::LoadDynElem(..)
                         | Insn::QueuePop(..)
                         | Insn::StoreDynElem(..) => 0,
@@ -8251,6 +8254,7 @@ impl Simulator {
                         Insn::StmtFallback(..)
                             | Insn::CovHit(..)
                             | Insn::EvalExprFallback(..)
+                            | Insn::TimeRead(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
                             | Insn::StoreDynElem(..)

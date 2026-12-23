@@ -324,7 +324,8 @@ thread_local! {}
 // §11.6.1, §23.9: a formal or local sizes an expression before a signal of its name does.
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
 // §26.3: an inlined package body calls the subroutines its package names.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3193;
+// §20.3: `$time`, `$stime` and `$realtime` with no arguments compile to `Insn::TimeRead`.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e0;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

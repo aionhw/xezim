@@ -4921,6 +4921,7 @@ impl Simulator {
                             i,
                             I::StmtFallback(..)
                                 | I::EvalExprFallback(..)
+                                | I::TimeRead(..)
                                 | I::LoadDynElem(..)
                                 | I::QueuePop(..)
                                 | I::StoreDynElem(..)
@@ -6698,6 +6699,7 @@ impl Simulator {
                             | RIns::CovHit(..)
                             | RIns::AssertImm(..)
                             | RIns::EvalExprFallback(..)
+                            | RIns::TimeRead(..)
                             | RIns::LoadDynElem(..)
                             | RIns::QueuePop(..)
                             | RIns::StoreDynElem(..)

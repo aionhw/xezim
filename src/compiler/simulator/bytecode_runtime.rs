@@ -970,6 +970,7 @@ impl Simulator {
                 // These should never appear in parallel-eligible blocks
                 Insn::StmtFallback(..)
                 | Insn::EvalExprFallback(..)
+                | Insn::TimeRead(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -1603,6 +1604,7 @@ impl Simulator {
                 | Insn::BlockingAssignArrayRange(..)
                 | Insn::StmtFallback(..)
                 | Insn::EvalExprFallback(..)
+                | Insn::TimeRead(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -4485,6 +4487,20 @@ impl Simulator {
                     if self.finished {
                         break;
                     }
+                }
+                // §20.3: the interpreter's `$time` / `$stime` / `$realtime`
+                // reads, in the unit of the executing scope.
+                Insn::TimeRead(dest, kind) => {
+                    use super::bytecode::TimeReadKind;
+                    self.vm_regs[*dest as usize] = match kind {
+                        TimeReadKind::Time => {
+                            Value::from_u64(self.rounded_time_in_current_unit(), 64)
+                        }
+                        TimeReadKind::STime => {
+                            Value::from_u64(self.rounded_time_in_current_unit(), 32)
+                        }
+                        TimeReadKind::RealTime => Value::from_f64(self.time_in_current_unit()),
+                    };
                 }
                 Insn::EvalExprFallback(b_eval_expr_fallback) => {let (payload, r, ctxw) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width);
                     // Expression-level AST escape hatch: interpret one
