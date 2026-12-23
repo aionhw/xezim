@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An element of a subroutine's or block's array with two or more unpacked
+  dimensions takes its declared width, sign and state count when written, as
+  one of a one-dimensional array does. `q[1][0] = 8'hff` on a local or formal
+  `logic [3:0] q [2][2]` held eight bits (§7.4.5, §10.7).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
