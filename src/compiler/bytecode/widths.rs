@@ -884,6 +884,21 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// The width of a name the code being compiled declares itself, which
+    /// hides a design signal of that name (§6.21, §13.4): an unrolled loop
+    /// variable, or a register-backed local, formal or result of an inlined
+    /// body. Without it, `arr[(i << 6) + off]` sized `i` at one bit.
+    fn bound_name_width(&self, hier: &HierarchicalIdentifier) -> Option<u32> {
+        if !hier.module_scoped && hier.root.is_none()
+            && let [seg] = hier.path.as_slice()
+            && seg.selects.is_empty()
+            && let Some(v) = self.local_const_vars.get(&seg.name.name)
+        {
+            return (!v.is_real).then_some(v.width);
+        }
+        self.local_var_reg_of(hier).map(|(_, w)| w)
+    }
+
     pub(super) fn expr_max_width(&self, expr: &Expression) -> u32 {
         if let Some(q) = self.own_pkg_qualified(expr) {
             return self.expr_max_width(&q);
@@ -913,8 +928,7 @@ impl<'a> BytecodeCompiler<'a> {
             // is looked up first: a `longint k` formal beside a 4-bit module
             // `k` sized `(k - 1) >> 32` at 32 bits.
             ExprKind::Ident(hier) => self
-                .local_var_reg_of(hier)
-                .map(|(_, w)| w)
+                .bound_name_width(hier)
                 .or_else(|| self.lookup_signal_id(hier).map(|id| self.signal_widths[id]))
                 // A packed-struct MEMBER read (`req.addr`) is not a signal of
                 // its own, so the lookup above misses and the old fallback of

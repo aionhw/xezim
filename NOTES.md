@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Keep the declared widths of a function's or task's formals, locals and
+  result where the calling module has wider signals of those names, in
+  compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
+  inverted the 14 bits of the module's `w` (§6.21, §13.4).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).

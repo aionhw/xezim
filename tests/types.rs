@@ -1084,3 +1084,5 @@ mod enum_ch6_semantics;
 mod member_select_width;
 #[path = "types/cast_operand_width.rs"]
 mod cast_operand_width;
+#[path = "types/inlined_name_widths.rs"]
+mod inlined_name_widths;
