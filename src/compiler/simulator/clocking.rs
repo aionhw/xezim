@@ -72,9 +72,9 @@ impl Simulator {
         let when = self.time.saturating_add(skew);
         let delayed = skew > 0;
         // The updates of signal `id` that commit in that step, in commit
-        // order: with no skew, its whole-signal updates (`nba_fast`, which
-        // a bit select merges into) commit before the nonblocking queue. Indices
-        // only: the targets stay in the queue and are lent to
+        // order: with no skew, those of `nba_fast`, which can hold a bit
+        // select, and of the nonblocking queue, as `apply_nba` interleaves
+        // them. Indices only: the targets stay in the queue and are lent to
         // `queued_drive_range` (a drive runs this on every clock edge).
         let mut picked: Vec<NbaSlot> = Vec::new();
         if delayed {
@@ -103,6 +103,16 @@ impl Simulator {
                     picked.push(NbaSlot::Queue(i));
                 }
             }
+            // `nba_queue_after[i]` counts the `nba_fast` entries scheduled
+            // before `Queue(i)`, so with a count of `n` it commits after
+            // `Fast(n - 1)` and before `Fast(n)`: at equal keys the queued
+            // write goes first. The sort is stable, so queued writes with one
+            // count keep their own order.
+            picked.sort_by_key(|slot| match *slot {
+                NbaSlot::Fast(i) => (i, 1),
+                NbaSlot::Queue(i) => (self.nba_queue_after[i] as usize, 0),
+                NbaSlot::Delayed(_) => (0, 0),
+            });
         }
         let Some((&last, earlier)) = picked.split_last() else {
             return;
@@ -117,6 +127,12 @@ impl Simulator {
             return;
         }
         let last_value = self.nba_slot_value(last).resize(last_w);
+        // A bit select in `nba_fast` holds the whole signal's value and
+        // writes the bits of its mask alone.
+        let last_mask = match last {
+            NbaSlot::Fast(i) => self.nba_fast[i].mask.clone(),
+            _ => None,
+        };
         let last_hi = last_lo + last_w;
         for &slot in earlier {
             let Some((eid, lo, w, bits)) = self.queued_drive_range(slot) else {
@@ -128,7 +144,7 @@ impl Simulator {
             // A select whose bits are not known (an element of a packed array,
             // say) is superseded only by a drive of the same select, whole.
             if !(bits && last_bits) {
-                if (lo, w) == (last_lo, last_w) {
+                if (lo, w) == (last_lo, last_w) && last_mask.is_none() {
                     *self.nba_slot_value(slot) = last_value.clone();
                 }
                 continue;
@@ -140,6 +156,12 @@ impl Simulator {
             let value = self.nba_slot_value(slot);
             let mut merged = value.resize(w);
             for bit in from..to {
+                if last_mask
+                    .as_ref()
+                    .is_some_and(|m| m.get_bit_code(bit as usize) == 0)
+                {
+                    continue;
+                }
                 merged.set_bit(
                     (bit - lo) as usize,
                     last_value.get_bit((bit - last_lo) as usize),

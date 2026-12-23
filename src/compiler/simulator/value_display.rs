@@ -1330,15 +1330,17 @@ impl Simulator {
         first.map(|(_, dt)| dt.clone())
     }
 
-    /// §8.9 / §21.2.1.7: `%p` of a static fixed array reached through its
-    /// class scope — `Cls::S`, `C#(int)::S` — or of one element of it,
-    /// `Cls::S[i]`, rendered from the declared element type. A
+    /// §8.9 / §21.2.1.7: `%p` of a static fixed array or a row of one, or of
+    /// one element of it named through its class scope — `Cls::S[i]`,
+    /// `C#(int)::S[i]` — rendered from the declared element type. A
     /// specialization's scope is the context its type parameters resolve
-    /// in (the store itself is shared by the class's specializations).
+    /// in, and each specialization has its own store (§8.25).
     pub(super) fn render_p_static_fixed_operand(&mut self, arg: &Expression) -> Option<String> {
-        let (base, index) = match &arg.kind {
-            ExprKind::Index { expr, index } => (&**expr, Some(&**index)),
-            _ => (arg, None),
+        if let Some(s) = self.render_p_static_array(arg) {
+            return Some(s);
+        }
+        let ExprKind::Index { expr: base, index } = &arg.kind else {
+            return None;
         };
         let class_scope = |c: &str| {
             self.module.classes.contains_key(c)
@@ -1365,8 +1367,7 @@ impl Simulator {
             } },
             // The elaborated spelling of `Cls::S`: one two-segment name.
             ExprKind::Ident(h)
-                if index.is_some()
-                    && h.path.len() == 2
+                if h.path.len() == 2
                     && h.path.iter().all(|s| s.selects.is_empty())
                     && class_scope(&h.path[0].name.name) =>
             {
@@ -1378,29 +1379,27 @@ impl Simulator {
             }
             _ => return None,
         };
-        let key = self.static_fixed_key_in(&cls, &member)?;
+        let key = self.static_fixed_key_in_spec(&cls, &member, spec.as_ref())?;
+        if let Some((base, sig)) = &spec {
+            self.ensure_spec_statics(base, sig);
+        }
         let saved = spec.map(|sp| std::mem::replace(&mut self.current_spec, Some(sp)));
-        let out = match index {
-            None => self.render_p_static_fixed(&cls, &member),
-            Some(ix) => {
-                let decl = key
-                    .strip_suffix(member.as_str())
-                    .and_then(|k| k.strip_suffix("::"))
-                    .and_then(|d| self.module.classes.get(d))
-                    .cloned();
-                let dt = decl
-                    .and_then(|cd| self.class_prop_decl_type(&cd, &member).cloned())
-                    .or_else(|| self.class_member_coll_type(&key).cloned())
-                    .or_else(|| self.flat_path_type(&key).map(|(d, _)| d));
-                let i = self.eval_expr(ix).to_i64();
-                match (dt, i) {
-                    (Some(dt), Some(i)) => {
-                        let elem = format!("{}[{}]", key, i);
-                        Some(self.render_p_typed(&elem, &dt))
-                    }
-                    _ => None,
-                }
+        let decl = key
+            .strip_suffix(member.as_str())
+            .and_then(|k| k.strip_suffix("::"))
+            .and_then(|d| self.module.classes.get(d.split('#').next()?))
+            .cloned();
+        let dt = decl
+            .and_then(|cd| self.class_prop_decl_type(&cd, &member).cloned())
+            .or_else(|| self.class_member_coll_type(&key).cloned())
+            .or_else(|| self.flat_path_type(&key).map(|(d, _)| d));
+        let i = self.eval_expr(index).to_i64();
+        let out = match (dt, i) {
+            (Some(dt), Some(i)) => {
+                let elem = format!("{}[{}]", key, i);
+                Some(self.render_p_typed(&elem, &dt))
             }
+            _ => None,
         };
         if let Some(prev) = saved {
             self.current_spec = prev;
@@ -1599,9 +1598,11 @@ impl Simulator {
     pub(super) fn render_p_class_prop(&mut self, handle: usize, prop: &str) -> Option<String> {
         let cd = self.class_prop_declarer(handle, prop)?;
         if cd.static_properties.contains(prop) {
-            // §8.9: a static fixed array has one store per declaring class.
+            // §8.9, §8.25: a static fixed array has one store per declaring
+            // class, or per specialization of it.
             if cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop) {
-                return self.render_p_static_fixed(&cd.name, prop);
+                let key = self.handle_collection_name(handle, prop)?;
+                return self.render_p_static_store(&key, &[]);
             }
             // §8.9: a static unpacked struct renders member-wise from its
             // shared holder (`handle` is the holder `class_prop_receiver`
@@ -1660,24 +1661,50 @@ impl Simulator {
         Some(self.render_p_class_elems(handle, prop, "", &dims, &dt, su.as_ref()))
     }
 
-    /// §8.9/§21.2.1.7: `%p` of the static fixed array `prop` reached from
-    /// class `cls`: its declaring class's store, an array of unpacked structs
-    /// member-wise from the `key[i].<m>` cells. None when no class of the
-    /// chain declares `prop` a static fixed array.
-    pub(super) fn render_p_static_fixed(&mut self, cls: &str, prop: &str) -> Option<String> {
-        let key = self.static_fixed_key_in(cls, prop)?;
-        let decl = key.strip_suffix(prop)?.strip_suffix("::")?;
-        let decl = decl.split('#').next().unwrap_or(decl);
-        let cd = self.module.classes.get(decl)?.clone();
-        let &(_, lo, hi, _) = cd.static_fixed_arrays.iter().find(|(n, ..)| n == prop)?;
-        if let Some(dt) = self.class_prop_decl_type(&cd, prop).cloned()
-            && matches!(self.resolve_dt(&dt), DataType::Struct(su) if Self::spreads_member_wise(&su))
-            && hi >= lo
-            && hi - lo < 4096
-        {
-            return Some(self.render_p_dims(&key, &[(lo, hi)], &dt));
+    /// §8.9, §8.25, §21.2.1.7: `%p` of a whole static class array, or of a
+    /// row of a multi-dimensional one, however it is spelled (`Cls::S`,
+    /// `h.S`, `this.S`, a bare `S`): the store its elements use.
+    fn render_p_static_array(&mut self, arg: &Expression) -> Option<String> {
+        if !Self::operand_chain_effect_free(arg) {
+            return None;
         }
-        self.render_p_var(&key)
+        let (base, row) = Self::split_row_selects(Self::unparen(arg));
+        let key = self
+            .expr_assoc_name(&base)
+            .filter(|k| self.is_static_class_array(k))?;
+        self.render_p_static_store(&key, &row)
+    }
+
+    /// `%p` of the static class array stored at `key`, or of the row of it
+    /// that the indices `row` select. Each dimension prints left bound first.
+    fn render_p_static_store(&mut self, key: &str, row: &[Expression]) -> Option<String> {
+        let dims = self.static_class_array_dims(key)?;
+        if row.len() >= dims.len() || dims.iter().any(|&(l, r)| (l - r).abs() >= 4096) {
+            return None;
+        }
+        let dt = self.static_class_array_elem_type(key)?;
+        let mut base = key.to_string();
+        for (index, &(l, r)) in row.iter().zip(&dims) {
+            let i = self.eval_expr(index).to_index();
+            match i.filter(|i| (l.min(r)..=l.max(r)).contains(i)) {
+                Some(i) => base = Self::name_with_index(&base, i),
+                // §7.4.6: an invalid select reads the element type's default:
+                // this key has no cells.
+                None => base.push_str("[?]"),
+            }
+        }
+        let lists: Vec<Vec<i64>> = dims[row.len()..]
+            .iter()
+            .map(|&(l, r)| {
+                if l <= r {
+                    (l..=r).collect()
+                } else {
+                    (r..=l).rev().collect()
+                }
+            })
+            .collect();
+        self.p_top_level = false;
+        Some(self.render_p_dim_lists(&base, &lists, &dt))
     }
 
     /// §21.2.1.7: a selected row of a class collection prints in its

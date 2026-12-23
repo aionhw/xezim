@@ -261,6 +261,19 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some((pkg, _)) = name.rsplit_once("::") {
             return Some(pkg.to_string());
         }
+        if let Some(pkg) = self.pkg_callee_owners.and_then(|owners| owners.get(name)) {
+            let key = format!("{pkg}::{name}");
+            let declared_span = if task {
+                self.tasks.and_then(|tasks| tasks.get(&key)).map(|decl| decl.span)
+            } else {
+                self.functions
+                    .and_then(|functions| functions.get(&key))
+                    .map(|decl| decl.span)
+            };
+            if declared_span == Some(span) {
+                return Some(pkg.clone());
+            }
+        }
         if self.method_pkg.is_none() && !self.inline_pkg_stack.iter().any(Option::is_some) {
             return None;
         }

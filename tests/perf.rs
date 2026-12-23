@@ -161,5 +161,8 @@ mod pkg_call_scope;
 #[path = "perf/ascending_select_stores.rs"]
 mod ascending_select_stores;
 
+#[path = "perf/hier_array_query_fold.rs"]
+mod hier_array_query_fold;
+
 #[path = "perf/two_state_x_const_join.rs"]
 mod two_state_x_const_join;

@@ -1,0 +1,10 @@
+**
+!Cargo.toml
+!LICENSE
+!.cargo/
+!.cargo/config.toml
+!.cargo/clang-linker.sh
+!include/
+!include/**
+!src/
+!src/**

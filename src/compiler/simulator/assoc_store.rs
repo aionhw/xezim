@@ -344,7 +344,8 @@ impl Simulator {
             wildcard |=
                 !cd.wildcard_assoc_props.is_empty() || !cd.static_wildcard_assoc_props.is_empty();
             structure |= !cd.assoc_key_struct_props.is_empty()
-                || !cd.static_assoc_key_struct_props.is_empty();
+                || !cd.static_assoc_key_struct_props.is_empty()
+                || cd.assoc_key_types.values().any(|key| cd.type_param_names.contains(key));
         }
         self.class_assoc_key_kinds.set((n, wildcard, structure));
         (wildcard, structure)
@@ -472,6 +473,10 @@ impl Simulator {
                 if let Some(cd) = self.module.classes.get(&c) {
                     if let Some(dt) = cd.assoc_key_struct_props.get(member) {
                         return Some(dt.clone());
+                    }
+                    if let Some(key) = cd.assoc_key_types.get(member) {
+                        let binding = self.obj_type_param(handle, &cd.name, key)?;
+                        return self.named_struct_key_type(&binding);
                     }
                     cur = cd.extends.clone();
                 } else {
@@ -732,7 +737,11 @@ impl Simulator {
         let Dim::Assoc(KeyKind::Typed(t)) = dim else {
             return None;
         };
-        let dt = self.module.typedef_types.get(t.as_str())?;
+        self.named_struct_key_type(t)
+    }
+
+    fn named_struct_key_type(&self, name: &str) -> Option<DataType> {
+        let dt = self.module.typedef_types.get(name)?;
         let dt = super::elaborate::resolve_typedef_chain(dt, &self.module.typedef_types);
         matches!(dt, DataType::Struct(su) if !su.packed).then(|| dt.clone())
     }
@@ -2201,6 +2210,18 @@ impl Simulator {
 
     #[inline]
     pub(super) fn sig_insert(&mut self, name: String, val: Value) -> Option<Value> {
+        if self.has_static_class_arrays
+            && let Some(scope_end) = name.rfind("::")
+            && let Some(index_start) = name[scope_end..].find('[')
+        {
+            let base = &name[..scope_end + index_start];
+            let proxy = format!("{STATIC_PROXY_PREFIX}{base}");
+            if let Some(&id) = self.signal_name_to_id.get(proxy.as_str())
+                && self.signals.get(&name) != Some(&val)
+            {
+                self.mark_dirty_id(id);
+            }
+        }
         if !name.as_bytes().contains(&b'#') {
             return self.signals.insert(name, val);
         }

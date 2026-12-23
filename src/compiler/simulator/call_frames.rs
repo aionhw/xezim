@@ -250,6 +250,21 @@ pub(super) struct DeclaredPackedAccess {
     pub(super) has_packed_or_member: bool,
 }
 
+/// The packed layout of one element of a class collection property (§7.4).
+pub(super) struct ClassElemLayout {
+    /// The element type below its packed dimensions.
+    pub(super) element: std::rc::Rc<DataType>,
+    /// Packed dimensions, outermost first.
+    pub(super) dims: Vec<(i64, i64)>,
+    pub(super) width: u32,
+    pub(super) is_signed: bool,
+}
+
+/// Rows of `Simulator::class_elem_layouts`: class -> property -> specialization
+/// arguments -> layout, `None` for an element without one.
+pub(super) type ClassElemLayouts =
+    HashMap<String, HashMap<String, HashMap<String, Option<std::rc::Rc<ClassElemLayout>>>>>;
+
 /// A known static root either supports packed access or retains its own path.
 pub(super) enum DeclaredStaticAccess {
     Packed(DeclaredPackedAccess),

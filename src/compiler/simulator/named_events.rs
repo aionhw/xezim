@@ -954,17 +954,19 @@ impl Simulator {
         }))
     }
 
-    // A fixed array can contain null handles when an always block first arms.
-    // The declared element class still identifies the property to sample.
+    // A receiver can be null when an always block first arms. Its declared
+    // class still identifies the property to sample.
     fn selected_receiver_value_property(&self, e: &Expression) -> bool {
-        let ExprKind::MemberAccess(bx_member_access3) = &e.kind else {
-            return false;
-        };let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member);
-        if !matches!(expr.kind, ExprKind::Index { .. }) {
-            return false;
-        }
-        self.get_expr_type_name(expr)
-            .and_then(|class| self.class_property_decl_type(&class, &member.name))
+        let (class, field) = match &e.kind {
+            ExprKind::MemberAccess(m) => (self.get_expr_type_name(&m.expr), &m.member.name),
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                let receiver = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), e.span);
+                (self.get_expr_type_name(&receiver), &h.path.last().unwrap().name.name)
+            }
+            _ => return false,
+        };
+        class
+            .and_then(|class| self.class_property_decl_type(&class, field))
             .is_some_and(|(dt, dims)| dims.is_empty() && !self.is_event_data_type(&dt))
     }
 
@@ -1068,7 +1070,10 @@ impl Simulator {
 
     fn class_prop_value_change_expr(&mut self, event: &EventControl) -> Option<Expression> {
         let expr = Self::event_control_single_expr(event)?;
-        if !self.expr_has_non_event_prop(&expr) {
+        if !self.expr_has_non_event_prop(&expr)
+            && !(self.event_is_class_scoped_static(&expr)
+                && self.static_class_event_key(&expr).is_none())
+        {
             return None;
         }
         Some(expr)
@@ -1483,6 +1488,44 @@ impl Simulator {
         }
     }
 
+    /// Sample a scalar class property in an event expression. A listener
+    /// can be armed before the handle's initial assignment runs.
+    pub(super) fn event_sample_value(&mut self, expr: &Expression) -> Value {
+        if self.module.classes.is_empty() {
+            return self.eval_expr(expr);
+        }
+        let member = match &expr.kind {
+            ExprKind::MemberAccess(access)
+                if matches!(&access.expr.kind, ExprKind::Ident(h)
+                    if h.path.len() == 1 && h.path[0].selects.is_empty()) =>
+            {
+                Some(((*access.expr).clone(), access.member.name.as_str()))
+            }
+            ExprKind::Ident(h)
+                if h.path.len() == 2 && h.path.iter().all(|segment| segment.selects.is_empty()) =>
+            {
+                let base = super::signal_map::hier_prefix(h);
+                Some((
+                    Expression::new(ExprKind::Ident(Box::new(base)), expr.span),
+                    h.path[1].name.name.as_str(),
+                ))
+            }
+            _ => None,
+        };
+        if let Some((base, property)) = member
+            && let Some(class) = self.get_expr_type_name(&base)
+            && let Some((ty, dims)) = self.class_property_decl_type(&class, property)
+            && dims.is_empty()
+            && !self.member_is_static_prop(&class, property)
+            && self.eval_handle_expr(&base).is_none_or(|handle| handle == 0)
+        {
+            let mut value = Value::all_x(self.resolve_type_width_in_process_scope(&ty));
+            value.is_signed = self.type_is_signed_concrete(&ty);
+            return value;
+        }
+        self.eval_expr(expr)
+    }
+
     /// Arm `expr` and return the condition that becomes true on the `code`
     /// transition (1 = posedge, 2 = negedge, 3 = any edge, 0 = any change)
     /// while the optional `iff` guard holds.
@@ -1492,7 +1535,7 @@ impl Simulator {
         code: u64,
         iff: Option<Expression>,
     ) -> Expression {
-        let val = self.eval_expr(&expr);
+        let val = self.event_sample_value(&expr);
         let idx = self.vc_saved_next;
         self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));
@@ -1533,7 +1576,7 @@ impl Simulator {
         } else {
             expr
         };
-        let val = self.eval_expr(&expr);
+        let val = self.event_sample_value(&expr);
         let idx = self.vc_saved_next;
         self.vc_saved_next += 1;
         self.vc_saved.insert(idx, (self.current_pid, val));

@@ -449,6 +449,8 @@ impl Simulator {
         compiler: &mut super::bytecode::BytecodeCompiler<'a>,
     ) {
         compiler.set_var_decl_types(&module.var_decl_types);
+        compiler.set_class_declarations(&module.classes);
+        compiler.set_pkg_callee_owners(&module.pkg_subr_owner);
         compiler.set_typedef_unpacked_dims(&module.typedef_unpacked_dims);
         compiler.set_param_decl_types(&module.param_decl_types);
         compiler.set_port_aliases(&module.port_aliases);

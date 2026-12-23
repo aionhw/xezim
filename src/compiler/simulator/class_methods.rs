@@ -1068,7 +1068,8 @@ impl Simulator {
                 | DataType::Implicit { dimensions, .. }
                     if !dimensions.is_empty() =>
                 {
-                    let param_dep = dimensions.iter().any(|d| {
+                    let param_dep = self.packed_dims_name_class_param(&cdef.name, dimensions)
+                        || dimensions.iter().any(|d| {
                         matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
                             if super::elaborate::const_eval_i64_with_params(left, None).is_none()
                                 || super::elaborate::const_eval_i64_with_params(right, None).is_none())

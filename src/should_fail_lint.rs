@@ -9497,10 +9497,17 @@ fn check_member_access_roots(items: &[ModuleItem], errs: &mut Vec<String>) {
         };
         for st in stmts {
             for_each_stmt(st, &mut |s| {
-                if let StatementKind::VarDecl { declarators, .. }
-                | StatementKind::ParamDecl { declarators, .. } = &s.kind
-                {
-                    locals.extend(declarators.iter().map(|d| d.name.name.clone()));
+                match &s.kind {
+                    StatementKind::VarDecl { declarators, .. }
+                    | StatementKind::ParamDecl { declarators, .. } => {
+                        locals.extend(declarators.iter().map(|d| d.name.name.clone()));
+                    }
+                    // §12.7.3: an iterator shadows an enclosing variable
+                    // and can have the associative array's struct key type.
+                    StatementKind::Foreach { vars, .. } => {
+                        locals.extend(vars.iter().flatten().map(|v| v.name.clone()));
+                    }
+                    _ => {}
                 }
             });
         }

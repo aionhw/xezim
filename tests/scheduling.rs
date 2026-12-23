@@ -782,3 +782,5 @@ mod always_star_const_port_time0;
 
 #[path = "scheduling/self_latching_star.rs"]
 mod self_latching_star;
+#[path = "scheduling/compiled_prop_store_wakes_waiter.rs"]
+mod compiled_prop_store_wakes_waiter;
