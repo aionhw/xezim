@@ -9,46 +9,7 @@
 //! All expected lines are byte-for-byte validated against reference
 //! simulators.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "xezim_proc_assign_release_edge_{}_{}",
-        tag,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-/// Run `src` with top `top`, returning the simulation's `R|` lines.
-fn run(tag: &str, src: &str) -> Vec<String> {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    assert!(
-        out.status.success(),
-        "xezim failed:\n{}\n{}",
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect()
-}
+use super::assignment_runner::run;
 
 /// Release a forced FLOP OUTPUT whose data input stays constant: the block
 /// that writes `q` must be re-armed or `q` would be left at the forced value

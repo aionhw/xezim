@@ -1065,3 +1065,14 @@ mod submodule_struct_array_member_writes;
 mod loop_variable_from_x;
 #[path = "types/native_signed_stores.rs"]
 mod native_signed_stores;
+
+#[path = "types/assign_ext_like_and_patterns.rs"]
+mod assign_ext_like_and_patterns;
+#[path = "types/ch6_perf_memory_arch.rs"]
+mod ch6_perf_memory_arch;
+#[path = "types/ch6_state_real_lifetime.rs"]
+mod ch6_state_real_lifetime;
+#[path = "types/ch6_typedef_params.rs"]
+mod ch6_typedef_params;
+#[path = "types/enum_ch6_semantics.rs"]
+mod enum_ch6_semantics;

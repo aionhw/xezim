@@ -14,35 +14,7 @@
 //!
 //! Expected lines validated byte-for-byte against the reference simulator.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("xezim_nba_fifo_{}_{}", tag, std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn run(tag: &str, src: &str) -> Vec<String> {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    stdout
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect()
-}
+use super::assignment_runner::run;
 
 #[test]
 fn future_partial_then_whole_in_order() {
@@ -114,4 +86,34 @@ module top;
 endmodule
 "#;
     assert_eq!(run("fifo5", src), vec!["e=0"]);
+}
+/// IEEE 1800-2023 §4.6 and §10.4.2. Exercise both range directions,
+/// overlapping updates and X/Z bits in the same delayed NBA region.
+#[test]
+fn delayed_overlaps_preserve_four_state_bits_in_both_directions() {
+    let src = r#"
+module top;
+  logic [7:0] down;
+  logic [0:7] up;
+  initial begin
+    down <= #2 8'hff;
+    up <= #2 8'hff;
+    down[5:2] <= #2 4'bx0z1;
+    up[2:5] <= #2 4'bx0z1;
+    down[3:1] <= #2 3'b01z;
+    up[4:6] <= #2 3'b01z;
+    #3 $display("R| %b %b", down, up);
+    down[5:2] <= #1 4'b0000;
+    up[2:5] <= #1 4'b0000;
+    down <= #1 8'b1z00x101;
+    up <= #1 8'b1z00x101;
+    #2 $display("R| %b %b", down, up);
+    $finish;
+  end
+endmodule
+"#;
+    assert_eq!(
+        run("delayed overlaps", src),
+        ["11x001z1 11x001z1", "1z00x101 1z00x101"]
+    );
 }

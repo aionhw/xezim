@@ -784,3 +784,52 @@ mod always_star_const_port_time0;
 mod self_latching_star;
 #[path = "scheduling/compiled_prop_store_wakes_waiter.rs"]
 mod compiled_prop_store_wakes_waiter;
+
+#[path = "scheduling/assignment_runner.rs"]
+mod assignment_runner;
+#[path = "scheduling/ch6_events.rs"]
+mod ch6_events;
+#[path = "scheduling/ch9_blocks.rs"]
+mod ch9_blocks;
+#[path = "scheduling/cont_assign_delayed_1875.rs"]
+mod cont_assign_delayed_1875;
+#[path = "scheduling/cont_assign_untyped_patterns_1875.rs"]
+mod cont_assign_untyped_patterns_1875;
+#[path = "scheduling/net_array_delay.rs"]
+mod net_array_delay;
+#[path = "scheduling/proc_assign_concat_lhs.rs"]
+mod proc_assign_concat_lhs;
+#[path = "scheduling/proc_assign_concat_lhs_tracking.rs"]
+mod proc_assign_concat_lhs_tracking;
+#[path = "scheduling/proc_assign_force_constant_fastpath.rs"]
+mod proc_assign_force_constant_fastpath;
+#[path = "scheduling/proc_assign_force_relaxed_fast_paths.rs"]
+mod proc_assign_force_relaxed_fast_paths;
+#[path = "scheduling/proc_assign_force_release_edge_invalidate.rs"]
+mod proc_assign_force_release_edge_invalidate;
+#[path = "scheduling/proc_assign_force_release_undriven.rs"]
+mod proc_assign_force_release_undriven;
+#[path = "scheduling/proc_assign_force_two_layer.rs"]
+mod proc_assign_force_two_layer;
+#[path = "scheduling/proc_assign_force_width_settle.rs"]
+mod proc_assign_force_width_settle;
+#[path = "scheduling/proc_assign_intra_event_nba.rs"]
+mod proc_assign_intra_event_nba;
+#[path = "scheduling/proc_assign_legality_checks.rs"]
+mod proc_assign_legality_checks;
+#[path = "scheduling/proc_assign_lvalue_freeze.rs"]
+mod proc_assign_lvalue_freeze;
+#[path = "scheduling/proc_assign_nba_fifo.rs"]
+mod proc_assign_nba_fifo;
+#[path = "scheduling/proc_assign_nba_fit.rs"]
+mod proc_assign_nba_fit;
+#[path = "scheduling/proc_assign_nba_freeze.rs"]
+mod proc_assign_nba_freeze;
+#[path = "scheduling/proc_assign_nba_illegal_target.rs"]
+mod proc_assign_nba_illegal_target;
+#[path = "scheduling/proc_assign_nba_mask.rs"]
+mod proc_assign_nba_mask;
+#[path = "scheduling/proc_assign_nba_packed_wide.rs"]
+mod proc_assign_nba_packed_wide;
+#[path = "scheduling/proc_assign_nba_wide_partial.rs"]
+mod proc_assign_nba_wide_partial;
