@@ -1029,6 +1029,115 @@ pub enum TsInsn {
     WElemStore(Box<TsElemOp>),
     /// Wide (65..=512-bit) dynamic array-element non-blocking write.
     WElemStoreNba(Box<TsElemOp>),
+    // ---- REAL (§6.12) registers: a real lives in the u64 file as its IEEE
+    // 754 bit pattern, exactly the inline bits a four-state real `Value`
+    // holds. The lowering tracks which registers hold a real; the four-state
+    // VM decides the same thing per value at run time (`Value::is_real`),
+    // and every operation below is the `f64` expression its `Value` method
+    // evaluates, operands in the same order. ----
+    /// regs[d] = regs[a] + regs[b] (`Value::add` on reals).
+    FAdd {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FSub {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FMul {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FDiv {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    /// regs[d] = regs[s] op k, `k` the constant's f64 bits (`BinOpConst`
+    /// keeps the source on the left).
+    FAddC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    FSubC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    FMulC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    /// 1-bit IEEE compare (§11.4.4, §11.4.5): `kind` 0 `<`, 1 `<=`, 2 `>`,
+    /// 3 `>=`, 4 `==`, 5 `!=`. `!=` is `!(a == b)` (`Value::is_not_equal`),
+    /// so a NaN operand makes `!=` 1 and every other compare 0.
+    FCmp {
+        d: u16,
+        a: u16,
+        b: u16,
+        kind: u8,
+    },
+    /// regs[d] = -regs[s] (§11.4.3: the sign flips, zero included).
+    FNeg {
+        d: u16,
+        s: u16,
+    },
+    /// regs[d] = (regs[s] != 0.0) — a real's truth value (§12.4): NaN is
+    /// true, either zero false.
+    FNz {
+        d: u16,
+        s: u16,
+    },
+    /// Integral to real (`Value::to_f64`, §6.12.2): a `signed` operand
+    /// sign-extends from its width (`sh` = 64 - width) first.
+    IToF {
+        d: u16,
+        s: u16,
+        sh: u8,
+        signed: bool,
+    },
+    /// Real to integral (`Value::from_real_wrapped`, §6.12.2): nearest
+    /// integer, ties away from zero, wrapped to the width `mask` covers;
+    /// NaN and infinities give 0.
+    FToI {
+        d: u16,
+        s: u16,
+        mask: u64,
+    },
+    /// §20.8.2 real math function (`b` is ignored by one-operand ones).
+    FMath {
+        d: u16,
+        a: u16,
+        b: u16,
+        op: RealMathOp,
+    },
+    /// §20.3.3 `$realtime` in the executing scope's unit (the VM's
+    /// `TimeRead(RealTime)`).
+    RealTime {
+        d: u16,
+    },
+    /// §20.3.1/§20.3.2 `$time` (`mask` all ones) or `$stime` (32 bits).
+    TimeInt {
+        d: u16,
+        mask: u64,
+    },
+    /// Blocking store of a real register into a real variable, with the
+    /// write path's change detection (bitwise, so +0.0 to -0.0 is a change)
+    /// and shortreal rounding.
+    FStore {
+        sig: u32,
+        s: u16,
+    },
+    /// Non-blocking store of a real register into a real variable.
+    FStoreNba {
+        sig: u32,
+        s: u16,
+    },
     /// `lhs <= #(d) rhs` (`Insn::NbaAssignDelayedReg`, §9.4.5): the value
     /// and delay are read here and scheduled, by the VM's own call, when
     /// the run completes (`ts_finish_dnba`); a bail drops it.
@@ -1049,6 +1158,27 @@ pub struct TsDelayNba {
     /// (register, width, signed, real) of the value and the delay.
     pub val: (u16, u32, bool, bool),
     pub delay: (u16, u32, bool, bool),
+}
+
+/// The low 64 bits of `Value::from_real_wrapped(f, w)` for any `w <= 64`
+/// (mask the result to `w`): the nearest integer, ties away from zero, as
+/// two's complement modulo 2^64; NaN and infinities are 0 (§6.12.2).
+#[inline]
+pub fn ts_real_to_bits(f: f64) -> u64 {
+    if !f.is_finite() {
+        return 0;
+    }
+    let r = f.round();
+    if r.abs() < 9.223_372_036_854_775_808e18 {
+        return r as i64 as u64;
+    }
+    // |r| >= 2^63: an integer mant * 2^exp with exp >= 11; only the bits
+    // below 2^64 survive the wrap.
+    let bits = r.abs().to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64 - 1075;
+    let mant = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let w = if exp < 64 { mant << exp } else { 0 };
+    if r < 0.0 { w.wrapping_neg() } else { w }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1131,6 +1261,23 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WElemLoad(..)
             | TsInsn::WElemStore(..)
             | TsInsn::WElemStoreNba(..)
+            | TsInsn::FAdd { .. }
+            | TsInsn::FSub { .. }
+            | TsInsn::FMul { .. }
+            | TsInsn::FDiv { .. }
+            | TsInsn::FAddC { .. }
+            | TsInsn::FSubC { .. }
+            | TsInsn::FMulC { .. }
+            | TsInsn::FCmp { .. }
+            | TsInsn::FNeg { .. }
+            | TsInsn::FNz { .. }
+            | TsInsn::IToF { .. }
+            | TsInsn::FToI { .. }
+            | TsInsn::FMath { .. }
+            | TsInsn::RealTime { .. }
+            | TsInsn::TimeInt { .. }
+            | TsInsn::FStore { .. }
+            | TsInsn::FStoreNba { .. }
             | TsInsn::DelayNba(..)
     )
 }
@@ -1158,6 +1305,7 @@ pub fn ts_insn_queues_nba(i: &TsInsn) -> bool {
             | TsInsn::WNbaFromElem(..)
             | TsInsn::WStoreNba { .. }
             | TsInsn::WRangeStoreNba { .. }
+            | TsInsn::FStoreNba { .. }
             | TsInsn::Fallback(..)
             | TsInsn::QualViolation(..)
             | TsInsn::QualCheck(..)
@@ -1358,7 +1506,9 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::WStore { sig, .. }
             | TsInsn::WStoreNba { sig, .. }
             | TsInsn::WRangeStore { sig, .. }
-            | TsInsn::WRangeStoreNba { sig, .. } => writes.push(*sig),
+            | TsInsn::WRangeStoreNba { sig, .. }
+            | TsInsn::FStore { sig, .. }
+            | TsInsn::FStoreNba { sig, .. } => writes.push(*sig),
             TsInsn::RangeStoreX(p) | TsInsn::RangeStoreXW(p) | TsInsn::ConstStoreNbaX(p) => {
                 writes.push(p.sig)
             }
@@ -1379,7 +1529,9 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
-            // A scheduled future write is not a set of signal bits.
+            // The time and a scheduled future write are not signal bits.
+            | TsInsn::RealTime { .. }
+            | TsInsn::TimeInt { .. }
             | TsInsn::DelayNba(..)
             | TsInsn::CovHit(..) => return None,
             TsInsn::Abort
@@ -1453,7 +1605,20 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Shr { .. }
             | TsInsn::Repl { .. }
             | TsInsn::WRepl { .. }
-            | TsInsn::DropXz { .. } => {}
+            | TsInsn::DropXz { .. }
+            | TsInsn::FAdd { .. }
+            | TsInsn::FSub { .. }
+            | TsInsn::FMul { .. }
+            | TsInsn::FDiv { .. }
+            | TsInsn::FAddC { .. }
+            | TsInsn::FSubC { .. }
+            | TsInsn::FMulC { .. }
+            | TsInsn::FCmp { .. }
+            | TsInsn::FNeg { .. }
+            | TsInsn::FNz { .. }
+            | TsInsn::IToF { .. }
+            | TsInsn::FToI { .. }
+            | TsInsn::FMath { .. } => {}
         }
     }
     Some((reads, writes))
