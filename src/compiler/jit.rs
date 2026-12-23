@@ -549,7 +549,7 @@ mod enabled {
     };
     use super::super::jit_real::{self, RealTyping};
     use cranelift::codegen::ir::{
-        BlockArg, BlockCall, FuncRef, JumpTableData, MemFlags, StackSlot,
+        BlockArg, BlockCall, FuncRef, JumpTableData, MemFlags,
     };
 
     /// The two leaner NBA emission paths below move only the VALUE plane, so
@@ -1361,29 +1361,23 @@ mod enabled {
             builder.switch_to_block(entry_block);
             let sim_ptr = builder.block_params(entry_block)[0];
 
-            // Allocate one 8-byte stack slot per VM register. For blocks
-            // with very few registers this still only costs a few bytes.
-            let reg_slots: Vec<StackSlot> = (0..num_regs as usize)
-                .map(|_| {
-                    builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        8,
-                        3,
-                    ))
-                })
-                .collect();
+            // One Cranelift variable per plane of each VM register: the
+            // frontend builds SSA form from them, so registers live in
+            // machine registers across the block instead of being stored and
+            // reloaded through the stack after every instruction. Reading a
+            // register no path has defined yet gives 0. The only memory a
+            // register needs is the out-pointer pair of the fused load
+            // bridge, which gets its own scratch slots (`load2_out`).
+            //
             // Second plane: the X/Z bits of each VM register, same encoding as
             // `Value`'s inline form (val bit + xz bit per position). Without
             // it the JIT can only run when every input is 2-state, which on
             // 4-state RTL is the rare case, not the common one.
-            let xz_slots: Vec<StackSlot> = (0..num_regs as usize)
-                .map(|_| {
-                    builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        8,
-                        3,
-                    ))
-                })
+            let reg_slots: Vec<Variable> = (0..num_regs as usize)
+                .map(|_| builder.declare_var(types::I64))
+                .collect();
+            let xz_slots: Vec<Variable> = (0..num_regs as usize)
+                .map(|_| builder.declare_var(types::I64))
                 .collect();
 
             let resolve_target = |t: usize,
@@ -1512,12 +1506,8 @@ mod enabled {
                         // val planes a Z bit carries v=1, so the bare plane
                         // is no longer a valid truth test.
                         let cv0 =
-                            builder
-                                .ins()
-                                .stack_load(types::I64, reg_slots[*cond as usize], 0);
-                        let cx0 = builder
-                            .ins()
-                            .stack_load(types::I64, xz_slots[*cond as usize], 0);
+                            builder.use_var(reg_slots[*cond as usize]);
+                        let cx0 = builder.use_var(xz_slots[*cond as usize]);
                         let cv = if rr[*cond as usize] {
                             // A real is true when it is not 0.0 (`is_nonzero`).
                             let fv = builder.ins().bitcast(types::F64, MemFlags::new(), cv0);
@@ -1793,9 +1783,7 @@ mod enabled {
                     {
                         let (base_ptr, len_ptr, _cap) = nba_side_queue.unwrap();
                         let v =
-                            builder
-                                .ins()
-                                .stack_load(types::I64, reg_slots[*val_reg as usize], 0);
+                            builder.use_var(reg_slots[*val_reg as usize]);
                         // Load current length (u32) from *len_ptr.
                         let len_addr = builder.ins().iconst(pointer_type, len_ptr as i64);
                         let len = builder
@@ -1834,9 +1822,7 @@ mod enabled {
                                 .map_or(false, |&w| w == *width) =>
                     {
                         let v =
-                            builder
-                                .ins()
-                                .stack_load(types::I64, reg_slots[*val_reg as usize], 0);
+                            builder.use_var(reg_slots[*val_reg as usize]);
                         let id = builder.ins().iconst(types::I64, *sig_id as i64);
                         builder.ins().call(nba_fast_ref, &[sim_ptr, id, v]);
                     }
@@ -1968,16 +1954,12 @@ mod enabled {
                         if let Some((d, w)) = insn_result_width(other, &reg_widths, signal_widths) {
                             let mask = (1u64 << w) - 1;
                             let mc = builder.ins().iconst(types::I64, mask as i64);
-                            let v = builder
-                                .ins()
-                                .stack_load(types::I64, reg_slots[d as usize], 0);
+                            let v = builder.use_var(reg_slots[d as usize]);
                             let mv = builder.ins().band(v, mc);
-                            builder.ins().stack_store(mv, reg_slots[d as usize], 0);
-                            let x = builder
-                                .ins()
-                                .stack_load(types::I64, xz_slots[d as usize], 0);
+                            builder.def_var(reg_slots[d as usize], mv);
+                            let x = builder.use_var(xz_slots[d as usize]);
                             let mx = builder.ins().band(x, mc);
-                            builder.ins().stack_store(mx, xz_slots[d as usize], 0);
+                            builder.def_var(xz_slots[d as usize], mx);
                         }
                     }
                 }
@@ -2068,8 +2050,8 @@ mod enabled {
         builder: &mut FunctionBuilder,
         insn: &Insn,
         sim_ptr: Value,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         reg_w: &[u32],
         reg_s: &[bool],
         sig_w: &[u32],
@@ -2384,13 +2366,8 @@ mod enabled {
                     Some((v, x)) => st2(builder, pointer_type, regs, xz, *dest, v, x),
                     None => {
                         let id = builder.ins().iconst(types::I64, *sig_id as i64);
-                        let vp = builder
-                            .ins()
-                            .stack_addr(pointer_type, regs[*dest as usize], 0);
-                        let xp = builder
-                            .ins()
-                            .stack_addr(pointer_type, xz[*dest as usize], 0);
-                        builder.ins().call(load2_ref, &[sim_ptr, id, vp, xp]);
+                        let (v, x) = load2_out(builder, pointer_type, load2_ref, sim_ptr, id);
+                        st2(builder, pointer_type, regs, xz, *dest, v, x);
                     }
                 }
             }, LoadSignalSigned(dest, sig_id) => {
@@ -2400,13 +2377,8 @@ mod enabled {
                     Some((v, x)) => st2(builder, pointer_type, regs, xz, *dest, v, x),
                     None => {
                         let id = builder.ins().iconst(types::I64, *sig_id as i64);
-                        let vp = builder
-                            .ins()
-                            .stack_addr(pointer_type, regs[*dest as usize], 0);
-                        let xp = builder
-                            .ins()
-                            .stack_addr(pointer_type, xz[*dest as usize], 0);
-                        builder.ins().call(load2_ref, &[sim_ptr, id, vp, xp]);
+                        let (v, x) = load2_out(builder, pointer_type, load2_ref, sim_ptr, id);
+                        st2(builder, pointer_type, regs, xz, *dest, v, x);
                     }
                 }
             }
@@ -3432,8 +3404,8 @@ mod enabled {
     fn emit_cmp(
         builder: &mut FunctionBuilder,
         _pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         reg_w: &[u32],
         reg_s: &[bool],
         d: u16,
@@ -3456,10 +3428,10 @@ mod enabled {
         } else {
             cc
         };
-        let mut lv = builder.ins().stack_load(types::I64, regs[l as usize], 0);
-        let mut rv = builder.ins().stack_load(types::I64, regs[r as usize], 0);
-        let mut lx = builder.ins().stack_load(types::I64, xz[l as usize], 0);
-        let mut rx = builder.ins().stack_load(types::I64, xz[r as usize], 0);
+        let mut lv = builder.use_var(regs[l as usize]);
+        let mut rv = builder.use_var(regs[r as usize]);
+        let mut lx = builder.use_var(xz[l as usize]);
+        let mut rx = builder.use_var(xz[r as usize]);
         if both_signed {
             let lw = reg_w.get(l as usize).copied().unwrap_or(0);
             let rw = reg_w.get(r as usize).copied().unwrap_or(0);
@@ -3508,8 +3480,8 @@ mod enabled {
         } else {
             (out_v, out_x)
         };
-        builder.ins().stack_store(out_v, regs[d as usize], 0);
-        builder.ins().stack_store(out_x, xz[d as usize], 0);
+        builder.def_var(regs[d as usize], out_v);
+        builder.def_var(xz[d as usize], out_x);
     }
 
     /// §11.4.5/§11.8.1: `===` compares the literal four-state encodings
@@ -3821,8 +3793,8 @@ mod enabled {
     fn store_planes(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         reg_w: &[u32],
         reg_s: &[bool],
         r: u16,
@@ -3932,8 +3904,8 @@ mod enabled {
     fn dyn_bit_index_or_oob(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         r: u16,
     ) -> Value {
         let (iv, ix) = ld2(builder, pointer_type, regs, xz, r);
@@ -3943,16 +3915,39 @@ mod enabled {
         builder.ins().select(unknown, oob, iv)
     }
 
+    /// `xezim_jit_load_signal2` writes both planes through out-pointers:
+    /// give it a scratch stack slot and read the planes back.
+    fn load2_out(
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+        load2_ref: FuncRef,
+        sim_ptr: Value,
+        id: Value,
+    ) -> (Value, Value) {
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            16,
+            3,
+        ));
+        let vp = builder.ins().stack_addr(pointer_type, slot, 0);
+        let xp = builder.ins().stack_addr(pointer_type, slot, 8);
+        builder.ins().call(load2_ref, &[sim_ptr, id, vp, xp]);
+        (
+            builder.ins().stack_load(types::I64, slot, 0),
+            builder.ins().stack_load(types::I64, slot, 8),
+        )
+    }
+
     fn ld2(
         builder: &mut FunctionBuilder,
         _pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         r: u16,
     ) -> (Value, Value) {
         (
-            builder.ins().stack_load(types::I64, regs[r as usize], 0),
-            builder.ins().stack_load(types::I64, xz[r as usize], 0),
+            builder.use_var(regs[r as usize]),
+            builder.use_var(xz[r as usize]),
         )
     }
 
@@ -3960,14 +3955,14 @@ mod enabled {
     fn st2(
         builder: &mut FunctionBuilder,
         _pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         d: u16,
         v: Value,
         x: Value,
     ) {
-        builder.ins().stack_store(v, regs[d as usize], 0);
-        builder.ins().stack_store(x, xz[d as usize], 0);
+        builder.def_var(regs[d as usize], v);
+        builder.def_var(xz[d as usize], x);
     }
 
     /// §11.4.10: a shift by a KNOWN amount shifts both planes — `4'bxxxx << 1`
@@ -3976,8 +3971,8 @@ mod enabled {
     fn emit_shift(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         d: u16,
         l: u16,
         r: u16,
@@ -4002,8 +3997,8 @@ mod enabled {
     fn emit_binop_arith(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         d: u16,
         l: u16,
         r: u16,
@@ -4024,16 +4019,16 @@ mod enabled {
     fn emit_binop(
         builder: &mut FunctionBuilder,
         _pointer_type: Type,
-        regs: &[StackSlot],
+        regs: &[Variable],
         d: u16,
         l: u16,
         r: u16,
         op: impl FnOnce(&mut FunctionBuilder, Value, Value) -> Value,
     ) {
-        let lv = builder.ins().stack_load(types::I64, regs[l as usize], 0);
-        let rv = builder.ins().stack_load(types::I64, regs[r as usize], 0);
+        let lv = builder.use_var(regs[l as usize]);
+        let rv = builder.use_var(regs[r as usize]);
         let result = op(builder, lv, rv);
-        builder.ins().stack_store(result, regs[d as usize], 0);
+        builder.def_var(regs[d as usize], result);
     }
 
     /// Bridges a block with real arithmetic calls (`jit_real`).
@@ -4056,8 +4051,8 @@ mod enabled {
     fn real_f64(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         rr: &[bool],
         reg_w: &[u32],
         reg_s: &[bool],
@@ -4094,8 +4089,8 @@ mod enabled {
     fn st_f64(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         d: u16,
         f: Value,
     ) {
@@ -4110,8 +4105,8 @@ mod enabled {
     fn emit_real_cmp(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         rr: &[bool],
         reg_w: &[u32],
         reg_s: &[bool],
@@ -4147,8 +4142,8 @@ mod enabled {
         builder: &mut FunctionBuilder,
         insn: &Insn,
         sim_ptr: Value,
-        regs: &[StackSlot],
-        xz: &[StackSlot],
+        regs: &[Variable],
+        xz: &[Variable],
         rr: &[bool],
         reg_w: &[u32],
         reg_s: &[bool],
