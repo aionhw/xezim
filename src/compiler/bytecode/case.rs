@@ -652,7 +652,7 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// A set-membership member as a compile-time CONSTANT with no x/z bits —
     /// the only shape `compile_inside` accepts (see there).
-    pub(super) fn inside_member_const(&mut self, m: &Expression) -> Option<Value> {
+    pub(super) fn inside_member_const(&self, m: &Expression) -> Option<Value> {
         let v = match &m.kind {
             ExprKind::Number(num) => self.eval_number_static(num)?,
             ExprKind::Ident(h) => self.case_const_value(h)?,

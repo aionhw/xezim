@@ -187,6 +187,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Inline a function that tests set membership against constants
+  (`v inside {A, B}`); `inside` made it impure, so the interpreter ran every
+  call (§11.4.13).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).
