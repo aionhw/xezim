@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Evaluate the right-hand side of an assignment or `force` to a part-select
+  of an array element's member (`v[1].nx[0+:1]`) at the width of the packed
+  elements it selects, so that a carry is kept (§7.4.1, §11.6.1).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
