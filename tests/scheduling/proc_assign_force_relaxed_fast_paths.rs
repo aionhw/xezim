@@ -7,44 +7,7 @@
 //!
 //! References validated byte-for-byte against reference simulators.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "xezim_pa_force_relax_{}_{}",
-        tag,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn run(tag: &str, src: &str) -> String {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| {
-            l.trim_start()
-                .trim_start_matches("R|")
-                .trim()
-                .to_string()
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+use super::assignment_runner::run;
 
 #[test]
 fn expression_force_tracks_fused_gate_operand() {
@@ -80,7 +43,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("expr_force", src);
+    let got = run("expr_force", src).join("\n");
     // acc = a*0x11; x = acc[0]^acc[7] = a[0]; y forced = {x,x,6'b0}.
     // a=2: x=0 -> 00; a=5: x=1 -> c0; a=6: x=0 -> 00; release at a=6: y={x*8}=00.
     assert_eq!(
@@ -117,7 +80,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("partial_force", src);
+    let got = run("partial_force", src).join("\n");
     // y = a*0x11; with bits [7:6] forced to 01.
     assert_eq!(
         got,
@@ -147,6 +110,6 @@ module top;
   end
 endmodule
 "#;
-    let got = run("const_force", src);
+    let got = run("const_force", src).join("\n");
     assert_eq!(got, "f1=1\nrel=1", "{got}");
 }

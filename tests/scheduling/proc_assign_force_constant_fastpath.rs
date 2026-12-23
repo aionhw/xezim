@@ -6,39 +6,7 @@
 //!
 //! References validated bytes-for-bytes against reference simulators.
 
-use std::path::PathBuf;
-use std::process::Command;
-
-fn xezim() -> String {
-    env!("CARGO_BIN_EXE_xezim").to_string()
-}
-
-fn scratch(tag: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!(
-        "xezim_pa_force_const_{}_{}",
-        tag,
-        std::process::id()
-    ));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
-}
-
-fn run(tag: &str, src: &str) -> String {
-    let d = scratch(tag);
-    std::fs::write(d.join("tb.sv"), src).unwrap();
-    let out = Command::new(xezim())
-        .current_dir(&d)
-        .args(["-s", "top", "tb.sv"])
-        .output()
-        .expect("run xezim");
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter(|l| l.trim_start().starts_with("R|"))
-        .map(|l| l.trim_start().trim_start_matches("R|").trim().to_string())
-        .collect::<Vec<_>>()
-        .join("\n")
-}
+use super::assignment_runner::run;
 
 #[test]
 fn constant_force_survives_gate_driver_change() {
@@ -59,7 +27,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("force_gate", src);
+    let got = run("force_gate", src).join("\n");
     assert_eq!(got, "f1=1\nr=1", "{got}");
 }
 
@@ -88,7 +56,7 @@ module top;
   end
 endmodule
 "#;
-    let got = run("force_wide", src);
+    let got = run("force_wide", src).join("\n");
     assert_eq!(
         got,
         "f1=ff00ff00ff00ff00ff00ff00ff00ff00\nr=00000000000000000000000000000000\nra=ffffffffffffffffffffffffffffffff",

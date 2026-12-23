@@ -97,7 +97,18 @@ module tb;
       if (u_dut.kept_q.size() != 1 || u_dut.kept_q[0] != 40 ||
           u_dut.kept_da.size() != 1 || u_dut.kept_da[0] != 50)
         $fatal(1, "retained collections were corrupted");
+      // IEEE 1801 §4.4. Writes while off cannot repopulate storage (#544).
+      u_dut.q = '{8, 9};
+      u_dut.da = new[2];
+      u_dut.aa[1] = 9;
+      u_dut.rows[3].push_back(42);
+      #1;
+      if (u_dut.q.size() || u_dut.da.size() || u_dut.aa.num() || u_dut.rows[3].size())
+        $fatal(1, "unpowered storage accepted writes");
       supply_on("/tb/VDD", 1.0);
+      #1;
+      if (u_dut.q.size() || u_dut.da.size() || u_dut.aa.num() || u_dut.rows[3].size())
+        $fatal(1, "unpowered writes survived power-up");
     end
     $display("TEST PASS");
     $finish;

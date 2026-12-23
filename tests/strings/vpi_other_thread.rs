@@ -154,6 +154,11 @@ static void *other(void *p) {
     s_vpi_time due = {vpiSimTime, 0, 0, 0.0};
     s_cb_data info;
     vpi_printf("T|other t=%u a=%d\n", now(), get(a));
+    // §38.16. A bridge also needs a usable, zero-padded binary string.
+    s_vpi_value bits = {.format = vpiBinStrVal};
+    vpi_get_value(a, &bits);
+    vpi_printf("T|other binary=%s\n",
+               bits.format == vpiBinStrVal && bits.value.str ? bits.value.str : "missing");
     v.format = vpiIntVal;
     v.value.integer = 7;
     vpi_put_value(b, &v, NULL, vpiNoDelay);
@@ -301,6 +306,7 @@ fn vpi_calls_from_another_thread_reach_the_waiting_simulator() {
     let got = run("callback", C, SV);
     let want = vec![
         "T|other t=25 a=90",
+        "T|other binary=01011010",
         "T|other b=7",
         "T|other metadata argv=1 net=1",
         "T|other array 11 -> 33",
