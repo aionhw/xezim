@@ -1392,6 +1392,18 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("call_member_index_chain");
                     return None;
                 }
+                // A fixed matrix of associative arrays stores each row
+                // separately. The next select is a key, not a packed bit.
+                if let ExprKind::Index { expr: first, .. } = &expr.kind
+                    && let ExprKind::Index { expr: root, .. } = &first.kind
+                    && let ExprKind::Ident(hier) = &root.kind
+                    && let Some(assoc) = self.assoc_arrays.filter(|m| !m.is_empty())
+                    && let Some((name, ((i, _), (j, _), _))) = self.arrays_2d_entry(hier)
+                    && assoc.contains_key(&format!("{name}[{i}][{j}]"))
+                {
+                    self.bail("assoc_elem_read");
+                    return None;
+                }
                 // §6.16.3: the runtime resolves a call's result type and
                 // selects a character when it returns a string.
                 let mut select_base = expr.as_ref();

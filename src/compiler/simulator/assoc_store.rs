@@ -2851,6 +2851,7 @@ impl Simulator {
         let brk = Self::name_with_suffix(&legacy_key, "[");
         if let Some(AssocEntry::Compound(prefix)) = &removed {
             self.assoc_delete_compound_prefix(prefix);
+            self.touch_queue(name);
             return true;
         }
         let had_signal = self.signals.remove(&legacy_key).is_some();
@@ -2865,7 +2866,11 @@ impl Simulator {
         if had_nested || (removed.is_none() && super::heap_gc::StorageOwner::of(name).is_some()) {
             self.assoc_delete_compound_prefix(&legacy_key);
         }
-        removed.is_some() || had_signal || had_nested
+        let changed = removed.is_some() || had_signal || had_nested;
+        if changed {
+            self.touch_queue(name);
+        }
+        changed
     }
 
     /// Clear all entries of associative array `name`.
@@ -2884,6 +2889,11 @@ impl Simulator {
             for q in affected {
                 self.detach_all_qrefs(&q);
             }
+        }
+        // Wake implicit readers of num(), exists() and element values only
+        // when the delete removes entries. Empty deletes must settle.
+        if self.assoc_table(name).is_some_and(|t| !t.entries.is_empty()) {
+            self.touch_queue(name);
         }
         let compound_prefixes: Vec<String> = if let Some(table) = self.assoc_table_mut(name) {
             let old = std::mem::take(&mut table.entries);

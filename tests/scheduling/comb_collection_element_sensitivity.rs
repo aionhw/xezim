@@ -89,3 +89,64 @@ endmodule
         "fixed-array comb sensitivity still works"
     );
 }
+
+/// §7.9 and §9.2.2.2.1. Reads of sparse rows must follow both changes
+/// to the selected row and mutations to its contents.
+#[test]
+fn associative_row_reads_follow_inserts_replacements_and_deletes() {
+    let src = r#"
+module tb;
+  int rows[1:2][int], plain[int];
+  int sel = 2;
+  int fixed_n, selected_n, plain_n, val;
+  int inserted, replaced, deleted, refilled, cleared;
+  always_comb fixed_n = rows[2].num();
+  always_comb selected_n = rows[sel].num();
+  always_comb plain_n = plain.num();
+  always_comb val = rows[2][7];
+  initial begin
+    #1 rows[2][7] = 5; plain[7] = 4;
+    #1 inserted = fixed_n == 1 && selected_n == 1 && plain_n == 1 && val == 5;
+    rows[2][7] = 6; sel = 1;
+    #1 replaced = fixed_n == 1 && selected_n == 0 && val == 6;
+    rows[2].delete(7); plain.delete(7);
+    #1 deleted = fixed_n == 0 && plain_n == 0 && val == 0;
+    rows[2][7] = 8; plain[7] = 6; sel = 2;
+    #1 refilled = fixed_n == 1 && selected_n == 1 && plain_n == 1 && val == 8;
+    rows[2].delete(); plain.delete();
+    #1 cleared = fixed_n == 0 && selected_n == 0 && plain_n == 0 && val == 0;
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100).expect("simulate failed");
+    for stage in ["inserted", "replaced", "deleted", "refilled", "cleared"] {
+        assert_eq!(u(&sim, stage), 1, "stale associative read at {stage}");
+    }
+}
+
+/// A variable select spans 81 sparse rows, beyond the dense array
+/// sensitivity threshold. The last subscript is an associative key.
+#[test]
+fn sparse_matrix_reads_follow_the_selected_row() {
+    let src = r#"
+module tb;
+  int a[1:9][1:9][int];
+  int sel = 2;
+  int count, val, first, second, last;
+  always_comb count = a[sel][sel].num();
+  always_comb val = a[2][2][7];
+  initial begin
+    #1 a[2][2][7] = 5;
+    #1 first = count == 1 && val == 5;
+    a[2][2][7] = 6; sel = 1;
+    #1 second = count == 0 && val == 6;
+    a[1][1][7] = 8; a[2][2].delete();
+    #1 last = count == 1 && val == 0;
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100).expect("simulate failed");
+    for stage in ["first", "second", "last"] {
+        assert_eq!(u(&sim, stage), 1, "stale matrix read at {stage}");
+    }
+}

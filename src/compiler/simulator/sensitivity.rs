@@ -1528,6 +1528,16 @@ impl Simulator {
         if rev_indices.len() != shape.len() {
             return None;
         }
+        // Sparse rows have no dense array signal to fall back to when
+        // a variable select covers more than 64 elements. Only enumerate
+        // shapes whose rows have already been materialized.
+        let assoc_rows = !module.associative_arrays.is_empty() && {
+            let mut first = name.clone();
+            for &(lo, hi) in &shape {
+                first.push_str(&format!("[{}]", lo.min(hi)));
+            }
+            module.associative_arrays.contains_key(&first)
+        };
         let mut total: u64 = 1;
         let choices: Vec<Vec<i64>> = shape
             .iter()
@@ -1540,7 +1550,7 @@ impl Simulator {
                     Some(_) => Some(Vec::new()),
                     None => {
                         total = total.saturating_mul(lo.abs_diff(hi) + 1);
-                        if total > 64 {
+                        if total > 64 && (!assoc_rows || total > module.associative_arrays.len() as u64) {
                             None
                         } else {
                             Some((lo..=hi).collect())
@@ -2064,13 +2074,19 @@ impl Simulator {
                             }
                         }
                     } else if let Some((lo, hi, _)) = module.arrays.get(&name) {
+                        // §9.2.2.2.1: a fixed array of associative arrays has
+                        // no scalar row signals. Each row has its own proxy,
+                        // dirtied on insertion, replacement and deletion.
+                        let assoc_rows = !module.associative_arrays.is_empty()
+                            && module.associative_arrays.contains_key(&format!("{name}[{lo}]"));
+                        let suffix = if assoc_rows { ".size" } else { "" };
                         if let Some(i) = Self::constant_array_index(index, module) {
                             if (*lo..=*hi).contains(&i) {
-                                reads.insert(format!("{}[{}]", name, i));
+                                reads.insert(format!("{name}[{i}]{suffix}"));
                             }
-                        } else if lo.abs_diff(*hi) < 64 {
+                        } else if assoc_rows || lo.abs_diff(*hi) < 64 {
                             for i in *lo..=*hi {
-                                reads.insert(format!("{}[{}]", name, i));
+                                reads.insert(format!("{name}[{i}]{suffix}"));
                             }
                         } else {
                             note_whole_read(&name);
@@ -2081,7 +2097,10 @@ impl Simulator {
                         reads.insert(name);
                     }
                 } else if let Some(elems) = Self::multi_dim_elem_names(base, index, module) {
-                    for e in elems {
+                    for mut e in elems {
+                        if module.associative_arrays.contains_key(&e) {
+                            e.push_str(".size");
+                        }
                         reads.insert(e);
                     }
                     let mut cur = base.as_ref();

@@ -67,6 +67,7 @@ module dut #(parameter int HI = 2);
   int kept_da[];
   logic [3:0] da[];
   int aa[int];
+  int sparse[1:2][string];
 endmodule
 module tb;
   import UPF::*;
@@ -77,6 +78,7 @@ module tb;
     #1;
     u_dut.kept_q = '{40};
     u_dut.kept_da = '{50};
+    u_dut.sparse[1]["saved"] = 31;
     repeat (2) begin
       #1;
       u_dut.q = '{1, 2, 3};
@@ -85,6 +87,8 @@ module tb;
       u_dut.da = '{4'h6, 4'h7};
       u_dut.aa[1] = 11;
       u_dut.aa[2] = 22;
+      u_dut.sparse[2]["live"] = 12;
+      if (u_dut.sparse[2].num() != 1) $fatal(1, "failed to prime sparse row");
       #1;
       if (u_dut.q.size() != 3 || u_dut.rows[3].size() != 1 ||
           u_dut.rows[1].size() != 1 || u_dut.da.size() != 2 || u_dut.aa.num() != 2)
@@ -97,6 +101,13 @@ module tb;
       if (u_dut.kept_q.size() != 1 || u_dut.kept_q[0] != 40 ||
           u_dut.kept_da.size() != 1 || u_dut.kept_da[0] != 50)
         $fatal(1, "retained collections were corrupted");
+      if (u_dut.sparse[2].num() || u_dut.sparse[1]["saved"] != 31)
+        $fatal(1, "wrong sparse row retained");
+      // No other collection write may wake the domain check for this row.
+      u_dut.sparse[2]["off"] = 13;
+      #1;
+      if (u_dut.sparse[2].num() || u_dut.sparse[1]["saved"] != 31)
+        $fatal(1, "isolated sparse row write survived");
       // IEEE 1801 §4.4. Writes while off cannot repopulate storage (#544).
       u_dut.q = '{8, 9};
       u_dut.da = new[2];
@@ -116,7 +127,7 @@ module tb;
 endmodule
 "#;
     let intent = format!(
-        "{SUPPLIES}set_retention keep -domain PD -elements {{u_dut/kept_q u_dut/kept_da}}\n"
+        "{SUPPLIES}set_retention keep -domain PD -elements {{u_dut/kept_q u_dut/kept_da u_dut/sparse[1]}}\n"
     );
     let text = run("collection_corruption", src, &intent, None);
     assert!(text.contains("TEST PASS"), "{text}");
