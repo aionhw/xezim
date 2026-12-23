@@ -115,6 +115,12 @@ pub(super) struct EventWaiters {
     /// Signal IDs with live indexed waiters, kept dense on insertion/removal.
     /// With at most 16 IDs, this is a compact filter before probing `watch`.
     live_signals: Vec<u32>,
+    /// Named-event signals a trigger toggled since the last drain
+    /// (`Simulator::note_event_toggle`).
+    pub(super) toggled_events: Vec<u32>,
+    /// Waiters an early drain woke (`Simulator::note_event_toggle`), handed
+    /// out first by the next drain so they resume where every wakeup does.
+    pub(super) early_woken: Vec<(usize, ProcCont)>,
 }
 
 impl EventWaiters {
@@ -730,8 +736,10 @@ impl Simulator {
     /// post-edge-block drain and the pre-edge-block drain (see
     /// XEZIM_WAITERS_FIRST in check_edges_inner).
     pub(super) fn drain_triggered_event_waiters(&mut self) -> Vec<(usize, ProcCont)> {
+        self.event_waiters.toggled_events.clear();
+        let early = std::mem::take(&mut self.event_waiters.early_woken);
         if self.event_waiters.is_empty() {
-            return Vec::new();
+            return early;
         }
         let mut triggered_conts = std::mem::take(&mut self.triggered_conts_buf);
         triggered_conts.clear();
@@ -825,7 +833,33 @@ impl Simulator {
         if !ranks.is_empty() {
             self.order_wakeups_by_rank(&mut triggered_conts, ranks);
         }
+        if !early.is_empty() {
+            // Woken by an earlier trigger in this slot: they resume first.
+            triggered_conts.splice(0..0, early);
+        }
         triggered_conts
+    }
+
+    /// A trigger is about to toggle named-event signal `id` (§15.5.2).
+    ///
+    /// A parked `@(e)` waiter sees a trigger as a change of the event's
+    /// signal against the value it captured on parking, so a second toggle
+    /// before the next drain would put the signal back and hide both
+    /// triggers: the waiter stayed parked although `e` was triggered while
+    /// it waited. Triggering an event unblocks every process waiting on it
+    /// (§15.5.2, §9.4.2), so when the signal has already been toggled since
+    /// the last drain, drain now -- waking the waiters of the earlier
+    /// trigger -- and keep their continuations for the next drain to run.
+    pub(super) fn note_event_toggle(&mut self, id: usize) {
+        if self.event_waiters.is_empty() || self.event_waiters.draining {
+            return;
+        }
+        let id32 = id as u32;
+        if self.event_waiters.toggled_events.contains(&id32) {
+            let woken = self.drain_triggered_event_waiters();
+            self.event_waiters.early_woken = woken;
+        }
+        self.event_waiters.toggled_events.push(id32);
     }
 
     /// `XEZIM_WAITER_INDEX_SHADOW=1`: every waiter is examined, and an
