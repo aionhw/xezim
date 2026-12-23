@@ -835,7 +835,6 @@ mod proc_assign_nba_mask;
 mod proc_assign_nba_packed_wide;
 #[path = "scheduling/proc_assign_nba_wide_partial.rs"]
 mod proc_assign_nba_wide_partial;
-
 #[path = "scheduling/event_double_trigger_wakeup.rs"]
 mod event_double_trigger_wakeup;
 #[path = "scheduling/assertion_action_writes.rs"]
