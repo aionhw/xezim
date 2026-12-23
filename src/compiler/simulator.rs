@@ -484,6 +484,36 @@ macro_rules! arm_edge_readers {
     }};
 }
 
+/// §4.9.4/§10.4.2: re-arm the gateable edge blocks that write a signal
+/// whose value just changed. A gateable block skips an edge while none of
+/// its inputs was written, which holds only while nothing else writes its
+/// outputs: a store from another process, a force or a deposit leaves the
+/// output where the block, run again, would put its own value back. The
+/// block's own stores (`arm_own_block`) leave it asleep. One length and bit
+/// test for a signal no gateable block writes. The block's input snapshot
+/// is dropped too: with `XEZIM_ARMED_EDGE=0` (no armed bits) and in the
+/// shadow mode, an unchanged snapshot would skip the edge.
+macro_rules! arm_edge_writers {
+    ($self:ident, $id:expr_2021) => {{
+        let __aw_id = $id;
+        if (__aw_id >> 6) < $self.armed_output_bitmap.len()
+            && ($self.armed_output_bitmap[__aw_id >> 6] >> (__aw_id & 63)) & 1 != 0
+        {
+            let (lo, hi) = $self.armed_output_ranges[__aw_id];
+            let own = $self.arm_own_block as usize;
+            for k in lo as usize..hi as usize {
+                let bi = $self.armed_output_blocks[k] as usize;
+                if bi != own {
+                    $self.edge_block_snap_valid[bi] = false;
+                    if let Some(armed) = $self.edge_block_armed.get_mut(bi) {
+                        *armed |= EDGE_ARMED;
+                    }
+                }
+            }
+        }
+    }};
+}
+
 /// The bookkeeping of a completed store into `signal_table[id]` (`changed`:
 /// whether the stored value differs from the one it replaced). Clocked
 /// readers are armed separately so a whole-value write can use the old value.
@@ -491,6 +521,9 @@ macro_rules! write_sig_done {
     ($self:ident, $id:expr_2021, $changed:expr_2021) => {{
         let __wsig_id = $id;
         let __wsig_changed = $changed;
+        if __wsig_changed {
+            arm_edge_writers!($self, __wsig_id);
+        }
         // Expression-backed procedural assignments use per-signal
         // generations as their sensitivity set. Keep the usual no-active-
         // assignment path to one branch; only real value changes advance
@@ -5027,6 +5060,26 @@ pub struct Simulator {
     /// of a flop output variable (the block that WRITES the forced output must
     /// be re-armed so it re-drives `q` on the next clock edge).
     edge_block_write_pairs: Vec<(u32, u32)>,
+    /// One bit per signal id (u64 words): is it written by a gateable edge
+    /// block? A changed store re-arms those blocks (`arm_edge_writers!`).
+    armed_output_bitmap: Vec<u64>,
+    /// Start/end in `armed_output_blocks`, per signal id.
+    armed_output_ranges: Vec<(u32, u32)>,
+    armed_output_blocks: Vec<u32>,
+    /// The gateable edge block whose own stores are landing (it runs, or
+    /// its queued NBAs commit), or `u32::MAX`: `arm_edge_writers!` leaves
+    /// it asleep.
+    arm_own_block: u32,
+    /// `nba_fast` length when the running gateable block started, or
+    /// `u32::MAX` outside one: an NBA it merges into an older entry marks
+    /// that entry as no longer only its owner's (`nba_own_taint`).
+    nba_own_cur_start: u32,
+    /// `(start, end, block)`: the `nba_fast` entries a gateable block
+    /// queued in this NBA window.
+    nba_own_ranges: Vec<(u32, u32, u32)>,
+    /// `nba_fast` entries of `nba_own_ranges` that another process then
+    /// merged an NBA into: they commit as nobody's own.
+    nba_own_taint: Vec<u32>,
     /// Edge blocks whose work was folded into a merged block: their
     /// sensitivities are cleared, so they never fire again. The skip census
     /// must ignore them wholesale — counting their ORIGINAL statement's

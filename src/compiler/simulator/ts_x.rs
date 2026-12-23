@@ -120,7 +120,7 @@ impl Simulator {
     }
 
     fn ts_range_store_nba_xz(&mut self, id: usize, lo: u32, hi: u32, v: u64, x: u64) {
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             let target = &mut self.nba_fast[i].value;
             let (base_v, base_x) = target.raw_bits();
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, v, x, lo, hi);
@@ -151,7 +151,7 @@ impl Simulator {
 
     fn ts_wide_range_store_nba_xz(&mut self, id: usize, lo: u32, hi: u32, v: u64, x: u64) {
         let n = (hi - lo + 1) as usize;
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             self.nba_fast[i].value.splice_bits64(lo as usize, v, x, n);
             super::bytecode_runtime::nba_mask_union_range(
                 &mut self.nba_fast[i], self.signal_widths[id], lo as i64, hi as i64,

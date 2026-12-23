@@ -87,7 +87,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.9: Simulator::has_static_class_arrays.
 // §9.4.3: ClassLayout::write_keys and ::coll_write_keys and Simulator::cond_waiter_gate hold
 // name hashes, not filter bits.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4a";
+// §4.9.4: Simulator::armed_output_*.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4b";
 
 #[derive(Default)]
 struct Session {
@@ -1478,6 +1479,9 @@ checkpoint_state!(
     armed_input_blocks,
     armed_input_masks,
     armed_input_ranges,
+    armed_output_bitmap,
+    armed_output_blocks,
+    armed_output_ranges,
     array_elem_ids,
     array_local_packed_dims,
     assert_ctl,

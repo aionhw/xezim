@@ -1124,7 +1124,7 @@ impl Simulator {
             // two UDPs driving different BITS of one output word must merge
             // rather than the second clone losing the first's bit. Keeping
             // the entry indexed also lets the RTL NBA paths find it.
-            if let Some(i) = self.nba_fast_index.latest(id) {
+            if let Some(i) = self.nba_latest_slot(id) {
                 let entry = &mut self.nba_fast[i];
                 entry.value.set_bit_code(bit, new_code);
                 super::bytecode_runtime::nba_mask_union_bit(entry, self.signal_widths[id], bit);

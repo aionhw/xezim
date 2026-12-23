@@ -3979,7 +3979,7 @@ impl Simulator {
                 Insn::NbaAssignConst(b_nba_assign_const2) => {let (sig_id, k, _width) = (&b_nba_assign_const2.signal_id, &b_nba_assign_const2.val, &b_nba_assign_const2.width);
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
-                    if let Some(i) = self.nba_fast_index.get(*sig_id) {
+                    if let Some(i) = self.nba_slot(*sig_id) {
                         // §10.4.2 last-write-wins. A value already QUEUED for
                         // this signal in this time step is what it will become,
                         // so the elision below must not compare against
@@ -4138,7 +4138,7 @@ impl Simulator {
                     // signal is what it will become, so the elision must not
                     // compare against the stale signal_table value — overwrite
                     // the queued entry instead.
-                    if let Some(i) = self.nba_fast_index.get(*sig_id) {
+                    if let Some(i) = self.nba_slot(*sig_id) {
                         self.nba_fast[i].value = val;
                         self.nba_fast[i].mask = None;
                     } else {
@@ -4190,7 +4190,7 @@ impl Simulator {
                     let Some(idx) = self.signal_table[*idx_sig as usize].to_index() else {
                         let val = miss_val();
                         let sig_id = *sig_id as usize;
-                        if let Some(i) = self.nba_fast_index.get(sig_id) {
+                        if let Some(i) = self.nba_slot(sig_id) {
                             self.nba_fast[i].value = val;
                             self.nba_fast[i].mask = None;
                         } else if self.signal_table[sig_id] != val || !self.nba_queue.is_empty() {
@@ -4223,7 +4223,7 @@ impl Simulator {
                         None => miss_val(),
                     };
                     let sig_id = *sig_id as usize;
-                    if let Some(i) = self.nba_fast_index.get(sig_id) {
+                    if let Some(i) = self.nba_slot(sig_id) {
                         self.nba_fast[i].value = val;
                         self.nba_fast[i].mask = None;
                     } else {
@@ -4272,7 +4272,7 @@ impl Simulator {
                     }
                     if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             let (base_v, base_x) = target.raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
@@ -4308,7 +4308,7 @@ impl Simulator {
                                 mask: Some(nba_mask),
                             });
                         }
-                    } else if let Some(i) = self.nba_fast_index.get(id) {
+                    } else if let Some(i) = self.nba_slot(id) {
                         let target = &mut self.nba_fast[i].value;
                         target.copy_bits_from(low as usize, &val, 0, w as usize);
                         nba_mask_union_range(
@@ -4387,7 +4387,7 @@ impl Simulator {
                         });
                     } else if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             let (base_v, base_x) = target.raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
@@ -4417,7 +4417,7 @@ impl Simulator {
                             });
                         }
                     } else {
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             target.copy_bits_from(low as usize, &val, 0, copy_count);
                             nba_mask_union_range(
@@ -4448,7 +4448,7 @@ impl Simulator {
                             self.vm_regs[*val_reg as usize].get_bit(0),
                             self.signal_two_state.get(id).copied().unwrap_or(false),
                         );
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             self.nba_fast[i].value.set_bit(idx, bit);
                             nba_mask_union_bit(&mut self.nba_fast[i], self.signal_widths[id], idx);
                         } else {
@@ -5112,7 +5112,7 @@ impl Simulator {
                                 let (bv, bx) = val.raw_bits();
                                 self.queue_packed_nba(eid, bv, bx);
                             }
-                        } else if let Some(i) = self.nba_fast_index.get(eid) {
+                        } else if let Some(i) = self.nba_slot(eid) {
                             self.nba_fast[i].value = val;
                             self.nba_fast[i].mask = None;
                         } else {
@@ -5253,7 +5253,7 @@ impl Simulator {
                             // current value while an earlier NBA sat queued.
                             let mut v = val.resize_for_assign(sig_w);
                             v.is_signed = self.signal_signed[eid];
-                            if let Some(i) = self.nba_fast_index.get(eid) {
+                            if let Some(i) = self.nba_slot(eid) {
                                 self.nba_fast[i].value = v;
                                 self.nba_fast[i].mask = None;
                             } else {
@@ -5270,7 +5270,7 @@ impl Simulator {
                                 });
                             }
                         } else {
-                            if let Some(i) = self.nba_fast_index.get(eid) {
+                            if let Some(i) = self.nba_slot(eid) {
                                 let target = &mut self.nba_fast[i].value;
                                 for bit_pos in low..=high_eff {
                                     target.set_bit(
