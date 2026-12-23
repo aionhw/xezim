@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a variable declared in a generate block by the parameters of every
+  scope around the block in a compiled array query (`$size(u.g.mem, 2)`). It
+  took the top module's parameter of the same name, or 0 (§20.7, §23.10,
+  §27.5).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
