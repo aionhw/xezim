@@ -1379,6 +1379,229 @@ fn test_sv2023_unique_if_no_match_with_else_ok() {
 }
 
 #[test]
+fn test_sv2023_unique_if_always_comb_glitch_immunity() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1: unique-if violation reports are deferred to
+    // the Observed region and flushed when an always_comb re-executes on a
+    // dependent-signal transition in the same time step.
+    //
+    // At t=1, `a` transitions 0->1 while `not_a` is still 1 (updated via NBA
+    // in `always @(a)`). The `always_comb` block runs first with a=1, not_a=1
+    // (transient overlap), queuing a pending report; then `not_a <= !a` commits
+    // in the same time step and reschedules `always_comb`, flushing the pending
+    // report before Observed. The re-evaluation passes with a=1, not_a=0.
+    // (`pass()` keeps the `unique if` on the interpreted path without altering
+    // the bytecode compiler's perf-compat decision.)
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            always_comb begin : a1
+                unique if (pass(a))
+                    z = a | b;
+                else if (pass(not_a))
+                    z = a | c;
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2")),
+        "zero-delay glitch in always_comb must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=1"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_case_glitch_immunity() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3.1: unique-case violation reports follow the same
+    // Observed-region deferral and flush-point rules as §12.4.2.1.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            always_comb begin : a1
+                unique case (1'b1)
+                    pass(a):     z = b;
+                    pass(not_a): z = c;
+                endcase
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.5.3")),
+        "zero-delay glitch in unique case must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=0"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_if_event_resume_flush() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1: a procedure suspended on an event control (@)
+    // that resumes in the same time step reaches a flush point and discards
+    // its pending violation reports.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            initial forever begin : a1
+                @(a or not_a or b or c);
+                unique if (a)
+                    z = a | b;
+                else if (not_a)
+                    z = a | c;
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2")),
+        "zero-delay glitch on @event resume must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=1"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_if_persistent_violation_and_process_isolation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1 / §12.4.2.2:
+    // 1. A genuine (non-glitch) overlap that persists into the Observed region
+    //    matures and is reported once (no spurious duplicates).
+    // 2. A flush point on an independent process `b2` in the same time step
+    //    does NOT discard process `b1`'s pending violation report.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, not_a, p, q, z1, z2;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            // b1: persistent overlap when p==1 && q==1 (at t=1).
+            always_comb begin : b1
+                unique if (pass(p))
+                    z1 = 1'b1;
+                else if (pass(q))
+                    z1 = 1'b0;
+            end
+
+            // b2: glitches at t=1 (a=1, not_a=1) then flushes on not_a<=0.
+            always_comb begin : b2
+                unique if (pass(a))
+                    z2 = 1'b1;
+                else if (pass(not_a))
+                    z2 = 1'b0;
+            end
+
+            initial begin
+                a = 0; p = 1; q = 0;
+                #1;
+                a = 1; p = 1; q = 1;
+                #1;
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let violations: Vec<&str> = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .filter(|m| m.contains("§12.4.2"))
+        .collect();
+    assert_eq!(
+        violations.len(),
+        1,
+        "expected exactly 1 matured violation from b1 (b2 glitch flushed, b1 preserved): {:?}",
+        violations
+    );
+    assert!(
+        violations[0].contains("unique") && violations[0].contains("multiple"),
+        "unexpected violation text: {:?}",
+        violations
+    );
+}
+
+#[test]
 fn test_sv2023_type_param_extends_constraint() {
     sv_parser::set_sv2023(true);
     // IEEE 1800-2023 §6.20.2.1: type parameter with `extends` constraint.

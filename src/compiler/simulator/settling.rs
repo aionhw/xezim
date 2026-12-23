@@ -1179,7 +1179,7 @@ impl Simulator {
                 // None would inherit the last scheduled process's timescale.
                 let saved_ts = self.timescale_scope_override.take();
                 self.timescale_scope_override = Some(scope_hint.clone().unwrap_or_default());
-                if !self.deferred_asserts.is_empty() {
+                if !self.deferred_asserts.is_empty() || !self.pending_unique_violations.is_empty() {
                     if let Some(pid) = always_pid {
                         self.flush_deferred_reports(pid);
                     }
@@ -1385,7 +1385,10 @@ impl Simulator {
                 } else {
                     None
                 };
-                if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                if compiled.has_fallback
+                    && (!self.deferred_asserts.is_empty()
+                        || !self.pending_unique_violations.is_empty())
+                {
                     if let Some(pid) = entry.cold.always_pid {
                         self.flush_deferred_reports(pid);
                     }
@@ -3432,7 +3435,10 @@ impl Simulator {
                             {
                                 continue;
                             }
-                            if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                            if compiled.has_fallback
+                                && (!self.deferred_asserts.is_empty()
+                                    || !self.pending_unique_violations.is_empty())
+                            {
                                 if let Some(pid) = entries[eidx].cold.always_pid {
                                     self.flush_deferred_reports(pid);
                                 }

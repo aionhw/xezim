@@ -5648,6 +5648,7 @@ impl Simulator {
             pending_strobes: Vec::new(),
             pending_observed: Vec::new(),
             deferred_asserts: Vec::new(),
+            pending_unique_violations: Vec::new(),
             assert_ctl_on: false,
             assert_ctl: None,
             typedef_layouts_by_width: None,

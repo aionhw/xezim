@@ -478,7 +478,7 @@ impl Simulator {
                     if match_count > 1
                         && !matches!(unique_priority, Some(UniquePriority::Priority))
                     {
-                        self.record_output(format!(
+                        self.queue_unique_violation(format!(
                             "[SV-2023 §12.5.3] {} case: multiple items matched ({})",
                             qual, match_count
                         ));
@@ -489,7 +489,7 @@ impl Simulator {
                             Some(UniquePriority::Unique) | Some(UniquePriority::Priority)
                         )
                     {
-                        self.record_output(format!(
+                        self.queue_unique_violation(format!(
                             "[SV-2023 §12.5.3] {} case: no item matched and no default",
                             qual
                         ));
@@ -3564,7 +3564,7 @@ impl Simulator {
                 Some(UniquePriority::Priority) => "priority",
                 None => "",
             };
-            self.record_output(format!(
+            self.queue_unique_violation(format!(
                 "[SV-2023 §12.4.2] {} if: multiple conditions true ({})",
                 qual, true_count
             ));
@@ -3581,7 +3581,7 @@ impl Simulator {
                 Some(UniquePriority::Priority) => "priority",
                 None => "",
             };
-            self.record_output(format!(
+            self.queue_unique_violation(format!(
                 "[SV-2023 §12.4.2] {} if: no condition matched and no else",
                 qual
             ));

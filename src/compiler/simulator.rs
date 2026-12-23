@@ -1628,6 +1628,11 @@ pub struct Simulator {
     pending_observed: Vec<ObservedProbe>,
     /// §16.4 deferred immediate assertion reports awaiting maturity.
     deferred_asserts: Vec<DeferredReport>,
+    /// §12.4.2.1 / §12.5.3.1: pending unique/unique0/priority `if`/`case`
+    /// violation reports awaiting maturity in the Observed region. Each entry
+    /// is `(pid, message)` so a flush point on `pid` discards only that
+    /// process's pending reports.
+    pending_unique_violations: Vec<(usize, String)>,
     /// §20.12: an assertion control is in force (the control log is not
     /// empty); every assertion path tests only this until then.
     assert_ctl_on: bool,

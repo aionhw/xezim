@@ -294,8 +294,12 @@ impl Simulator {
         }
         // Loops in the `final` blocks below run to completion again.
         super::interrupt::end_loop_stop();
-        // §16.4: reports of the last time slot (or, after $finish, notes),
-        // before the clock moves to a `run <time>` stop point.
+        // §16.4 & §12.4.2.1 / §12.5.3.1: reports of the last time slot (or,
+        // after $finish, notes), before the clock moves to a `run <time>`
+        // stop point.
+        if !self.pending_unique_violations.is_empty() {
+            self.drain_pending_unique_violations();
+        }
         if !self.deferred_asserts.is_empty() {
             self.mature_deferred_observed();
             self.mature_deferred_final();
