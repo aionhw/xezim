@@ -621,8 +621,22 @@ macro_rules! write_sig {
         // LRM §9.3.1: skip writes to forced signals. The `is_empty` guard
         // keeps the common no-force case to one branch — `contains_key`
         // hashes the id even when the map is empty, and this macro runs on
-        // EVERY signal write (measured ~2% of c906 memcpy cycles).
-        if $self.forced_signals.is_empty() || !$self.forced_signals.contains_key(&__wsig_id) {
+        // EVERY signal write (measured ~2% of c906 memcpy cycles). §10.6.2:
+        // a variable a force holds only in part (`force v.x = 1`) takes the
+        // store on its other bits (`PartialForce::pin_store`).
+        if $self.forced_signals.is_empty()
+            || match $self.forced_signals.get_mut(&__wsig_id) {
+                None => true,
+                Some(__wsig_fv) => {
+                    !$self.force_active_ids.contains(&__wsig_id)
+                        && !$self.proc_assign_signals.contains_key(&__wsig_id)
+                        && $self
+                            .partial_forces
+                            .get_mut(&__wsig_id)
+                            .is_some_and(|__pf| __pf.pin_store(&mut __wsig_val, __wsig_fv))
+                }
+            }
+        {
             let __wsig_changed = $self.signal_table[__wsig_id] != __wsig_val;
             if __wsig_id < $self.signal_has_xz.len() {
                 $self.signal_has_xz[__wsig_id] = if __wsig_val.raw_bits().1 != 0 {
@@ -1408,6 +1422,19 @@ pub struct Simulator {
     /// (`vpi_api::port_net_peers`); built on the first VPI deposit.
     #[serde(skip)]
     port_net_peers: Option<HashMap<usize, Rc<[usize]>>>,
+    /// The ids that a collapsed port connection shares between a net and a
+    /// variable (`port_aliases`, §23.3.3); built on first use
+    /// (`port_net_over_variable`).
+    #[serde(skip)]
+    port_variable_nets: Option<HashSet<usize>>,
+    /// The ids whose part force `refresh_partial_force` is recomputing: a
+    /// driver it runs can settle back into the refresh of the same id.
+    #[serde(skip)]
+    partial_force_refreshing: HashSet<usize>,
+    /// Set once no part force keeps the value of a port net's variable
+    /// (`PartialForce::stored`, §23.3.3), so `store_into_port_forced`
+    /// returns at once; cleared when one is made.
+    port_shadow_none: bool,
     /// §23.3.3, §6.8: whether each renamed input port's formal is 2-state,
     /// by the formal's path without the top module's prefix (from
     /// `ElaboratedModule::input_port_actuals`); see `alias_t0_kind`.
@@ -3050,6 +3077,10 @@ pub struct Simulator {
     randomize_subset: Option<HashSet<String>>,
     settling: bool,
     in_edge_block: bool,
+    /// Above 0 while the right-hand side of a force or a procedural
+    /// continuous assign is evaluated (`eval_override`): a settle then
+    /// refreshes no override.
+    override_rhs_depth: u32,
     /// True while waiter CONTINUATIONS resumed inline in the active region
     /// (blocks-first mode) execute. Their writes happen AFTER this pass's
     /// edge detection, so — exactly like writes made inside an edge block —
@@ -4064,6 +4095,23 @@ pub struct Simulator {
     local_meta_reapplies: u64,
     local_meta_swaps: u64,
     local_meta_scans: u64,
+    /// `release`/`deassign` statements that found no override active
+    /// anywhere and returned at once (`[PROF] release_noop_skips`), and those
+    /// that resolved their target (`release_target_walks`), §10.6. Of
+    /// those, the ones that evaluated an index of their target
+    /// (`release_index_evals`), §10.6.2.
+    release_noop_skips: u64,
+    release_target_walks: u64,
+    release_index_evals: u64,
+    /// A `force` or procedural `assign` whose target no override table
+    /// records (`force a[i] = 1`, a variable's bit at a run-time index)
+    /// landed as a plain write since the edge blocks were last all re-armed.
+    /// Its `release` still re-arms them all, so a `release` takes the full
+    /// path while this is set (§10.6.1, §10.6.2). That re-arm changes no
+    /// value: a store into a skipped flop's output already wakes the flop
+    /// (§4.9.4), so in either edge gate mode only the counts of edge blocks
+    /// run and skipped depend on this flag.
+    untracked_override_write: bool,
     /// SV-2023: blocked mailbox `get`/`peek` proxies keyed by mailbox handle.
     /// Each waiter records the suspended process pid, the destination lvalue
     /// expression to receive the value, and the post-get continuation

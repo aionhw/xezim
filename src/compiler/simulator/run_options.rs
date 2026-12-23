@@ -348,7 +348,17 @@ fn vpi_lib_paths() -> &'static Mutex<Vec<String>> {
 pub unsafe fn set_vpi_libs(paths: &[String]) {
     if let Ok(mut guard) = vpi_lib_paths().lock() {
         *guard = paths.to_vec();
+        VPI_LIBS_SET.store(!paths.is_empty(), Ordering::Relaxed);
     }
+}
+
+/// Whether the list `set_vpi_libs` stored names a library, kept beside it
+/// so a check on a hot path takes no lock and copies no list.
+static VPI_LIBS_SET: AtomicBool = AtomicBool::new(false);
+
+/// `!configured_vpi_libs().is_empty()`, without the lock and the copy.
+pub(super) fn vpi_libs_configured() -> bool {
+    VPI_LIBS_SET.load(Ordering::Relaxed)
 }
 
 pub(super) fn configured_vpi_libs() -> Vec<String> {

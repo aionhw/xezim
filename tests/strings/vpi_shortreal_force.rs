@@ -7,6 +7,8 @@ module top;
   import "DPI-C" context function void force_values();
   import "DPI-C" context function void reforce_values();
   import "DPI-C" context function void release_values();
+  import "DPI-C" context function void force_bits();
+  import "DPI-C" context function void release_bits();
   import "DPI-C" context function void check_shortreal_edges();
 
   nettype shortreal ShortNet;
@@ -17,13 +19,18 @@ module top;
   ShortNet sn;
   RealNet rn;
   logic [7:0] bits;
+  logic [3:0] nibble = 4'h0;
+  logic [7:0] held_drive;
+  wire [7:0] held = held_drive;
   assign sn = shortreal'(drive);
   assign rn = drive;
 
   initial begin
     #1;
     force sv_forced = 16777216.25;
+    force bits[3:0] = nibble;
     force_values();
+    bits = 8'h00;
     if (deposited != 16777216.0 || sv_forced != 16777216.0)
       $fatal(1, "shortreal deposit or SV force: %.17g %.17g", deposited, sv_forced);
 
@@ -46,6 +53,44 @@ module top;
     payload.member = 5.0;
     if (sr != 4.0 || payload.member != 5.0)
       $fatal(1, "released variables did not accept assignments: %.17g %.17g", sr, payload.member);
+    // The VPI force replaced the force of bits[3:0], so its release leaves none.
+    bits = 8'h3c;
+    nibble = 4'hf;
+    #1;
+    if (bits !== 8'h3c)
+      $fatal(1, "a part force outlived the VPI force and release: %h", bits);
+
+    // §10.6.2: a part force after the VPI force replaces it on those bits only.
+    held_drive = 8'h10;
+    force_bits();
+    force bits[0] = 1'b0;
+    force held[0] = 1'b0;
+    bits = 8'h01;
+    held_drive = 8'h21;
+    #1;
+    if (bits !== 8'ha4 || held !== 8'ha4)
+      $fatal(1, "a part force lifted the VPI force: %h %h", bits, held);
+    release bits[0];
+    release held[0];
+    bits = 8'h03;
+    #1;
+    if (bits !== 8'ha5 || held !== 8'ha5)
+      $fatal(1, "the VPI force lost bits at a part release: %h %h", bits, held);
+    release_bits();
+    bits = 8'h03;
+    #1;
+    if (bits !== 8'h03 || held !== 8'h21)
+      $fatal(1, "bits still forced after the VPI release: %h %h", bits, held);
+
+    // §10.6.1: an `assign` below the VPI force drives again at its release.
+    assign bits = held_drive;
+    force_bits();
+    held_drive = 8'h42;
+    #1;
+    if (bits !== 8'ha5) $fatal(1, "an assign lifted the VPI force: %h", bits);
+    release_bits();
+    #1;
+    if (bits !== 8'h42) $fatal(1, "the assign did not resume: %h", bits);
 
     check_shortreal_edges();
     $display("SHORTREAL_FORCE_PASS");
@@ -104,6 +149,18 @@ void force_values(void) {
     }
 }
 
+void force_bits(void) {
+    const char *const names[] = {"top.bits", "top.held"};
+    s_vpi_value bits = { .format = vpiIntVal, .value.integer = 0xa5 };
+    for (size_t i = 0; i < 2; ++i) {
+        vpiHandle h = find_signal(names[i]);
+        if (h) {
+            vpi_put_value(h, &bits, NULL, vpiForceFlag);
+            vpi_free_object(h);
+        }
+    }
+}
+
 void reforce_values(void) {
     s_vpi_value negative = { .format = vpiRealVal, .value.real = -16777216.25 };
     s_vpi_value integer = { .format = vpiIntVal, .value.integer = 16777217 };
@@ -126,6 +183,12 @@ void release_values(void) {
         release_signal(shortreal_targets[i]);
     }
     release_signal("top.rn");
+    release_signal("top.bits");
+}
+
+void release_bits(void) {
+    release_signal("top.bits");
+    release_signal("top.held");
 }
 
 void check_shortreal_edges(void) {

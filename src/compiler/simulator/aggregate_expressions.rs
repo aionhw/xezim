@@ -7354,7 +7354,7 @@ impl Simulator {
         Self::signed_int32(result)
     }
 
-    fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
+    pub(super) fn eval_bound_query(&mut self, sn: &str, raw_arg: &Expression, dim: usize) -> Value {
         let arg = Self::unwrap_type_op(raw_arg);
         // §8.25, §20.7: `p#(3)::SQ` is that specialization's array.
         if let Some((spec, flat)) = self.spec_static_nd_chain(arg) {

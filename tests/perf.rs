@@ -118,6 +118,10 @@ mod class_spec_caching;
 mod struct_operand_type_probe;
 #[path = "perf/struct_member_read_copies.rs"]
 mod struct_member_read_copies;
+#[path = "perf/release_idle_state.rs"]
+mod release_idle_state;
+#[path = "perf/release_without_overrides.rs"]
+mod release_without_overrides;
 #[path = "perf/instance_packed_member_reads.rs"]
 mod instance_packed_member_reads;
 #[path = "perf/array_elem_dyn_bit_store.rs"]

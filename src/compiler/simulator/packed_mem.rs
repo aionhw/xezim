@@ -378,6 +378,11 @@ impl PackedMem {
         changed
     }
 
+    /// Whether any cell is under a `force` (§10.6.2).
+    pub(crate) fn any_forced(&self) -> bool {
+        !self.forced.is_empty()
+    }
+
     /// §10.6.2 `release`: the cell keeps its value (a variable) and takes
     /// ordinary stores again.
     pub(crate) fn release_forced(&mut self, id: usize) {
