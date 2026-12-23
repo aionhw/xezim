@@ -1080,3 +1080,5 @@ mod ch6_state_real_lifetime;
 mod ch6_typedef_params;
 #[path = "types/enum_ch6_semantics.rs"]
 mod enum_ch6_semantics;
+#[path = "types/member_select_width.rs"]
+mod member_select_width;

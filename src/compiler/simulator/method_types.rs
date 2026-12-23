@@ -578,6 +578,22 @@ impl Simulator {
                         }
                     }
                 }
+                // §7.4.1: a part-select of a member below an index
+                // (`v[1].nx[0+:1]`, `v.m[1].tw[0][1:0]`) counts elements of
+                // the member's declared type.
+                let mut member: &Expression = rs_base;
+                while let ExprKind::Index { expr: inner, .. } = &member.kind {
+                    member = inner;
+                }
+                if matches!(member.kind, ExprKind::MemberAccess(_))
+                    && self.needs_declared_packed_access(rs_base)
+                    && let Some(access) = self.declared_packed_access(rs_base)
+                    && access.unpacked == 0
+                    && let Some(&(l, r)) = access.dimensions.first()
+                {
+                    let elems = (l.abs_diff(r) + 1) as u32;
+                    return count.saturating_mul(access.width / elems);
+                }
                 // §7.4.3: after an index the labels count ELEMENTS of the
                 // next dimension — `a[1][4:2]` on `logic [3:0][5:0][7:0] a`
                 // is 24 bits, the context its RHS is evaluated in (§11.6.1).
