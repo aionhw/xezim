@@ -185,6 +185,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   shifts by 64 in a no-op guard, and `0 ** negative` yields all-x per
   Table 11-4 instead of `0`.
 
+- A flop that the edge gate skips while its inputs hold runs again at its next
+  edge once another process stores into what it writes: a whole, bit, part or
+  member store, or a store from a task. It kept the stored value until one of
+  its inputs changed. Its own stores and NBAs leave it asleep, so an idle bank
+  of flops stays skipped (§4.9.4, §10.4.2).
+
 **Performance**
 
 - Keep compilation-unit binds in one elaboration pass when their only

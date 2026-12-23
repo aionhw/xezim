@@ -307,7 +307,7 @@ impl Simulator {
         if oob_write_discard(high as i64, low as i64, sig_w) {
             return;
         }
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             let target = &mut self.nba_fast[i].value;
             for bit_pos in low..=high_eff {
                 target.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
@@ -355,7 +355,7 @@ impl Simulator {
             (0, _) => LogicBit::X,
             _ => LogicBit::Z,
         };
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             self.nba_fast[i].value.set_bit(idx, bit);
             if let Some(existing_mask) = &mut self.nba_fast[i].mask {
                 if existing_mask.width != self.signal_widths[id] {

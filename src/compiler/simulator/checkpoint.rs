@@ -85,7 +85,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
 // §12.7.3: a foreach whose body waits retains its struct-keyed loop variable.
 // §8.9: Simulator::has_static_class_arrays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x48";
+// §4.9.4: Simulator::armed_output_*.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x49";
 
 #[derive(Default)]
 struct Session {
@@ -1476,6 +1477,9 @@ checkpoint_state!(
     armed_input_blocks,
     armed_input_masks,
     armed_input_ranges,
+    armed_output_bitmap,
+    armed_output_blocks,
+    armed_output_ranges,
     array_elem_ids,
     array_local_packed_dims,
     assert_ctl,
