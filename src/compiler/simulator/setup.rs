@@ -3212,10 +3212,16 @@ impl Simulator {
         // delta step the waiter_edge_ordering rule keeps at any time. Add the
         // prefixed spellings here; a name the set only gains never enables a
         // collapse, it can only inhibit one.
+        let mut walk_initial = Vec::new();
         for p in &self.module.pending_initial {
-            let (_, writes) = by_source
+            let (overrides, writes) = by_source
                 .entry(std::rc::Rc::as_ptr(&p.source) as usize)
                 .or_insert_with(|| super::elaborate::stmt_write_targets(&p.source));
+            // As for the lazy always blocks above: an override can name a
+            // port that stands for the net connected to it.
+            if !overrides.is_empty() {
+                walk_initial.push(p);
+            }
             for w in writes.iter() {
                 let head = w.split('.').next().unwrap_or(w);
                 if p.ctx.local_names.contains(head) {
@@ -3260,6 +3266,9 @@ impl Simulator {
                 }
                 for lazy in &walk_lazy {
                     visit(&lazy.materialize().stmt);
+                }
+                for p in &walk_initial {
+                    visit(&p.materialize_ref().stmt);
                 }
             },
         );

@@ -122,3 +122,31 @@ endmodule
     assert!(text.contains("D v=0 w=00 dv=0 dw=00"), "{text}");
     assert!(text.contains("E v=0 dv=1 z=0"), "{text}");
 }
+
+/// §23.3.3.2, §23.3.3.7: a force in an `initial` block below the top keeps to
+/// the port it names, or to the net that the port joins. The variable or net
+/// that a continuous assignment copies there keeps its own value.
+#[test]
+fn a_force_below_the_top_keeps_to_its_port() {
+    let text = run(r#"module leaf(input logic [7:0] d, output [7:0] q); assign q = d; endmodule
+module own(input wire [7:0] d);
+  initial begin #1 force d = 8'h33; #2 release d; end
+endmodule
+module mid;
+  logic [7:0] s = 8'hdc, p = 8'h7f; logic a = 0;
+  wire [7:0] sq, pq, src, net;
+  leaf u(s, sq); leaf v(p, pq); own w(net);
+  buf b[7:0](src, {8{a}});
+  assign net = src;
+  initial begin
+    #1 force u.d = 8'h33; force v.d[3:1] = 3'b001;
+    #1 $display("F %h %h %h, %h %h %h, %h %h", s, u.d, sq, p, v.d, pq, src, net);
+    #1 release u.d; release v.d[3:1];
+    #1 $display("R %h %h %h, %h %h %h, %h %h", s, u.d, sq, p, v.d, pq, src, net);
+  end
+endmodule
+module tb; mid i(); endmodule
+"#);
+    assert!(text.contains("F dc 33 33, 7f 73 73, 00 33"), "{text}");
+    assert!(text.contains("R dc dc dc, 7f 7f 7f, 00 00"), "{text}");
+}
