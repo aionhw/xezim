@@ -309,9 +309,14 @@ impl<'a> BytecodeCompiler<'a> {
     /// import it: the call stays on the interpreter. Outside such a body, the
     /// bare key.
     fn inlined_body_callee(&self, bare: String) -> Option<String> {
-        let Some(Some(pkg)) = self.inline_pkg_stack.last() else {
-            return Some(bare);
-        };
+        match self.inline_pkg_stack.last() {
+            Some(Some(pkg)) => self.pkg_body_callee(pkg, bare),
+            _ => Some(bare),
+        }
+    }
+
+    /// `inlined_body_callee` in the body of a subroutine that `pkg` declares.
+    pub(super) fn pkg_body_callee(&self, pkg: &str, bare: String) -> Option<String> {
         let declared = |pkg: &str| {
             let key = format!("{pkg}::{bare}");
             (self.functions.is_some_and(|f| f.contains_key(&key))
@@ -345,7 +350,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// when `P` names no local, signal or `P.name` instance subroutine. Not in
     /// a class method, whose class members would capture the inlined body's
     /// bare names.
-    fn package_callee_name(&self, pkg: &str, name: &str) -> Option<String> {
+    pub(super) fn package_callee_name(&self, pkg: &str, name: &str) -> Option<String> {
         let functions = self.functions?;
         if (self.method_mode && !self.free_function_mode)
             || self.local_var_regs.contains_key(pkg)
@@ -632,7 +637,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let qpfx = name.rsplit_once('.').map(|(p, _)| p.to_string());
         let ext = self.callee_ext_reads_ok(&name);
-        if !self.fn_is_pure_in_ext(&sfd, qpfx.as_deref(), ext) {
+        if !self.fn_is_pure_in_ext(&sfd, &name, ext) {
             return None;
         }
         let items: Vec<Statement> = match sfd.items.as_slice() {
@@ -1127,7 +1132,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut fn_pure = |me: &Self| -> bool {
             *fn_pure_memo.get_or_insert_with(|| {
                 let ext = me.callee_ext_reads_ok(&name);
-                me.fn_is_pure_in_ext(&fd, name.rsplit_once('.').map(|(p, _)| p), ext)
+                me.fn_is_pure_in_ext(&fd, &name, ext)
             })
         };
         // class-perf delegation: a callee that cannot be INLINED (impure, or
@@ -1367,8 +1372,7 @@ impl<'a> BytecodeCompiler<'a> {
         // (`allow_ext_reads = false`) and no other writable actual can alias
         // the same variable or mutate a `ref` actual's index.
         if fd.ports.iter().any(|p| p.direction == PortDirection::Ref) {
-            let prefix = name.rsplit_once('.').map(|(p, _)| p);
-            if !self.fn_is_pure_in_ext(&fd, prefix, false)
+            if !self.fn_is_pure_in_ext(&fd, &name, false)
                 || Self::ref_actuals_may_overlap(&fd.ports, args)
             {
                 self.bail("Expr_Call_ref_alias");
@@ -2988,8 +2992,7 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return false;
         }
-        let pfx = name.rsplit_once('.').map(|(p, _)| p);
-        if !self.fn_is_pure_in_ext(fd, pfx, self.callee_ext_reads_ok(&name)) {
+        if !self.fn_is_pure_in_ext(fd, &name, self.callee_ext_reads_ok(&name)) {
             return false;
         }
         let items: Vec<Statement> = match fd.items.as_slice() {

@@ -163,3 +163,6 @@ mod ascending_select_stores;
 
 #[path = "perf/hier_array_query_fold.rs"]
 mod hier_array_query_fold;
+
+#[path = "perf/package_purity.rs"]
+mod package_purity;

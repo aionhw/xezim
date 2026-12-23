@@ -191,6 +191,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Inline a package function whose body calls a function that has a
+  state-writing namesake elsewhere, or reads its package's parameter by its
+  bare name: the purity check now judges the body in its package (§26.3).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).
