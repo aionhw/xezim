@@ -219,6 +219,95 @@ impl<'de> serde::Deserialize<'de> for DelayedNbaQueue {
     }
 }
 
+#[cfg(test)]
+mod delayed_nba_queue_tests {
+    use super::*;
+
+    fn whole(id: usize) -> DelayedNba {
+        DelayedNba::Whole {
+            id,
+            val: Value::zero(1),
+        }
+    }
+
+    fn id_of(nba: &DelayedNba) -> usize {
+        match nba {
+            DelayedNba::Whole { id, .. } => *id,
+            DelayedNba::Partial(_) => usize::MAX,
+        }
+    }
+
+    /// Any insertion order reads back, and pops, in the order one ordered
+    /// map gives.
+    #[test]
+    fn matches_an_ordered_map() {
+        let mut q = DelayedNbaQueue::default();
+        let mut reference = std::collections::BTreeMap::new();
+        let mut seq = 0u64;
+        let mut now = 0u64;
+        let mut rng = 0x2545_f491_4f6c_dd1du64;
+        for step in 0..4000 {
+            rng ^= rng << 13;
+            rng ^= rng >> 7;
+            rng ^= rng << 17;
+            // Mostly one delay, sometimes a shorter or longer one.
+            let delay = match rng % 8 {
+                0 => 1,
+                1 => 1 + (rng >> 8) % 50,
+                _ => 10,
+            };
+            let key = (now + delay, seq);
+            seq += 1;
+            q.insert(key, whole(step));
+            reference.insert(key, step);
+            if rng % 3 == 0 {
+                now += 1 + (rng >> 16) % 4;
+                let mut got = Vec::new();
+                while let Some(nba) = q.pop_due(now) {
+                    got.push(id_of(&nba));
+                }
+                let mut want = Vec::new();
+                while let Some(e) = reference.first_entry() {
+                    if e.key().0 > now {
+                        break;
+                    }
+                    want.push(e.remove());
+                }
+                assert_eq!(got, want);
+            }
+            assert_eq!(q.len(), reference.len());
+            assert_eq!(q.first_key(), reference.keys().next().copied());
+            let order: Vec<_> = q.iter().map(|(k, _)| *k).collect();
+            let want: Vec<_> = reference.keys().copied().collect();
+            assert_eq!(order, want);
+        }
+        for (k, &v) in &reference {
+            assert_eq!(q.get(k).map(id_of), Some(v));
+        }
+    }
+
+    #[test]
+    fn encodes_as_the_map() {
+        let mut q = DelayedNbaQueue::default();
+        let mut reference = std::collections::BTreeMap::new();
+        for (i, key) in [(5, 0), (3, 1), (5, 2), (9, 3), (4, 4)].into_iter().enumerate() {
+            q.insert(key, whole(i));
+            reference.insert(key, whole(i));
+        }
+        let a = enc(&q);
+        let b = enc(&reference);
+        assert_eq!(a, b);
+        let (back, _): (DelayedNbaQueue, _) =
+            bincode::serde::decode_from_slice(&a, xezim_core::xez_bincode_decode_config())
+                .unwrap();
+        assert_eq!(enc(&back), b);
+    }
+
+    fn enc<T: serde::Serialize>(v: &T) -> Vec<u8> {
+        bincode::serde::encode_to_vec(v, xezim_core::xez_bincode_config()).unwrap()
+    }
+}
+
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct JoinWaiter {
     pub(super) parent_pid: usize,
