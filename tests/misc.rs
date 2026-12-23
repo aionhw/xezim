@@ -582,6 +582,8 @@ mod ref_args_alias;
 mod ref_struct_queue_and_local_shadow;
 #[path = "misc/sched_trace_orders_a_time_slot.rs"]
 mod sched_trace_orders_a_time_slot;
+#[path = "misc/scoped_timescale_wakes.rs"]
+mod scoped_timescale_wakes;
 #[path = "misc/severity_exit_status.rs"]
 mod severity_exit_status;
 #[path = "misc/sigterm_ends_stuck_runs.rs"]
