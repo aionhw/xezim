@@ -33,6 +33,14 @@ impl Simulator {
         lvalue: &Expression,
     ) -> Option<(String, u32, u32)> {
         let flat = self.flat_member_name(lvalue)?;
+        self.packed_struct_member_named(&flat)
+    }
+
+    /// `packed_struct_member_slice` of the member with the dotted name `flat`.
+    pub(in crate::compiler::simulator) fn packed_struct_member_named(
+        &self,
+        flat: &str,
+    ) -> Option<(String, u32, u32)> {
         for (i, _) in flat.rmatch_indices('.') {
             let (base, prefix) = (&flat[..i], &flat[i + 1..]);
             let Some(layout) = self.module.packed_struct_fields.get(base) else {

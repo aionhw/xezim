@@ -4081,16 +4081,31 @@ impl Simulator {
     /// `select_indices_plain`) evaluated once, in order, and replaced by its
     /// value (§11.4.1). An index that is x/z or does not fit in 64 bits
     /// selects nothing in a vector (§11.5.1): it sets `bad`, for the caller
-    /// to discard the write, and the indices after it still run.
+    /// to discard the write, and is replaced by an x, so the result does not
+    /// run it again. The indices after it still run.
     pub(super) fn freeze_select_indices(&mut self, e: &Expression, bad: &mut bool) -> Expression {
+        self.freeze_select_indices_but(e, bad, Self::init_is_plain)
+    }
+
+    /// `freeze_select_indices`, keeping the indices `keep` accepts as they
+    /// are.
+    pub(super) fn freeze_select_indices_but(
+        &mut self,
+        e: &Expression,
+        bad: &mut bool,
+        keep: fn(&Expression) -> bool,
+    ) -> Expression {
         let index = |sim: &mut Self, x: &Expression, bad: &mut bool| -> Box<Expression> {
-            if Self::init_is_plain(x) {
+            if keep(x) {
                 return Box::new(x.clone());
             }
             let v = sim.eval_expr(x);
             let Some(n) = v.to_i64().filter(|_| !v.has_xz()) else {
                 *bad = true;
-                return Box::new(x.clone());
+                return Box::new(Expression::new(
+                    ExprKind::Number(Box::new(NumberLiteral::UnbasedUnsized('x'))),
+                    x.span,
+                ));
             };
             Box::new(Expression::new(
                 ExprKind::Number(Box::new(NumberLiteral::Integer {
@@ -4105,21 +4120,21 @@ impl Simulator {
         };
         let kind = match &e.kind {
             ExprKind::Index { expr, index: i } => ExprKind::Index {
-                expr: Box::new(self.freeze_select_indices(expr, bad)),
+                expr: Box::new(self.freeze_select_indices_but(expr, bad, keep)),
                 index: index(self, i, bad),
             },
-            ExprKind::RangeSelect(bx_range_select3) => { let (expr, kind, left, right) = (&bx_range_select3.expr, &bx_range_select3.kind, &bx_range_select3.left, &bx_range_select3.right); ExprKind::RangeSelect(Box::new(RangeSelectData {
-                expr: Box::new(self.freeze_select_indices(expr, bad)),
-                kind: *kind,
-                left: index(self, left, bad),
-                right: index(self, right, bad),
-            })) },
-            ExprKind::MemberAccess(bx_member_access14) => { let (expr, member) = (&bx_member_access14.expr, &bx_member_access14.member); ExprKind::MemberAccess(Box::new(MemberAccessData {
-                expr: Box::new(self.freeze_select_indices(expr, bad)),
-                member: member.clone(),
-                scoped: false,
-            })) },
-            ExprKind::Paren(x) => return self.freeze_select_indices(x, bad),
+            ExprKind::RangeSelect(bx) => ExprKind::RangeSelect(Box::new(RangeSelectData {
+                expr: Box::new(self.freeze_select_indices_but(&bx.expr, bad, keep)),
+                kind: bx.kind,
+                left: index(self, &bx.left, bad),
+                right: index(self, &bx.right, bad),
+            })),
+            ExprKind::MemberAccess(bx) => ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(self.freeze_select_indices_but(&bx.expr, bad, keep)),
+                member: bx.member.clone(),
+                scoped: bx.scoped,
+            })),
+            ExprKind::Paren(x) => return self.freeze_select_indices_but(x, bad, keep),
             _ => return e.clone(),
         };
         Expression::new(kind, e.span)

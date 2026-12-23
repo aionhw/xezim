@@ -30,6 +30,13 @@ impl Simulator {
             self.recv_call_memo.truncate(held);
             return changed;
         }
+        // §10.6.2, §23.3.3: a store into a variable that a collapsed port
+        // connection shares with a net a force holds.
+        if !self.partial_forces.is_empty()
+            && let Some(changed) = self.store_into_port_forced(lhs, val)
+        {
+            return changed;
+        }
         if matches!(&lhs.kind, ExprKind::MemberAccess(__z)
                 if !matches!(&__z.expr.kind, ExprKind::Ident(h) if h.path.len() == 1))
             || matches!(&lhs.kind, ExprKind::Ident(h) if h.path.len() >= 3)

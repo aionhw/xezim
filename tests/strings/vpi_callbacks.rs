@@ -603,6 +603,66 @@ fn vpi_cb_force_release_assign_disable() {
     assert_eq!(got, want, "{out}");
 }
 
+const PORT_OVERRIDE_SV: &str = r#"
+`timescale 1ns/1ns
+module sub(input logic [3:0] d, output wire [3:0] q); assign q = ~d; endmodule
+module top;
+  reg [7:0] v = 1;
+  reg [7:0] src = 3;
+  wire [7:0] nt;
+  assign nt = src;
+  logic [3:0] pv = 3, w = 0;
+  wire [3:0] q;
+  sub u(pv, q);
+  initial begin
+    #1 force u.d = 4'h9;
+    $display("t=%0t q=%h", $time, q);
+    #1 release u.d;
+    $display("t=%0t q=%h", $time, q);
+    #1 force {u.d, w} = 8'h5a;
+    #1 release {u.d, w};
+    #1 force u.d[1:0] = 2'b10;
+    #1 release u.d[1:0];
+    #1 force {nt, w} = 12'h123;
+    #1 release {nt, w};
+    #1 $display("t=%0t pv=%h q=%h w=%h nt=%0d", $time, pv, q, w, nt);
+  end
+endmodule
+"#;
+
+/// §38.36.1, §23.3.3.2: a whole force or release of an input port connected
+/// to a variable reports cbForce and cbRelease on the port, alone and as a
+/// member of a concatenation; a part force of it reports neither, as for
+/// any part force. A release of a concatenation reports cbRelease for each
+/// whole member, as its force reports cbForce. The port's force and
+/// release, and every release of a concatenation, reported nothing. Icarus
+/// 13 prints the same `t=` lines and takes no cbForce or cbRelease, so the
+/// callback lines rest on §38.36.1 alone: the object is the one forced.
+#[test]
+fn vpi_cb_force_release_of_ports_and_concatenations() {
+    let (out, ok) = run("portoverride", OVERRIDE_C, PORT_OVERRIDE_SV, &[]);
+    assert!(ok, "{out}");
+    let got = lines_with(&out, &["CB ", "t=", "disable "]);
+    let want = vec![
+        "disable on a net: NULL",
+        "CB Force#all obj=d val=9 t=1",
+        "t=1 q=c",
+        "t=2 q=6",
+        "CB Release#all obj=d val=3 t=2",
+        "CB Force#all obj=w val=10 t=3",
+        "CB Force#all obj=d val=5 t=3",
+        "CB Release#all obj=d val=3 t=4",
+        "CB Release#all obj=w val=10 t=4",
+        "CB Force#all obj=w val=3 t=7",
+        "CB Force#all obj=nt val=18 t=7",
+        "CB Release#all obj=nt val=3 t=8",
+        "CB Release#nt obj=nt val=3 t=8",
+        "CB Release#all obj=w val=3 t=8",
+        "t=9 pv=3 q=c w=3 nt=3",
+    ];
+    assert_eq!(got, want, "{out}");
+}
+
 // ---------------------------------------------------------------------------
 // cbStmt
 // ---------------------------------------------------------------------------

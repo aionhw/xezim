@@ -229,22 +229,111 @@ pub(super) struct ActiveForceExpr {
     pub(super) slice: Option<(u32, u32, u32)>,
 }
 
-/// IEEE 1800-2023 §10.6.2: the forced bits of a net under bit/part-select
-/// `force`. `bits[i]` names the piece (forcing expression) and the bit
-/// within it that bit `i` takes; `None` bits follow the net's drivers.
+/// IEEE 1800-2023 §10.6.2: the forced bits of a net or variable under a
+/// bit-select, part-select or packed-member `force`. `bits[i]` names the
+/// piece (forcing expression) and the bit within it that bit `i` takes;
+/// `None` bits follow the net's drivers, or take the variable's stores.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PartialForce {
     pub(super) bits: Vec<Option<(usize, u32)>>,
+    /// One per `force` statement.
     pub(super) pieces: Vec<PartialForcePiece>,
+    /// The target is a variable: a store lands on its unforced bits
+    /// (`pin_store`). A net's unforced bits follow its drivers instead.
+    pub(super) variable: bool,
+    /// For a net that a collapsed port connection shares with a variable
+    /// (§23.3.3): the value the variable's stores give it, forced bits
+    /// included, which a release gives back to the released bits as the
+    /// net's driver. `variable` is set, so the stores land on the unforced
+    /// bits.
+    pub(super) stored: Option<Value>,
+    /// Per piece, the value it took when last evaluated (§10.6.2: a
+    /// forcing expression is evaluated when the statement runs, and again
+    /// when what it reads changes). Not saved: a restored piece is
+    /// evaluated at its next refresh.
+    #[serde(skip)]
+    pub(super) values: Vec<Option<PieceValue>>,
 }
 
+/// A forcing expression of a `PartialForce`, with the width it is evaluated
+/// in (a concatenation target's whole width for one of its members) and the
+/// scope its names resolve from.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct PartialForcePiece {
     pub(super) rvalue: Expression,
     pub(super) width: u32,
     pub(super) hint: Option<String>,
-    /// A surviving member of a whole-target force with a concatenation LHS.
-    pub(super) concat_slice: Option<(u32, u32, u32)>,
+}
+
+/// The value of a `PartialForce` piece, in the piece's width, with the
+/// signals it reads and their `active_force_signal_epochs` when it was
+/// taken. `reads` is `None` when the piece reads more than signals: a
+/// refresh for a change of the force's inputs evaluates it again. `own`:
+/// the bits it reads of the signal it forces, which stand in for that
+/// signal's epoch.
+#[derive(Clone)]
+pub(super) struct PieceValue {
+    pub(super) value: Value,
+    pub(super) reads: Option<Vec<usize>>,
+    pub(super) epochs: Vec<u64>,
+    pub(super) own: Option<OwnRead>,
+}
+
+/// The bits a `PartialForce` piece reads of the signal it forces, as
+/// physical `(lo, width)` ranges, and their codes when it was last
+/// evaluated (`seen`). `picks`: each index that picked them and is not a
+/// literal, with its value then. The indices are pure; the bits are found
+/// again when one of them has another value at a refresh.
+#[derive(Clone)]
+pub(super) struct OwnRead {
+    pub(super) ranges: Vec<(u32, u32)>,
+    pub(super) seen: Vec<u8>,
+    pub(super) picks: Vec<(Expression, Value)>,
+}
+
+impl PartialForce {
+    /// Copy the forced bits of `forced` into `val`.
+    pub(super) fn pin(&self, val: &mut Value, forced: &Value) {
+        let w = val.width.min(forced.width) as usize;
+        for (i, b) in self.bits.iter().enumerate().take(w) {
+            if b.is_some() {
+                val.set_bit_code(i, forced.get_bit_code(i));
+            }
+        }
+    }
+
+    /// §10.6.2: a store of `val` into a variable this force holds in part.
+    /// The forced bits keep their value from `forced`, the others take the
+    /// store, and `forced` follows the stored value; `stored` takes what the
+    /// store changed (`note_direct_store`). False, and the store is
+    /// dropped, for a net or a value of another width.
+    pub(super) fn pin_store(&mut self, val: &mut Value, forced: &mut Value) -> bool {
+        if !self.variable || val.width != forced.width || val.is_real {
+            return false;
+        }
+        self.note_direct_store(val, forced);
+        self.pin(val, forced);
+        forced.clone_from(val);
+        true
+    }
+
+    /// A store of `val`, the whole value of the variable, made without
+    /// `note_port_store` (written to the table directly, or merged with the
+    /// table first), before the forced bits are pinned again: `stored` takes
+    /// its unforced bits, and each forced bit it changed. A forced bit it
+    /// left at the forced value may come from the table, so it is skipped.
+    pub(super) fn note_direct_store(&mut self, val: &Value, forced: &Value) {
+        let Some(s) = self.stored.as_mut() else {
+            return;
+        };
+        let w = s.width.min(val.width).min(forced.width) as usize;
+        for i in 0..w {
+            let c = val.get_bit_code(i);
+            if self.bits.get(i).is_some_and(|b| b.is_none()) || c != forced.get_bit_code(i) {
+                s.set_bit_code(i, c);
+            }
+        }
+    }
 }
 
 impl VcdVarKind {

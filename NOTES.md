@@ -191,12 +191,43 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - A flop that the edge gate skips while its inputs hold runs again at its next
   edge once another process stores into what it writes: a whole, bit, part or
-  member store, or a store from a task. It kept the stored value until one of
-  its inputs changed. Its own stores and NBAs leave it asleep, so an idle bank
-  of flops stays skipped (§4.9.4, §10.4.2).
+  member store, a store from a task, or the release of part of a forced output.
+  It kept the stored value until one of its inputs changed. Its own stores and
+  NBAs leave it asleep, so an idle bank of flops stays skipped (§4.9.4,
+  §10.4.2).
+
+- A `force` of part of a variable holds until its release: a bit- or
+  part-select, a member of a packed struct, or part of an unpacked array
+  element. The forced bits keep the forced value against every store and the
+  others take stores. §10.6.2 bars such a target; xezim accepts it, as Icarus
+  and Verilator do. It held only until the next store. It also works for
+  selects into several packed dimensions, for a member of a concatenation
+  target, and beside a procedural `assign` (§10.6.1, §10.6.2).
+- A force's or release's indices are taken once, when the statement runs, and
+  its expression is evaluated again only when something it reads changes. An
+  x index, or a bit outside the declared range, forces nothing (§10.6.2,
+  §11.5.1).
+- A `release` of part of a vector or of a struct member gives those bits back
+  to the continuous assignment that drives them (§10.6.2, #2509).
+- A `release` re-evaluates only the released signal's own drivers. It re-ran
+  every process that reads what those drivers read (§10.6.2).
+- A force of part of an input port connected to a variable outlasts the
+  variable's stores, also for a port with several packed dimensions and in a
+  concatenation target (§10.6.2, §23.3.3.2). A force of a whole port updates
+  the gates the port drives, and reports `cbForce` and `cbRelease` (§38.36.1).
+- A force of a whole signal from `vpi_put_value` or `uvm_hdl_force`, or of a
+  whole unpacked struct, replaces a part force, and a later part force replaces
+  it on its own bits only. A procedural `assign` below a force from C drives
+  the signal again at the release (§10.6.1, §10.6.2, §38.34).
+- A force or procedural `assign` whose expression calls a function that stores
+  a variable runs to its end. It overflowed the stack or hung (§10.6.1,
+  §10.6.2).
 
 **Performance**
 
+- A `release` or `deassign` returns at once while no `force` and no procedural
+  `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
+  idle forces at every clock no longer resolves each target.
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

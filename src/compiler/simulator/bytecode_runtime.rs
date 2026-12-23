@@ -4559,14 +4559,17 @@ impl Simulator {
                     // honors this, but the raw-bit fast path below writes
                     // `signal_table` directly — so an edge/procedural block's
                     // blocking assign overrode a force. Treat a forced target as
-                    // already handled (drop the write on BOTH paths).
-                    let mut handled =
+                    // already handled (drop the write on BOTH paths), except a
+                    // variable forced only in part: its other bits take the
+                    // store, through `write_sig!` on the slow path (§10.6.2).
+                    let forced =
                         !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id);
+                    let mut handled = forced && !self.partly_forced_variable(id);
                     // Fast inline path for <=64-bit signals (including 2-state
                     // targets, coercing X/Z -> 0 before change detection).
                     let dst_two_state = self.signal_two_state.get(id).copied().unwrap_or(false);
                     let src_ref = &self.vm_regs[*val_reg as usize];
-                    if !handled
+                    if !forced
                         // Step 9e: width 0 (a class-handle signal — the plan
                         // widths of class formals are 0) must skip the raw-bit
                         // fast path: the mask degenerates to 0 and the write
@@ -4641,6 +4644,11 @@ impl Simulator {
                     }
                     if !handled {
                         let val = self.fit_value_to_signal(id, &self.vm_regs[*val_reg as usize]);
+                        if forced {
+                            // §23.3.3: before the compare (see
+                            // `note_port_store`).
+                            self.note_port_store(id, 0, &val, None);
+                        }
                         if self.signal_table[id] != val {
                             if !self.dirty_signals[id] {
                                 self.dirty_signals[id] = true;
@@ -4763,10 +4771,20 @@ impl Simulator {
                             self.signal_two_state.get(id).copied().unwrap_or(false),
                         );
                         // §10.6.2: a forced signal keeps its forced value
-                        // (this writes the table directly, past `write_sig!`).
+                        // (this writes the table directly, past `write_sig!`),
+                        // and a variable forced only in part takes the bit
+                        // unless it is one of the forced ones.
                         let forced = !self.forced_signals.is_empty()
                             && self.forced_signals.contains_key(&id);
-                        if !forced && idx < self.signal_widths[id] as usize {
+                        if forced {
+                            if idx < self.signal_widths[id] as usize
+                                && self.partly_forced_variable(id)
+                            {
+                                let mut piece = Value::new(1);
+                                piece.set_bit(0, bit);
+                                self.store_partly_forced(id, idx, &piece);
+                            }
+                        } else if idx < self.signal_widths[id] as usize {
                             let cur = self.signal_table[id].get_bit(idx);
                             if cur != bit {
                                 self.signal_table[id].set_bit(idx, bit);
@@ -4802,8 +4820,12 @@ impl Simulator {
                     // whole-signal branch below drops the write in
                     // `write_sig!`; the partial ones write the table
                     // directly, so check here (one branch when nothing is
-                    // forced, as in `write_sig!`).
+                    // forced, as in `write_sig!`). A variable forced only in
+                    // part takes the store on its other bits.
                     if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+                        if self.partly_forced_variable(id) {
+                            self.store_partly_forced(id, low as usize, &val);
+                        }
                         pc += 1;
                         continue;
                     }
@@ -4906,6 +4928,9 @@ impl Simulator {
                     // §10.6.2: a forced signal keeps its forced value, as in
                     // `BlockingAssignRange`.
                     if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+                        if self.partly_forced_variable(id) {
+                            self.store_partly_forced(id, low as usize, &val);
+                        }
                         pc += 1;
                         continue;
                     }
@@ -5414,10 +5439,15 @@ impl Simulator {
                         // §10.6.2: a forced element keeps its forced value. The
                         // partial store below writes the table directly, past
                         // `write_sig!`, so check here as `BlockingAssignRange`
-                        // does (one branch when nothing is forced). A packed
-                        // cell's own store keeps its force.
+                        // does (one branch when nothing is forced), and store
+                        // into the other bits of an element forced only in
+                        // part as it does. A packed cell's own store keeps its
+                        // force.
                         if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&eid)
                         {
+                            if self.partly_forced_variable(eid) {
+                                self.store_partly_forced(eid, low as usize, &val);
+                            }
                             pc += 1;
                             continue;
                         }

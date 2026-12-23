@@ -397,6 +397,11 @@ module top;
     ok = uvm_hdl_release("top.s.cnt");             #1; $display("T|release cnt %0d %h", ok, top.s.cnt);
     void'(uvm_hdl_deposit("top.s.tick", 0)); #1; void'(uvm_hdl_deposit("top.s.tick", 1)); #1;
     $display("T|released cnt %h", top.s.cnt);
+    force top.s.cnt[0] = 1'b0;
+    ok = uvm_hdl_force("top.s.cnt", 8'hff); top.s.cnt = 8'h00; #1; $display("T|force over part %0d %h", ok, top.s.cnt);
+    ok = uvm_hdl_release("top.s.cnt"); top.s.cnt = 8'h55; #1; $display("T|release over part %0d %h", ok, top.s.cnt);
+    ok = uvm_hdl_force("top.s.cnt", 8'hff); force top.s.cnt[0] = 1'b0; top.s.cnt = 8'h01; #1; $display("T|part over force %0d %h", ok, top.s.cnt);
+    ok = uvm_hdl_release("top.s.cnt"); top.s.cnt = 8'haa; #1; $display("T|release both %0d %h", ok, top.s.cnt);
     ok = uvm_hdl_read("top.s.off[4:7]", d);    $display("T|reversed %0d", ok);
     ok = uvm_hdl_read("top.s.off[20:16]", d);  $display("T|out_of_range %0d", ok);
     ok = uvm_hdl_deposit("top.s.nope", 1);     $display("T|dep_missing %0d", ok);
@@ -444,6 +449,10 @@ pub(super) fn uvm_1_2_dpi_hdl_backdoor_paths() {
             "T|forced cnt 40",
             "T|release cnt 1 40",
             "T|released cnt 41",
+            "T|force over part 1 ff",
+            "T|release over part 1 55",
+            "T|part over force 1 fe",
+            "T|release both 1 aa",
             "T|reversed 0",
             "T|out_of_range 0",
             "T|dep_missing 0",

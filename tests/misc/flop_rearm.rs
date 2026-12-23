@@ -1,8 +1,8 @@
 //! §4.9.4, §9.2.2.4, §10.4.2: an edge-triggered block that the edge gate
 //! skips while none of its inputs changed must run again once something
-//! else changes what it writes: a store from another process, or
-//! one of some of its bits. Its own stores and NBAs leave it asleep, so an
-//! idle bank of flops stays skipped.
+//! else changes what it writes: a store from another process, a store of
+//! some of its bits, a release of part of a forced output. Its own stores
+//! and NBAs leave it asleep, so an idle bank of flops stays skipped.
 use xezim::simulate;
 
 fn t_lines(sim: &xezim::compiler::Simulator) -> Vec<String> {
@@ -95,11 +95,42 @@ endmodule
     check(SRC, &["T|a4=0 a7=0"]);
 }
 
+/// The release of part of a forced flop output (#2383): the next edge
+/// stores the input into the released bits. Icarus and Verilator agree.
+#[test]
+fn part_release_wakes_its_flop() {
+    const SRC: &str = r#"
+typedef struct packed { logic [1:0] x, y; } p_t;
+module top;
+  logic clk = 0; logic [3:0] d = 0, v; p_t tm;
+  always @(posedge clk) tm <= d;
+  always @(posedge clk) v <= d;
+  task tick; #1 clk = 1; #1 clk = 0; endtask
+  initial begin
+    d = 4'ha; tick;
+    force tm.x = 2'b11; force tm.y = 2'b00; force v[3:2] = 2'b01; force v[0] = 1'b1;
+    tick; $display("T|forced tm=%b v=%b", tm, v);
+    release tm.x; release v[3:2]; #0 $display("T|released tm=%b v=%b", tm, v);
+    tick; $display("T|tick tm=%b v=%b", tm, v);
+    $finish;
+  end
+endmodule
+"#;
+    check(
+        SRC,
+        &[
+            "T|forced tm=1100 v=0111",
+            "T|released tm=1100 v=0111",
+            "T|tick tm=1000 v=1011",
+        ],
+    );
+}
+
 /// A flop's own NBA, blocking store and delayed NBA leave it asleep; a poke
 /// in the same time step before or after its NBA lands, a poke between a
 /// delayed NBA and its landing, a store into bits two blocks write, a store
-/// into a register a task writes, and a force and
-/// release wake it. Expected values from Icarus (Verilator agrees but for a race in
+/// into a register a task writes, and a whole or part force and release
+/// wake it. Expected values from Icarus (Verilator agrees but for a race in
 /// the `pk` line).
 #[test]
 fn own_writes_leave_a_flop_asleep_and_other_stores_wake_it() {
@@ -127,8 +158,9 @@ module top;
     tick; show("dl6"); #2 show("dl8"); tick; show("dl9");
     // two blocks writing different bits of one register; a block writing through a task
     r4 = 8'h00; q3 = 4'h0; q6 = 4'h0; show("pr"); tick; show("pr1"); r4[3:0] = 4'h0; tick; show("pr2"); tick; show("pr3");
-    // force and release of the register
+    // force and release of the register, whole and in part
     force q5 = 4'h0; show("f"); tick; show("f1"); release q5; show("r"); tick; show("r1");
+    force q5[1:0] = 2'b01; show("fp"); tick; show("fp1"); release q5[1:0]; show("rp"); tick; show("rp1");
     force q6 = 4'h0; tick; release q6; show("r6"); tick; show("r6a");
     $finish;
   end
@@ -156,8 +188,12 @@ endmodule
             "T|f1    t=122 q1=6 q2=6 r4=96 q3=6 q5=0 q6=6",
             "T|r     t=122 q1=6 q2=6 r4=96 q3=6 q5=0 q6=6",
             "T|r1    t=132 q1=6 q2=6 r4=96 q3=6 q5=6 q6=6",
-            "T|r6    t=142 q1=6 q2=6 r4=96 q3=6 q5=6 q6=0",
-            "T|r6a   t=152 q1=6 q2=6 r4=96 q3=6 q5=6 q6=6",
+            "T|fp    t=132 q1=6 q2=6 r4=96 q3=6 q5=5 q6=6",
+            "T|fp1   t=142 q1=6 q2=6 r4=96 q3=6 q5=5 q6=6",
+            "T|rp    t=142 q1=6 q2=6 r4=96 q3=6 q5=5 q6=6",
+            "T|rp1   t=152 q1=6 q2=6 r4=96 q3=6 q5=6 q6=6",
+            "T|r6    t=162 q1=6 q2=6 r4=96 q3=6 q5=6 q6=0",
+            "T|r6a   t=172 q1=6 q2=6 r4=96 q3=6 q5=6 q6=6",
         ],
     );
 }

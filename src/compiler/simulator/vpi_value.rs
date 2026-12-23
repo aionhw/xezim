@@ -743,8 +743,8 @@ pub unsafe extern "C" fn vpi_put_value(
             if sim.vpi_cb_mask != 0 {
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
-            // Release: remove from forced_signals and trigger settle
-            sim.forced_signals.remove(&sig_id);
+            // Release: lift the force, part forces included, and trigger settle
+            lift_force(sim, sig_id);
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
                 let target = PutTarget::new(h);
@@ -769,6 +769,7 @@ pub unsafe extern "C" fn vpi_put_value(
             // blocks whose clock/data/output depends on the released signal.
             sim.invalidate_edge_blocks_for_release(Some(sig_id));
             sim.dirty_any = true;
+            sim.resume_proc_assign(sig_id);
             return std::ptr::null_mut();
         }
 
@@ -855,6 +856,10 @@ pub unsafe extern "C" fn vpi_put_value(
         } else {
             value
         };
+        // §10.6.2: this force replaces any other on the signal, and a later
+        // force of part of it replaces this one on those bits only.
+        lift_force(sim, sig_id);
+        sim.force_active_ids.insert(sig_id);
         // Record the force before publishing the write so sticky deposits
         // cannot fill any high-impedance bits of the forced value.
         sim.forced_signals.insert(sig_id, value.clone());
@@ -884,6 +889,14 @@ pub unsafe extern "C" fn vpi_put_value(
         std::ptr::null_mut()
     })
     .unwrap_or(std::ptr::null_mut())
+}
+
+/// Lift every force on signal `id`, with its forcing expression.
+fn lift_force(sim: &mut Simulator, id: usize) {
+    sim.unforce_cell(id);
+    sim.force_active_ids.remove(&id);
+    let name = sim.name_for_id(id).to_string();
+    sim.remove_active_force_expr(&name);
 }
 
 /// §38.34: a deposit changes the value without adding a driver.
