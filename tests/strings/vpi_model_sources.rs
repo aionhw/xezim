@@ -53,6 +53,23 @@ static PLI_INT32 show(PLI_BYTE8 *ud) {
         /* vpi_get_str may reuse one buffer: copy each string out. */
         char full[256], file[256], scope[256], def[256];
         snprintf(full, sizeof full, "%s", S(vpi_get_str(vpiFullName, h)));
+        if (vpi_get(vpiType, h) == vpiRegArray) {
+            vpiHandle word = vpi_handle_by_index(h, 2);
+            s_vpi_value value = { .format = vpiIntVal };
+            if (word) vpi_get_value(word, &value);
+            vpiHandle words = vpi_iterate(vpiMemoryWord, h), el;
+            int count = 0, position = -1;
+            while (words && (el = vpi_scan(words))) {
+                s_vpi_value item = { .format = vpiIntVal };
+                vpi_get_value(el, &item);
+                if (item.value.integer == value.value.integer) position = count;
+                ++count;
+            }
+            vpi_printf("OM|%s type=%d size=%d count=%d word=%d pos=%d\n", full,
+                       vpi_get(vpiType, h), vpi_get(vpiSize, h), count,
+                       word ? value.value.integer : -1, position);
+            continue;
+        }
         snprintf(file, sizeof file, "%s", base(vpi_get_str(vpiFile, h)));
         vpiHandle sc = vpi_handle(vpiScope, h);
         snprintf(scope, sizeof scope, "%s", sc ? S(vpi_get_str(vpiFullName, sc)) : "NULL");
@@ -201,7 +218,78 @@ fn library_definitions_on_cache_hit(tag: &str, lib_args: &[&str]) {
     let (hit, text) = run(&d, &refs(&with(&["--verbose", "--cache-dir", "cache"])));
     assert!(text.contains("[CACHE] hit"), "{text}");
     assert_eq!(hit, LIB_WANT, "cache hit");
+
+    // Stripping source locations must preserve elaborated type and shape.
+    let mut compile = vec![
+        "-sv",
+        "--no-cache",
+        "--compile",
+        "-o",
+        "design.xezbc",
+        "-s",
+        "top",
+    ];
+    compile.extend_from_slice(lib_args);
+    compile.push("top.sv");
+    run(&d, &compile);
+    let stripped = run(&d, &["--no-cache", "--vpi-lib", so, "design.xezbc"]).0;
+    assert_eq!(stripped.len(), LIB_WANT.len());
+    for (got, want) in stripped.iter().zip(LIB_WANT) {
+        assert_eq!(
+            got.split(" file=").next(),
+            want.split(" file=").next(),
+            "{got}"
+        );
+    }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
+fn vpi_model_memory_arguments_match_named_handles() {
+    let d = scratch("memory_args");
+    let so = build_lib(&d);
+    std::fs::write(
+        d.join("top.sv"),
+        r#"module child;
+  reg [7:0] mem[3:0];
+endmodule
+module top;
+  child u();
+  reg [7:0] mem[0:3];
+  initial begin
+    mem[2] = 42;
+    u.mem[2] = 17;
+    $show(mem, "top.mem", u.mem, "top.u.mem");
+  end
+endmodule"#,
+    )
+    .unwrap();
+    let (lines, log) = run(
+        &d,
+        &["--no-cache", "--vpi-lib", so.to_str().unwrap(), "top.sv"],
+    );
+    assert_eq!(lines.len(), 4, "{log}");
+    for (pair, (path, value, pos)) in lines
+        .chunks_exact(2)
+        .zip([("top.mem", 42, 2), ("top.u.mem", 17, 1)])
+    {
+        assert_eq!(pair[0], pair[1]);
+        assert_eq!(
+            pair[0],
+            format!("OM|{path} type=116 size=4 count=4 word={value} pos={pos}")
+        );
+    }
+    run(
+        &d,
+        &["--no-cache", "--compile", "-o", "mem.xezbc", "top.sv"],
+    );
+    let stripped = run(
+        &d,
+        &["--no-cache", "--vpi-lib", so.to_str().unwrap(), "mem.xezbc"],
+    )
+    .0;
+    assert_eq!(stripped, lines);
+    let _ = std::fs::remove_dir_all(d);
 }
 
 #[test]

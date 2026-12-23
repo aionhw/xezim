@@ -1376,14 +1376,15 @@ where
 /// declaration we cannot see, which is the safe answer: a caller that
 /// believes a signal may hold X will read it with a 4-state format.
 pub(super) fn vpi_type_of(sim: &Simulator, name: &str, id: usize) -> libc::c_int {
-    use xezim_core::ast::types::{
-        DataType, IntegerAtomType, IntegerVectorType, RealType, SimpleType, StructUnionKind,
-    };
+    use xezim_core::ast::types::{DataType, RealType, SimpleType, StructUnionKind};
 
     // A parameter is also stored as a signal, so this must come first or
     // every parameter reports vpiReg.
     if sim.module.parameters.contains_key(name) {
         return vpi::PARAMETER;
+    }
+    if let Some(code) = vpi_model::packed_element_code(sim, name) {
+        return code;
     }
     if sim.module.nets.contains(name) {
         return vpi::NET;
@@ -1392,25 +1393,8 @@ pub(super) fn vpi_type_of(sim: &Simulator, name: &str, id: usize) -> libc::c_int
     // have no declaration for.
     let looks_real = sim.signal_table.get(id).map(|v| v.is_real).unwrap_or(false);
 
-    let dt = sim.module.var_decl_types.get(name).or_else(|| {
-        name.rsplit('.')
-            .next()
-            .and_then(|leaf| sim.module.var_decl_types.get(leaf))
-    });
-
-    match dt {
-        Some(DataType::IntegerVector { kind, .. }) => match kind {
-            IntegerVectorType::Bit => vpi::BIT_VAR,
-            IntegerVectorType::Logic | IntegerVectorType::Reg => vpi::REG,
-        },
-        Some(DataType::IntegerAtom { kind, .. }) => match kind {
-            IntegerAtomType::Byte => vpi::BYTE_VAR,
-            IntegerAtomType::ShortInt => vpi::SHORT_INT_VAR,
-            IntegerAtomType::Int => vpi::INT_VAR,
-            IntegerAtomType::LongInt => vpi::LONG_INT_VAR,
-            IntegerAtomType::Integer => vpi::INTEGER_VAR,
-            IntegerAtomType::Time => vpi::TIME_VAR,
-        },
+    // A missing child declaration cannot inherit a top-level namesake's type.
+    match sim.module.var_decl_types.get(name) {
         Some(DataType::Real { kind, .. }) => match kind {
             RealType::ShortReal => vpi::SHORT_REAL_VAR,
             _ => vpi::REAL_VAR,
@@ -1801,10 +1785,9 @@ pub extern "C" fn vpi_handle(type_: libc::c_int, refh: *mut libc::c_void) -> *mu
         if type_ == vpi::SCOPE
             && !sim.root_is_multi_top()
             && let Some(h) = reference.as_deref()
-            && let Some(name) = vpi_model::flat_integral(sim, h)
-            && !name.contains(['.', ':'])
+            && let Some(index) = vpi_model::flat_module_index(sim, h)
         {
-            return vpi_module_handle(sim, -1);
+            return vpi_module_handle(sim, index);
         }
         // VPI object model (vpi_model.rs): the one-to-one relations.
         if let Some(r) = vpi_model::handle(sim, type_, reference.as_deref()) {

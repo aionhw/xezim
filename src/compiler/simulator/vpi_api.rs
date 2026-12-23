@@ -1287,6 +1287,8 @@ fn array_handle(sim: &Simulator, view: &ArrayView) -> Option<VpiHandle> {
     let leaf = rel.rsplit('.').next().unwrap_or(&rel).to_string();
     let mut h = VpiHandle::signal(id, type_code, &leaf, &vpi_full_name(sim, &rel));
     h.kind = VpiKind::Memory;
+    let &(left, right) = view.remaining().first()?;
+    h.lsb = left.min(right) as u32;
     h.width = view.count() as u32;
     Some(h)
 }
@@ -1440,6 +1442,37 @@ fn view_of_handle(sim: &Simulator, h: &VpiHandle) -> Option<ArrayView> {
         return None;
     }
     array_view(sim, vpi_strip_top(sim, &h.full_name))
+}
+
+/// Fixed one-dimensional memories have all the metadata needed for word
+/// traversal even when the compiled design has no source model.
+fn memory_view(sim: &Simulator, h: &VpiHandle) -> Option<ArrayView> {
+    if h.kind != VpiKind::Memory || h.is_param {
+        return None;
+    }
+    let view = view_of_handle(sim, h)?;
+    if view.dims.len() != 1 || !view.fixed.is_empty() {
+        return None;
+    }
+    vpi_model::packed_element_code(sim, &view.base)?;
+    Some(view)
+}
+
+pub(super) fn memory_word(sim: &Simulator, h: &VpiHandle, index: i64) -> Option<VpiHandle> {
+    let view = memory_view(sim, h)?;
+    index_view(sim, view, &[index])
+}
+
+pub(super) fn memory_words(sim: &Simulator, h: &VpiHandle) -> Option<Vec<VpiHandle>> {
+    let view = memory_view(sim, h)?;
+    let (left, right) = view.dims[0];
+    let indices = left.min(right)..=left.max(right);
+    let word = |index| element_handle(sim, &view, &[index]);
+    if left <= right {
+        indices.map(word).collect()
+    } else {
+        indices.rev().map(word).collect()
+    }
 }
 
 /// `vpi_handle_by_index` on an array handle: `None` when the handle is not
