@@ -1,0 +1,44 @@
+name: Release container
+
+on:
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build and test release image
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's/^version = "\([^"]*\)"$/\1/p' Cargo.toml | head -n 1)
+          rust_version=$(sed -n 's/^rust-version = "\([^"]*\)"$/\1/p' Cargo.toml)
+          test "$GITHUB_REF_NAME" = "$version"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:$version"
+          docker build --build-arg "RUST_VERSION=$rust_version" -t "$image" .
+          docker run --rm "$image" -V | grep -Fx "xezim version $version"
+          mkdir -p "$RUNNER_TEMP/xezim-smoke"
+          cat > "$RUNNER_TEMP/xezim-smoke/smoke.sv" <<'SV'
+          module top;
+            initial begin $display("container smoke passed"); $finish; end
+          endmodule
+          SV
+          docker run --rm --mount "type=bind,source=$RUNNER_TEMP/xezim-smoke,target=/work,readonly" \
+            "$image" --simulate --no-cache -s top smoke.sv | grep -Fx 'container smoke passed'
+          echo "XEZIM_RELEASE_IMAGE=$image" >> "$GITHUB_ENV"
+
+      - name: Publish versioned image
+        env:
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$XEZIM_RELEASE_IMAGE"

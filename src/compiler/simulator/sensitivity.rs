@@ -2307,6 +2307,18 @@ impl Simulator {
                 // life of the run. Measured on Ibex: 9 of 10 permanently
                 // unresolved comb entries were exactly this shape
                 // (`csr_num_e`, `pmp_cfg_t`, `ibex_mubi_t`, ...).
+                if matches!(name.as_str(), "$size" | "$left" | "$right" | "$low" | "$high" | "$increment")
+                    && let Some(array) = args.first().and_then(crate::compiler::scoped_arrays::operand_name)
+                    && (module.dynamic_arrays.contains(&array)
+                        || module.queue_vars.contains(&array)
+                        || module.associative_arrays.contains_key(&array))
+                {
+                    reads.insert(format!("{array}.size"));
+                    for arg in &args[1..] {
+                        Self::collect_expr_reads(arg, module, reads);
+                    }
+                    return;
+                }
                 let skip_first = name == "$__xz_named_cast";
                 for a in args.iter().skip(usize::from(skip_first)) {
                     Self::collect_expr_reads(a, module, reads);
@@ -4162,16 +4174,24 @@ impl Simulator {
     /// (`ca[1].v`) lives in the object, not in a signal of the handle array,
     /// so it is waited on as a class property and not through a select.
     pub(super) fn event_member_of_class_handle(&self, e: &Expression) -> bool {
-        let ExprKind::MemberAccess(bx_member_access12) = &Self::peel_parens(e).kind else {
-            return false;
-        };let expr = &bx_member_access12.expr;
-        self.get_expr_type_name(expr)
-            .is_some_and(|class| self.module.classes.contains_key(&class))
-    }
-
-    fn event_is_class_scoped_static(&self, e: &Expression) -> bool {
         let e = Self::peel_parens(e);
         match &e.kind {
+            ExprKind::MemberAccess(m) => self.expr_is_class_handle(&m.expr),
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                self.expr_is_class_handle(&Expression::new(
+                    ExprKind::Ident(Box::new(hier_prefix(h))),
+                    e.span,
+                ))
+            }
+            _ => false,
+        }
+    }
+
+    pub(super) fn event_is_class_scoped_static(&self, e: &Expression) -> bool {
+        let e = Self::peel_parens(e);
+        match &e.kind {
+            ExprKind::Index { expr, .. } => self.event_is_class_scoped_static(expr),
+            ExprKind::RangeSelect(r) => self.event_is_class_scoped_static(&r.expr),
             ExprKind::MemberAccess(bx_member_access13) => {let base = &bx_member_access13.expr;
                 if let ExprKind::Ident(h) = &Self::peel_parens(base).kind
                     && h.path.len() == 1
@@ -4210,8 +4230,7 @@ impl Simulator {
             return false;
         }
         let selected = |expr: &Expression| {
-            (Self::event_expr_needs_value_wait(expr) && self.event_member_of_class_handle(expr))
-                || self.event_is_class_scoped_static(expr)
+            self.event_member_of_class_handle(expr) || self.event_is_class_scoped_static(expr)
         };
         match event {
             EventControl::EventExpr(terms) => terms.iter().any(|term| selected(&term.expr)),

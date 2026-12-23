@@ -843,6 +843,10 @@ pub(super) struct NbaFastIndex {
     /// Dense ids set this iter. Walked by `clear()` instead of clearing the
     /// whole prefix.
     dirty_dense: Vec<usize>,
+    /// `get` hides the entries below this queue index (see `split_at`). A
+    /// checkpoint is taken with nothing queued, where it is 0.
+    #[serde(skip)]
+    floor: u32,
 }
 
 impl NbaFastIndex {
@@ -851,11 +855,25 @@ impl NbaFastIndex {
             dense_entries: vec![u32::MAX; dense_len],
             sparse_entries: HashMap::default(),
             dirty_dense: Vec::new(),
+            floor: 0,
         }
     }
 
+    /// The entry a new update of signal `id` merges into.
     #[inline(always)]
     pub(super) fn get(&self, id: usize) -> Option<usize> {
+        self.latest(id).filter(|&i| i >= self.floor as usize)
+    }
+
+    /// §10.4.2: later updates queue behind an update that is not in
+    /// `nba_fast`, so they do not merge into its first `len` entries.
+    pub(super) fn split_at(&mut self, len: usize) {
+        self.floor = len as u32;
+    }
+
+    /// The last queued entry of signal `id`, whatever was queued since.
+    #[inline(always)]
+    pub(super) fn latest(&self, id: usize) -> Option<usize> {
         let e = if id < self.dense_entries.len() {
             self.dense_entries[id]
         } else if self.sparse_entries.is_empty() {
@@ -889,6 +907,7 @@ impl NbaFastIndex {
         }
         self.dirty_dense.clear();
         self.sparse_entries.clear();
+        self.floor = 0;
     }
 
     /// Widen the dense prefix to cover `total` signal ids. Called once the
@@ -924,6 +943,12 @@ mod nba_fast_index_tests {
         index.insert(2, 11);
         index.insert(1_000_000, 13);
         assert_eq!(index.get(2), Some(11));
+        assert_eq!(index.get(1_000_000), Some(13));
+
+        // Entries queued before the split stay queued but take no merges.
+        index.split_at(12);
+        assert_eq!(index.get(2), None);
+        assert_eq!(index.latest(2), Some(11));
         assert_eq!(index.get(1_000_000), Some(13));
 
         index.clear();

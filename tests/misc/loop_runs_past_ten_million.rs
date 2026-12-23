@@ -18,7 +18,7 @@ fn out_of(sim: &xezim::compiler::Simulator) -> String {
         .join("\n")
 }
 
-/// A `$size` of another instance's array keeps the loop in the interpreter.
+/// A `$size` whose dimension is a variable keeps the loop in the interpreter.
 #[test]
 fn hierarchical_size_bound_runs_past_ten_million_passes() {
     const SRC: &str = r#"
@@ -28,9 +28,10 @@ endmodule
 module top;
   child c ();
   longint n;
+  int d = 1;
   initial begin
     n = 0;
-    for (int unsigned i = 0; i < $size(c.mem); i++) begin
+    for (int unsigned i = 0; i < $size(c.mem, d); i++) begin
       c.mem[i] = 1'b1;
       n++;
     end
@@ -101,7 +102,7 @@ module child;
 endmodule
 module top;
   child c ();
-  int n, k;
+  int n, k, d = 1;
   initial begin
     n = 0;
     FIT
@@ -118,18 +119,18 @@ fn opt_in_guard_ends_the_run_with_an_error() {
     let cases = [
         (
             "for",
-            "for (int unsigned i = 0; i < $size(c.mem); i++) n++;",
-            "for (int unsigned i = 0; i < $size(c.big); i++) k++;",
+            "for (int unsigned i = 0; i < $size(c.mem, d); i++) n++;",
+            "for (int unsigned i = 0; i < $size(c.big, d); i++) k++;",
         ),
         (
             "while",
-            "while (n < $size(c.mem)) n++;",
-            "while (k < $size(c.big)) k++;",
+            "while (n < $size(c.mem, d)) n++;",
+            "while (k < $size(c.big, d)) k++;",
         ),
         (
             "do-while",
-            "do n++; while (n < $size(c.mem));",
-            "do k++; while (k < $size(c.big));",
+            "do n++; while (n < $size(c.mem, d));",
+            "do k++; while (k < $size(c.big, d));",
         ),
     ];
     for (kind, fit, over) in cases {

@@ -3341,6 +3341,29 @@ impl<'a> BytecodeCompiler<'a> {
         width: u32,
         delay: u64,
     ) -> bool {
+        if self.expr_has_string_type_static(lhs) {
+            // §6.16: string assignment preserves the actual length. The
+            // delayed numeric store carries a width, so use the AST for it.
+            if delay != 0 {
+                return false;
+            }
+            let Some(value) = self.compile_expr(rhs, 0) else {
+                return false;
+            };
+            let value = if self.expr_is_string_static(rhs) || self.expr_has_string_type_static(rhs) {
+                value
+            } else {
+                let text = self.alloc_reg();
+                self.emit(Insn::StrOp(StrOpData::boxed(
+                    text,
+                    StrOpKind::ToStr,
+                    Box::new(vec![value]),
+                )));
+                text
+            };
+            self.emit(Insn::BlockingAssignString(as_sig_id(dst_id), value));
+            return !self.register_overflow;
+        }
         let Some(val_reg) = self.compile_cont_assign_rhs(lhs, rhs, dst_id, width) else {
             return false;
         };
@@ -3372,7 +3395,7 @@ impl<'a> BytecodeCompiler<'a> {
         delay: &Expression,
         precision_diff: i32,
     ) -> bool {
-        if Self::is_one_step_delay(delay) {
+        if Self::is_one_step_delay(delay) || self.expr_has_string_type_static(lhs) {
             return false;
         }
         let Some(val_reg) = self.compile_cont_assign_rhs(lhs, rhs, dst_id, width) else {

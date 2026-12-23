@@ -1224,6 +1224,42 @@ impl Simulator {
         })
     }
 
+    /// §6.18, §8.4: the class a module-level variable declared with the type
+    /// `tn` is a handle of: `tn` itself, or the class its typedefs name
+    /// (`typedef P #(12) P12; P12 h;`). None for any other type, a typedef of
+    /// an array of handles included.
+    fn class_of_module_type(&self, tn: &str) -> Option<String> {
+        if self.module.classes.contains_key(tn) {
+            return Some(tn.to_string());
+        }
+        let mut at = tn;
+        for _ in 0..16 {
+            if self.module.typedef_unpacked_dims.contains_key(at) {
+                return None;
+            }
+            let DataType::TypeReference {
+                name, dimensions, ..
+            } = self.module.typedef_types.get(at)?
+            else {
+                return None;
+            };
+            if !dimensions.is_empty() {
+                return None;
+            }
+            if name.has_scope() {
+                let scoped = name.qualified();
+                if self.module.classes.contains_key(&scoped) {
+                    return Some(scoped);
+                }
+            }
+            at = name.name.name.as_str();
+            if self.module.classes.contains_key(at) {
+                return Some(at.to_string());
+            }
+        }
+        None
+    }
+
     pub(super) fn class_of_var(&self, vname: &str) -> Option<String> {
         // A class name IS its own class — `ClassName::static_prop` writes
         // and reads route here with vname = the class name. Without this,
@@ -1349,16 +1385,16 @@ impl Simulator {
         }
         if let Some(sig) = self.module.signals.get(vname) {
             if let Some(tn) = &sig.type_name {
-                if self.module.classes.contains_key(tn.as_str()) {
-                    return Some(tn.to_string());
+                if let Some(class) = self.class_of_module_type(tn) {
+                    return Some(class);
                 }
             }
         }
         // Module-level class handles are only in the compact signal table.
         if let Some(&id) = self.signal_name_to_id.get(vname) {
             if let Some(tn) = self.signal_type_names.get(&id) {
-                if self.module.classes.contains_key(tn) {
-                    return Some(tn.clone());
+                if let Some(class) = self.class_of_module_type(tn) {
+                    return Some(class);
                 }
             }
         }
@@ -1612,6 +1648,21 @@ impl Simulator {
         false
     }
 
+    /// §8.4, §8.23, §23.7: whether `h` (`obj.v`, `Cls::v`, or `T::v` for a
+    /// typedef `T` of a class) names a class property but resolves to a
+    /// module variable with the property's name. The resolver falls back to
+    /// the last segment when it can't bind the path.
+    pub(super) fn leaf_captures_property(&self, h: &HierarchicalIdentifier) -> bool {
+        if h.path.len() < 2 || self.module.classes.is_empty() {
+            return false;
+        }
+        let named = !self.no_class_objects() && self.head_denotes_class_object(h)
+            || h.path.len() == 2
+                && h.path[0].selects.is_empty()
+                && self.class_of_module_type(&h.path[0].name.name).is_some();
+        named && self.resolve_hier_name(h) == h.path[h.path.len() - 1].name.name
+    }
+
     /// id-collision-in-heap guard, receiver-expression form: may this
     /// receiver's VALUE legitimately be read back as a heap handle? Used by
     /// the late write-side fall-throughs (the MemberAccess tail divert and
@@ -1651,14 +1702,14 @@ impl Simulator {
                     } else {
                         if let Some(&id) = self.signal_name_to_id.get(flat.as_str()) {
                             if let Some(tn) = self.signal_type_names.get(&id) {
-                                if self.module.classes.contains_key(tn) {
+                                if self.class_of_module_type(tn).is_some() {
                                     return true;
                                 }
                             }
                         }
                         if let Some(sig) = self.module.signals.get(flat.as_str()) {
                             if let Some(tn) = &sig.type_name {
-                                if self.module.classes.contains_key(tn.as_str()) {
+                                if self.class_of_module_type(tn).is_some() {
                                     return true;
                                 }
                             }
