@@ -4,14 +4,30 @@
 
 use std::process::Command;
 
+/// The lines `src` prints that start with one letter and a space.
+fn printed(name: &str, src: &str) -> Vec<String> {
+    let dir = std::env::temp_dir().join(format!("xezim_{name}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("tb.sv");
+    std::fs::write(&path, src).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .args(["--simulate", "-s", "top", path.to_str().unwrap(), "--no-cache"])
+        .output()
+        .expect("run xezim");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout)
+        .lines()
+        .filter(|l| l.as_bytes().get(1) == Some(&b' '))
+        .map(str::to_string)
+        .collect()
+}
+
 /// Verilator's values. It runs no solver here and rejects a pattern in a
 /// cast, so `f`'s structure and `g`'s second value follow from the LRM.
 #[test]
 fn a_cast_to_a_class_typedef_takes_the_class_parameters() {
-    let dir = std::env::temp_dir().join(format!("xezim_class_typedef_cast_{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("tb.sv");
     let src = r#"package pk; localparam int P = 8; typedef logic [2:0] hid_t; endpackage
 import pk::*;
 class kb #(int W = 6); typedef logic signed [W-1:0] sb_t; endclass
@@ -56,19 +72,8 @@ module top;
   end
 endmodule
 "#;
-    std::fs::write(&path, src).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
-        .args(["--simulate", "-s", "top", path.to_str().unwrap(), "--no-cache"])
-        .output()
-        .expect("run xezim");
-    let _ = std::fs::remove_dir_all(&dir);
-    let text = String::from_utf8_lossy(&out.stdout);
-    let got: Vec<&str> = text
-        .lines()
-        .filter(|l| l.as_bytes().get(1) == Some(&b' '))
-        .collect();
     assert_eq!(
-        got,
+        printed("class_typedef_cast", src),
         [
             "a 44 300 44 300",
             "b 012c 012c 44 44",
@@ -92,8 +97,49 @@ endmodule
             "f 47 b01 1",
             "g 44 45",
             "m 16 44 276 300 4",
-        ],
-        "{text}{}",
-        String::from_utf8_lossy(&out.stderr)
+        ]
+    );
+}
+
+/// §6.18: a typedef of the method hides the class's there and nowhere else,
+/// and takes the class's parameters too. Verilator's values.
+#[test]
+fn a_typedef_of_the_method_hides_the_class_typedef() {
+    let src = r#"class k #(int W = 8);
+  typedef logic [W-1:0] o_t;
+  function void go(int v);
+    typedef logic [3:0] o_t;
+    typedef logic [W+1:0] l_t;
+    typedef struct packed { logic [W-1:0] a; logic b; } s_t;
+    $display("l %0d %0d %0d %0d", int'(o_t'(v)), int'(l_t'(v)), $bits(l_t'(v)), $bits(s_t'(v)));
+    after(v);
+    $display("c %0d", int'(o_t'(v)));
+  endfunction
+  function void after(int v); $display("a %0d", int'(o_t'(v))); endfunction
+  task tk(int v); typedef logic [4:0] o_t; #2 $display("t %0d", int'(o_t'(v))); endtask
+endclass
+module top;
+  k #(8) b; k #(10) c;
+  initial begin
+    b = new; c = new;
+    b.go(300); b.after(300); c.go(1500); c.after(1500);
+    fork b.tk(300); begin #1 b.after(300); end join
+  end
+endmodule
+"#;
+    assert_eq!(
+        printed("method_typedef_cast", src),
+        [
+            "l 12 300 10 9",
+            "a 44",
+            "c 12",
+            "a 44",
+            "l 12 1500 12 11",
+            "a 476",
+            "c 12",
+            "a 476",
+            "a 44",
+            "t 12",
+        ]
     );
 }

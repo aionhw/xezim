@@ -7346,6 +7346,10 @@ impl Simulator {
             return None;
         }
         let name = h.path[0].name.name.as_str();
+        // A typedef of the method itself hides the class's.
+        if self.local_typedef_type_of_ref(name) == Some(name) {
+            return None;
+        }
         let (owner, dt) = self.class_typedef_target_chain(class, name)?;
         let packed = match dt {
             DataType::IntegerVector { dimensions, .. } => !dimensions.is_empty(),
@@ -7381,7 +7385,7 @@ impl Simulator {
         Some(self.eval_expr_system_call(call_expr, ctx_width, &name, &args))
     }
 
-    fn fold_packed_dims_with_params(
+    pub(super) fn fold_packed_dims_with_params(
         dt: &DataType,
         params: &super::elaborate::ParamEnv,
     ) -> DataType {
