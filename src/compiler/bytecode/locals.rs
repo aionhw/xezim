@@ -133,9 +133,17 @@ impl<'a> BytecodeCompiler<'a> {
     /// otherwise inherit from its source (`int s; s = u;` with an unsigned
     /// `u` left `s < 0` false).
     pub(super) fn emit_local_fit(&mut self, reg: RegId) {
+        let kind = self.local_kinds.get(&reg).copied();
+        // §6.11.1, §7.2.1: a 2-state packed array or struct, which
+        // `local_kinds` leaves untyped, drops x and z on every store, as a
+        // typed 2-state local does: `bt_t b; b = t;` with an x in `t`.
+        if kind.is_none() && self.two_state_packed_locals.contains(&reg) {
+            self.emit(Insn::DropXz(reg));
+            return;
+        }
         if let Some(LocalKind::Int {
             signed, two_state, ..
-        }) = self.local_kinds.get(&reg).copied()
+        }) = kind
         {
             // §6.11.1: a 2-state local drops X/Z — unless the value just
             // stored provably has none (see `stored_value_two_state`).
