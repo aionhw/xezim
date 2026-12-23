@@ -99,6 +99,8 @@ impl Simulator {
         val: Value,
     ) {
         let id = d.signal_id as usize;
+        // `compile_nba_intra_delay` admits only ids that fit a `SigId`, so
+        // never a `PackedMem` element id.
         debug_assert!(!super::packed_mem::is_packed_id(id));
         let (_, prec_exp) = self.current_timescale_exp();
         let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);

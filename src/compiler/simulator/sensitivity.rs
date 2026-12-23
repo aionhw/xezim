@@ -5393,6 +5393,7 @@ impl Simulator {
                     Insn::BlockingAssignRange(d) if d.signal_id as usize == sig_id => true,
                     Insn::BlockingAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
                     Insn::NbaAssignArrayRead(d) if d.dst_sig as usize == sig_id => true,
+                    Insn::NbaAssignDelayedReg(d) if d.signal_id as usize == sig_id => true,
                     _ => false,
                 }
             });
@@ -5527,6 +5528,7 @@ impl Simulator {
                     Insn::BlockingAssignRange(d) if d.signal_id as usize == sig_id => true,
                     Insn::BlockingAssignRangeDyn(d) if d.signal_id as usize == sig_id => true,
                     Insn::NbaAssignArrayRead(d) if d.dst_sig as usize == sig_id => true,
+                    Insn::NbaAssignDelayedReg(d) if d.signal_id as usize == sig_id => true,
                     _ => false,
                 }
             });

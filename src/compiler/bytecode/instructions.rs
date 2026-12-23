@@ -908,6 +908,7 @@ pub enum Insn {
 pub enum RealMathOp {
     Ln,
     Log10,
+    Log2,
     Exp,
     Sqrt,
     Floor,
@@ -939,6 +940,7 @@ impl RealMathOp {
         Some(match name {
             "$ln" => (Ln, 1),
             "$log10" => (Log10, 1),
+            "$log2" => (Log2, 1),
             "$exp" => (Exp, 1),
             "$sqrt" => (Sqrt, 1),
             "$floor" => (Floor, 1),
@@ -969,6 +971,7 @@ impl RealMathOp {
         match self {
             Ln => a.ln(),
             Log10 => a.log10(),
+            Log2 => a.log2(),
             Exp => a.exp(),
             Sqrt => a.sqrt(),
             Floor => a.floor(),

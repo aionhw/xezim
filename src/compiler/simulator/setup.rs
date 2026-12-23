@@ -4737,6 +4737,9 @@ impl Simulator {
                         Insn::BlockingAssignDelayedReg(d) => {
                             w.push((d.signal_id as usize, 0, u32::MAX))
                         }
+                        Insn::NbaAssignDelayedReg(d) => {
+                            w.push((d.signal_id as usize, 0, u32::MAX))
+                        }
                         Insn::BlockingAssignDelayedSliceReg(d) => w.push((
                             d.signal_id as usize,
                             u32::from(d.lo),

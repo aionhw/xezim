@@ -3663,6 +3663,12 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(id) = self.lookup_signal_id(h) else {
             return false;
         };
+        // A `PackedMem` element id (at or above `PACKED_BASE`, 2^48) has no
+        // `SigId` form; the interpreter schedules those through its slow
+        // path, so they stay there.
+        if id > SigId::MAX as usize {
+            return false;
+        }
         if self.frame_bound_target(lvalue)
             || self.expr_has_string_type_static(lvalue)
             || self.names_unpacked_collection(lvalue)

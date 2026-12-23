@@ -80,6 +80,7 @@ impl Simulator {
                         return None;
                     }
                 }
+                Insn::NbaAssignDelayedReg(d) => v.push(d.signal_id),
                 Insn::NbaAssignArray(..)
                 | Insn::BlockingAssignArray(..)
                 | Insn::NbaAssignArrayRange(..)
