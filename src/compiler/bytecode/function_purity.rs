@@ -6,16 +6,16 @@ impl BytecodeCompiler<'_> {
     /// True when `fd`'s body reads only its formals, its own declared locals
     /// and compile-time constants — i.e. its result depends on nothing but the
     /// arguments. Conservative: any construct not understood here says "no".
-    /// `prefix` is the instance scope the function was registered under
-    /// (`u0` for a key `u0.onehot`). Elaboration rewrites an instantiated
+    /// `table_key` is the function's table key; its prefix is the instance scope the
+    /// function was registered under (`u0` for `u0.onehot`). Elaboration rewrites an instantiated
     /// module's function body to instance-qualified names, so its OWN
     /// formals and result come back as `u0.c` / `u0.onehot`. Judging those
     /// as free names made every function inside an instantiated module look
     /// impure — i.e. inlinable only at the top level, which is nowhere in
     /// real RTL. Stripping the function's own prefix restores the intended
     /// test: is every name a formal, a local, or a constant?
-    pub(super) fn fn_is_pure_in(&self, fd: &FunctionDeclaration, prefix: Option<&str>) -> bool {
-        self.fn_is_pure_in_ext(fd, prefix, false)
+    pub(super) fn fn_is_pure_in(&self, fd: &FunctionDeclaration, key: &str) -> bool {
+        self.fn_is_pure_in_ext(fd, key, false)
     }
 
     /// `allow_ext_reads`: additionally accept free names as module-state
@@ -25,10 +25,11 @@ impl BytecodeCompiler<'_> {
     pub(super) fn fn_is_pure_in_ext(
         &self,
         fd: &FunctionDeclaration,
-        prefix: Option<&str>,
+        table_key: &str,
         allow_ext_reads: bool,
     ) -> bool {
         const MAX_PURITY_DEPTH: u32 = 8;
+        let prefix = table_key.rsplit_once('.').map(|(p, _)| p);
         if self.purity_depth.get() >= MAX_PURITY_DEPTH {
             self.purity_cut.set(true);
             return false;
@@ -46,7 +47,12 @@ impl BytecodeCompiler<'_> {
         }
         let outer_cut = self.purity_cut.replace(false);
         self.purity_depth.set(self.purity_depth.get() + 1);
+        // §26.3: a package's body names that package's functions and parameters.
+        let outer_pkg = self
+            .purity_pkg
+            .replace(self.owner_of_callee(table_key, fd.span, false));
         let ok = self.fn_is_pure_in_inner(fd, prefix, allow_ext_reads);
+        self.purity_pkg.replace(outer_pkg);
         self.purity_depth.set(self.purity_depth.get() - 1);
         let cut = self.purity_cut.get();
         // `true` holds at any depth; `false` only when no nested check was
@@ -152,7 +158,8 @@ impl BytecodeCompiler<'_> {
                     // §6.20: a parameter is a constant, not module state, in
                     // either spelling; an instance's function body names its
                     // module's `localparam` instance-qualified (`u0.W`).
-                    let param = me.params.is_some_and(|p| p.contains_key(n));
+                    let param = me.params.is_some_and(|p| p.contains_key(n))
+                        || (!bound.contains(n) && me.purity_pkg_param(n));
                     if n.contains('.') && !bound.contains(n) && !head_bound && !ext && !param {
                         return false;
                     }
@@ -231,7 +238,20 @@ impl BytecodeCompiler<'_> {
                     if h.root.is_some() || h.path.iter().any(|s| !s.selects.is_empty()) {
                         return false;
                     }
-                    let name = BytecodeCompiler::hier_raw_name(h);
+                    // §26.3: the callee the inlined call would name.
+                    let mut name = BytecodeCompiler::hier_raw_name(h);
+                    if let [p, f] = h.path.as_slice()
+                        && let Some(key) = me.package_callee_name(&p.name.name, &f.name.name)
+                    {
+                        name = key;
+                    } else if let Some(pkg) = me.purity_pkg.borrow().as_deref()
+                        && !name.contains(['.', ':'])
+                    {
+                        let Some(key) = me.pkg_body_callee(pkg, name) else {
+                            return false;
+                        };
+                        name = key;
+                    }
                     if let Some((key, fd2)) = me.functions.and_then(|f| {
                         f.get_key_value(&name).or_else(|| {
                             name.rsplit('.')
@@ -276,14 +296,13 @@ impl BytecodeCompiler<'_> {
                         // function body names its own result and its
                         // module's parameters instance-qualified (`u0.f`,
                         // `u0.W`), which the bare walk took for module state.
-                        let pfx2 = key.rsplit_once('.').map(|(p, _)| p);
                         return input_only
                             && args_ok
                             // Delegation (CallFreeFunction) exists in method
                             // mode only; module code keeps inlining pure
                             // callees alone.
                             && ((me.method_mode && scalar_ports && arity_le)
-                                || me.fn_is_pure_in(fd2, pfx2));
+                                || me.fn_is_pure_in(fd2, key));
                     }
                     // Not a declared function — a DPI IMPORT is still a
                     // legitimate callee: the interpreter executes it through

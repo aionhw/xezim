@@ -16,6 +16,7 @@ mod fallbacks;
 mod inlining;
 mod locals;
 mod lookup;
+pub(in crate::compiler) use lookup::package_subroutine_key;
 mod loops;
 mod packed_members;
 mod patterns;
@@ -1295,6 +1296,8 @@ pub struct BytecodeCompiler<'a> {
     var_decl_types: Option<&'a xezim_core::decl_types::DeclTypeMap>,
     classes: Option<&'a HashMap<String, Arc<elaborate::ElaboratedClass>>>,
     pkg_callee_owners: Option<&'a HashMap<String, String>>,
+    /// Each package's imports, `(source, name)`; no name for a wildcard.
+    pkg_imports: Option<&'a HashMap<String, Vec<(String, Option<String>)>>>,
     /// Unpacked dimensions of typedefs (`typedef int arr_t[3]`), by the
     /// `typedef_types` key: such a type is not packed.
     typedef_unpacked_dims: Option<&'a HashMap<String, Vec<crate::ast::types::UnpackedDimension>>>,
@@ -1329,6 +1332,9 @@ pub struct BytecodeCompiler<'a> {
     /// Set when a purity check hit `MAX_PURITY_DEPTH` (its `false` is then
     /// depth-dependent and not memoized).
     purity_cut: std::cell::Cell<bool>,
+    /// §26.3: the package that declares the function body a purity check is
+    /// walking, if one does.
+    purity_pkg: std::cell::RefCell<Option<String>>,
     /// Local/formal names (in the current inline scope) bound to STRING
     /// values — drives `%s` semantics and resize suppression. Name-based on
     /// purpose: register ids are recycled across arms, names are not.
@@ -1558,6 +1564,7 @@ impl<'a> BytecodeCompiler<'a> {
             var_decl_types: None,
             classes: None,
             pkg_callee_owners: None,
+            pkg_imports: None,
             typedef_unpacked_dims: None,
             param_decl_types: None,
             port_aliases: None,
@@ -1572,6 +1579,7 @@ impl<'a> BytecodeCompiler<'a> {
             const_var_binds: HashMap::default(),
             purity_depth: std::cell::Cell::new(0),
             purity_cut: std::cell::Cell::new(false),
+            purity_pkg: std::cell::RefCell::new(None),
             inline_ret: None,
             inline_ret_real: false,
             inline_ret_jumps: Vec::new(),
@@ -1835,6 +1843,13 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_pkg_callee_owners(&mut self, owners: &'a HashMap<String, String>) {
         self.pkg_callee_owners = Some(owners);
+    }
+
+    pub fn set_pkg_imports(
+        &mut self,
+        imports: &'a HashMap<String, Vec<(String, Option<String>)>>,
+    ) {
+        self.pkg_imports = Some(imports);
     }
 
     pub fn set_port_aliases(

@@ -176,3 +176,5 @@ mod type_param_new_compiled;
 mod unpacked_array_copy_compiled;
 #[path = "perf/two_state_x_const_join.rs"]
 mod two_state_x_const_join;
+#[path = "perf/package_purity.rs"]
+mod package_purity;

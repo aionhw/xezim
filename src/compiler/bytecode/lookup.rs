@@ -2,6 +2,36 @@
 
 use super::*;
 
+/// §26.3, §26.6: the table key of the subroutine that `name` names in the code
+/// of package `pkg`: the package's own, else one it imports, perhaps through a
+/// package that re-exports it. `declared` answers for a `P::name` key.
+pub(in crate::compiler) fn package_subroutine_key(
+    imports: &HashMap<String, Vec<(String, Option<String>)>>,
+    declared: impl Fn(&str) -> bool,
+    pkg: &str,
+    name: &str,
+) -> Option<String> {
+    let mut packages = vec![pkg];
+    let mut next = 0;
+    while let Some(&pkg) = packages.get(next) {
+        next += 1;
+        let key = format!("{pkg}::{name}");
+        if declared(&key) {
+            return Some(key);
+        }
+        let list = imports.get(pkg).map_or(&[][..], Vec::as_slice);
+        // An explicit import of the name hides the wildcard ones.
+        let explicit = list.iter().find(|(_, item)| item.as_deref() == Some(name));
+        let wildcards = list.iter().filter(|(_, item)| explicit.is_none() && item.is_none());
+        for (src, _) in explicit.into_iter().chain(wildcards) {
+            if !packages.contains(&src.as_str()) {
+                packages.push(src);
+            }
+        }
+    }
+    None
+}
+
 impl<'a> BytecodeCompiler<'a> {
     /// `pkg::member` of a two-segment identifier naming a package enum
     /// member, from either enum table.
@@ -258,21 +288,8 @@ impl<'a> BytecodeCompiler<'a> {
         span: crate::ast::Span,
         task: bool,
     ) -> Option<String> {
-        if let Some((pkg, _)) = name.rsplit_once("::") {
-            return Some(pkg.to_string());
-        }
-        if let Some(pkg) = self.pkg_callee_owners.and_then(|owners| owners.get(name)) {
-            let key = format!("{pkg}::{name}");
-            let declared_span = if task {
-                self.tasks.and_then(|tasks| tasks.get(&key)).map(|decl| decl.span)
-            } else {
-                self.functions
-                    .and_then(|functions| functions.get(&key))
-                    .map(|decl| decl.span)
-            };
-            if declared_span == Some(span) {
-                return Some(pkg.clone());
-            }
+        if let Some(pkg) = self.owner_of_callee(name, span, task) {
+            return Some(pkg);
         }
         if self.method_pkg.is_none() && !self.inline_pkg_stack.iter().any(Option::is_some) {
             return None;
@@ -290,6 +307,39 @@ impl<'a> BytecodeCompiler<'a> {
                 .find(|(k, fd)| k.ends_with(suffix.as_str()) && fd.span == span)
                 .and_then(|(k, _)| owner(k))
         }
+    }
+
+    /// §26.3: the part of `inlined_callee_pkg` that searches no table: `P` of
+    /// a `P::name` key, or the package that owns the bare name, when its
+    /// `P::name` entry is this very declaration.
+    pub(super) fn owner_of_callee(
+        &self,
+        name: &str,
+        span: crate::ast::Span,
+        task: bool,
+    ) -> Option<String> {
+        if let Some((pkg, _)) = name.rsplit_once("::") {
+            return Some(pkg.to_string());
+        }
+        let pkg = self.pkg_callee_owners?.get(name)?;
+        let key = format!("{pkg}::{name}");
+        let declared = if task {
+            self.tasks?.get(&key)?.span
+        } else {
+            self.functions?.get(&key)?.span
+        };
+        (declared == span).then(|| pkg.clone())
+    }
+
+    /// §26.3: is `n`, read bare in the package body that `fn_is_pure_in_ext`
+    /// is walking, that package's own parameter? The inlined body reads it so
+    /// (`own_pkg_key`).
+    pub(super) fn purity_pkg_param(&self, n: &str) -> bool {
+        let pkg = self.purity_pkg.borrow();
+        let params = self.method_pkg.as_ref().map(|(_, p)| *p).or(self.params);
+        pkg.as_deref()
+            .zip(params)
+            .is_some_and(|(pkg, params)| params.contains_key(format!("{pkg}::{n}").as_str()))
     }
 
     /// §26.3: the package whose names a bare name in the code being

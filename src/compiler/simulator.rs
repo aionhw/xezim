@@ -323,6 +323,7 @@ thread_local! {}
 // §12.8: jumps before an unrolled nested loop keep their own targets.
 // §11.6.1, §23.9: a formal or local sizes an expression before a signal of its name does.
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
+// §26.3: an inlined package body calls the subroutines its package names.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3182;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
@@ -787,6 +788,7 @@ macro_rules! write_sig {
 // §12.8: jumps before an unrolled nested loop keep their own targets.
 // §11.6.1, §23.9: a formal or local sizes an expression before a signal of its name does.
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
+// §26.3: an inlined package body calls the subroutines its package names.
 const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB120";
 
 // Register the actual names written to each table, including dynamically

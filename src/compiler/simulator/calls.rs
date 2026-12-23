@@ -3733,7 +3733,8 @@ impl Simulator {
                 }
             }
             // §26.3: a BARE call inside a package subroutine binds to the
-            // enclosing package's own subroutine first — `p2::twice` calling
+            // enclosing package's own subroutine first, then to one the package
+            // imports — `p2::twice` calling
             // `next_step` must reach p2's copy, not whichever package's body
             // holds the shared bare key. Only contested names have a qualified
             // entry; an uncontested bare key already is the right body.
@@ -3745,7 +3746,16 @@ impl Simulator {
                 // import of the name decides (§26.3: `import pc::who;` binds
                 // `who()` to pc's even when another package declares one).
                 let owner = match self.pkg_scope_stack.last() {
-                    Some(Some(pkg)) => Some(pkg.clone()),
+                    Some(Some(pkg)) => crate::compiler::bytecode::package_subroutine_key(
+                        &self.module.def_pkg_imports,
+                        |key| {
+                            self.module.functions.contains_key(key)
+                                || self.module.tasks.contains_key(key)
+                        },
+                        pkg,
+                        name,
+                    )
+                    .and_then(|key| key.rsplit_once("::").map(|(pkg, _)| pkg.to_string())),
                     // Only a call made directly in a design unit's procedural
                     // code consults its imports: inside any subroutine or
                     // method the lookup below would run per call, and library

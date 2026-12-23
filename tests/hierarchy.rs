@@ -658,3 +658,6 @@ mod wreal_port_time0_no_change_2285;
 mod inout_part_select_port_selects;
 #[path = "hierarchy/typed_array_ports.rs"]
 mod typed_array_ports;
+
+#[path = "hierarchy/package_body_names.rs"]
+mod package_body_names;

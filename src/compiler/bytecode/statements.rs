@@ -1834,13 +1834,18 @@ impl<'a> BytecodeCompiler<'a> {
                                 && h.path.len() == 1
                                 && h.path[0].selects.is_empty()
                                 && self.class_method_names.contains(raw.as_str());
+                            // §26.3: `P::t(...)` arrives as `Ident([P, t])`. It
+                            // never names the calling module's own `t`.
+                            let packaged = self.package_task_name(h);
+                            let key = packaged.as_deref().unwrap_or(&raw);
                             if !this_bounded
-                                && self.try_inline_task_args(&raw, args, Some(&raw))
+                                && self.try_inline_task_args(key, args, Some(&raw))
                             {
                                 return true;
                             }
                             if let Some(leaf) = raw.rsplit('.').next() {
                                 if !this_bounded
+                                    && packaged.is_none()
                                     && leaf != raw
                                     && self.try_inline_task_args(leaf, args, Some(&raw))
                                 {
