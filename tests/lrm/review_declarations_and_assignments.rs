@@ -683,3 +683,302 @@ endmodule
         ]
     );
 }
+
+/// §26.3: an imported function uses the package's storage in every caller.
+#[test]
+fn imported_function_keeps_its_package_scope() {
+    assert_eq!(output(r#"
+package p;
+  int x = 5;
+  function int read_value(); return x + 1; endfunction
+endpackage
+module top;
+  import p::read_value;
+  int x = 100, a;
+  always_comb a = read_value();
+  initial #1 $display("%0d %0d %0d", a, read_value(), p::x);
+endmodule
+"#), ["6 6 5"]);
+}
+
+/// §9.4.2: event expressions over object properties follow writes even if
+/// the handle receives its object after the listener initially arms.
+#[test]
+fn property_event_follows_a_handle_initialized_after_the_wait() {
+    assert_eq!(output(r#"
+module top;
+  class C; logic [7:0] v; endclass
+  C c;
+  int changes = 0, edges = 0;
+  always @(c.v) changes++;
+  always @(posedge c.v) edges++;
+  initial begin
+    c = new;
+    #1 c.v = 1;
+    #1 c.v = 2;
+    #1 $display("%0d %0d", changes, edges);
+    $finish;
+  end
+endmodule
+"#), ["2 1"]);
+}
+
+/// §7.8.5, §8.25: the receiver's specialization selects the key type.
+#[test]
+fn associative_struct_key_uses_the_receivers_type_parameter() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct { int a; int b; } key_t;
+  class C #(type K = int);
+    int m [K];
+    function void set(K key, int v); m[key] = v; endfunction
+  endclass
+  C #(key_t) c = new;
+  C #(int) d = new;
+  key_t first = '{1, 2}, second = '{1, 3};
+  initial begin
+    c.set(first, 5);
+    c.m[second] = 6;
+    d.m[1] = 7;
+    $display("%0d %0d %0d %0d", c.m[first], c.m[second], c.m.num(), d.m[1]);
+  end
+endmodule
+"#), ["5 6 2 7"]);
+}
+
+/// §11.4.11: an unknown condition selects null or the empty string for
+/// differing values, including in compiled combinational expressions.
+#[test]
+fn combinational_conditionals_merge_strings_and_class_handles() {
+    assert_eq!(output(r#"
+module top;
+  class C; int value; endclass
+  C left = new, right = new, continuous_handle, comb_handle;
+  string left_text = "left", right_text = "right";
+  string continuous_string, comb_string;
+  logic control;
+  assign continuous_handle = control ? left : right;
+  assign continuous_string = control ? left_text : right_text;
+  always_comb begin
+    comb_handle = control ? left : right;
+    comb_string = control ? left_text : right_text;
+  end
+  initial begin
+    #1 $display("%b %b '%s' '%s'", continuous_handle == null, comb_handle == null,
+                continuous_string, comb_string);
+    control = 0;
+    #1 $display("%b %b '%s' '%s'", continuous_handle == right, comb_handle == right,
+                continuous_string, comb_string);
+  end
+endmodule
+"#), ["1 1 '' ''", "1 1 'right' 'right'"]);
+}
+
+/// §8.9, §9.2.2.2, §10.3: a static class array is a live operand.
+#[test]
+fn static_array_writes_wake_combinational_readers() {
+    assert_eq!(output(r#"
+module top;
+  class C; static logic [7:0] data [2]; endclass
+  wire [7:0] continuous_read;
+  logic [7:0] comb_read;
+  assign continuous_read = C::data[1];
+  always_comb comb_read = C::data[1] + 1;
+  initial begin
+    #1 C::data[1] = 8'h34;
+    #1 $display("%h %h", continuous_read, comb_read);
+    C::data[1] = 8'h56;
+    #1 $display("%h %h", continuous_read, comb_read);
+  end
+endmodule
+"#), ["34 35", "56 57"]);
+}
+
+/// §7.8.5, §7.10.1: selecting a handle from a collection preserves the
+/// destination property's key and element declarations.
+#[test]
+fn collection_of_handles_can_write_struct_keys_and_queue_elements() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct { int x; int y; } pair_t;
+  class C;
+    int values [pair_t];
+    pair_t pairs [$];
+  endclass
+  C c = new;
+  C items [int];
+  pair_t key = '{1, 2};
+  initial begin
+    items[9] = c;
+    items[9].values[key] = 8;
+    items[9].pairs[0] = '{2, 3};
+    items[9].pairs[2] = '{4, 5};
+    $display("%0d %0d %0d %0d", c.values[key], c.pairs.size(),
+              c.pairs[0].x, c.pairs[0].y);
+  end
+endmodule
+"#), ["8 1 2 3"]);
+}
+
+/// §9.2.2.2, §20.7: a hierarchical size query tracks changes to the row.
+#[test]
+fn hierarchical_size_query_tracks_resized_collections() {
+    assert_eq!(output(r#"
+module child;
+  int values [];
+  int items [$];
+endmodule
+module top;
+  child u();
+  int a, b;
+  assign a = $size(u.values);
+  always_comb b = $size(u.items);
+  initial begin
+    #1 u.values = new[4];
+    u.items = '{1, 2};
+    #1 $display("%0d %0d", a, b);
+    u.values = new[7];
+    u.items.push_back(3);
+    #1 $display("%0d %0d", a, b);
+  end
+endmodule
+"#), ["4 2", "7 3"]);
+}
+
+/// §7.2.2, §11.5.1: a bit of an unpacked struct field is written to the
+/// same member storage as a whole field or a part-select.
+#[test]
+fn bit_select_writes_reach_struct_fields_in_class_collections() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct { logic [6:3] field; int other; } item_t;
+  class C;
+    item_t fixed_items [2];
+    item_t queued [$];
+    item_t indexed [int];
+  endclass
+  C c = new;
+  item_t zero = '{0, 42};
+  int index = 4;
+  initial begin
+    c.fixed_items[1] = zero;
+    c.queued.push_back(zero);
+    c.indexed[7] = zero;
+    c.fixed_items[1].field[index] = 1;
+    c.queued[0].field[index] = 1;
+    c.indexed[7].field[index] = 1;
+    $display("%h %h %h %0d", c.fixed_items[1].field,
+              c.queued[0].field, c.indexed[7].field, c.indexed[7].other);
+  end
+endmodule
+"#), ["2 2 2 42"]);
+}
+
+/// §6.16, §7.4.5: an inner dimension selects a whole string; a further
+/// index selects one character.
+#[test]
+fn nested_collection_selects_preserve_string_type_and_contents() {
+    assert_eq!(output(r#"
+module top;
+  class C;
+    string items [int][$];
+  endclass
+  C c = new;
+  string rows [][2];
+  initial begin
+    rows = new[2];
+    rows[1][0] = "ab";
+    c.items[3].push_back("ab");
+    $display("%b %b %0d %0d", rows[1][0] == "ab", c.items[3][0] == "ab",
+              rows[1][0].len(), c.items[3][0].len());
+    rows[1][0][1] = "c";
+    $display("%s", rows[1][0]);
+  end
+endmodule
+"#), ["1 1 2 2", "ac"]);
+}
+
+/// §11.6.1: the return width cannot widen the packed fields in a comparison.
+#[test]
+fn packed_formal_field_comparison_uses_the_operand_width() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct packed { logic [7:0] field; logic flag; } item_t;
+  item_t [1:0] values = {9'h0, 8'hff, 1'b1};
+  function automatic logic [15:0] compare(item_t [1:0] arg, int index);
+    $display("compare");
+    return arg[index].field < (arg[0].field << 1);
+  endfunction
+  initial $display("%0d", compare(values, 0));
+endmodule
+"#), ["compare", "0"]);
+}
+
+/// §7.8.6, §10.9.2: a fully indexed associative element takes the packed
+/// structure's pattern and records the key in its row.
+#[test]
+fn packed_pattern_writes_a_three_dimensional_associative_element() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct packed { logic [7:0] x; logic [7:0] y; } pair_t;
+  class C;
+    pair_t items [int][int][int];
+  endclass
+  C c = new;
+  initial begin
+    c.items[2][1][3] = '{1, 2};
+    $display("%0d %0d %0d", c.items[2][1].num(),
+             c.items[2][1][3].x, c.items[2][1][3].y);
+  end
+endmodule
+"#), ["1 1 2"]);
+}
+
+/// §8.25: the class parameter owns the packed width, including stores
+/// through a method and to elements of a fixed-size property array.
+#[test]
+fn class_parameter_width_survives_a_same_named_module_parameter() {
+    assert_eq!(output(r#"
+module top;
+  localparam int W = 32;
+  class C #(int W = 8);
+    logic [W-1:0] value;
+    logic [W-1:0] items [2];
+    function void set(logic [15:0] data); value = data; endfunction
+  endclass
+  C #(12) c = new;
+  initial begin
+    c.value = 12'habc;
+    c.items[1] = 12'hdef;
+    $display("%h %0d %h", c.value, $bits(c.value), c.items[1]);
+    c.set(12'h123);
+    $display("%h", c.value);
+  end
+endmodule
+"#), ["abc 12 def", "123"]);
+}
+
+/// §7.8.6, §8.9, §8.25: a static property has one store per specialization,
+/// with the same nested keys when reached through a class or a handle.
+#[test]
+fn static_collection_patterns_share_rows_with_handle_access() {
+    assert_eq!(output(r#"
+module top;
+  typedef struct { int x; int y; } pair_t;
+  class C #(int N = 2);
+    static pair_t fixed_rows [2][int];
+    static pair_t assoc_rows [int][int];
+  endclass
+  C #(2) first = new;
+  C #(3) second = new;
+  initial begin
+    C#(2)::fixed_rows[1][2] = '{3, 7};
+    C#(2)::assoc_rows[1][2] = '{4, 8};
+    C#(3)::assoc_rows[1][2] = '{5, 9};
+    $display("%0d %0d %0d %0d", first.fixed_rows[1].num(),
+              first.fixed_rows[1][2].x, first.assoc_rows[1][2].x,
+              second.assoc_rows[1][2].x);
+  end
+endmodule
+"#), ["1 3 4 5"]);
+}

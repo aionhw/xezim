@@ -296,7 +296,7 @@ endmodule
 /// store in `always_comb` lost the upper bits, and a descending vector
 /// (`dn`, `dw`) was also written at the wrong bits. An indexed
 /// part-select's `(2'd3 + 2'd3)` is a width of 2, not 6. The values match
-/// Verilator 5.046.
+/// the reference simulator.
 #[test]
 fn part_select_bounds_take_their_own_width() {
     let text = run(
@@ -635,7 +635,7 @@ endmodule
 /// through once cut its bounds to 32 bits, so `w[big]` on `logic [-10:20] w`
 /// with `big` 32'hffff_fff7, a 64-bit slot of 2^32 + 1, wrote bit 1, and
 /// `c[u]` with a 33-bit `u` and `d[k3 - P4]` wrote too. The values match
-/// Icarus Verilog 13.0.
+/// the reference simulator.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_bit_stores_past_32_bit_indices_write_nothing() {
@@ -676,7 +676,7 @@ endmodule
 /// difference or product that wraps at that width names the bit it wraps
 /// to. A native register holds 64 bits; each result is cut to its width
 /// before the check for an index past 32 bits, which drops only `big`. The
-/// values match Icarus Verilog 13.0.
+/// values match the reference simulator.
 #[cfg(feature = "jit")]
 #[test]
 fn jit_bit_stores_through_wrapped_indices_write_their_bit() {

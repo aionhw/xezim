@@ -3,7 +3,7 @@
 //! object whatever names it (`p`, `this.p`, `h.p`, `a.b.p`, `arr[i].p`,
 //! `C::p`) and whatever writes it: a bit select, a concatenation (§11.4.12),
 //! a mailbox (§15.4), `$sscanf` (§21.3.4.3) or a nonblocking assignment
-//! (§10.4.2). Expected values are Verilator's, except for x and z, unknown and
+//! (§10.4.2). Expected values are the reference simulator's, except for x and z, unknown and
 //! out-of-range indices and nonblocking stores into a class property, where
 //! they are the standard's.
 
@@ -484,7 +484,7 @@ endmodule
 }
 
 /// §8.9, §23.9: a class declared in a module has its statics per instance
-/// (values from the standard: Verilator cannot build this).
+/// (values from the standard: the reference simulator cannot build this).
 #[test]
 fn module_class_static_array_is_per_instance() {
     let src = r#"
@@ -1051,7 +1051,7 @@ endmodule
 }
 
 /// §7.4.6, §6.8: a row store at an invalid index writes nothing, and a copy
-/// keeps x and z bits and unwritten elements. Verilator is two-state, so
+/// keeps x and z bits and unwritten elements. The reference simulator is two-state, so
 /// the values are the standard's.
 #[test]
 fn static_array_with_unknown_bits_and_invalid_rows() {
@@ -1085,7 +1085,7 @@ endmodule
 
 /// §7.6, §13.5, §8.23, §8.25: `P#(..)::s`, `Cls::s` and a typedef scope pass a
 /// static array or queue to a dynamic array or queue formal, from the left
-/// bound. Verilator doesn't build this, so the values are the standard's.
+/// bound. The reference simulator doesn't build this, so the values are the standard's.
 #[test]
 fn static_array_as_a_dynamic_or_queue_argument() {
     let src = r#"
@@ -1664,7 +1664,7 @@ endmodule
 
 /// §8.10, §8.16, §8.25, §23.9: a `$cast` destination that is a local, a formal or
 /// a static property of the class is not the module variable of that name. A
-/// bare `P` in `P` is the current specialization; Verilator takes the
+/// bare `P` in `P` is the current specialization; the reference simulator takes the
 /// default one, so the first and last lines are the standard's.
 #[test]
 fn cast_to_a_local_of_the_own_class_beside_a_module_variable() {

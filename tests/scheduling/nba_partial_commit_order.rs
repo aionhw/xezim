@@ -197,7 +197,7 @@ fn wide_overlapping_slices_merge_across_word_boundaries() {
 /// vector, or through a run-time slice of a structure's ascending member, is
 /// interpreted; it used to commit after every compiled store of the block.
 /// `j` and `k` hold a compiled store on each side of an interpreted one, and
-/// `n` stores the value it already has. The values match Verilator 5.046.
+/// `n` stores the value it already has. The values match the reference simulator.
 #[test]
 fn compiled_and_interpreted_updates_commit_in_schedule_order() {
     let src = r#"

@@ -50,7 +50,7 @@ endmodule
 /// A drive of another output's part-select between two drives of one output
 /// keeps the two apart in the nonblocking queues. The later one replaces only
 /// the bits it selects: `cb.e[1] <= 1` used to put back `e[0]`. The values
-/// match Verilator 5.046.
+/// match the reference simulator.
 #[test]
 fn a_drive_of_another_output_between_two_bit_drives_loses_neither() {
     let src = r#"

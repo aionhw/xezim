@@ -8,8 +8,8 @@
 //! interface instance, and an absolute path from one of several tops. A
 //! dynamic array, queue, associative array or string, a dimension given by
 //! a variable, and a path from a variable (a virtual interface, a class
-//! handle, a struct) are asked at every pass. The `T|` lines are Verilator
-//! 5.046's but where a test says otherwise.
+//! handle, a struct) are asked at every pass. The reference simulator
+//! supplies the expected `T|` lines unless a test gives a standard-derived result.
 use std::process::Command;
 
 /// Run `src` with process-loop statistics; the `T|` lines and the
@@ -151,7 +151,7 @@ fn array_queries_of_fixed_variables_through_the_hierarchy_fold() {
 }
 
 /// What only run time knows; a fold would keep each first answer. T|5 and
-/// T|6 are xezim's: Verilator 5.046 gives `$size` of a string as its bit
+/// T|6 are xezim's: the reference simulator gives `$size` of a string as its bit
 /// count (48) and of an associative array as 0.
 const ASKED: &str = r#"
 interface ifc #(parameter int W = 3);
@@ -436,7 +436,7 @@ fn array_queries_in_clocked_and_combinational_blocks_fold() {
 /// interface follows its contents in a continuous assignment, a port
 /// connection and a compound operand, as it does in an `always_comb`. A
 /// fixed variable beside it, one of 1024 bits included, keeps its width.
-/// The expected values are 8 bits a character (Verilator 5.046 gives 64 for
+/// The expected values are 8 bits a character (the reference simulator gives 64 for
 /// any string).
 const STRINGS_IN_ASSIGNS: &str = r#"
 typedef string str_t;
