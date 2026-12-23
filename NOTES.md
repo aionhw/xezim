@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Resolve a bare call in the inlined body of a package's function or task in
+  that package and its imports, ahead of a same-named subroutine of the calling
+  module; read the package's own variables in an inlined task; and call the
+  package's task for a `P::t(...)` statement (§26.3).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).

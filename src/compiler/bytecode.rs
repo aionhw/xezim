@@ -1295,6 +1295,8 @@ pub struct BytecodeCompiler<'a> {
     var_decl_types: Option<&'a xezim_core::decl_types::DeclTypeMap>,
     classes: Option<&'a HashMap<String, Arc<elaborate::ElaboratedClass>>>,
     pkg_callee_owners: Option<&'a HashMap<String, String>>,
+    /// Each package's imports, `(source, name)`; no name for a wildcard.
+    pkg_imports: Option<&'a HashMap<String, Vec<(String, Option<String>)>>>,
     /// Unpacked dimensions of typedefs (`typedef int arr_t[3]`), by the
     /// `typedef_types` key: such a type is not packed.
     typedef_unpacked_dims: Option<&'a HashMap<String, Vec<crate::ast::types::UnpackedDimension>>>,
@@ -1558,6 +1560,7 @@ impl<'a> BytecodeCompiler<'a> {
             var_decl_types: None,
             classes: None,
             pkg_callee_owners: None,
+            pkg_imports: None,
             typedef_unpacked_dims: None,
             param_decl_types: None,
             port_aliases: None,
@@ -1835,6 +1838,13 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_pkg_callee_owners(&mut self, owners: &'a HashMap<String, String>) {
         self.pkg_callee_owners = Some(owners);
+    }
+
+    pub fn set_pkg_imports(
+        &mut self,
+        imports: &'a HashMap<String, Vec<(String, Option<String>)>>,
+    ) {
+        self.pkg_imports = Some(imports);
     }
 
     pub fn set_port_aliases(
