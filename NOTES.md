@@ -10,6 +10,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Leave a blocking call in DPI or VPI C code alone when SIGINT or SIGTERM
+  arrives, and end a run that stays blocked after the grace period.
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
