@@ -3591,10 +3591,18 @@ impl<'a> BytecodeCompiler<'a> {
                 None
             }
             ExprKind::Call(bx_call1) => {let (func, args) = (&bx_call1.func, &bx_call1.args);
-                if matches!(&func.kind, ExprKind::MemberAccess(access) if access.scoped)
-                    || matches!(&func.kind, ExprKind::Ident(h) if h.path.len() >= 2
-                        && h.path.last().is_some_and(|s| s.scoped))
-                {
+                // §26.3: a package function keeps its declared return type
+                // and can inline. Only unresolved scoped calls need the
+                // interpreter's class lookup (§8.23).
+                let needs_scope_lookup = match &func.kind {
+                    ExprKind::MemberAccess(access) => access.scoped,
+                    ExprKind::Ident(h) if h.path.last().is_some_and(|s| s.scoped) => {
+                        !matches!(h.path.as_slice(), [pkg, callee]
+                            if self.package_callee_name(&pkg.name.name, &callee.name.name).is_some())
+                    }
+                    _ => false,
+                };
+                if needs_scope_lookup {
                     self.bail("scoped_call");
                     return None;
                 }
