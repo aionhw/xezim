@@ -128,6 +128,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.emit(Insn::LoadConst(r, Box::new(default.clone())));
             regs.push(r);
         }
+        self.local_array_types.insert(regs[0], data_type.clone());
         self.local_var_array.insert(
             name.to_string(),
             LocalArrayBind {

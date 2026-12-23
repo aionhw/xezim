@@ -4838,6 +4838,8 @@ impl Simulator {
                     insert(key.clone(), width)
                 );
             }
+        } else if let Some(range) = self.lone_offset_range(dt) {
+            class_metadata!(self.module.packed_full_dims, insert(key.clone(), vec![range]));
         }
         if let crate::ast::types::DataType::TypeReference { name: tn, .. } = dt {
             if self.module.classes.contains_key(&tn.name.name) {

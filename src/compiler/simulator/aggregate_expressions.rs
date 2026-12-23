@@ -3729,6 +3729,18 @@ impl Simulator {
         Some((access, fit_w, pieces))
     }
 
+    /// §7.4.1: the declared range of `dt`, directly or through a typedef,
+    /// when it is a vector of one packed dimension other than `[n-1:0]`.
+    pub(super) fn lone_offset_range(&self, dt: &DataType) -> Option<(i64, i64)> {
+        match self.packed_shape(dt)? {
+            (dims, None, _) => match dims[..] {
+                [(l, r)] if r != 0 || l < 0 => Some((l, r)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(super) fn select_base_elem_dim(&self, base: &Expression) -> Option<(i64, i64)> {
         let (dims, level) = self.select_base_elem_level(base)?;
         dims.get(level).copied()

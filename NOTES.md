@@ -10,6 +10,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An element of an unpacked array, and a select into one, has the element's
+  declared width and range. In compiled code an element of a function's or
+  block's local array, and a packed element inside a module's array (`d[0][1]`
+  on `logic [1:0][8:0] d [2]`), counted as one bit in an expression, so
+  `(q[0] + q[1]) >> 7` was 0; `d[0]` counted as 9 bits, and `q[0][1]` on such
+  a local array read one bit. A subroutine's local or formal array, queue,
+  dynamic or associative array of `logic [0:8]` was indexed as `[8:0]` in
+  every mode (§7.4.1, §7.4.5, §11.6.1).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

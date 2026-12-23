@@ -1204,6 +1204,9 @@ pub struct BytecodeCompiler<'a> {
     local_var_struct_elems: HashMap<String, (RegId, FormalStructElems)>,
     /// Packed geometry follows a local's register through inlined frames.
     local_packed_types: HashMap<RegId, crate::ast::types::DataType>,
+    /// The declared element type of each local unpacked array held in
+    /// registers, by its first register.
+    local_array_types: HashMap<RegId, crate::ast::types::DataType>,
     /// Loop variables bound to COMPILE-TIME constants by the unroller. Read
     /// before every other name source, so `state[col*4]` folds to a constant
     /// index while `col` is unrolled.
@@ -1541,6 +1544,7 @@ impl<'a> BytecodeCompiler<'a> {
             local_var_struct: HashMap::default(),
             local_var_struct_elems: HashMap::default(),
             local_packed_types: HashMap::default(),
+            local_array_types: HashMap::default(),
             cast_widths: None,
             dotted_ident_sign: HashMap::default(),
             named_elem_depth: HashMap::default(),
