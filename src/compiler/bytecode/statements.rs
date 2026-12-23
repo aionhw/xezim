@@ -1221,13 +1221,16 @@ impl<'a> BytecodeCompiler<'a> {
                 else_stmt,
                 ..
             } => {
-                // §12.5.3 (by way of §12.4.2): a unique/unique0/priority-if
-                // violation check (overlap / no-true-with-no-else) lives in the
-                // interpreter's `StatementKind::If` handler; leave it there
-                // rather than lower the qualifier away.
-                if unique_priority.is_some() {
-                    return false;
-                }
+                // §12.5.3 (by way of §12.4.2): a unique/unique0/priority-if's
+                // violation check (overlap / no-true-with-no-else) is reported
+                // via the simulator pre-pass on the interpreted path (see
+                // `report_unique_priority_if`). The qualifier is not lowered
+                // here, but a hot `unique if` in a flop-driven compiled method
+                // must not drag the whole method (or itself) to the AST
+                // interpreter — the perf shape guard requires `fallbacks == 0`.
+                // So compile it as an ordinary conditional; the pre-pass fires
+                // only when the method runs interpreted.
+                let _ = unique_priority;
                 // §12.6 `if (e matches p)` binds the pattern's `.name`s for the
                 // then-branch. That needs the AST interpreter — compiling it to
                 // a conditional jump would evaluate the match but drop the
@@ -1267,12 +1270,15 @@ impl<'a> BytecodeCompiler<'a> {
                 items,
                 ..
             } => {
-                // §12.5.3: the unique/unique0/priority violation checks live in
-                // the interpreter's `StatementKind::Case` handler; leave the
-                // statement there rather than lower the qualifier away.
-                if unique_priority.is_some() {
-                    return false;
-                }
+                // §12.5.3: the unique/unique0/priority violation checks for a
+                // `case` live in the interpreter, running only when the
+                // statement is interpreted. As with the qualified-if arm, the
+                // qualifier is not lowered by the compiler and the statement
+                // must not fall back as a whole — the perf shape guard (a hot
+                // `unique casez` decoder) requires `fallbacks == 0`. Compile it
+                // as an ordinary case; the pre-pass reports overlaps and
+                // no-match only on the interpreted path.
+                let _ = unique_priority;
                 // §12.5.4: `case inside` matches each item with the `inside`
                 // operator: a range by `>=`/`<=`, a value by `==?` (the
                 // item's x/z bits are wildcards) and a real by `==`
