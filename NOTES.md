@@ -187,6 +187,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Track the names written between two looks at the parked `wait`
+  statements in a 1024-bit filter instead of a 64-bit one, so a wait on
+  class properties is no longer re-checked because of writes to unrelated
+  names (§9.4.3).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

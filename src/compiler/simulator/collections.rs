@@ -4414,11 +4414,11 @@ impl Simulator {
             self.mark_struct_coll_owner_present(obj_name);
         }
         let leaf = obj_name.rsplit("::").next().unwrap_or(obj_name);
-        note_store_write(name_bit(leaf));
+        note_store_write(name_key(leaf));
         if let Some((_, member)) = leaf.split_once('#') {
-            note_store_write(name_bit(member));
+            note_store_write(name_key(member));
         }
-        note_store_write(name_bit(obj_name));
+        note_store_write(name_key(obj_name));
         if let Some((h, slot, elem_width, ..)) = self.parse_class_seq_slot(obj_name) {
             if let Some(inst) = self.heap[h].as_deref_mut() {
                 if size == 0 {

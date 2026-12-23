@@ -804,7 +804,7 @@ impl SignalMap {
         if retained == len {
             return;
         }
-        note_store_write(signal_key_bits(name));
+        note_signal_key_write(name);
         run.items.truncate(retained);
         self.run_keys -= len - retained;
         self.drop_idle_run(name);
@@ -900,7 +900,7 @@ impl SignalMap {
     }
 
     pub fn insert(&mut self, k: String, v: Value) -> Option<Value> {
-        note_store_write(signal_key_bits(&k));
+        note_signal_key_write(&k);
         if !self.runs.is_empty()
             && let Some((name, i)) = split_elem_key(&k)
             && let Some(run) = self.runs.get_mut(name)
@@ -1066,7 +1066,7 @@ impl SignalMap {
     }
 
     pub fn remove(&mut self, k: &str) -> Option<Value> {
-        note_store_write(signal_key_bits(k));
+        note_signal_key_write(k);
         if !self.runs.is_empty()
             && let Some((name, i)) = split_elem_key(k)
             && let Some(run) = self.runs.get_mut(name)
@@ -1124,7 +1124,7 @@ impl SignalMap {
 
     /// An in-place edit of one stored value, noted under its key's names.
     pub fn get_mut(&mut self, k: &str) -> Option<&mut Value> {
-        note_store_write(signal_key_bits(k));
+        note_signal_key_write(k);
         if !self.runs.is_empty()
             && let Some((name, i)) = split_elem_key(k)
             && let Some(run) = self.runs.get_mut(name)
@@ -1334,7 +1334,7 @@ impl SignalMap {
     /// above it move down one index. Elements a shrink left behind at or past
     /// `size` are dropped.
     pub fn run_remove_at(&mut self, name: &str, lo: u64, idx: u64, size: u64) -> Option<Value> {
-        note_store_write(signal_key_bits(name));
+        note_signal_key_write(name);
         let run = self.runs.get_mut(name)?;
         debug_assert!(run.start == lo && lo <= idx && idx < size && run.end() >= size);
         let live = (size - lo) as usize;
@@ -1356,7 +1356,7 @@ impl SignalMap {
     /// it is stored. Elements a shrink left behind at or past `size` are
     /// dropped.
     pub fn run_open_at(&mut self, name: &str, lo: u64, idx: u64, size: u64) -> bool {
-        note_store_write(signal_key_bits(name));
+        note_signal_key_write(name);
         let Some(run) = self.runs.get_mut(name) else {
             return false;
         };

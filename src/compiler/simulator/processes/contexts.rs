@@ -686,7 +686,7 @@ impl Simulator {
                 && let Some(slot) = parent_frames[*i].make_mut().get_mut(k)
             {
                 *slot = v.clone();
-                note_store_write(name_bit(k));
+                note_store_write(name_key(k));
                 propagated.push(k.clone());
             }
         }
@@ -768,7 +768,7 @@ impl Simulator {
                     {
                         *slot = v.clone();
                         // A parked `wait` of the parent may read it.
-                        note_store_write(name_bit(k));
+                        note_store_write(name_key(k));
                         propagated.push(k.clone());
                     }
                 }
@@ -788,7 +788,7 @@ impl Simulator {
                 {
                     *slot = v.clone();
                     // A parked `wait` of the parent may read it.
-                    note_store_write(name_bit(k));
+                    note_store_write(name_key(k));
                     propagated.push(k.clone());
                 }
             }
