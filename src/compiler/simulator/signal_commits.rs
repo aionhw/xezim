@@ -3554,6 +3554,19 @@ impl Simulator {
     }
 
     pub(super) fn block_signals_fit_u64(&self, cb: &super::bytecode::CompiledBlock) -> bool {
+        self.block_signals_fit_u64_with(cb, false)
+    }
+
+    /// `block_signals_fit_u64` for a backend with real typing (the cranelift
+    /// JIT, through `jit_real`): a real signal read or written whole, and a
+    /// real constant, are left for that typing to accept or refuse instead
+    /// of refusing the block here. Part-selects of a real, and every other
+    /// rule, are unchanged.
+    pub(super) fn block_signals_fit_u64_with(
+        &self,
+        cb: &super::bytecode::CompiledBlock,
+        allow_real: bool,
+    ) -> bool {
         use super::bytecode::Insn;
         // §PACKED_MEM pre-pass: cells of a PACKED array live in the arena
         // above `PACKED_BASE`. The JIT and AOT bridges now accept full 64-bit
@@ -3706,8 +3719,16 @@ impl Simulator {
                     return false;
                 }
                 // §5 real-valued signals: the register file moves raw bit
-                // patterns, so f64 payloads would go through integer ops.
-                if self
+                // patterns, so f64 payloads would go through integer ops —
+                // unless the backend types registers (`allow_real`) and the
+                // access is a whole-value load or blocking store.
+                let typed_access = allow_real
+                    && matches!(
+                        insn,
+                        Insn::LoadSignal(..) | Insn::LoadSignalSigned(..) | Insn::BlockingAssign(..)
+                    );
+                if !typed_access
+                    && self
                     .signal_table
                     .get(id)
                     .map(|v| v.is_real)
@@ -3721,7 +3742,7 @@ impl Simulator {
             // payloads — both are `Value` behaviors the register file cannot
             // express. Blocks carrying either fall back to the interpreter.
             if let Insn::LoadConst(_, v) = insn {
-                if v.is_fill || v.is_real {
+                if v.is_fill || (v.is_real && !allow_real) {
                     return false;
                 }
             }
@@ -3764,7 +3785,7 @@ impl Simulator {
             // no longer sees it. JIT codegen accepts embedded constants, so
             // validate their width and value kind before native lowering.
             if let Insn::BinOpConst(bx) = insn {
-                if bx.val.is_fill || bx.val.is_real || bx.val.width > 64 {
+                if bx.val.is_fill || (bx.val.is_real && !allow_real) || bx.val.width > 64 {
                     return false;
                 }
             }

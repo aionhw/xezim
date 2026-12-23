@@ -2546,3 +2546,51 @@ impl Simulator {
         }
     }
 }
+
+impl Simulator {
+    /// JIT bridge (`xezim_jit_store_real`): a blocking write of a real
+    /// source, exactly the VM `BlockingAssign` arm's general path, which is
+    /// the one it takes for a real source or a real target: a forced target
+    /// keeps its value (§10.6.2), the source converts to the target's type
+    /// (`fit_value_to_signal`, §6.12, §10.7), and only a changed value marks
+    /// the signal dirty.
+    pub(crate) fn jit_store_real(&mut self, id: usize, bits: u64) {
+        if id >= self.signal_table.len() {
+            return;
+        }
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            return;
+        }
+        let val = self.fit_value_to_signal(id, &Value::from_f64(f64::from_bits(bits)));
+        if self.signal_table[id] != val {
+            if !self.dirty_signals[id] {
+                self.dirty_signals[id] = true;
+                self.dirty_list.push(id);
+            }
+            self.dirty_any = true;
+            write_sig!(self, id, val);
+            self.table_modified = true;
+        }
+    }
+
+    /// JIT bridge (`xezim_jit_time_read`): the VM's `Insn::TimeRead` arm
+    /// (§20.3), returning the value plane of the `Value` it would build.
+    pub(crate) fn jit_time_read(&self, kind: u32) -> u64 {
+        match kind {
+            0 => self.rounded_time_in_current_unit(),
+            1 => self.rounded_time_in_current_unit() & 0xffff_ffff,
+            _ => self.time_in_current_unit().to_bits(),
+        }
+    }
+
+    /// JIT bridge (`xezim_jit_nba_delayed`): the VM's
+    /// `Insn::NbaAssignDelayedReg` arm (§9.4.5) on rebuilt register values.
+    pub(crate) fn jit_nba_delayed(
+        &mut self,
+        d: &super::bytecode::NbaAssignDelayedRegData,
+        delay: &Value,
+        value: Value,
+    ) {
+        self.exec_compiled_delayed_nba(d, delay, value);
+    }
+}

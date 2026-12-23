@@ -7701,6 +7701,27 @@ impl Simulator {
         if enable_jit && std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
             self.filter_aot_candidates(&self.compiled_edge_blocks, &mut block_jit_safe, "edge");
         }
+        // §6.12: blocks refused above only for their real values may still
+        // compile on cranelift, which types every register (`jit_real`) and
+        // keeps any block it cannot type on the VM. The AOT emitter has no
+        // real typing and keeps the strict gate. `XEZIM_JIT_REAL=0` turns
+        // this off for A/B validation.
+        let real_jit = enable_jit
+            && std::env::var("XEZIM_JIT_REAL").map(|v| v != "0").unwrap_or(true);
+        let block_jit_real_safe: Vec<bool> = if real_jit {
+            self.compiled_edge_blocks
+                .iter()
+                .enumerate()
+                .map(|(idx, cb_opt)| {
+                    block_jit_safe[idx]
+                        || cb_opt
+                            .as_ref()
+                            .is_some_and(|cb| self.block_signals_fit_u64_with(cb, true))
+                })
+                .collect()
+        } else {
+            block_jit_safe.clone()
+        };
         if enable_jit {
             // Single backend: cranelift. (An LLVM backend once existed
             // behind XEZIM_JIT_BACKEND=llvm; it was removed — warn if
@@ -7745,6 +7766,8 @@ impl Simulator {
                         // bridges at compile time.
                         jm.set_signal_widths(self.signal_widths.clone());
                         jm.set_signal_signed(self.signal_signed.clone());
+                        jm.set_signal_real(self.signal_real.clone());
+                        jm.set_real_typing(real_jit);
                         // JIT Stage 4 Tier C Path C1: hand the JIT
                         // module the side-queue base pointer + length
                         // pointer so NbaAssign codegen can emit a
@@ -7927,7 +7950,7 @@ impl Simulator {
                         }
                         for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
                             if let Some(cb) = cb_opt {
-                                if !block_jit_safe[idx] {
+                                if !block_jit_real_safe[idx] {
                                     continue;
                                 }
                                 // Slot already filled by the AOT branch above.
@@ -7975,6 +7998,9 @@ impl Simulator {
                                 }
                             }
                         }
+                        // Comb entries run outside the edge activation
+                        // context the real-typed bridges rely on.
+                        jm.set_real_typing(false);
                         // Diagnostic only. It used to print unconditionally,
                         // which leaked into tests that compare whole-run
                         // output (`dump_merged_sv_top_pruning`) the moment the
