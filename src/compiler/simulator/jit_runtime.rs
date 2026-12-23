@@ -178,6 +178,7 @@ impl Simulator {
                 if *ov == val_bits & mask
                     && *ox == xz_bits & mask
                     && self.nba_fast_index.get(id).is_none()
+                    && self.nba_queue.is_empty()
                 {
                     return;
                 }
@@ -185,6 +186,7 @@ impl Simulator {
                 if ov == val_bits & mask
                     && ox == xz_bits & mask
                     && self.nba_fast_index.get(id).is_none()
+                    && self.nba_queue.is_empty()
                 {
                     return;
                 }
@@ -552,7 +554,8 @@ impl Simulator {
     pub(super) fn no_class_objects(&self) -> bool {
         // §8.9: a static unpacked struct of a parameterized class gets its
         // per-specialization holder object on first use, so it counts too.
-        self.heap.len() <= 1 && self.static_struct_names.is_empty()
+        // A static array has its cells with no object at all.
+        self.heap.len() <= 1 && self.static_struct_names.is_empty() && !self.has_static_class_arrays
     }
 
     /// Id-keyed write with the same bookkeeping as `fast_signal_write`'s
@@ -845,6 +848,9 @@ impl Simulator {
             // value: evaluating it for that runs once a tick, and is safe
             // when nothing in it has an effect (a call would run again).
             ExprKind::Index { .. } => {
+                if let Some((width, _)) = self.frame_select_width(expr) {
+                    return Some(width);
+                }
                 // §11.4.2: a read through a side-effect select is sized by a
                 // copy that runs none (`member_read_width_probe`).
                 if Self::is_effect_select_read(expr) {
@@ -900,6 +906,11 @@ impl Simulator {
                     .then(|| self.eval_expr(expr).width)
              },
             ExprKind::RangeSelect(_bx_range_select) => {
+                // §11.6.1: a select of a formal or local has a declared
+                // width even though its base has no entry in the signal table.
+                if let Some((width, _)) = self.frame_select_width(expr) {
+                    return Some(width);
+                }
                 // §11.4.2: a read through a side-effect select is sized by a
                 // copy that runs none (`member_read_width_probe`).
                 if Self::is_effect_select_read(expr) {
@@ -1470,6 +1481,16 @@ impl Simulator {
         // (a) `base.member`: the field width comes from the packed layout of
         //     the property that `base` names.
         if let ExprKind::MemberAccess(bx_member_access2) = &expr.kind {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member);
+            // A packed array select consumes its outer dimension before
+            // naming the struct field. Use the frame's declared layout so
+            // a comparison obtains the field width without reading its value.
+            if !self.local_stack.is_empty()
+                && matches!(Self::peel_parens(base).kind, ExprKind::Index { .. })
+                && let Some((_, _, _, hops, _)) = self.frame_packed_target(expr)
+                && let Some(PackedHop::Field { w, .. }) = hops.last()
+            {
+                return Some(*w);
+            }
             if let Some((_cls, _prop, _h, dt)) = self.declared_prop_chain_type(base) {
                 if let Some(fields) = xezim_core::elaborate::packed_struct_field_layout(
                     &dt,

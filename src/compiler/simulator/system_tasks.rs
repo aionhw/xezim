@@ -1732,6 +1732,11 @@ impl Simulator {
     /// character selects: `s[i]` on a scalar string is a `byte` (§6.16.3),
     /// so `s[0] < 0` is an integral, signed comparison, not a text one.
     pub(super) fn operand_is_string(&mut self, expr: &Expression) -> bool {
+        if matches!(&expr.kind, ExprKind::Index { expr: base, .. } if matches!(base.kind, ExprKind::Index { .. }))
+            && self.string_chain_scalar(expr)
+        {
+            return true;
+        }
         if !self.expr_is_string_valued(expr) {
             return false;
         }
@@ -2571,7 +2576,9 @@ impl Simulator {
             .get(store_name)
             .or_else(|| self.module.var_decl_types.get(name));
         if let Some(dt) = dt_opt {
-            let dims = if self.has_queue_var(store_name)
+            let dims = if let Some(shape) = self.root_coll_shape(store_name) {
+                shape.dims.len()
+            } else if self.has_queue_var(store_name)
                 || self.has_dynamic_array(store_name)
                 || self.has_assoc_entry(store_name)
             {
@@ -2630,7 +2637,9 @@ impl Simulator {
                 || static_coll
                 || static_fixed;
             if has_prop {
-                let dims = if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                let dims = if let Some(shape) = cd.prop_coll_shapes.get(prop) {
+                    shape.dims.len()
+                } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
                     d.len() + 1
                 } else if let Some(d) = cd.param_sized_props.get(prop) {
                     d.len()
@@ -2970,7 +2979,9 @@ impl Simulator {
                 || static_coll
                 || static_fixed
             {
-                let dims = if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                let dims = if let Some(shape) = cd.prop_coll_shapes.get(prop) {
+                    shape.dims.len()
+                } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
                     d.len() + 1
                 } else if let Some(d) = cd.param_sized_props.get(prop) {
                     d.len()
@@ -3024,7 +3035,9 @@ impl Simulator {
             || bare.is_some_and(|b| self.string_signals.contains(b))
             || decl_is_string(n)
             || bare.is_some_and(|b| b != n && decl_is_string(b));
-        let dims = if self.has_queue_var(n)
+        let dims = if let Some(shape) = self.root_coll_shape(n) {
+            shape.dims.len()
+        } else if self.has_queue_var(n)
             || self.has_dynamic_array(n)
             || self.has_assoc_entry(n)
         {
@@ -3464,13 +3477,17 @@ impl Simulator {
                                     result.push_str(&s);
                                     continue;
                                 }
-                                // §8.9: a static fixed array spelled `Cls::S`
-                                // or `C#(T)::S`, or one element of it,
-                                // `Cls::S[i]`.
-                                if matches!(
-                                    arg.kind,
-                                    ExprKind::MemberAccess(_) | ExprKind::Index { .. }
-                                ) && let Some(s) = self.render_p_static_fixed_operand(arg)
+                                // §8.9: a static fixed array or a row of one
+                                // (`Cls::S`, `C#(T)::S`, `h.S`, a bare `S`),
+                                // or an element spelled `Cls::S[i]`.
+                                if !self.module.classes.is_empty()
+                                    && matches!(
+                                        arg.kind,
+                                        ExprKind::Ident(_)
+                                            | ExprKind::MemberAccess(_)
+                                            | ExprKind::Index { .. }
+                                    )
+                                    && let Some(s) = self.render_p_static_fixed_operand(arg)
                                 {
                                     result.push_str(&s);
                                     continue;
@@ -3664,15 +3681,6 @@ impl Simulator {
                                     result.push_str(&s);
                                     continue;
                                 }
-                                // §8.9: a static fixed array spelled `Cls::S`.
-                                if let ExprKind::Ident(h) = &arg.kind
-                                    && h.path.len() == 2
-                                    && let Some(k) = self.static_fixed_key_from_hier(h)
-                                    && let Some(s) = self.render_p_var(&k)
-                                {
-                                    result.push_str(&s);
-                                    continue;
-                                }
                                 // A class collection's row or unpacked-struct
                                 // element renders from its instance cells.
                                 if !self.no_class_objects()
@@ -3696,30 +3704,15 @@ impl Simulator {
                                     result.push_str(&s);
                                     continue;
                                 }
-                                // §8.9: a static fixed array named bare in a
-                                // method of its class.
-                                if let ExprKind::Ident(h) = &arg.kind
-                                    && h.path.len() == 1
-                                    && h.path[0].selects.is_empty()
-                                    && !self
-                                        .local_stack
-                                        .last()
-                                        .is_some_and(|l| l.contains_key(&h.path[0].name.name))
-                                    && let Some(Some(ctx)) =
-                                        self.class_context_stack.last().cloned()
-                                    && let Some(s) =
-                                        self.render_p_static_fixed(&ctx, &h.path[0].name.name)
-                                {
-                                    result.push_str(&s);
-                                    continue;
-                                }
                                 // §21.2.1.7: a class object prints its properties
                                 // named, in declaration order (base first); a
                                 // null handle prints `null`. Only a genuinely
                                 // class-typed variable takes this path, so a
-                                // plain int is never read as a handle.
+                                // plain int is never read as a handle, and a
+                                // local array hides a property of its name.
                                 if let ExprKind::Ident(h) = &arg.kind {
                                     if h.path.len() == 1
+                                        && self.dyn_name_lookup(&h.path[0].name.name).is_none()
                                         && self.class_of_var(&h.path[0].name.name).is_some()
                                     {
                                         let handle = self.eval_expr(arg).to_u64().unwrap_or(0);

@@ -1262,6 +1262,8 @@ impl<'a> BytecodeCompiler<'a> {
                     SelectKind::String
                 } else if self.method_handle_chain_class(then_expr).is_some()
                     || self.method_handle_chain_class(else_expr).is_some()
+                    || self.is_class_signal(then_expr)
+                    || self.is_class_signal(else_expr)
                 {
                     SelectKind::ClassHandle
                 } else {
@@ -1269,7 +1271,7 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 // §11.6.1: a self-determined integral conditional
                 // still extends both arms to the wider arm's width.
-                let result_width = if str_cond { ctx_width } else { arm_ctx };
+                let result_width = if str_cond { 0 } else { arm_ctx };
                 let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
                 let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {
@@ -2800,45 +2802,52 @@ impl<'a> BytecodeCompiler<'a> {
                     None
                 }
                 "$bits" => {
-                    let w: Option<u32> = args.first().and_then(|a| match &a.kind {
-                        ExprKind::Ident(h)
-                            if h.root.is_none()
-                                && h.path.len() == 1
-                                && h.path[0].selects.is_empty() =>
-                        {
-                            let nm = &h.path[0].name.name;
-                            // §8.5, §20.6.2: in a method a bare name of the
-                            // class's own members is that property, not a
-                            // design variable of the same name; its size is
-                            // read at run time.
-                            if self.method_mode
-                                && (self.bare_member_names.contains(nm.as_str())
-                                    || self.class_shadow_names.contains(nm.as_str()))
-                            {
-                                return None;
-                            }
-                            // §20.6.2: an associative array or a collection
-                            // of collections (or a property a method names
-                            // like one) is sized by its current contents at
-                            // run time.
-                            if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
-                                || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
-                            {
-                                return None;
-                            }
-                            self.cast_widths
-                                .and_then(|m| m.get(nm).map(|&(w, _)| w))
-                                .or_else(|| {
-                                    // §20.6.2, §11.4.14.1: a class handle is
-                                    // sized by its object at run time, not
-                                    // by the handle's storage.
-                                    if self.decl_names_class(nm) {
-                                        return None;
-                                    }
-                                    self.lookup_signal_id(h).map(|id| self.signal_widths[id])
-                                })
+                    let w: Option<u32> = args.first().and_then(|a| {
+                        // §20.6.2, §23.6: a hierarchical name is sized by the
+                        // declaration it names, as a local name is.
+                        if let Some(nm) = self.hier_query_name(a) {
+                            return self.declared_bits(&nm);
                         }
-                        _ => None,
+                        match &a.kind {
+                            ExprKind::Ident(h)
+                                if h.root.is_none()
+                                    && h.path.len() == 1
+                                    && h.path[0].selects.is_empty() =>
+                            {
+                                let nm = &h.path[0].name.name;
+                                // §8.5, §20.6.2: in a method a bare name of the
+                                // class's own members is that property, not a
+                                // design variable of the same name; its size is
+                                // read at run time.
+                                if self.method_mode
+                                    && (self.bare_member_names.contains(nm.as_str())
+                                        || self.class_shadow_names.contains(nm.as_str()))
+                                {
+                                    return None;
+                                }
+                                // §20.6.2: an associative array or a collection
+                                // of collections (or a property a method names
+                                // like one) is sized by its current contents at
+                                // run time.
+                                if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
+                                    || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
+                                {
+                                    return None;
+                                }
+                                self.cast_widths
+                                    .and_then(|m| m.get(nm).map(|&(w, _)| w))
+                                    .or_else(|| {
+                                        // §20.6.2, §11.4.14.1: a class handle is
+                                        // sized by its object at run time, not
+                                        // by the handle's storage.
+                                        if self.decl_names_class(nm) {
+                                            return None;
+                                        }
+                                        self.lookup_signal_id(h).map(|id| self.signal_widths[id])
+                                    })
+                            }
+                            _ => None,
+                        }
                     });
                     if let Some(w) = w.filter(|&w| w > 0) {
                         // §20.6.2: `$bits` returns an `integer` — signed,
@@ -4411,6 +4420,12 @@ impl<'a> BytecodeCompiler<'a> {
             });
         }
 
+        // §20.7, §23.6: a hierarchical name queries the variable it names.
+        // Its dimensions are its declaration's, so the query folds as a
+        // local name's does.
+        if let Some(resolved) = self.hier_query_name(arg) {
+            return self.fold_declared_array_query(name, &resolved, is_dim_count, dim);
+        }
         let ExprKind::Ident(h) = &arg.kind else {
             return None;
         };
@@ -4469,18 +4484,7 @@ impl<'a> BytecodeCompiler<'a> {
         }
         let resolved_nm: std::borrow::Cow<'_, str> = if let Some(sc) = &self.scope_hint {
             let scoped = cat_dot(sc, nm);
-            if self.arrays.contains_key(&scoped)
-                || self.arrays_2d.is_some_and(|m| m.contains_key(&scoped))
-                || self.arrays_nd.is_some_and(|m| m.contains_key(&scoped))
-                || self.var_decl_types.is_some_and(|m| m.get(&scoped).is_some())
-                || self.signal_name_to_id.contains_key(&scoped)
-                || self.params.is_some_and(|p| p.contains_key(&scoped))
-                || self.dynamic_arrays.is_some_and(|d| d.contains(&scoped))
-                || self.queue_vars.is_some_and(|q| q.contains(&scoped))
-                || self.assoc_arrays.is_some_and(|a| a.contains_key(&scoped))
-                || self.string_signals.is_some_and(|s| s.contains(&scoped))
-                || self.coll_shapes.is_some_and(|c| c.contains_key(&scoped))
-            {
+            if self.names_declared(&scoped) {
                 std::borrow::Cow::Owned(scoped)
             } else {
                 std::borrow::Cow::Borrowed(nm)
@@ -4488,7 +4492,191 @@ impl<'a> BytecodeCompiler<'a> {
         } else {
             std::borrow::Cow::Borrowed(nm)
         };
-        let nm: &str = &resolved_nm;
+        self.fold_declared_array_query(name, &resolved_nm, is_dim_count, dim)
+    }
+
+    /// §20.7, §20.6.2, §23.6: the declared variable a hierarchical operand
+    /// of an array query or `$bits` names (`u.mem`, `top.u.mem`,
+    /// `gb[1].u.mem`). None for a single name, in a method, for a path that
+    /// starts at a variable (its target can be chosen at run time) and for
+    /// one that names no declared variable here; those are asked at run
+    /// time.
+    pub(super) fn hier_query_name(&self, e: &Expression) -> Option<String> {
+        if self.method_mode {
+            return None;
+        }
+        let (raw, first, rooted) = match &e.kind {
+            ExprKind::Ident(h) if h.path.len() > 1 => (
+                self.const_scope_path(h, false)?,
+                h.path[0].name.name.as_str(),
+                h.root.is_some(),
+            ),
+            ExprKind::MemberAccess(_) => self.member_scope_path(e)?,
+            _ => return None,
+        };
+        // A rooted path (`$root.`, or one the elaborator made absolute, as
+        // it does a path from a top in a design of several) starts at a top
+        // instance, which no variable shadows.
+        if !rooted && self.names_variable_prefix(first) {
+            return None;
+        }
+        self.declared_name_of(raw, rooted)
+    }
+
+    /// §20.6.2: `$bits` of the declared variable `nm` when its declaration
+    /// fixes it. A collection, string or class handle is sized at run time;
+    /// so is an unpacked array without a recorded width (its own signal row
+    /// is one element).
+    fn declared_bits(&self, nm: &str) -> Option<u32> {
+        if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
+            || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
+            || self.dynamic_arrays.is_some_and(|d| d.contains(nm))
+            || self.queue_vars.is_some_and(|q| q.contains(nm))
+            || self.string_signals.is_some_and(|s| s.contains(nm))
+            || self.decl_names_class(nm)
+        {
+            return None;
+        }
+        if let Some(&(w, _)) = self.cast_widths.and_then(|m| m.get(nm)) {
+            return Some(w);
+        }
+        let is_array = self.arrays.contains_key(nm)
+            || self.arrays_2d.is_some_and(|m| m.contains_key(nm))
+            || self.arrays_nd.is_some_and(|m| m.contains_key(nm))
+            || self.multi_dim_arrays.is_some_and(|m| m.contains(nm));
+        let id = *self.signal_name_to_id.get(nm).filter(|_| !is_array)?;
+        let w = self.signal_widths[id];
+        // §6.16: a continuous assignment is compiled without the string
+        // registry, where a row of a string's storage width may be one.
+        (w != 1024 || self.string_signals.is_some()).then_some(w)
+    }
+
+    /// `e`, a scope path written as members of a selected scope
+    /// (`gb[1].u.mem`), spelled as its storage is named, with its first
+    /// segment and whether it is rooted. None unless every select is a
+    /// constant.
+    fn member_scope_path<'e>(&self, e: &'e Expression) -> Option<(String, &'e str, bool)> {
+        use std::fmt::Write;
+        match &e.kind {
+            ExprKind::Ident(h) => Some((
+                self.const_scope_path(h, true)?,
+                h.path[0].name.name.as_str(),
+                h.root.is_some(),
+            )),
+            ExprKind::Index { expr, index } => {
+                let (mut path, first, rooted) = self.member_scope_path(expr)?;
+                let v = self.fold_const(index).filter(|v| !v.is_real)?.to_i64()?;
+                write!(path, "[{v}]").ok()?;
+                Some((path, first, rooted))
+            }
+            ExprKind::MemberAccess(ma) => {
+                let (mut path, first, rooted) = self.member_scope_path(&ma.expr)?;
+                path.push('.');
+                path.push_str(&ma.member.name);
+                Some((path, first, rooted))
+            }
+            _ => None,
+        }
+    }
+
+    /// Does a path whose first segment is `first` start at a variable (a
+    /// local, a struct, a class handle or a virtual interface) rather than
+    /// at an instance or scope? Only a declared type marks one: an
+    /// instance's name has a signal row of its own.
+    fn names_variable_prefix(&self, first: &str) -> bool {
+        let declared = |k: &str| self.var_decl_types.is_some_and(|m| m.get(k).is_some());
+        self.names_local(first)
+            || self.local_const_vars.contains_key(first)
+            || declared(first)
+            || self
+                .scope_hint
+                .as_ref()
+                .is_some_and(|sc| declared(&cat_dot(sc, first)))
+    }
+
+    /// §23.6, §27.5: `h` spelled as its storage is named, a scope segment's
+    /// constant selects included (`gb[1].u.mem`). None when a select is not
+    /// a constant, or when the last segment is selected and `last_is_scope`
+    /// is false (the select names an element, not the array).
+    fn const_scope_path(&self, h: &HierarchicalIdentifier, last_is_scope: bool) -> Option<String> {
+        use std::fmt::Write;
+        if !last_is_scope && !h.path.last()?.selects.is_empty() {
+            return None;
+        }
+        let mut out = String::new();
+        for (i, seg) in h.path.iter().enumerate() {
+            if i > 0 {
+                out.push('.');
+            }
+            out.push_str(&seg.name.name);
+            for sel in &seg.selects {
+                let v = self.fold_const(sel).filter(|v| !v.is_real)?.to_i64()?;
+                write!(out, "[{v}]").ok()?;
+            }
+        }
+        Some(out)
+    }
+
+    /// Is `k` a variable, parameter or collection declared under that name?
+    fn names_declared(&self, k: &str) -> bool {
+        self.arrays.contains_key(k)
+            || self.arrays_2d.is_some_and(|m| m.contains_key(k))
+            || self.arrays_nd.is_some_and(|m| m.contains_key(k))
+            || self.var_decl_types.is_some_and(|m| m.get(k).is_some())
+            || self.signal_name_to_id.contains_key(k)
+            || self.params.is_some_and(|p| p.contains_key(k))
+            || self.dynamic_arrays.is_some_and(|d| d.contains(k))
+            || self.queue_vars.is_some_and(|q| q.contains(k))
+            || self.assoc_arrays.is_some_and(|a| a.contains_key(k))
+            || self.string_signals.is_some_and(|s| s.contains(k))
+            || self.coll_shapes.is_some_and(|c| c.contains_key(k))
+    }
+
+    /// §23.6: the declared name a hierarchical path `raw` stands for, tried
+    /// as an element access through it (`lookup_array_name`) or a signal
+    /// read (`lookup_signal_id`) tries: an interface's canonical name, the
+    /// name as written, under the scope (not for a `rooted` path, which is
+    /// absolute), then without the top module's name.
+    fn declared_name_of(&self, raw: String, rooted: bool) -> Option<String> {
+        let canonical = self.signal_name_to_id.canonical_interface_name(&raw);
+        if canonical != raw && self.names_declared(&canonical) {
+            return Some(canonical.into_owned());
+        }
+        if self.names_declared(&raw) {
+            return Some(raw);
+        }
+        if let Some(scope) = self.scope_hint.as_ref().filter(|_| !rooted) {
+            let qualified = cat_dot(scope, &raw);
+            if self.names_declared(&qualified) {
+                return Some(qualified);
+            }
+        }
+        let top = self.top_module_name.as_deref()?;
+        let stripped = raw.strip_prefix(top)?.strip_prefix('.')?;
+        self.names_declared(stripped).then(|| stripped.to_string())
+    }
+
+    /// `name` (an array query) of the declared variable `nm`, at dimension
+    /// `dim`, when its declaration fixes the answer; None when only run time
+    /// knows it (a dynamic array, queue, associative array, string or
+    /// parameter).
+    fn fold_declared_array_query(
+        &self,
+        name: &str,
+        nm: &str,
+        is_dim_count: bool,
+        dim: usize,
+    ) -> Option<Value> {
+        let signed_i64_32 = |v: i64| {
+            let mut out = Value::from_u64((v as u64) & 0xFFFF_FFFF, 32);
+            out.is_signed = true;
+            out
+        };
+        let signed_x32 = || {
+            let mut out = Value::new(32);
+            out.is_signed = true;
+            out
+        };
         if self.params.is_some_and(|p| p.contains_key(nm))
             || self.dynamic_arrays.is_some_and(|d| d.contains(nm))
             || self.queue_vars.is_some_and(|q| q.contains(nm))

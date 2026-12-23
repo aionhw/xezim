@@ -10,6 +10,25 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Preserve signed expression widths and merge unknown conditional outcomes
+  using the declared operand type, including strings and class handles
+  (§11.4.11, §11.6, §11.8).
+- Keep imported subroutines in their declaring package and resolve
+  hierarchical array queries through generated instances (§20.7, §23.6,
+  §26.3).
+- Wake listeners on class property changes, including stores from compiled
+  methods. Commit partial nonblocking updates in scheduling order
+  (§4.6, §9.4.2, §10.4.2).
+- Resolve class-array assignment targets through their declared storage,
+  size property declarations in the enclosing module instance, and bind
+  associative key types to the receiver's specialization (§7.8.5, §8.9,
+  §8.25, §23.9).
+- Preserve the string type through nested collection selects and update
+  packed fields of unpacked struct collection elements (§6.16, §7.2.2,
+  §7.4.5, §11.5.1).
+- Validate UPF supply, isolation, and retention options and restrict
+  PARTIAL_ON translation to supply-set and domain state evaluation
+  (IEEE 1801 §6.14, §6.26, §6.41, §6.46, §6.49).
 - Preserve signed and wide bit-select indices, including driver targets,
   event controls, and array element writes. Avoid overflowing signed
   constant division and remainder during elaboration (§5.7.1, §11.4.3,

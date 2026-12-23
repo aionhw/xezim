@@ -563,7 +563,7 @@ impl Simulator {
     ) -> bool {
         let pure = |expr: &Expression| Self::cond_expr_is_effect_free(expr, compiler_checks_calls);
         match &e.kind {
-            ExprKind::Number(_) | ExprKind::StringLiteral(_) => true,
+            ExprKind::Number(_) | ExprKind::StringLiteral(_) | ExprKind::This => true,
             ExprKind::Ident(h) => h.path.iter().all(|seg| seg.selects.iter().all(pure)),
             ExprKind::Paren(i) => pure(i),
             ExprKind::Unary { op, operand } => {
@@ -590,6 +590,9 @@ impl Simulator {
             ExprKind::Index { expr, index } => pure(expr) && pure(index),
             ExprKind::RangeSelect(bx_range_select) => { let (expr, left, right) = (&bx_range_select.expr, &bx_range_select.left, &bx_range_select.right); pure(expr) && pure(left) && pure(right) },
             ExprKind::MemberAccess(bx_member_access1) => { let expr = &bx_member_access1.expr; pure(expr) },
+            // A class specialization supplies constant type or value
+            // arguments (§8.25), so its qualified name can be probed.
+            ExprKind::Specialization(spec) => pure(&spec.base),
             ExprKind::SystemCall(bx_system_call) => {let (name, args) = (&bx_system_call.name, &bx_system_call.args);
                 matches!(
                     name.as_str(),

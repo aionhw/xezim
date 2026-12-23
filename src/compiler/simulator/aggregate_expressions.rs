@@ -1755,13 +1755,213 @@ impl Simulator {
         KeyKind::Unknown
     }
 
+    /// §7.4, §8.25: the packed layout of one element of the collection
+    /// property `prop` of class `class`, with the class's parameters bound as
+    /// the object `handle` binds them, or as `spec` does for a static named
+    /// without an object. `None` for an element with no packed layout
+    /// (string, real, handle, unpacked struct) or one that cannot be sized.
+    fn class_elem_layout(
+        &self,
+        class: &str,
+        handle: Option<usize>,
+        spec: Option<&(String, String)>,
+        prop: &str,
+    ) -> Option<std::rc::Rc<ClassElemLayout>> {
+        let obj_spec = handle
+            .and_then(|h| self.heap.get(h)?.as_ref())
+            .and_then(|i| i.spec());
+        let spec = obj_spec.or(spec);
+        // An object built without a recorded specialization is sized by the
+        // method that runs, so its answer is not one to keep.
+        let keep = spec.is_some() || !self.class_is_parameterized(class);
+        let sig: std::borrow::Cow<'_, str> = match spec {
+            Some((base, sig)) if base != class => format!("{base}#{sig}").into(),
+            Some((_, sig)) => sig.as_str().into(),
+            None => "".into(),
+        };
+        if keep {
+            let mut memo = self.class_elem_layouts.borrow_mut();
+            if memo.0 != self.type_tables_gen {
+                *memo = (self.type_tables_gen, HashMap::default());
+            }
+            if let Some(hit) = memo
+                .1
+                .get(class)
+                .and_then(|m| m.get(prop))
+                .and_then(|m| m.get(sig.as_ref()))
+            {
+                return hit.clone();
+            }
+        }
+        let layout = self
+            .class_elem_layout_uncached(class, handle, spec, prop)
+            .map(std::rc::Rc::new);
+        if keep {
+            self.class_elem_layouts
+                .borrow_mut()
+                .1
+                .entry(class.to_string())
+                .or_default()
+                .entry(prop.to_string())
+                .or_default()
+                .insert(sig.into_owned(), layout.clone());
+        }
+        layout
+    }
+
+    /// `class_elem_layout` worked out from the declaration, without its memo.
+    /// Finds the class in the `extends` chain that declares `prop` (§8.13),
+    /// binds the type and value parameters its type names from the object
+    /// `handle`, or from the specialization `spec` without one (§8.25), and
+    /// resolves that type to its packed dimensions and width.
+    /// None when no class declares `prop`, a type parameter's type has no
+    /// packed layout, a struct element's width depends on the class
+    /// parameters (its members are placed with the design's), or the width
+    /// differs from the one the object stores the element in.
+    fn class_elem_layout_uncached(
+        &self,
+        class: &str,
+        handle: Option<usize>,
+        spec: Option<&(String, String)>,
+        prop: &str,
+    ) -> Option<ClassElemLayout> {
+        let mut owner = class;
+        let mut guard = 0;
+        let cd = loop {
+            let cd = self.module.classes.get(owner)?;
+            if cd.property_types.contains_key(prop) {
+                break cd;
+            }
+            guard += 1;
+            if guard > 64 {
+                return None;
+            }
+            owner = cd.extends.as_deref()?;
+        };
+        let dt = self.class_prop_decl_type(cd, prop)?;
+        let spec = spec.cloned();
+        let bound = if cd.type_param_names.is_empty() {
+            None
+        } else {
+            self.bind_type_params_in(dt, &|n| match handle {
+                Some(h) => self.obj_type_param(h, owner, n),
+                None => self.resolve_type_param_with(n, &spec),
+            })
+        };
+        let dt = match &bound {
+            Some(dt) => dt,
+            // A type parameter bound to a type with no packed layout.
+            None if matches!(dt, DataType::TypeReference { name, .. }
+                if !name.has_scope() && cd.type_param_names.contains(&name.name.name)) =>
+            {
+                return None;
+            }
+            None => dt,
+        };
+        let params = if self.class_chain_has_params_or_consts(owner) {
+            match handle {
+                Some(h) => self.object_value_spec(h),
+                None => Some(spec.unwrap_or_else(|| (class.to_string(), String::new()))),
+            }
+            .and_then(|(base, sig)| self.class_param_table(&base, &sig, owner))
+        } else {
+            None
+        };
+        let (element, mut dims, mut width) = match &params {
+            Some(params) => self.declared_packed_type_in(dt, params)?,
+            None => self.declared_packed_type(dt)?,
+        };
+        // A member of the element is placed with the design's parameters.
+        if params.is_some()
+            && matches!(element, DataType::Struct(_))
+            && self.declared_packed_type(dt)?.2 != width
+        {
+            return None;
+        }
+        if dims.is_empty()
+            && let Some(pd) = handle.and_then(|h| self.class_prop_packed_dims(h, prop))
+        {
+            let total = pd.iter().try_fold(1u32, |w, &(l, r)| {
+                w.checked_mul(u32::try_from(l.abs_diff(r) + 1).ok()?)
+            });
+            if let Some(total) = total {
+                (dims, width) = (pd, total);
+            }
+        }
+        // The width the element is stored in decides; a type parameter's
+        // default type is known here by name only (`logic` of `logic [W-1:0]`).
+        if handle.is_some()
+            && self
+                .class_prop_width_impl(class, handle, prop)
+                .is_some_and(|w| w != width)
+        {
+            return None;
+        }
+        Some(ClassElemLayout {
+            is_signed: super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types),
+            element: std::rc::Rc::new(element),
+            dims,
+            width,
+        })
+    }
+
+    /// The unpacked dimensions of the class collection stored as `store`,
+    /// property `prop` of `class`: as declared, or else as the store was
+    /// built (a dimension sized by a class parameter, §8.25).
+    fn class_store_dims(
+        &self,
+        store: &str,
+        class: &str,
+        prop: &str,
+    ) -> Option<Vec<crate::compiler::elaborate::Dim>> {
+        use crate::compiler::elaborate::Dim;
+        if let Some((shape, 0)) = self
+            .coll_shape_at(store)
+            .or_else(|| self.class_prop_shape(class, prop).map(|s| (s, 0)))
+        {
+            return Some(shape.dims.clone());
+        }
+        if self.is_associative_array(store) || self.member_is_static_assoc(class, prop) {
+            return Some(vec![Dim::Assoc(self.static_assoc_key_kind(class, prop))]);
+        }
+        if self.has_dynamic_array(store)
+            || self.has_queue_var(store)
+            || self.member_is_static_coll(class, prop)
+        {
+            return Some(vec![Dim::Queue]);
+        }
+        if let Some((dims, _)) = self.array_any_nd_opt(store) {
+            return Some(dims.iter().map(|&b| Dim::Fixed(Some(b))).collect());
+        }
+        let (lo, hi, _) = self.array_bounds_opt(store)?;
+        Some(vec![Dim::Fixed(Some((lo, hi)))])
+    }
+
+    /// §7.4, §8.11: the element region that `below` selects under the
+    /// reference `expr` to a collection property start from, for any spelling
+    /// of the receiver (`p`, `this.p`, `h.p`, `a.b.p`, `arr[i].p`). `None`
+    /// for anything else, and for a whole element of one packed dimension,
+    /// which the collection paths own.
     fn class_coll_packed_access(
         &mut self,
         expr: &Expression,
+        below: usize,
     ) -> Option<DeclaredPackedAccess> {
         if self.no_class_objects() {
             return None;
         }
+        // `arr[i].p` is one name with the receiver's selects inside it.
+        let chain;
+        let expr = match &expr.kind {
+            ExprKind::Ident(h) if h.path.iter().any(|s| !s.selects.is_empty()) => {
+                if !h.path.last()?.selects.is_empty() || h.path.len() < 2 {
+                    return None;
+                }
+                chain = Self::hier_select_chain(h, expr.span);
+                &chain
+            }
+            _ => expr,
+        };
         match &expr.kind {
             ExprKind::Ident(h) => {
                 if h.path.len() == 1 {
@@ -1790,81 +1990,40 @@ impl Simulator {
             .as_ref()?
             .class_name
             .to_string();
-        if self.class_is_parameterized(&cn) {
-            return None;
-        }
-        let dt = {
-            let mut cur = Some(cn.as_str());
-            let mut found = None;
-            for _ in 0..64 {
-                let Some(c) = cur else { break };
-                let cd = self.module.classes.get(c)?;
-                if let Some(t) = cd.property_types.get(&prop) {
-                    found = Some(t.clone());
-                    break;
-                }
-                cur = cd.extends.as_deref();
-            }
-            found?
-        };
-        let (element_type, mut dimensions, mut width) = self.declared_packed_type(&dt)?;
-        if dimensions.is_empty()
-            && let Some(pd) = self.class_prop_packed_dims(handle, &prop)
-        {
-            let mut total: u32 = 1;
-            let mut ok = true;
-            for &(l, r) in &pd {
-                match u32::try_from(l.abs_diff(r) + 1)
-                    .ok()
-                    .and_then(|c| total.checked_mul(c))
-                {
-                    Some(t) => total = t,
-                    None => {
-                        ok = false;
-                        break;
-                    }
-                }
-            }
-            if ok && total > 0 {
-                dimensions = pd;
-                width = total;
-            }
-        }
-        if dimensions.len() < 2 && !matches!(element_type, DataType::Struct(_)) {
-            return None;
-        }
-        let unpacked_dims = if let Some((shape, 0)) = self
-            .coll_shape_at(&store_name)
-            .or_else(|| self.class_prop_shape(&cn, &prop).map(|s| (s, 0)))
-        {
-            shape.dims.clone()
-        } else if self.is_associative_array(&store_name) {
-            vec![crate::compiler::elaborate::Dim::Assoc(
-                crate::compiler::elaborate::KeyKind::Unknown,
-            )]
-        } else if self.has_dynamic_array(&store_name) || self.has_queue_var(&store_name) {
-            vec![crate::compiler::elaborate::Dim::Queue]
-        } else {
-            return None;
-        };
+        let layout = self.class_elem_layout(&cn, Some(handle), None, &prop)?;
+        let unpacked_dims = self.class_store_dims(&store_name, &cn, &prop)?;
+        self.class_elem_access(store_name, unpacked_dims, &layout, below)
+    }
+
+    /// The access of the unindexed collection `storage` of `layout` elements.
+    fn class_elem_access(
+        &self,
+        storage: String,
+        unpacked_dims: Vec<crate::compiler::elaborate::Dim>,
+        layout: &ClassElemLayout,
+        below: usize,
+    ) -> Option<DeclaredPackedAccess> {
         let unpacked = unpacked_dims.len();
+        if below <= unpacked
+            && layout.dims.len() < 2
+            && !matches!(*layout.element, DataType::Struct(_))
+        {
+            return None;
+        }
         Some(DeclaredPackedAccess {
-            storage: store_name,
+            storage,
             params: None,
-            is_signed: super::elaborate::is_type_signed_resolved(
-                &dt,
-                &self.module.typedef_types,
-            ),
+            is_signed: layout.is_signed,
             static_target: None,
             assoc_target: None,
             assoc_struct_owner: None,
             unpacked_dims,
             unpacked_struct: None,
             offset: 0,
-            width,
-            elem_width: width,
-            dimensions,
-            element_type: std::rc::Rc::new(element_type),
+            width: layout.width,
+            elem_width: layout.width,
+            dimensions: layout.dims.clone(),
+            element_type: std::rc::Rc::clone(&layout.element),
             unpacked,
             invalid: false,
             from_unpacked: true,
@@ -1872,12 +2031,178 @@ impl Simulator {
         })
     }
 
+    /// §7.4.1, §7.4.5: the declared width of `expr`, a chain of indices into
+    /// a collection property of a class: that of a whole element, or of the
+    /// packed elements its trailing indices select. `more` counts further
+    /// selects to take the width below. Evaluates no index. `None` when
+    /// `expr` names no such element.
+    pub(super) fn class_elem_select_width(
+        &mut self,
+        expr: &Expression,
+        more: usize,
+    ) -> Option<u32> {
+        let mut root = expr;
+        let mut depth = more;
+        loop {
+            match &root.kind {
+                ExprKind::Index { expr, .. } => {
+                    depth += 1;
+                    root = expr;
+                }
+                ExprKind::Paren(expr) => root = expr,
+                _ => break,
+            }
+        }
+        let name = match &root.kind {
+            ExprKind::Ident(h) if h.path.last()?.selects.is_empty() => &h.path.last()?.name.name,
+            ExprKind::MemberAccess(ma) => &ma.member.name,
+            _ => return None,
+        };
+        if depth == more || self.module.classes.is_empty() || !self.coll_member_possible(name) {
+            return None;
+        }
+        // §11.4.1: a receiver that is a call runs once, for the store.
+        if let ExprKind::MemberAccess(ma) = &root.kind
+            && let recv = &ma.expr
+            && !matches!(recv.kind, ExprKind::Specialization(_))
+            && !Self::cond_expr_is_effect_free(recv, false)
+        {
+            let decl = self.null_receiver_class(recv)?;
+            let spec = self.spec_from_declared_type(&decl);
+            let class = decl.split('#').next()?.trim().to_string();
+            let unpacked = match self.class_store_dims("", &class, name) {
+                Some(dims) => dims.len(),
+                None => match self.class_property_decl_type(&class, name) {
+                    Some((_, dims)) => dims.len(),
+                    // A queue, dynamic or associative array of one dimension.
+                    None => 1,
+                },
+            };
+            let selects = depth.checked_sub(unpacked).filter(|_| unpacked > 0)?;
+            return match self.class_elem_layout(&class, None, spec.as_ref(), name) {
+                Some(layout) => Self::packed_select_width(&layout.dims, layout.width, selects),
+                None if selects == 0 => self.class_plain_width("", &class, None, name),
+                None => None,
+            };
+        }
+        let access = match self.declared_static_packed_root(root, usize::MAX) {
+            Some(DeclaredStaticAccess::Packed(access)) => Some(access),
+            Some(DeclaredStaticAccess::Other) => None,
+            None => self.class_coll_packed_access(root, usize::MAX),
+        };
+        if let Some(access) = access {
+            let selects = depth.checked_sub(access.unpacked)?;
+            return Self::packed_select_width(&access.dimensions, access.width, selects);
+        }
+        self.class_plain_elem_width(root, depth)
+    }
+
+    /// The width that `selects` indices into the packed dimensions `dims` of
+    /// a `width`-bit value leave; one bit past the last dimension (§7.4.1).
+    fn packed_select_width(dims: &[(i64, i64)], width: u32, selects: usize) -> Option<u32> {
+        let Some(picked) = dims.get(..selects) else {
+            return Some(1);
+        };
+        let count = picked.iter().try_fold(1u32, |n, &(l, r)| {
+            n.checked_mul(u32::try_from(l.abs_diff(r) + 1).ok()?)
+        })?;
+        Some((width / count).max(1))
+    }
+
+    /// `class_elem_select_width` for an element with no packed layout: a real
+    /// is 64 bits (§6.12), a string or a handle takes its storage cell.
+    fn class_plain_elem_width(&mut self, root: &Expression, depth: usize) -> Option<u32> {
+        let hidden = match &root.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 => {
+                self.this_prop_hides(&h.path[0].name.name)
+                    || self.static_array_store_key(h).is_some()
+            }
+            ExprKind::Ident(h) => self.head_denotes_class_object(h),
+            ExprKind::MemberAccess(ma) => self.receiver_may_be_handle(&ma.expr),
+            _ => false,
+        };
+        if !hidden {
+            return None;
+        }
+        let store = self.expr_assoc_name(root)?;
+        let (handle, class, prop) = match store.split_once('#') {
+            Some((h, prop)) if let Ok(h) = h.parse::<usize>() => {
+                let class = self.heap.get(h)?.as_ref()?.class_name.to_string();
+                (Some(h), class, prop)
+            }
+            _ => {
+                let (owner, prop) = store.split_once("::")?;
+                (None, owner.split('#').next()?.to_string(), prop)
+            }
+        };
+        if self.class_store_dims(&store, &class, prop)?.len() != depth
+            || self.class_member_coll_type(&store).is_some_and(
+                |dt| matches!(self.resolve_dt_ref(dt), DataType::Struct(su) if !su.packed),
+            )
+        {
+            return None;
+        }
+        self.class_plain_width(&store, &class, handle, prop)
+    }
+
+    /// The declared (element) type of property `prop` as class `class` or
+    /// the nearest ancestor that has it declares it.
+    fn class_owner_prop_type(&self, class: &str, prop: &str) -> Option<&DataType> {
+        let mut cur = Some(class);
+        for _ in 0..64 {
+            let cd = self.module.classes.get(cur?)?;
+            if cd.property_types.contains_key(prop) {
+                return self.class_prop_decl_type(cd, prop);
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// The width of an element with no packed layout of the collection
+    /// property `prop`, stored as `store`.
+    fn class_plain_width(
+        &self,
+        store: &str,
+        class: &str,
+        handle: Option<usize>,
+        prop: &str,
+    ) -> Option<u32> {
+        if self.class_prop_is_string(class, prop)
+            || handle.is_some_and(|h| self.class_prop_param_is_string(h, prop))
+        {
+            return Some(super::string_members::STRING_CELL_WIDTH);
+        }
+        // Without an object only the defaults of the parameters are known.
+        if (handle.is_some() || !self.class_is_parameterized(class))
+            && let Some(w) = self.class_prop_width_impl(class, handle, prop)
+        {
+            return Some(w).filter(|&w| w > 0);
+        }
+        let bound = handle.and_then(|h| self.class_prop_type_name(h, prop));
+        let cell = matches!(bound.as_deref(), Some("real" | "shortreal" | "realtime"))
+            || bound.is_some_and(|b| self.resolve_typeref_class_name_str(&b).is_some())
+            || self.class_owner_prop_type(class, prop).is_some_and(|dt| {
+                super::elaborate::is_type_real_resolved(dt, &self.module.typedef_types)
+                    || Self::collection_elem_typename(dt)
+                        .is_some_and(|n| self.resolve_typeref_class_name(&n).is_some())
+            });
+        if cell {
+            return Some(64);
+        }
+        self.assoc_elem_width(store)
+            .or_else(|| self.array_bounds_opt(store).map(|(_, _, w)| w))
+            .filter(|&w| w > 0)
+    }
+
     /// §8.9: selected static properties share the same class cell as a
     /// whole-property write, including a member reached through an object.
     pub(super) fn declared_static_packed_root(
         &mut self,
         expr: &Expression,
+        below: usize,
     ) -> Option<DeclaredStaticAccess> {
+        let mut coll_only = false;
         let (class, spec, member) = match &expr.kind {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 if self.frame_bound_bare_name(h).is_some()
@@ -1916,6 +2241,14 @@ impl Simulator {
                     && self.module.classes.contains_key(&h.path[0].name.name)
                 {
                     (h.path[0].name.name.clone(), None, member.name.clone())
+                } else if matches!(recv.kind, ExprKind::Specialization { .. }) {
+                    // §8.25: `C#(16)::p[i]`.
+                    coll_only = true;
+                    let spec = self.resolve_call_spec_params(
+                        Self::extract_call_spec(recv),
+                        &self.current_spec,
+                    )?;
+                    (spec.0.clone(), Some(spec), member.name.clone())
                 } else {
                     let (handle, var, resolved) = match &recv.kind {
                         ExprKind::This => (
@@ -1950,60 +2283,41 @@ impl Simulator {
         if !self.member_is_static_prop(&class, &member) {
             return None;
         }
+        // §8.9 / §7.4: static collections retain their collection
+        // backing store; their element type is not the property's shape.
+        let fixed = self.static_fixed_key_in_spec(&class, &member, spec.as_ref());
+        let coll = fixed.is_some() || self.member_is_static_coll(&class, &member);
+        if coll_only && !coll {
+            return None;
+        }
+        // The store whole-element accesses of the same spelling use.
+        let shared = if coll {
+            self.expr_assoc_name(expr)
+        } else {
+            None
+        };
         let access = (|| {
-            // §8.9 / §7.4: static collections retain their collection
-            // backing store; their element type is not the property's shape.
-            if self.member_is_static_coll(&class, &member) {
-                if spec.is_some() || self.class_is_parameterized(&class) {
-                    return None;
-                }
-                let store_name =
-                    self.spec_static_coll_key_in_class_with(&member, &class, spec.as_ref());
-                let (dt, unpacked_ast) = self.class_property_decl_type(&class, &member)?;
-                if !unpacked_ast.is_empty() {
-                    return None;
-                }
-                let (element_type, dimensions, width) = self.declared_packed_type(&dt)?;
-                if dimensions.len() < 2 && !matches!(element_type, DataType::Struct(_)) {
-                    return None;
-                }
-                let unpacked_dims = if let Some((shape, 0)) = self
-                    .coll_shape_at(&store_name)
-                    .or_else(|| self.class_prop_shape(&class, &member).map(|s| (s, 0)))
-                {
-                    shape.dims.clone()
-                } else if self.member_is_static_assoc(&class, &member) {
-                    let kk = self.static_assoc_key_kind(&class, &member);
-                    vec![crate::compiler::elaborate::Dim::Assoc(kk)]
-                } else {
-                    vec![crate::compiler::elaborate::Dim::Queue]
-                };
-                let unpacked = unpacked_dims.len();
-                return Some(DeclaredPackedAccess {
-                    storage: store_name,
-                    params: None,
-                    is_signed: super::elaborate::is_type_signed_resolved(
-                        &dt,
-                        &self.module.typedef_types,
-                    ),
-                    static_target: None,
-                    assoc_target: None,
-                    assoc_struct_owner: None,
-                    unpacked_dims,
-                    unpacked_struct: None,
-                    offset: 0,
-                    width,
-                    elem_width: width,
-                    dimensions,
-                    element_type: std::rc::Rc::new(element_type),
-                    unpacked,
-                    invalid: false,
-                    from_unpacked: true,
-                    has_packed_or_member: false,
+            if coll {
+                // §8.13: an inherited static has the specialization extended.
+                let active = spec.clone().or_else(|| self.inherited_param_spec(&class));
+                let active = active.or_else(|| {
+                    let this = self.this_stack.last().copied().flatten();
+                    let this_spec = this
+                        .and_then(|h| self.heap.get(h)?.as_ref())
+                        .and_then(|i| i.spec().cloned())
+                        .filter(|(base, _)| self.class_is_a(base, &class));
+                    this_spec.or_else(|| {
+                        self.class_is_parameterized(&class)
+                            .then(|| self.lexical_value_spec())
+                            .flatten()
+                    })
                 });
-            }
-            if self.static_fixed_key_in(&class, &member).is_some() {
-                return None;
+                let store = shared.or(fixed).unwrap_or_else(|| {
+                    self.spec_static_coll_key_in_class_with(&member, &class, spec.as_ref())
+                });
+                let layout = self.class_elem_layout(&class, None, active.as_ref(), &member)?;
+                let dims = self.class_store_dims(&store, &class, &member)?;
+                return self.class_elem_access(store, dims, &layout, below);
             }
             self.static_prop_key_spec(&class, &member, spec.as_ref())?;
             let (dt, unpacked) = self.class_property_decl_type(&class, &member)?;
@@ -2076,10 +2390,19 @@ impl Simulator {
         &mut self,
         expr: &Expression,
     ) -> Option<DeclaredPackedAccess> {
+        self.declared_packed_access_at(expr, 0)
+    }
+
+    /// `declared_packed_access` of the base of `below` further selects.
+    fn declared_packed_access_at(
+        &mut self,
+        expr: &Expression,
+        below: usize,
+    ) -> Option<DeclaredPackedAccess> {
         match &expr.kind {
             ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
                 if !self.class_member_names().statics.is_empty()
-                    && let Some(access) = self.declared_static_packed_root(expr)
+                    && let Some(access) = self.declared_static_packed_root(expr, below)
                 {
                     return match access {
                         DeclaredStaticAccess::Packed(value) => Some(value),
@@ -2087,7 +2410,7 @@ impl Simulator {
                     };
                 }
                 if !self.no_class_objects()
-                    && let Some(access) = self.class_coll_packed_access(expr)
+                    && let Some(access) = self.class_coll_packed_access(expr, below)
                 {
                     return Some(access);
                 }
@@ -2207,7 +2530,7 @@ impl Simulator {
                             expr.span,
                         );
                     }
-                    if let Some(access) = self.declared_packed_access(&chain) {
+                    if let Some(access) = self.declared_packed_access_at(&chain, below) {
                         return Some(access);
                     }
                 }
@@ -2219,7 +2542,7 @@ impl Simulator {
                             || self.bare_name_is_class_channel(&h.path[0].name.name)
                             || self.hier_parent_handle(h).is_some()))
                 {
-                    return self.class_coll_packed_access(expr);
+                    return self.class_coll_packed_access(expr, below);
                 }
                 let name = self
                     .frame_bound_bare_name(h)
@@ -2247,7 +2570,7 @@ impl Simulator {
                                 expr.span,
                             );
                         }
-                        if let Some(access) = self.declared_packed_access(&chain) {
+                        if let Some(access) = self.declared_packed_access_at(&chain, below) {
                             return Some(access);
                         }
                     }
@@ -2395,12 +2718,13 @@ impl Simulator {
                     has_packed_or_member: false,
                 })
             }
-            ExprKind::Paren(inner) => self.declared_packed_access(inner),
+            ExprKind::Ident(_) => self.class_coll_packed_access(expr, below),
+            ExprKind::Paren(inner) => self.declared_packed_access_at(inner, below),
             ExprKind::Index { expr: base, index } => {
                 if !Self::cond_expr_is_effect_free(index, false) {
                     return None;
                 }
-                let mut access = self.declared_packed_access(base)?;
+                let mut access = self.declared_packed_access_at(base, below + 1)?;
                 if access.unpacked > 0
                     || self.has_dynamic_array(&access.storage)
                     || self.has_queue_var(&access.storage)
@@ -2527,7 +2851,7 @@ impl Simulator {
                 {
                     return None;
                 }
-                let mut access = self.declared_packed_access(base)?;
+                let mut access = self.declared_packed_access_at(base, below + 1)?;
                 if access.unpacked != 0 {
                     return None;
                 }
@@ -2640,13 +2964,13 @@ impl Simulator {
                     && let Some(name) = self.constant_selected_storage(expr)
                     && let Some((owner, _)) = name.rsplit_once('.')
                     && !self.module.struct_members.contains_key(owner)
-                    && let Some(access) =
-                        self.declared_packed_access(&Self::flat_name_ident(name, expr.span))
+                    && let Some(access) = self
+                        .declared_packed_access_at(&Self::flat_name_ident(name, expr.span), below)
                 {
                     return Some(access);
                 }
                 if !self.class_member_names().statics.is_empty()
-                    && let Some(access) = self.declared_static_packed_root(expr)
+                    && let Some(access) = self.declared_static_packed_root(expr, below)
                 {
                     return match access {
                         DeclaredStaticAccess::Packed(value) => Some(value),
@@ -2657,16 +2981,16 @@ impl Simulator {
                 // is found first: the class probe evaluates the whole receiver,
                 // at every level of a nested member.
                 let packed = (!self.no_class_objects() && self.instance_variable_root(base))
-                    .then(|| self.declared_packed_access(base));
+                    .then(|| self.declared_packed_access_at(base, below + 1));
                 if !self.no_class_objects()
                     && !matches!(packed, Some(Some(_)))
-                    && let Some(access) = self.class_coll_packed_access(expr)
+                    && let Some(access) = self.class_coll_packed_access(expr, below)
                 {
                     return Some(access);
                 }
                 let mut access = match packed {
                     Some(access) => access,
-                    None => self.declared_packed_access(base),
+                    None => self.declared_packed_access_at(base, below + 1),
                 }?;
                 if access.unpacked == 0
                     && let Some(su) = access.unpacked_struct.take()
@@ -2851,6 +3175,13 @@ impl Simulator {
                 }
                 ExprKind::Ident(h) => break h,
                 ExprKind::This if has_member && !self.no_class_objects() => return true,
+                // §8.4: `get().p[i][b]`, once the statement holds the
+                // receiver's value; the call isn't run again here.
+                ExprKind::Call { .. } if has_member && !self.no_class_objects() => {
+                    return select_count != 0
+                        && self.chain_member_may_be_coll(expr)
+                        && self.recv_call_memo_hit(cur).is_some();
+                }
                 _ => return false,
             }
         };
@@ -2882,7 +3213,9 @@ impl Simulator {
             && h.path.len() == 1
             && (self.this_prop_hides(head) || self.bare_name_is_class_channel(head))
         {
-            return self.this_prop_hides(head) && self.coll_member_possible(head);
+            // §8.4: `ha[i].p[j]` selects from a property of an element.
+            return (self.this_prop_hides(head) && self.coll_member_possible(head))
+                || (has_member && self.chain_member_may_be_coll(expr));
         }
         if has_member {
             return true;
@@ -2906,6 +3239,22 @@ impl Simulator {
             .is_some_and(|d| d.len() > 1)
             || self.module.packed_struct_fields.contains_key(name.as_ref())
             || (h.path.len() >= 2 && self.packed_leaf_of_hier(name.as_ref()).is_some())
+    }
+
+    /// Whether a member named along the select chain `expr` can be a
+    /// collection property of some class.
+    fn chain_member_may_be_coll(&self, expr: &Expression) -> bool {
+        match &expr.kind {
+            ExprKind::Paren(base) | ExprKind::Index { expr: base, .. } => {
+                self.chain_member_may_be_coll(base)
+            }
+            ExprKind::RangeSelect(rs) => self.chain_member_may_be_coll(&rs.expr),
+            ExprKind::MemberAccess(ma) => {
+                self.coll_member_possible(&ma.member.name)
+                    || self.chain_member_may_be_coll(&ma.expr)
+            }
+            _ => false,
+        }
     }
 
     pub(super) fn needs_static_packed_access(&self, expr: &Expression) -> bool {
@@ -3317,7 +3666,7 @@ impl Simulator {
         {
             return None;
         }
-        let access = self.declared_packed_access(base)?;
+        let access = self.declared_packed_access_at(base, 1)?;
         if access.unpacked != 0 || access.width == 0 {
             return None;
         }
@@ -4395,6 +4744,11 @@ impl Simulator {
                 args[0] = folded;
                 return self.eval_expr_system_call_body(expr, ctx_width, name, &args);
             }
+            if let Some(store) = self.query_hier_storage(operand) {
+                let mut args = args.clone();
+                args[0] = Self::flat_name_ident(store, operand.span);
+                return self.eval_expr_system_call_body(expr, ctx_width, name, &args);
+            }
             // §20.7, §13.4.1: `$size` of a call returning an unpacked array
             // counts the elements it returns, the call running once.
             if name == "$size"
@@ -4464,7 +4818,7 @@ impl Simulator {
                     .unwrap_or(0);
                 let cur = args
                     .get(1)
-                    .map(|a| self.eval_expr(a))
+                    .map(|a| self.event_sample_value(a))
                     .unwrap_or_else(|| Value::zero(1));
                 let changed = self.vc_saved.get(&idx).is_none_or(|(_, prev)| *prev != cur);
                 Value::from_u64(changed as u64, 1)
@@ -4488,7 +4842,7 @@ impl Simulator {
                 };
                 let cur = args
                     .get(1)
-                    .map(|a| self.eval_expr(a))
+                    .map(|a| self.event_sample_value(a))
                     .unwrap_or_else(|| Value::zero(1));
                 let kind = args
                     .get(2)

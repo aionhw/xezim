@@ -1754,3 +1754,6 @@ mod bare_param_class_scope_default_spec;
 mod abstract_factory_registration;
 #[path = "classes/property_specialization_width.rs"]
 mod property_specialization_width;
+
+#[path = "classes/class_element_stores.rs"]
+mod class_element_stores;

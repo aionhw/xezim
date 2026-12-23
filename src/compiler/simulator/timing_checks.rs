@@ -1436,7 +1436,7 @@ impl Simulator {
             signal_id: id,
             value: v,
             block_index: 0,
-         mask: None,
+         mask: self.nba_one_bit_mask(id, n.bit as usize),
 });
     }
 

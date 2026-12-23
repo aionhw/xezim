@@ -4919,67 +4919,15 @@ impl Simulator {
         match &e.kind {
             ExprKind::Index { .. } => {
                 let (base, indices) = Self::split_row_selects(e);
-                let (cls, prop) = match &base.kind {
-                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                        let name = h.path[0].name.name.as_str();
-                        if self.method_local_shadows(name) {
-                            return None;
-                        }
-                        let cls = self
-                            .this_stack
-                            .last()
-                            .copied()
-                            .flatten()
-                            .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                            .map(|i| i.class_name.to_string())
-                            .or_else(|| self.class_context_stack.last().cloned().flatten())?;
-                        (cls, name.to_string())
-                    }
-                    ExprKind::MemberAccess(bx_member_access22) => {let (recv, member) = (&bx_member_access22.expr, &bx_member_access22.member);
-                        let cls = if matches!(recv.kind, ExprKind::This) {
-                            self.this_stack
-                                .last()
-                                .copied()
-                                .flatten()
-                                .and_then(|hd| self.heap.get(hd).and_then(|o| o.as_ref()))
-                                .map(|i| i.class_name.to_string())?
-                        } else if let Some(hd) = self.eval_handle_expr(recv).filter(|&hd| hd != 0)
-                        {
-                            self.heap.get(hd)?.as_ref()?.class_name.to_string()
-                        } else if let ExprKind::Ident(rh) = &recv.kind
-                            && rh.path.len() == 1
-                            && rh.path[0].selects.is_empty()
-                            && self.module.classes.contains_key(&rh.path[0].name.name)
-                        {
-                            rh.path[0].name.name.clone()
-                        } else {
-                            return None;
-                        };
-                        (cls, member.name.clone())
-                    }
-                    ExprKind::Ident(h)
-                        if h.path.len() >= 2
-                            && h.path.last().is_some_and(|s| s.selects.is_empty()) =>
-                    {
-                        let recv = Self::hier_receiver_expr(h, base.span);
-                        let prop = h.path.last().unwrap().name.name.clone();
-                        let cls = if let Some(hd) =
-                            self.eval_handle_expr(&recv).filter(|&hd| hd != 0)
-                        {
-                            self.heap.get(hd)?.as_ref()?.class_name.to_string()
-                        } else if h.path.len() == 2
-                            && h.path[0].selects.is_empty()
-                            && self.module.classes.contains_key(&h.path[0].name.name)
-                        {
-                            h.path[0].name.name.clone()
-                        } else {
-                            return None;
-                        };
-                        (cls, prop)
-                    }
-                    _ => return None,
-                };
-                let mut key = self.static_fixed_key_in(&cls, &prop)?;
+                if let ExprKind::Ident(h) = &base.kind
+                    && h.path.len() == 1
+                    && self.method_local_shadows(&h.path[0].name.name)
+                {
+                    return None;
+                }
+                let mut key = self
+                    .expr_assoc_name(&base)
+                    .filter(|k| self.is_static_class_array(k))?;
                 for index in &indices {
                     let value = self.eval_expr(index);
                     let idx = value.to_index()?;
@@ -5852,15 +5800,14 @@ impl Simulator {
     pub(super) fn instance_param_scope(&self, handle: usize) -> HashMap<String, Value> {
         let mut params = self.copy_param_table();
         for (n, v) in self.instance_value_params(handle) {
-            params.entry(n).or_insert(v);
+            params.insert(n, v);
         }
         params
     }
 
     /// `instance_param_scope` borrowed rather than copied, for a lookup on
-    /// every method call (#1276): `values` holds `instance_value_params`
-    /// of the object, and a design parameter of the same name keeps its
-    /// precedence, as there.
+    /// every method call (#1276). The object's class parameters take
+    /// precedence over names in the enclosing design scope.
     pub(super) fn instance_param_env<'a>(
         &'a self,
         values: &'a HashMap<String, Value>,
@@ -5869,8 +5816,8 @@ impl Simulator {
             super::elaborate::ParamEnv::Single(&self.module.parameters)
         } else {
             super::elaborate::ParamEnv::Overlay {
-                base: values,
-                top: &self.module.parameters,
+                base: &self.module.parameters,
+                top: values,
             }
         }
     }
@@ -7931,8 +7878,9 @@ impl Simulator {
                 cur = cd.extends.as_deref();
             }
             found?
-        } else if let Some((cls, prop)) = coll.split_once("::") {
-            let mut cur: Option<&str> = Some(cls);
+        } else if let Some((scope, prop)) = coll.rsplit_once("::") {
+            // §8.25: `Cls#sig::prop` is the store of a specialization.
+            let mut cur: Option<&str> = scope.split('#').next();
             let mut found = None;
             for _ in 0..64 {
                 let cn = cur?;
@@ -8043,94 +7991,36 @@ impl Simulator {
             nested.push(m.name.as_str());
             cur = inner;
         }
-        // Extract `(cls_name, prop_name, index_expr)` for `Box::sr[1]`,
-        // `h.sr[1]`, `this.sr[1]`, or bare `sr[1]` in a class method.
-        let (cls_name, prop_name, index_expr): (String, String, &Expression) = match &cur.kind {
-            ExprKind::Index {
-                expr: arr_expr,
-                index,
-            } => {
-                let (cn, pn) = self.static_fixed_array_owner(arr_expr)?;
-                (cn, pn, index.as_ref())
-            }
-            ExprKind::Ident(h)
-                if h.path.last().is_some_and(|s| s.selects.len() == 1)
-                    && h.path[..h.path.len() - 1]
-                        .iter()
-                        .all(|s| s.selects.is_empty()) =>
-            {
-                let last = h.path.last().unwrap();
-                let ix = &last.selects[0];
-                let pn = last.name.name.clone();
-                let cn = if h.path.len() == 1 {
-                    self.this_stack
-                        .last()
-                        .copied()
-                        .flatten()
-                        .and_then(|hd| {
-                            self.heap
-                                .get(hd)
-                                .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.to_string())
-                        })
-                        .or_else(|| self.class_context_stack.last().cloned().flatten())?
-                } else if h.path.len() == 2 {
-                    let head = &h.path[0].name.name;
-                    if self.module.classes.contains_key(head) {
-                        head.clone()
-                    } else if head == "this" {
-                        self.this_stack
-                            .last()
-                            .copied()
-                            .flatten()
-                            .and_then(|hd| {
-                                self.heap
-                                    .get(hd)
-                                    .and_then(|o| o.as_ref())
-                                    .map(|i| i.class_name.to_string())
-                            })?
-                    } else {
-                        let hd = self.eval_ident_handle(head).filter(|&x| x != 0)?;
-                        self.heap.get(hd)?.as_ref()?.class_name.to_string()
-                    }
-                } else {
-                    return None;
-                };
-                (cn, pn, ix)
-            }
-            _ => return None,
-        };
-        if cls_name.contains('#') {
+        // `Box::sr[1]`, `h.sr[1]`, `this.sr[1]`, or a bare `sr[1]` in a class
+        // method.
+        let (base, indices) = Self::split_row_selects(cur);
+        let leaf = Self::receiver_prop_name(&base)?;
+        if indices.is_empty()
+            || !self
+                .module
+                .classes
+                .values()
+                .any(|cd| cd.static_fixed_arrays.iter().any(|(n, ..)| n == leaf))
+        {
             return None;
         }
-        // Walk `extends` to find the declaring class of `static_fixed_arrays`.
-        let mut decl_cls: Option<String> = None;
-        let mut dt_opt: Option<DataType> = None;
-        let mut walk_cls: Option<&str> = Some(cls_name.as_str());
-        for _ in 0..64 {
-            let cn = walk_cls?;
-            let cd = self.module.classes.get(cn)?;
-            if cd.static_fixed_arrays.iter().any(|(n, ..)| n == &prop_name) {
-                decl_cls = Some(cn.to_string());
-                dt_opt = cd.property_types.get(&prop_name).cloned();
-                break;
-            }
-            walk_cls = cd.extends.as_deref();
+        let storage = self
+            .expr_assoc_name(&base)
+            .filter(|k| self.is_static_class_array(k))?;
+        let dims = self.static_class_array_dims(&storage)?;
+        if indices.len() != dims.len() {
+            return None;
         }
-        let decl_cls = decl_cls?;
-        let dt = dt_opt?;
+        let dt = self.static_class_array_elem_type(&storage)?;
         let su = self.unpacked_struct_of(&dt)?;
-        let storage = format!("{decl_cls}::{prop_name}");
-        let (lo, hi, _) = self.array_bounds_opt(&storage)?;
-        let iv = self.eval_expr(index_expr);
-        if iv.has_xz() {
-            return None;
+        let mut elem_key = storage;
+        for (index, &(l, r)) in indices.iter().zip(&dims) {
+            let i = self
+                .eval_expr(index)
+                .to_index()
+                .filter(|i| (l.min(r)..=l.max(r)).contains(i))?;
+            elem_key = Self::name_with_index(&elem_key, i);
         }
-        let idx = iv.to_i64()?;
-        if idx < lo.min(hi) || idx > lo.max(hi) {
-            return None;
-        }
-        let elem_key = format!("{storage}[{idx}]");
         let mut suffix = String::new();
         for m in nested.iter().rev() {
             suffix.push('.');
@@ -8165,80 +8055,5 @@ impl Simulator {
             return None;
         }
         Some(v)
-    }
-
-    fn static_fixed_array_owner(&self, arr_expr: &Expression) -> Option<(String, String)> {
-        let leaf = match &arr_expr.kind {
-            ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
-            ExprKind::MemberAccess(bx_member_access40) => { let m = &bx_member_access40.member; Some(m.name.as_str()) },
-            _ => None,
-        }?;
-        if !self.module.classes.values().any(|cd| {
-            cd.static_fixed_arrays
-                .iter()
-                .any(|(n, ..)| n == leaf)
-        }) {
-            return None;
-        }
-        match &arr_expr.kind {
-            ExprKind::Ident(h)
-                if h.path.len() == 1 && h.path[0].selects.is_empty() =>
-            {
-                let cn = self
-                    .this_stack
-                    .last()
-                    .copied()
-                    .flatten()
-                    .and_then(|hd| {
-                        self.heap
-                            .get(hd)
-                            .and_then(|o| o.as_ref())
-                            .map(|i| i.class_name.to_string())
-                    })
-                    .or_else(|| self.class_context_stack.last().cloned().flatten())?;
-                Some((cn, h.path[0].name.name.clone()))
-            }
-            ExprKind::Ident(h)
-                if h.path.len() == 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
-            {
-                let head = &h.path[0].name.name;
-                let prop = h.path[1].name.name.clone();
-                if self.module.classes.contains_key(head) {
-                    Some((head.clone(), prop))
-                } else {
-                    let hd = self.eval_ident_handle(head).filter(|&x| x != 0)?;
-                    let cn = self.heap.get(hd)?.as_ref()?.class_name.to_string();
-                    Some((cn, prop))
-                }
-            }
-            ExprKind::MemberAccess(bx_member_access41) => {let (recv, member) = (&bx_member_access41.expr, &bx_member_access41.member);
-                let cn = match &recv.kind {
-                    ExprKind::This => self
-                        .this_stack
-                        .last()
-                        .copied()
-                        .flatten()
-                        .and_then(|hd| {
-                            self.heap
-                                .get(hd)
-                                .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.to_string())
-                        })?,
-                    ExprKind::Ident(rh)
-                        if rh.path.len() == 1
-                            && rh.path[0].selects.is_empty()
-                            && self.module.classes.contains_key(&rh.path[0].name.name) =>
-                    {
-                        rh.path[0].name.name.clone()
-                    }
-                    _ => {
-                        let hd = self.eval_handle_expr(recv).filter(|&x| x != 0)?;
-                        self.heap.get(hd)?.as_ref()?.class_name.to_string()
-                    }
-                };
-                Some((cn, member.name.clone()))
-            }
-            _ => None,
-        }
     }
 }

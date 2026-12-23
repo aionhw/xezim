@@ -1293,6 +1293,8 @@ pub struct BytecodeCompiler<'a> {
     /// Declared variable types, for the type a pattern assigned to a
     /// variable takes (§10.8).
     var_decl_types: Option<&'a xezim_core::decl_types::DeclTypeMap>,
+    classes: Option<&'a HashMap<String, Arc<elaborate::ElaboratedClass>>>,
+    pkg_callee_owners: Option<&'a HashMap<String, String>>,
     /// Unpacked dimensions of typedefs (`typedef int arr_t[3]`), by the
     /// `typedef_types` key: such a type is not packed.
     typedef_unpacked_dims: Option<&'a HashMap<String, Vec<crate::ast::types::UnpackedDimension>>>,
@@ -1554,6 +1556,8 @@ impl<'a> BytecodeCompiler<'a> {
             descending_arrays: None,
             packed_full_dims: None,
             var_decl_types: None,
+            classes: None,
+            pkg_callee_owners: None,
             typedef_unpacked_dims: None,
             param_decl_types: None,
             port_aliases: None,
@@ -1820,6 +1824,17 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_var_decl_types(&mut self, t: &'a xezim_core::decl_types::DeclTypeMap) {
         self.var_decl_types = Some(t);
+    }
+
+    pub fn set_class_declarations(
+        &mut self,
+        classes: &'a HashMap<String, Arc<elaborate::ElaboratedClass>>,
+    ) {
+        self.classes = Some(classes);
+    }
+
+    pub fn set_pkg_callee_owners(&mut self, owners: &'a HashMap<String, String>) {
+        self.pkg_callee_owners = Some(owners);
     }
 
     pub fn set_port_aliases(

@@ -60,17 +60,26 @@ impl Simulator {
         name
     }
 
-    /// The same lookup for a root spelled as member access by a subroutine.
-    pub(super) fn multidim_array_expr_store<'a>(
+    /// The declared store for the root of a multidimensional select chain.
+    /// Member access can name class storage (§8.4) or a design instance (§23.6).
+    pub(super) fn multidim_root_store<'a>(
         &mut self,
         base: &'a Expression,
         has_shape: impl Fn(&Self, &str) -> bool,
     ) -> Option<std::borrow::Cow<'a, str>> {
         match &base.kind {
             ExprKind::Ident(hier) => Some(self.multidim_array_store(hier, base, has_shape)),
-            ExprKind::MemberAccess(_) => {
+            ExprKind::MemberAccess(ma) => {
+                if !self.no_class_objects()
+                    && self.coll_member_possible(&ma.member.name)
+                    && let Some(name) = self.expr_assoc_name(base).filter(|n| has_shape(self, n))
+                {
+                    return Some(name.into());
+                }
                 let ident = Self::member_chain_as_hier_ident(base)?;
-                let ExprKind::Ident(hier) = &ident.kind else { return None; };
+                let ExprKind::Ident(hier) = &ident.kind else {
+                    return None;
+                };
                 let name = self.multidim_array_store(hier, base, &has_shape);
                 has_shape(self, &name).then(|| name.into_owned().into())
             }
@@ -114,9 +123,10 @@ impl Simulator {
     /// that specialization and the chain spelled `p::SQ[..]`, its selects
     /// already evaluated in the caller's scope, to be resolved with the
     /// specialization active. A typedef of a specialization (`typedef p#(3)
-    /// p3_t;`, `p3_t::SQ`) names it too (§6.18), a one-dimensional array
-    /// included: that chain comes back spelled `p#(3)::SQ[..]`, with no
-    /// specialization to activate. None for any other shape.
+    /// p3_t;`, `p3_t::SQ`) or of a class names it too (§6.18), a
+    /// one-dimensional array included: that chain comes back spelled
+    /// `p#(3)::SQ[..]` or `c::SQ[..]`, with no specialization to activate.
+    /// None for any other shape.
     pub(super) fn spec_static_nd_chain(
         &mut self,
         e: &Expression,
@@ -156,8 +166,24 @@ impl Simulator {
                     && !self.module.classes.contains_key(&h.path[0].name.name)
                     && !self.module.packages.contains(&h.path[0].name.name) =>
             {
-                let spec = self.resolve_typedef_spec(&h.path[0].name.name)?;
-                (spec, h.path[1].name.name.as_str(), true)
+                let (alias, member) = (&h.path[0].name.name, &h.path[1].name.name);
+                let spec = match self.resolve_typedef_spec(alias) {
+                    Some(spec) => spec,
+                    None => match self.class_alias_spec(alias)? {
+                        (_, Some(spec)) => spec,
+                        (class, None) => {
+                            self.static_fixed_key_in(&class, member)?;
+                            let mut path = h.clone();
+                            path.path[0].name.name = class;
+                            path.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                            path.cached_resolved_name = crate::ast::cache::NameCache::new();
+                            path.bound = crate::ast::binding::Bound::UNSET;
+                            let named = Expression::new(ExprKind::Ident(path), root.span);
+                            return Some((None, self.respell_spec_chain(e, root, named, false)));
+                        }
+                    },
+                };
+                (spec, member.as_str(), true)
             }
             _ => return None,
         };
@@ -469,6 +495,66 @@ impl Simulator {
         self.static_fixed_key_in_spec(class_name, member, None)
     }
 
+    /// §8.13, §8.25: the specialization of the parameterized class
+    /// `declaring` that class `class_name` inherits from; `None` when
+    /// `class_name` is parameterized, so its own specialization decides.
+    fn extended_spec(&self, class_name: &str, declaring: &str) -> Option<(String, String)> {
+        // The nearest parameterized ancestor binds the ones above it.
+        let (base, sig) = self.inherited_param_spec(class_name)?;
+        let sig = self.ancestor_spec(&base, &sig, declaring)?;
+        Some((declaring.to_string(), sig))
+    }
+
+    /// §8.9, §8.13: the specialization that class `class_name`, not
+    /// parameterized itself, extends, when it brings in static fixed arrays.
+    pub(super) fn inherited_array_spec(&self, class_name: &str) -> Option<(String, String)> {
+        let mut cur = self.get_class_def(class_name)?.extends.as_deref();
+        for _ in 0..64 {
+            let cd = self.get_class_def(cur?)?;
+            if !cd.static_fixed_arrays.is_empty() && self.class_is_parameterized(&cd.name) {
+                return self.inherited_param_spec(class_name);
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// §8.9, §8.13, §8.25: the store key of the static `member` that class
+    /// `class_name`, not parameterized itself, inherits from the one
+    /// specialization of `declaring` it extends, whatever runs now.
+    fn inherited_static_key(
+        &self,
+        class_name: &str,
+        declaring: &str,
+        member: &str,
+    ) -> Option<String> {
+        let resolve = || {
+            let spec = self.extended_spec(class_name, declaring)?;
+            self.static_prop_key_spec(declaring, member, Some(&spec))
+        };
+        // §23.9: the key then also names the module instance that runs.
+        if self.any_multi_modclass() {
+            return resolve();
+        }
+        {
+            let mut memo = self.inherited_static_keys.borrow_mut();
+            if memo.0 != self.type_tables_gen {
+                *memo = (self.type_tables_gen, HashMap::default());
+            }
+            if let Some(key) = memo.1.get(class_name).and_then(|m| m.get(member)) {
+                return key.clone();
+            }
+        }
+        let key = resolve();
+        self.inherited_static_keys
+            .borrow_mut()
+            .1
+            .entry(class_name.to_string())
+            .or_default()
+            .insert(member.to_string(), key.clone());
+        key
+    }
+
     pub(super) fn static_fixed_key_in_spec(
         &self,
         class_name: &str,
@@ -480,9 +566,82 @@ impl Simulator {
             let cd = self.module.classes.get(cn)?;
             if cd.static_fixed_arrays.iter().any(|(n, ..)| n == member) {
                 if self.class_is_parameterized(cn) {
+                    if spec.is_none()
+                        && cn != class_name
+                        && let Some(key) = self.inherited_static_key(class_name, cn, member)
+                    {
+                        return Some(key);
+                    }
                     return self.static_prop_key_spec(cn, member, spec);
                 }
                 return Some(format!("{}::{}", cn, member));
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// §8.9, §8.25.1: the store key of the static array `member` named through
+    /// a typedef of the specialization `spec` (`alias_t::s`).
+    fn typedef_static_fixed_key(&mut self, spec: (String, String), member: &str) -> Option<String> {
+        let key = self.static_fixed_key_in_spec(&spec.0, member, Some(&spec))?;
+        self.ensure_spec_statics(&spec.0, &spec.1);
+        Some(key)
+    }
+
+    /// `typedef_static_fixed_key` for a typedef that gives no parameters (see
+    /// `class_alias_spec`).
+    fn class_alias_static_key(&mut self, alias: &str, member: &str) -> Option<String> {
+        if !self.has_static_class_arrays {
+            return None;
+        }
+        match self.class_alias_spec(alias)? {
+            (_, Some(spec)) => self.typedef_static_fixed_key(spec, member),
+            (class, None) => self.static_fixed_key_in(&class, member),
+        }
+    }
+
+    /// §6.18, §8.25: the class `alias` names when it is a typedef that gives
+    /// no parameters: a plain class, or the default specialization of a
+    /// parameterized one (`typedef P #() PD;`), which comes with it.
+    fn class_alias_spec(&self, alias: &str) -> Option<(String, Option<(String, String)>)> {
+        let class = self.resolve_simple_typedef_class(alias)?;
+        if !self.class_is_parameterized(&class) {
+            return Some((class, None));
+        }
+        let sig = self.spec_sig_for_args(&class, None)?;
+        Some((class.clone(), Some((class, sig))))
+    }
+
+    /// §8.9, §8.15: the store key of the static array `super.member` names in
+    /// a method running for object `handle`: the declaration the base class of
+    /// the method's class sees, which that class may hide with its own.
+    fn super_static_fixed_key(&self, handle: usize, member: &str) -> Option<String> {
+        let inst = self.heap.get(handle)?.as_ref()?;
+        let lexical = self.class_context_stack.last()?.as_deref()?;
+        if !self.class_is_a(&inst.class_name, lexical) {
+            return None;
+        }
+        let mut cur = self.module.classes.get(lexical)?.extends.as_deref();
+        for _ in 0..64 {
+            let cn = cur?;
+            let cd = self.module.classes.get(cn)?;
+            if cd.static_fixed_arrays.iter().any(|(n, ..)| n == member) {
+                let extended = match inst.spec() {
+                    None if self.class_is_parameterized(cn) => {
+                        self.extended_spec(&inst.class_name, cn)
+                    }
+                    _ => None,
+                };
+                return self.static_fixed_key_in_spec(
+                    cn,
+                    member,
+                    extended.as_ref().or(inst.spec()),
+                );
+            }
+            // §8.14: a nearer property of the name hides the static array.
+            if cd.properties.contains_key(member) {
+                return None;
             }
             cur = cd.extends.as_deref();
         }
@@ -1208,7 +1367,7 @@ impl Simulator {
                         MemberCollKind::Coll(Some(owner)) => {
                             if self.class_is_parameterized(owner) {
                                 return Some(
-                                    self.static_fixed_key_in_spec(owner, name, inst_spec)
+                                    self.static_fixed_key_in_spec(ctx, name, inst_spec)
                                         .unwrap_or_else(|| format!("{}::{}", owner, name)),
                                 );
                             }
@@ -1249,7 +1408,7 @@ impl Simulator {
             return Some(match kind {
                 None => Self::handle_member_key(handle, name),
                 Some(owner) if self.class_is_parameterized(&owner) => self
-                    .static_fixed_key_in_spec(&owner, name, inst_spec)
+                    .static_fixed_key_in_spec(ctx, name, inst_spec)
                     .unwrap_or_else(|| format!("{}::{}", owner, name)),
                 Some(owner) => format!("{}::{}", owner, name),
             });
@@ -1602,8 +1761,9 @@ impl Simulator {
             Some(self.spec_static_coll_key_in_class_with(member, cn, inst.spec()))
         } else {
             // §8.9: a fixed-size static array member of the receiver's class
-            // chain names the class-qualified shared store.
-            self.static_fixed_key_in(cn, member)
+            // chain names the class-qualified shared store, of the
+            // specialization the object was built with (§8.25).
+            self.static_fixed_key_in_spec(cn, member, inst.spec())
         }
     }
 
@@ -1674,7 +1834,18 @@ impl Simulator {
                 sim.eval_ident_handle(obj).unwrap_or(0)
             };
             if handle == 0 {
-                return None;
+                // §8.9: a static property needs no object, so a null handle
+                // names the store of the class it is declared with.
+                if !sim.has_static_class_arrays || obj == "this" || obj == "super" {
+                    return None;
+                }
+                let (class, spec) = sim.declared_class_own_spec(obj, None)?;
+                return sim.static_fixed_key_in_spec(&class, member, spec.as_ref());
+            }
+            if obj == "super"
+                && let Some(key) = sim.super_static_fixed_key(handle, member)
+            {
+                return Some(key);
             }
             sim.handle_collection_name(handle, member)
         };
@@ -1707,6 +1878,15 @@ impl Simulator {
                                 self.current_spec = saved;
                                 return key;
                             }
+                            if let Some(k) =
+                                self.typedef_static_fixed_key((base, sig), &member.name)
+                            {
+                                return Some(k);
+                            }
+                        } else if let Some(k) =
+                            self.class_alias_static_key(&bh.path[0].name.name, &member.name)
+                        {
+                            return Some(k);
                         }
                     }
                     // `ClassName::static_collection.first(ref k)` — when the
@@ -1803,7 +1983,9 @@ impl Simulator {
                 // (`f().member[k] = v`) and the READ (`f().member.exists(k)`)
                 // resolved `member` to nothing, so writes were silently
                 // dropped and reads came back empty.
-                ExprKind::Call(_bx_call) => {
+                // (`indexed_coll_name` holds the handle such a call returned as
+                // a number.)
+                ExprKind::Call(_) | ExprKind::Number(_) => {
                     let h = self.eval_expr(base).to_u64().unwrap_or(0) as usize;
                     if h != 0 {
                         self.handle_collection_name(h, &member.name)
@@ -1885,6 +2067,15 @@ impl Simulator {
                             self.current_spec = saved;
                             return key;
                         }
+                        if let Some(k) =
+                            self.typedef_static_fixed_key((base, sig), &h.path[1].name.name)
+                        {
+                            return Some(k);
+                        }
+                    } else if let Some(k) =
+                        self.class_alias_static_key(&h.path[0].name.name, &h.path[1].name.name)
+                    {
+                        return Some(k);
                     }
                 }
                 // `arr[i].member` flattened to `Ident([arr[selects], member])` —
@@ -2756,7 +2947,35 @@ impl Simulator {
         if let Some(ta) = self.module.class_type_args.get(var) {
             return Some(ta.clone());
         }
+        // The arguments of a module variable declared through a typedef are
+        // the typedef's; the ones below are another scope's local's.
+        if self
+            .module_var_type_name(var, resolved.unwrap_or(var))
+            .is_some_and(|t| !self.module.classes.contains_key(t))
+        {
+            return None;
+        }
         self.var_type_args.get(var).cloned()
+    }
+
+    /// The type name the module-level variable `var`, resolved to `resolved`,
+    /// is declared with. None when `var` names a local or formal of the
+    /// running subroutine or a property of its class, which hide a module
+    /// variable of that name (§8.10, §23.9).
+    fn module_var_type_name(&self, var: &str, resolved: &str) -> Option<&String> {
+        let hidden = self.frame_scalar_shadows(var)
+            || !self.method_local_base.is_empty() && self.method_local_shadows(var)
+            || self.local_class_type_of(var).is_some()
+            || self.local_typedef_type_of(var).is_some()
+            || matches!(self.class_context_stack.last(), Some(Some(cls))
+                if self.prop_owners(cls).contains_key(var));
+        if hidden {
+            return None;
+        }
+        self.signal_name_to_id
+            .get(resolved)
+            .or_else(|| self.signal_name_to_id.get(var))
+            .and_then(|id| self.signal_type_names.get(id))
     }
 
     /// The class variable `var` is declared with, and the specialization
@@ -2779,10 +2998,7 @@ impl Simulator {
             None => {
                 // A variable declared through a typedef of a specialization.
                 let t = self.var_class_types.get(var).cloned().or_else(|| {
-                    self.signal_name_to_id
-                        .get(resolved.unwrap_or(var))
-                        .or_else(|| self.signal_name_to_id.get(var))
-                        .and_then(|id| self.signal_type_names.get(id))
+                    self.module_var_type_name(var, resolved.unwrap_or(var))
                         .cloned()
                 })?;
                 let (b, sig) = self.resolve_typedef_spec(&t)?;
@@ -2810,14 +3026,11 @@ impl Simulator {
                 } else {
                     let typedef_sig = self
                         .local_typedef_type_of(var)
-                        .or_else(|| self.var_typedef_types.get(var).cloned())
                         .or_else(|| {
-                            self.signal_name_to_id
-                                .get(resolved.unwrap_or(var))
-                                .or_else(|| self.signal_name_to_id.get(var))
-                                .and_then(|id| self.signal_type_names.get(id))
+                            self.module_var_type_name(var, resolved.unwrap_or(var))
                                 .cloned()
                         })
+                        .or_else(|| self.var_typedef_types.get(var).cloned())
                         .and_then(|t| self.resolve_typedef_spec(&t))
                         .filter(|(b, _)| b == &base)
                         .and_then(|(b, sig)| {
@@ -2971,10 +3184,15 @@ impl Simulator {
                     return Some(spelled(self, b, spec, explicit));
                 }
                 let resolved = self.resolve_hier_name(hh);
+                // A typedef of a specialization names its arguments too.
+                let through_typedef = self
+                    .module_var_type_name(n, n)
+                    .is_some_and(|t| dt.as_ref() != Some(t));
                 let explicit = self
                     .declared_type_args(n, Some(resolved.as_ref()))
                     .is_some()
-                    || dt.is_none();
+                    || dt.is_none()
+                    || through_typedef;
                 match self.declared_class_own_spec(n, Some(resolved.as_ref())) {
                     Some((base, spec)) => Some(spelled(self, base, spec, explicit)),
                     None => dt,

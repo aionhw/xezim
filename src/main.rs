@@ -4472,6 +4472,7 @@ suppressed but the explicit SDF annotation still applies."
                     }
                     std::process::exit(1);
                 }
+                xezim::static_array_bounds::record_static_array_bounds(&_defs, &mut elab);
                 println!("Elaboration successful");
                 if std::env::var("XEZIM_INST_PROF").is_ok() {
                     // Per-instantiation elaboration section timings (also

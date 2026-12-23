@@ -1118,9 +1118,10 @@ impl Simulator {
             // two UDPs driving different BITS of one output word must merge
             // rather than the second clone losing the first's bit. Keeping
             // the entry indexed also lets the RTL NBA paths find it.
-            if let Some(i) = self.nba_fast_index.get(id) {
-                let tv = &mut self.nba_fast[i].value;
-                tv.set_bit_code(bit, new_code);
+            if let Some(i) = self.nba_fast_index.latest(id) {
+                let entry = &mut self.nba_fast[i];
+                entry.value.set_bit_code(bit, new_code);
+                super::bytecode_runtime::nba_mask_union_bit(entry, self.signal_widths[id], bit);
             } else if self.signal_table[id].get_bit_code(bit) != new_code {
                 let mut v = self.signal_table[id].clone();
                 v.set_bit_code(bit, new_code);
@@ -1129,7 +1130,7 @@ impl Simulator {
                     signal_id: id,
                     value: v,
                     block_index: 0,
-                 mask: None,
+                 mask: self.nba_one_bit_mask(id, bit),
 });
             }
         } else if self.signal_table[id].set_bit_code(bit, new_code) {

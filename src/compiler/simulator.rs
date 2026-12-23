@@ -315,9 +315,11 @@ thread_local! {}
 // §6.19: compile with enum constants from their declaring scope.
 // §12.7.3: an unpacked collection formal never supplies packed foreach bounds.
 // §7.8.5, §8.7, §12.7.3: compile typed associative keys and preserve constructor execution.
+// §20.7, §20.6.2: array queries and $bits of a hierarchical name fold to its declared dimensions.
+// §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
 // §7.4.1, §11.5.1: selects of ascending-range array elements compile to bytecode.
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31dd;
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3182;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -772,9 +774,11 @@ macro_rules! write_sig {
 // and parenthesized case selectors compile.
 // §26.3, §12.7.1: for loops calling package functions compile with a register loop variable.
 // §7.4.1, §11.5.1: stores through selects of ascending-range vectors compile to bytecode.
+// §20.7, §20.6.2: array queries and $bits of a hierarchical name fold to its declared dimensions.
+// §7.4.2, §8.9, §20.7: a static class array keeps its declared bounds, so its array queries fold.
 // §7.4.1, §11.5.1: selects of ascending-range array elements compile to bytecode.
 // §11.5.1: run-time packed element indices are sign-extended and bounds-checked.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB11B";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB11F";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1814,6 +1818,9 @@ pub struct Simulator {
     /// Names of the static unpacked-struct properties any class declares
     /// (gates the `static_struct_holders` lookups).
     static_struct_names: HashSet<String>,
+    /// §8.9: a class declares a static fixed-size array, which is storage
+    /// that needs no object (see `no_class_objects`).
+    has_static_class_arrays: bool,
     /// Interned per-variable packed-struct layouts (O(1) field lookup +
     /// precomputed 2-state bitmask for mixed structs), shared across
     /// identical struct shapes without cloning `packed_struct_fields`.
@@ -3066,11 +3073,15 @@ pub struct Simulator {
     edge_parallel_work: Vec<usize>,
     edge_sequential_work: Vec<usize>,
     nba_queue: Vec<NbaEntry>,
+    /// §4.6 b): for each entry of `nba_queue`, how many entries of `nba_fast`
+    /// were scheduled before it (`queue_slow_nba`). `apply_nba` commits the
+    /// two queues in that order.
+    nba_queue_after: Vec<u32>,
     /// §4.6 b): signals with a nonblocking update waiting in `nba_queue`
     /// this NBA window, among its first `nba_queue_noted` entries. A later
     /// whole-signal or element nonblocking update to one of them queues
-    /// behind it instead of taking `nba_fast`, which commits first
-    /// (`nba_behind_queued_partial`). Cleared when the window commits.
+    /// behind it instead of taking `nba_fast` (`nba_behind_queued_partial`).
+    /// Cleared when the window commits.
     nba_queued_partial_ids: HashSet<usize>,
     nba_queue_noted: usize,
     /// §15.5.2 `->> e` nonblocking event triggers: fired when the NBA region
@@ -3787,6 +3798,15 @@ pub struct Simulator {
     >,
     #[serde(skip)]
     class_prop_signed_memo: std::cell::RefCell<HashMap<(usize, String), bool>>,
+    /// See `class_elem_layout`: the `type_tables_gen` the rows were built at,
+    /// and the rows.
+    #[serde(skip)]
+    class_elem_layouts: std::cell::RefCell<(u64, call_frames::ClassElemLayouts)>,
+    /// See `inherited_static_key`: the `type_tables_gen` the keys were built
+    /// at, and class -> member -> store key.
+    #[serde(skip)]
+    inherited_static_keys:
+        std::cell::RefCell<(u64, HashMap<String, HashMap<String, Option<String>>>)>,
     /// Per-randomize cache of resolved `dist` geometries in foreach fast
     /// paths, keyed by the object, the constraint item (address and source
     /// span) and its item count. Cleared by each `randomize()`; only a `dist`

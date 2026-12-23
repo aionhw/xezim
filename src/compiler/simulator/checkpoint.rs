@@ -84,7 +84,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §6.21, §13.5: Simulator::formal_meta_keys.
 // §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
 // §12.7.3: a foreach whose body waits retains its struct-keyed loop variable.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x47";
+// §8.9: Simulator::has_static_class_arrays.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x48";
 
 #[derive(Default)]
 struct Session {
@@ -1697,6 +1698,7 @@ checkpoint_state!(
     growth_trace_next,
     has_method_cache,
     has_coll_rows,
+    has_static_class_arrays,
     has_extra_class_colls,
     has_modclass,
     heap,

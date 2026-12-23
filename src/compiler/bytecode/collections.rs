@@ -779,6 +779,46 @@ impl<'a> BytecodeCompiler<'a> {
         None
     }
 
+    pub(super) fn is_class_signal(&self, expr: &Expression) -> bool {
+        use crate::ast::types::DataType;
+
+        let (Some(types), Some(classes)) = (self.var_decl_types, self.classes) else {
+            return false;
+        };
+        if classes.is_empty() {
+            return false;
+        }
+        if let ExprKind::Paren(inner) = &expr.kind {
+            return self.is_class_signal(inner);
+        }
+        let ExprKind::Ident(h) = &expr.kind else {
+            return false;
+        };
+        if h.path.iter().any(|seg| !seg.selects.is_empty()) {
+            return false;
+        }
+        let name = Self::hier_raw_name(h);
+        let is_class = |key: &str| {
+            let dt = types.get(key)?;
+            let scope = key.rsplit_once('.').map(|(scope, _)| scope);
+            let DataType::TypeReference { name, .. } = self.resolved_decl_type(dt, scope) else {
+                return Some(false);
+            };
+            Some(classes.contains_key(&name.qualified()))
+        };
+        if h.root.is_none()
+            && let Some(scope) = self.scope_hint.as_deref()
+            && let Some(found) = super::with_dotted(scope, &name, is_class)
+        {
+            return found;
+        }
+        is_class(&name).or_else(|| {
+            let top = self.top_module_name.as_deref()?;
+            let bare = name.strip_prefix(top)?.strip_prefix('.')?;
+            is_class(bare)
+        }).unwrap_or(false)
+    }
+
     pub(super) fn method_handle_chain_class(
         &self,
         expr: &crate::ast::expr::Expression,

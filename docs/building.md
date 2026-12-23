@@ -2,6 +2,7 @@
 
 * [Requirements](#requirements)
 * [Build](#build)
+* [Release container](#release-container)
 * [Profile-guided build](#profile-guided-build)
 * [Native compilation](#native-compilation)
 * [Repository layout](#repository-layout)
@@ -36,6 +37,26 @@ Linux x86_64 Rust builds use Clang as the driver for Rust's bundled LLD.
 The release binary is `target/release/xezim`; the profile-guided one is
 `pgo-target/release/xezim`. `cargo build` without `--release` gives a debug
 build, which is much slower and meant only for development.
+
+## Release container
+
+Release tags built by the container workflow are available at
+`ghcr.io/aionhw/xezim:<version>`. Mount your design at `/work` to simulate it.
+Set `XEZIM_VERSION` to a release with a published image.
+
+```bash
+docker run --rm --user "$(id -u):$(id -g)" \
+  --volume "$PWD:/work" "ghcr.io/aionhw/xezim:$XEZIM_VERSION" \
+  --simulate -s top top.sv
+```
+
+The Linux image includes the simulator and the DPI and VPI headers. Compile
+native DPI and VPI libraries separately for the image's architecture before
+loading them. To build from your checkout, run `docker build -t xezim:local .`.
+
+GitHub creates new packages with private visibility. After the first
+publication, set the package visibility to public to allow anonymous pulls.
+[GitHub Container Registry documentation](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)
 
 ## Profile-guided build
 
