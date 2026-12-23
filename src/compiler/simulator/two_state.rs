@@ -8041,6 +8041,11 @@ impl Simulator {
                         jm.set_signal_widths(self.signal_widths.clone());
                         jm.set_signal_signed(self.signal_signed.clone());
                         jm.set_signal_real(self.signal_real.clone());
+                        jm.set_signal_shortreal(
+                            (0..self.signal_real.len())
+                                .map(|id| self.shortreal_signals.contains(&id))
+                                .collect(),
+                        );
                         jm.set_real_typing(real_jit);
                         // JIT Stage 4 Tier C Path C1: hand the JIT
                         // module the side-queue base pointer + length

@@ -360,6 +360,17 @@ pub unsafe extern "C" fn xezim_jit_store_real(sim: *mut u8, id: u64, bits: u64) 
     }
 }
 
+/// `xezim_jit_store_real` for a target known at compile time to be a `real`
+/// (not a `shortreal`): the same result through a specialized common case
+/// (`Simulator::jit_store_real_plain`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_jit_store_real_plain(sim: *mut u8, id: u64, bits: u64) {
+    unsafe {
+        let sim = &mut *(sim as *mut crate::compiler::simulator::Simulator);
+        sim.jit_store_real_plain(id as usize, bits);
+    }
+}
+
 /// §20.3: `$time` (kind 0), `$stime` (1) or `$realtime` (2) in the executing
 /// scope's time unit, as `Insn::TimeRead` reads it. The real form returns
 /// the `f64` bit pattern.
@@ -516,6 +527,7 @@ mod stub {
         pub fn set_signal_widths(&mut self, _widths: Vec<u32>) {}
         pub fn set_signal_signed(&mut self, _signed: Vec<bool>) {}
         pub fn set_signal_real(&mut self, _real: Vec<bool>) {}
+        pub fn set_signal_shortreal(&mut self, _shortreal: Vec<bool>) {}
         pub fn set_real_typing(&mut self, _on: bool) {}
         pub fn set_nba_side_queue(&mut self, _base_ptr: u64, _len_ptr: u64, _cap: u32) {}
     }
@@ -533,7 +545,7 @@ mod enabled {
         xezim_jit_store_signal, xezim_jit_store_signal_4s, xezim_jit_take_interrupt,
         JitDelayedNba, REAL_MATH_BRIDGES, real_math_bridge, xezim_jit_nba_delayed,
         xezim_jit_real_to_int,
-        xezim_jit_store_real, xezim_jit_time_read,
+        xezim_jit_store_real, xezim_jit_store_real_plain, xezim_jit_time_read,
     };
     use super::super::jit_real::{self, RealTyping};
     use cranelift::codegen::ir::{
@@ -578,6 +590,10 @@ mod enabled {
         /// Snapshot of `Simulator::signal_real`: which signals hold a real
         /// (§6.12), for the block's real typing (`jit_real`).
         signal_real_snapshot: Vec<bool>,
+        /// Which signals are `shortreal` (`Simulator::shortreal_signals`):
+        /// a store to one rounds to binary32, so it keeps the general store
+        /// bridge.
+        signal_shortreal_snapshot: Vec<bool>,
         /// Delayed-assignment descriptors whose addresses are baked into
         /// native code (`xezim_jit_nba_delayed`); owned here so they live
         /// as long as the code.
@@ -681,6 +697,10 @@ mod enabled {
                 xezim_jit_take_interrupt as *const u8,
             );
             builder.symbol("xezim_jit_store_real", xezim_jit_store_real as *const u8);
+            builder.symbol(
+                "xezim_jit_store_real_plain",
+                xezim_jit_store_real_plain as *const u8,
+            );
             builder.symbol("xezim_jit_time_read", xezim_jit_time_read as *const u8);
             builder.symbol("xezim_jit_nba_delayed", xezim_jit_nba_delayed as *const u8);
             builder.symbol("xezim_jit_real_to_int", xezim_jit_real_to_int as *const u8);
@@ -696,6 +716,7 @@ mod enabled {
                 signal_widths_snapshot: Vec::new(),
                 signal_signed_snapshot: Vec::new(),
                 signal_real_snapshot: Vec::new(),
+                signal_shortreal_snapshot: Vec::new(),
                 delayed_nbas: Vec::new(),
                 real_typing: false,
                 nba_side_queue: None,
@@ -729,6 +750,11 @@ mod enabled {
         /// callers that compile real blocks must set it first.
         pub fn set_signal_real(&mut self, real: Vec<bool>) {
             self.signal_real_snapshot = real;
+        }
+
+        /// Which signals are `shortreal`; see `signal_shortreal_snapshot`.
+        pub fn set_signal_shortreal(&mut self, shortreal: Vec<bool>) {
+            self.signal_shortreal_snapshot = shortreal;
         }
 
         /// Enable or disable the real-typed lowering for later compiles.
@@ -1179,6 +1205,25 @@ mod enabled {
                     .module
                     .declare_function("xezim_jit_store_real", Linkage::Import, &sr_sig)
                     .map_err(|_| ())?;
+                let srp = self
+                    .module
+                    .declare_function("xezim_jit_store_real_plain", Linkage::Import, &sr_sig)
+                    .map_err(|_| ())?;
+                // Store targets that are a `real` and not a `shortreal`:
+                // their stores take the specialized bridge.
+                let mut plain_real_targets: Vec<usize> = insns
+                    .iter()
+                    .filter_map(|i| match i {
+                        Insn::BlockingAssign(sig, ..) => Some(*sig as usize),
+                        _ => None,
+                    })
+                    .filter(|&id| {
+                        self.signal_real_snapshot.get(id).copied().unwrap_or(false)
+                            && !self.signal_shortreal_snapshot.get(id).copied().unwrap_or(true)
+                    })
+                    .collect();
+                plain_real_targets.sort_unstable();
+                plain_real_targets.dedup();
                 let tr = self
                     .module
                     .declare_function("xezim_jit_time_read", Linkage::Import, &tr_sig)
@@ -1205,6 +1250,8 @@ mod enabled {
                 }
                 Some(RealRefs {
                     store_real: self.module.declare_func_in_func(sr, &mut builder.func),
+                    store_real_plain: self.module.declare_func_in_func(srp, &mut builder.func),
+                    plain_real_targets,
                     time_read: self.module.declare_func_in_func(tr, &mut builder.func),
                     nba_delayed: self.module.declare_func_in_func(nd, &mut builder.func),
                     real_to_int: self.module.declare_func_in_func(ri, &mut builder.func),
@@ -3992,6 +4039,10 @@ mod enabled {
     /// Bridges a block with real arithmetic calls (`jit_real`).
     struct RealRefs {
         store_real: FuncRef,
+        /// `xezim_jit_store_real_plain`, for the targets in
+        /// `plain_real_targets` (sorted).
+        store_real_plain: FuncRef,
+        plain_real_targets: Vec<usize>,
         time_read: FuncRef,
         nba_delayed: FuncRef,
         real_to_int: FuncRef,
@@ -4214,7 +4265,12 @@ mod enabled {
                 let a = f(builder, *val)?;
                 let bits = builder.ins().bitcast(types::I64, MemFlags::new(), a);
                 let id = builder.ins().iconst(types::I64, *sig as i64);
-                builder.ins().call(refs.store_real, &[sim_ptr, id, bits]);
+                let bridge = if refs.plain_real_targets.binary_search(&(*sig as usize)).is_ok() {
+                    refs.store_real_plain
+                } else {
+                    refs.store_real
+                };
+                builder.ins().call(bridge, &[sim_ptr, id, bits]);
             }
             TimeRead(d, kind) => {
                 let k = match kind {

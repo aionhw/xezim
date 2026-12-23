@@ -2588,6 +2588,55 @@ impl Simulator {
         }
     }
 
+    /// JIT bridge (`xezim_jit_store_real_plain`): `jit_store_real` for a
+    /// target the JIT knows at compile time is a `real` (binary64, not
+    /// `shortreal`), specialized to the common case.
+    ///
+    /// For such a target `fit_value_to_signal` yields `Value::from_f64(bits)`
+    /// with the declared signedness, so when the stored value already has
+    /// that header (inline, real, 64 bits, no fill, the same signedness),
+    /// the general path's `!=` reduces to a compare of the two planes:
+    /// bit-exact, so `-0.0` differs from `0.0` and a NaN equals only the same
+    /// payload. A changed value is then stored with exactly the bookkeeping
+    /// `write_sig!` does for a real with no x/z bits (`--warn-x` cannot fire
+    /// and `edge_input_delta` is all-ones). A forced target, an active value
+    /// trace, or a stored value with any other header take the general path.
+    pub(crate) fn jit_store_real_plain(&mut self, id: usize, bits: u64) {
+        if id >= self.signal_table.len()
+            || !self.forced_signals.is_empty()
+            || self.value_trace_ids.is_some()
+        {
+            return self.jit_store_real(id, bits);
+        }
+        let signed = self.signal_signed[id];
+        let cur = &self.signal_table[id];
+        let planes = if cur.is_real && cur.width == 64 && !cur.is_fill && cur.is_signed == signed {
+            cur.inline_planes()
+        } else {
+            None
+        };
+        match planes {
+            Some((v, x)) if v == bits && x == 0 => return,
+            Some(_) => {}
+            None => return self.jit_store_real(id, bits),
+        }
+        if !self.dirty_signals[id] {
+            self.dirty_signals[id] = true;
+            self.dirty_list.push(id);
+        }
+        self.dirty_any = true;
+        if id < self.signal_has_xz.len() {
+            self.signal_has_xz[id] = 0;
+        }
+        if id < self.signal_inline_bits.len() {
+            self.signal_inline_bits[id] = [bits, 0];
+        }
+        arm_edge_readers!(self, id, u64::MAX);
+        self.signal_table[id].set_inline_planes(bits, 0);
+        write_sig_done!(self, id, true);
+        self.table_modified = true;
+    }
+
     /// JIT bridge (`xezim_jit_time_read`): the VM's `Insn::TimeRead` arm
     /// (§20.3), returning the value plane of the `Value` it would build.
     pub(crate) fn jit_time_read(&self, kind: u32) -> u64 {

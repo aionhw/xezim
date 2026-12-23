@@ -218,6 +218,54 @@ module top;
 endmodule
 "#;
 
+/// Real stores from native code (§6.12, §10.4.1, §9.4.2): a value equal to
+/// the stored one (no event), a signed zero that flips (a change, since the
+/// compare is on bits), a NaN with the same and then another payload, a
+/// value that changes every wake, a `shortreal` target, and a target that is
+/// forced and released. Each target has an `always @` reader, one also a
+/// waiting process and a `$monitor`, so a missed or a spurious change shows
+/// in the counts.
+const STORES: &str = r#"`timescale 1ns/1ps
+module top;
+  real ra = 0.0, rb = 0.0, rc = 0.0, rq = 0.0, rf = 0.0, n1, n2;
+  shortreal rs = 0.0;
+  int go = 0, na = 0, nb = 0, nc = 0, nq = 0, ns = 0, nf = 0, nw = 0;
+  always @(go) begin
+    ra = 1.5;
+    rb = (go & 1) ? 0.0 : -0.0;
+    rc = rc + 0.25;
+    rq = (go < 3) ? n1 : n2;
+    rs = rc / 3.0;
+    rf = rc * 2.0;
+  end
+  always @(ra) na = na + 1;
+  always @(rb) nb = nb + 1;
+  always @(rc) nc = nc + 1;
+  always @(rq) nq = nq + 1;
+  always @(rs) ns = ns + 1;
+  always @(rf) nf = nf + 1;
+  initial forever begin
+    @(rb);
+    nw = nw + 1;
+  end
+  initial $monitor("M ra=%h rb=%h", $realtobits(ra), $realtobits(rb));
+  initial begin
+    n1 = $bitstoreal(64'h7ff8_0000_0000_0001);
+    n2 = $bitstoreal(64'h7ff8_0000_0000_0002);
+    repeat (6) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d ra=%h rb=%h rc=%h rq=%h rs=%h rf=%h n=%0d,%0d,%0d,%0d,%0d,%0d,%0d", go,
+               $realtobits(ra), $realtobits(rb), $realtobits(rc), $realtobits(rq),
+               $shortrealtobits(rs), $realtobits(rf), na, nb, nc, nq, ns, nf, nw);
+      if (go == 2) force rf = 7.0;
+      if (go == 4) release rf;
+    end
+    $finish;
+  end
+endmodule
+"#;
+
 #[test]
 fn exact_update_block_matches_the_vm() {
     check(EXACT, 1);
@@ -261,4 +309,9 @@ endmodule
         2,
     );
     assert!(output.contains("early 0\nv=7 at 3200 r=1.2\nlate 7"), "{output}");
+}
+
+#[test]
+fn real_store_change_detection_matches_the_vm() {
+    check(STORES, 7);
 }
