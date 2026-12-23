@@ -840,6 +840,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Print function-purity classification statistics",
     ),
     (
+        "XEZIM_QUIET_TICK",
+        "Scheduling: 0 runs the Active region of a time step that only commits matured delayed NBAs (default 1)",
+    ),
+    (
         "XEZIM_RAND_DBG",
         "Debug: trace randomize()/constraint solving",
     ),

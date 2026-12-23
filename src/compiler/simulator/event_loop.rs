@@ -1899,6 +1899,66 @@ impl Simulator {
         }
     }
 
+    /// A time step whose only work is committing matured delayed NBAs
+    /// (`t <= #d ~t` re-arming an `always @(t)`): its Active region (§4.4.2)
+    /// has nothing to run. Every queue and hook that region's code visits
+    /// before the NBA region is empty or off (no process, `#0`, clock
+    /// generator, delayed or VPI update, VPI callback, timing timer,
+    /// clocking block, assertion, waiter, covergroup, written signal or
+    /// pending edge position), so each of its steps returns at once except
+    /// those `run_one_tick` replays for it. All of it is checked before any
+    /// process runs in the step; from the NBA region on, the step runs as
+    /// any other. `XEZIM_QUIET_TICK=0` turns this off for A/B checks.
+    #[inline]
+    fn quiet_nba_tick(&self, trace_loop: bool) -> bool {
+        // Cheapest and most often false first: a step with no matured
+        // delayed NBA, or with a process due, leaves at once.
+        self.delayed_nba_due()
+            && self.event_queue.next_time() != Some(self.time)
+            && quiet_tick_enabled()
+            && !self.finished
+            && self.time > 0
+            && !self.profile_timing
+            && !trace_loop
+            && self.trace_sched.is_none()
+            && !self.zero_delay_defer_pending
+            && self.vpi_cb_mask == 0
+            && self.vpi_puts.is_empty()
+            && self.clock_generators.is_empty()
+            && self.cg_tree_roots_buf.is_empty()
+            && self.timing_timers.is_empty()
+            && self.delayed_updates.is_empty()
+            && self.clocking_meta.is_empty()
+            && self.sva_sites.is_empty()
+            && !self.proc_sampled
+            && self.sva_clock_watch.is_empty()
+            && self.condition_waiters.is_empty()
+            && self.ready_condition_waiters.is_empty()
+            && self.pending_unique_violations.is_empty()
+            && self.event_waiters.is_empty()
+            && self.event_waiters.early_woken.is_empty()
+            && self.cg_event_waiters.is_empty()
+            && self.inactive_queue.is_empty()
+            && self.comb_time0_held.is_empty()
+            && !self.dirty_any
+            && self.toggled_clock_positions.is_empty()
+            && self.edge_exec_wrote.is_empty()
+            // The pre-NBA edge pass is a dirty-driven one over no position,
+            // taken by `check_edges_small`.
+            && self.dirty_edge
+            && !self.dirty_edge_shadow
+            && self.changed_edge_pos.is_empty()
+            && self.edge_pass_depth == 0
+            && !self.in_edge_block
+            && self.edge_small_pass_cfg
+            && !self.in_edge_rescan
+            && !(self.stall_limit > 0 && self.stall_iters > 0)
+            && self.sampled_watches.is_empty()
+            && self.edge_forced_fire.is_empty()
+            && self.edge_t0_pending.is_empty()
+            && ((self.event_skip && self.time >= self.event_after) || !self.event_measure)
+    }
+
     // Kept out of line: inlined into the event loop, it pushed the loop's
     // other callees out of line, which cost instructions on designs without
     // assertions.
@@ -1921,170 +1981,293 @@ impl Simulator {
         self.nba_touched_edge_non_clock = false;
 
         let profile_timing = self.profile_timing;
-        let _t = profile_timing.then(std::time::Instant::now);
-        if iters > 1 {
-            self.snapshot_edge_signals();
-        }
-        if let Some(t) = _t {
-            accum.t_snap += t.elapsed().as_nanos() as u64;
-        }
-        // §14.4: #1step samples precede every callback/active-region write
-        // at this time, and remain fixed across this slot's later deltas.
-        let _t_cb = profile_timing.then(std::time::Instant::now);
-        self.refresh_clocking_preponed();
-        if let Some(t) = _t_cb {
-            accum.t_clocking += t.elapsed().as_nanos() as u64;
-        }
-        // LRM §16.5.1: the same holds for the Preponed samples of every
-        // SVA-referenced signal: taken before the slot's Pre-Active VPI
-        // callbacks (cbAtStartOfSimTime, cbAfterDelay; §4.4.3.2) and its
-        // active/NBA regions, and kept by the slot's later deltas, so a
-        // clocked assertion firing later in the slot (a clock written from
-        // cbReadWriteSynch, or one a later delta raises) samples pre-edge
-        // values rather than values written earlier in the slot.
-        self.refresh_sva_preponed();
-        if !self.sva_clock_watch.is_empty() {
-            self.refresh_sva_clock_slot();
-        }
-        // §38.36 cbAfterDelay (cocotb's `Timer`) fires HERE: after this slot's
-        // edge snapshot and before `check_edges`, so a clock the callback
-        // drives registers as a real transition. Firing it before the snapshot
-        // meant the snapshot captured the value the callback had just written,
-        // so `always @(posedge clk)` compared 1 against 1 and saw no edge — a
-        // cocotb-driven DUT sat at x forever while level-sensitive
-        // `always @(clk)` blocks worked fine.
-        //
-        // The slot's start callbacks (cbNextSimTime, cbAtStartOfSimTime) come
-        // first, in the first delta of the time, at the same point for the
-        // same reason.
-        if self.vpi_slot_started != self.time {
-            if self.vpi_cb_mask & vpi_cb::MASK_SLOT_START != 0 && self.vpi_slot_start() {
+        if self.quiet_nba_tick(trace_loop) {
+            // The Active region below would do only this (see
+            // `quiet_nba_tick`): the edge snapshot, the slot-start mark, and
+            // the pre-NBA edge pass, which with no position to detect and no
+            // waiter or covergroup only advances the flop sample phase and
+            // clears the triggered-event list.
+            if iters > 1 {
+                self.snapshot_edge_signals();
+            }
+            if self.vpi_slot_started != self.time {
+                self.vpi_mark_slot_started();
+            }
+            if self.event_measure {
+                self.event_phase += 1;
+            }
+            self.event_waiters.toggled_events.clear();
+        } else {
+            let _t = profile_timing.then(std::time::Instant::now);
+            if iters > 1 {
+                self.snapshot_edge_signals();
+            }
+            if let Some(t) = _t {
+                accum.t_snap += t.elapsed().as_nanos() as u64;
+            }
+            // §14.4: #1step samples precede every callback/active-region write
+            // at this time, and remain fixed across this slot's later deltas.
+            let _t_cb = profile_timing.then(std::time::Instant::now);
+            self.refresh_clocking_preponed();
+            if let Some(t) = _t_cb {
+                accum.t_clocking += t.elapsed().as_nanos() as u64;
+            }
+            // LRM §16.5.1: the same holds for the Preponed samples of every
+            // SVA-referenced signal: taken before the slot's Pre-Active VPI
+            // callbacks (cbAtStartOfSimTime, cbAfterDelay; §4.4.3.2) and its
+            // active/NBA regions, and kept by the slot's later deltas, so a
+            // clocked assertion firing later in the slot (a clock written from
+            // cbReadWriteSynch, or one a later delta raises) samples pre-edge
+            // values rather than values written earlier in the slot.
+            self.refresh_sva_preponed();
+            if !self.sva_clock_watch.is_empty() {
+                self.refresh_sva_clock_slot();
+            }
+            // §38.36 cbAfterDelay (cocotb's `Timer`) fires HERE: after this slot's
+            // edge snapshot and before `check_edges`, so a clock the callback
+            // drives registers as a real transition. Firing it before the snapshot
+            // meant the snapshot captured the value the callback had just written,
+            // so `always @(posedge clk)` compared 1 against 1 and saw no edge — a
+            // cocotb-driven DUT sat at x forever while level-sensitive
+            // `always @(clk)` blocks worked fine.
+            //
+            // The slot's start callbacks (cbNextSimTime, cbAtStartOfSimTime) come
+            // first, in the first delta of the time, at the same point for the
+            // same reason.
+            if self.vpi_slot_started != self.time {
+                if self.vpi_cb_mask & vpi_cb::MASK_SLOT_START != 0 && self.vpi_slot_start() {
+                    self.dirty_any = true;
+                }
+                self.vpi_mark_slot_started();
+            }
+            if self.fire_due_after_delay_cbs() {
                 self.dirty_any = true;
             }
-            self.vpi_mark_slot_started();
-        }
-        if self.fire_due_after_delay_cbs() {
-            self.dirty_any = true;
-        }
-        self.fire_timing_timers();
+            self.fire_timing_timers();
 
-        if self.sched_trace_on() {
-            eprintln!("[sched] t={} +--- tick ---", self.time);
-        }
+            if self.sched_trace_on() {
+                eprintln!("[sched] t={} +--- tick ---", self.time);
+            }
 
-        let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
-        if self.apply_delayed_updates() || vpi_applied {
-            self.settle_combinatorial();
-            non_clock_change = true;
-        }
+            let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
+            if self.apply_delayed_updates() || vpi_applied {
+                self.settle_combinatorial();
+                non_clock_change = true;
+            }
 
-        // Clock generators fire at their FIFO rank inside the first wheel
-        // drain below — see the interleave note at the call site.
-        let mut clocks_fired = false;
-        self.toggled_clock_positions.clear();
-        let mut clocks_held = self
-            .clock_generators
-            .iter()
-            .any(|c| c.next_toggle_time == self.time);
-        // Pops are ranked while a generator waits for its turn, and at time 0
-        // while `initial` generators still need their source position.
-        let mut rank_pops = clocks_held || (self.time == 0 && !self.clock_generators.is_empty());
+            // Clock generators fire at their FIFO rank inside the first wheel
+            // drain below — see the interleave note at the call site.
+            let mut clocks_fired = false;
+            self.toggled_clock_positions.clear();
+            let mut clocks_held = self
+                .clock_generators
+                .iter()
+                .any(|c| c.next_toggle_time == self.time);
+            // Pops are ranked while a generator waits for its turn, and at time 0
+            // while `initial` generators still need their source position.
+            let mut rank_pops = clocks_held || (self.time == 0 && !self.clock_generators.is_empty());
 
-        let _t = profile_timing.then(std::time::Instant::now);
-        let has_active = self.event_queue.next_time() == Some(self.time);
-        if let Some(t) = _t {
-            accum.t_sched += t.elapsed().as_nanos() as u64;
-        }
-        if has_active {
-            non_clock_change = true;
-        }
-        let _t = profile_timing.then(std::time::Instant::now);
-        if trace_loop {
-            eprintln!(
-                "[xezim] iter={} time={} active={}",
-                iters, self.time, has_active
-            );
-        }
-        let mut put_passes = 0;
-        loop {
-            while self.event_queue.next_time() == Some(self.time) {
-                if self.finished || self.zero_delay_defer_pending {
-                    break;
-                }
-                if clocks_held {
-                    clocks_held = self.fire_due_clocks(true);
-                    rank_pops = clocks_held || self.time == 0;
-                }
-                let Some((pid, stmts)) = self.event_queue.pop_front(self.time) else {
-                    break;
-                };
-                if rank_pops && !clocks_fired {
-                    self.clock_rank_on_pop(pid);
-                }
-                if self.sched_trace_on() {
-                    eprintln!(
-                        "[sched] t={} | proc pid={} {}",
-                        self.time,
-                        pid,
-                        self.sched_pid_label(pid)
-                    );
-                }
-                if trace_loop {
-                    eprintln!("[xezim]   running pid={} stmts={}", pid, stmts.len());
-                    for (idx, s) in stmts.to_vec().iter().enumerate() {
+            let _t = profile_timing.then(std::time::Instant::now);
+            let has_active = self.event_queue.next_time() == Some(self.time);
+            if let Some(t) = _t {
+                accum.t_sched += t.elapsed().as_nanos() as u64;
+            }
+            if has_active {
+                non_clock_change = true;
+            }
+            let _t = profile_timing.then(std::time::Instant::now);
+            if trace_loop {
+                eprintln!(
+                    "[xezim] iter={} time={} active={}",
+                    iters, self.time, has_active
+                );
+            }
+            let mut put_passes = 0;
+            loop {
+                while self.event_queue.next_time() == Some(self.time) {
+                    if self.finished || self.zero_delay_defer_pending {
+                        break;
+                    }
+                    if clocks_held {
+                        clocks_held = self.fire_due_clocks(true);
+                        rank_pops = clocks_held || self.time == 0;
+                    }
+                    let Some((pid, stmts)) = self.event_queue.pop_front(self.time) else {
+                        break;
+                    };
+                    if rank_pops && !clocks_fired {
+                        self.clock_rank_on_pop(pid);
+                    }
+                    if self.sched_trace_on() {
                         eprintln!(
-                            "[xezim]     stmt[{}]: {:?}",
-                            idx,
-                            std::mem::discriminant(&s.kind)
+                            "[sched] t={} | proc pid={} {}",
+                            self.time,
+                            pid,
+                            self.sched_pid_label(pid)
                         );
                     }
-                }
-                self.run_scheduled_process(pid, &stmts);
-                if !self.is_pid_suspended(pid) {
-                    self.child_finished(pid);
-                }
-                // #t0-comb-defer: this pop consumed one of the compile-time
-                // time-0 starts (fork children re-queued at the front are not
-                // starts — `last_pop_front` marks them). When the LAST start
-                // has run, the batch is complete and the cont-assign /
-                // port-connect updates deferred from its writes become
-                // runnable, matching the commercial FIFO that queues them
-                // after every start activation of the slot.
-                if self.t0_starts_remaining > 0 && !self.event_queue.last_pop_front {
-                    self.t0_starts_remaining -= 1;
-                    if self.t0_starts_remaining == 0 {
-                        self.release_time0_held();
-                        self.drain_deferred_proc_settle();
+                    if trace_loop {
+                        eprintln!("[xezim]   running pid={} stmts={}", pid, stmts.len());
+                        for (idx, s) in stmts.to_vec().iter().enumerate() {
+                            eprintln!(
+                                "[xezim]     stmt[{}]: {:?}",
+                                idx,
+                                std::mem::discriminant(&s.kind)
+                            );
+                        }
+                    }
+                    self.run_scheduled_process(pid, &stmts);
+                    if !self.is_pid_suspended(pid) {
+                        self.child_finished(pid);
+                    }
+                    // #t0-comb-defer: this pop consumed one of the compile-time
+                    // time-0 starts (fork children re-queued at the front are not
+                    // starts — `last_pop_front` marks them). When the LAST start
+                    // has run, the batch is complete and the cont-assign /
+                    // port-connect updates deferred from its writes become
+                    // runnable, matching the commercial FIFO that queues them
+                    // after every start activation of the slot.
+                    if self.t0_starts_remaining > 0 && !self.event_queue.last_pop_front {
+                        self.t0_starts_remaining -= 1;
+                        if self.t0_starts_remaining == 0 {
+                            self.release_time0_held();
+                            self.drain_deferred_proc_settle();
+                        }
                     }
                 }
-            }
-            // §4.4.2 interleave (reference-simulator verified): a clock
-            // generator is a process whose toggle was scheduled at its
-            // PREVIOUS toggle, so events due in the same slot keep FIFO
-            // order around it. A `#delay` queued before that point resumes
-            // and runs to its next timing control BEFORE the toggle — its
-            // `@(posedge clk)` catches this slot's edge and a `clk` read sees
-            // the pre-toggle value. One queued after it (a process the last
-            // edge woke, or a time-0 process later in source order than an
-            // `initial` generator) resumes AFTER the toggle and waits for the
-            // next edge. The in-drain firing above releases each generator at
-            // its rank; whatever is still held fires here.
-            if !clocks_fired {
-                clocks_fired = true;
-                if self.time == 0 {
-                    self.settle_clock_ranks();
+                // §4.4.2 interleave (reference-simulator verified): a clock
+                // generator is a process whose toggle was scheduled at its
+                // PREVIOUS toggle, so events due in the same slot keep FIFO
+                // order around it. A `#delay` queued before that point resumes
+                // and runs to its next timing control BEFORE the toggle — its
+                // `@(posedge clk)` catches this slot's edge and a `clk` read sees
+                // the pre-toggle value. One queued after it (a process the last
+                // edge woke, or a time-0 process later in source order than an
+                // `initial` generator) resumes AFTER the toggle and waits for the
+                // next edge. The in-drain firing above releases each generator at
+                // its rank; whatever is still held fires here.
+                if !clocks_fired {
+                    clocks_fired = true;
+                    if self.time == 0 {
+                        self.settle_clock_ranks();
+                    }
+                    self.fire_due_clocks(false);
                 }
-                self.fire_due_clocks(false);
-            }
-            if self.finished || self.zero_delay_defer_pending {
-                // Pending same-time activations remain in the timing wheel.
+                if self.finished || self.zero_delay_defer_pending {
+                    // Pending same-time activations remain in the timing wheel.
+                    break;
+                }
+                // §23.3.3, §10.3.3: the time-0 update of an input port or an
+                // identity net reaches its readers once every process has
+                // started and parked, and before the inactive region: a `#0`
+                // write of the source then moves them a second time, as in the
+                // reference simulator.
+                if self.time == 0
+                    && (!self.edge_t0_pending.is_empty()
+                        || !self.time0_port_edges.is_empty()
+                        || !self.time0_expr_port_events.is_empty()
+                        || !self.time0_wide_port_edges.is_empty()
+                        || !self.time0_alias_edges.is_empty()
+                        || !self.time0_wide_alias_edges.is_empty())
+                {
+                    self.deliver_time0_port_edges();
+                    if self.event_queue.next_time() == Some(self.time) {
+                        continue;
+                    }
+                }
+                // IEEE 1800-2017 §4.5: once the ACTIVE region empties, the
+                // INACTIVE region (`#0` continuations) activates and runs BEFORE
+                // the NBA region — a `#0`-resumed read must see pre-NBA values
+                // (reference-simulator verified; the previous NBA-first order
+                // followed a differing commercial camp).
+                //
+                // Before handing control to the INACTIVE (`#0`) continuations,
+                // let any `wait(expr)` whose condition this ACTIVE batch just made
+                // true resume FIRST. Level-sensitive `wait` is a same-delta, same-
+                // timestep handoff (IEEE 1800-2023 §9.7.4); a `#0`-parked peer's
+                // continuation runs in the NEXT delta and may overwrite the value
+                // the waiter latches on — e.g. `x = 1; #0; x = 0;` with a peer
+                // `wait(x==1)` must observe the 1 and proceed, not skip straight
+                // to the 0 (the passthrough-socket AT handshake stalls when the
+                // slave's `wait(state!=BEGIN_RESP)` wakes on the clobbered value).
+                // The end-of-tick fixpoint alone is too late: the `#0` resume has
+                // already committed the overwrite by then.
+                non_clock_change |= self.drain_active_delayed_updates();
+                // The drain settles the continuous assignments (`assign c2 = clk;`
+                // follows a clock there) and runs the waiters it releases. Both are
+                // changes to signals other than the toggled clocks, so the slot's
+                // edge pass must scan every edge signal: the clocks-only pass
+                // missed `@(posedge c2)`, which then ran in the cascade, after the
+                // NBAs its peers queued at the same edge had committed (§4.4.2.2,
+                // §4.5, §10.3). A drain with no waiter does neither, and a clock
+                // toggle alone keeps the clocks-only pass.
+                let (dirty, epoch) = (self.dirty_any, self.late_resume_epoch);
+                self.drain_condition_waiters(true, false);
+                if (dirty && !self.dirty_any) || self.late_resume_epoch != epoch {
+                    non_clock_change = true;
+                }
+                // §4.4.2.3: a resumed waiter can queue a zero-delay VPI put.
+                // Finish that Active work before resuming any Inactive #0.
+                if self.vpi_put_due() {
+                    if !self.continue_vpi_put_pass(&mut put_passes) {
+                        break;
+                    }
+                    continue;
+                }
+                if self.promote_inactive_to_active() && self.event_queue.next_time() == Some(self.time)
+                {
+                    // Cont-assign propagation and edge-sensitive blocks are
+                    // ACTIVE-region work (§4.4.2): complete them so the resumed
+                    // `#0` observes settled combinational state (a $deposit
+                    // through a port, a blocking write's fanout). NO NBA flush
+                    // here (drain_edge_cascade would apply_nba) — the NBA region
+                    // stays strictly after the inactive region (§4.5).
+                    if self.dirty_any {
+                        self.settle_combinatorial();
+                    }
+                    self.check_edges();
+                    continue;
+                }
                 break;
             }
-            // §23.3.3, §10.3.3: the time-0 update of an input port or an
-            // identity net reaches its readers once every process has
-            // started and parked, and before the inactive region: a `#0`
-            // write of the source then moves them a second time, as in the
-            // reference simulator.
+            if let Some(t) = _t {
+                accum.t_process += t.elapsed().as_nanos() as u64;
+            }
+
+            if self.finished {
+                return;
+            }
+            // IEEE 1800-2017 §9.2.2.2: an always_comb with an empty inferred
+            // sensitivity list triggers exactly once at time zero, AFTER all
+            // initial/always procedures have started (run to their first delay).
+            // We deferred these out of the pre-initial settle; fire them now — at
+            // the end of the time-0 active region, once the initial blocks above
+            // have run and suspended — so a same-time pre-delay read of the output
+            // still observes X (matches a reference simulator).
+            // §9.2.2.2: with no start batch to close (no process at time 0)
+            // the held entries are released here.
+            if !self.comb_time0_held.is_empty() {
+                self.release_time0_held();
+            }
+            if self.time == 0 && !self.comb_time0_deferred_done && !self.comb_time0_deferred.is_empty()
+            {
+                self.comb_time0_deferred_done = true;
+                let deferred = std::mem::take(&mut self.comb_time0_deferred);
+                for entry in &deferred {
+                    self.eval_comb_entry_full(entry);
+                }
+                self.comb_time0_deferred = deferred;
+            }
+            // Deliver `-> ev` triggers that fired during the pre-process settle
+            // now that every process has started and parked its waiters.
+            if self.time == 0 && !self.pending_t0_triggers.is_empty() {
+                let evs = std::mem::take(&mut self.pending_t0_triggers);
+                for ev in evs {
+                    self.fire_canon_event(&ev);
+                }
+            }
+            // §23.3.3: a time-0 port or alias update the active loop above did
+            // not reach (it left early) is delivered no later than here.
             if self.time == 0
                 && (!self.edge_t0_pending.is_empty()
                     || !self.time0_port_edges.is_empty()
@@ -2094,155 +2277,50 @@ impl Simulator {
                     || !self.time0_wide_alias_edges.is_empty())
             {
                 self.deliver_time0_port_edges();
-                if self.event_queue.next_time() == Some(self.time) {
-                    continue;
-                }
             }
-            // IEEE 1800-2017 §4.5: once the ACTIVE region empties, the
-            // INACTIVE region (`#0` continuations) activates and runs BEFORE
-            // the NBA region — a `#0`-resumed read must see pre-NBA values
-            // (reference-simulator verified; the previous NBA-first order
-            // followed a differing commercial camp).
-            //
-            // Before handing control to the INACTIVE (`#0`) continuations,
-            // let any `wait(expr)` whose condition this ACTIVE batch just made
-            // true resume FIRST. Level-sensitive `wait` is a same-delta, same-
-            // timestep handoff (IEEE 1800-2023 §9.7.4); a `#0`-parked peer's
-            // continuation runs in the NEXT delta and may overwrite the value
-            // the waiter latches on — e.g. `x = 1; #0; x = 0;` with a peer
-            // `wait(x==1)` must observe the 1 and proceed, not skip straight
-            // to the 0 (the passthrough-socket AT handshake stalls when the
-            // slave's `wait(state!=BEGIN_RESP)` wakes on the clobbered value).
-            // The end-of-tick fixpoint alone is too late: the `#0` resume has
-            // already committed the overwrite by then.
-            non_clock_change |= self.drain_active_delayed_updates();
-            // The drain settles the continuous assignments (`assign c2 = clk;`
-            // follows a clock there) and runs the waiters it releases. Both are
-            // changes to signals other than the toggled clocks, so the slot's
-            // edge pass must scan every edge signal: the clocks-only pass
-            // missed `@(posedge c2)`, which then ran in the cascade, after the
-            // NBAs its peers queued at the same edge had committed (§4.4.2.2,
-            // §4.5, §10.3). A drain with no waiter does neither, and a clock
-            // toggle alone keeps the clocks-only pass.
-            let (dirty, epoch) = (self.dirty_any, self.late_resume_epoch);
-            self.drain_condition_waiters(true, false);
-            if (dirty && !self.dirty_any) || self.late_resume_epoch != epoch {
-                non_clock_change = true;
-            }
-            // §4.4.2.3: a resumed waiter can queue a zero-delay VPI put.
-            // Finish that Active work before resuming any Inactive #0.
-            if self.vpi_put_due() {
-                if !self.continue_vpi_put_pass(&mut put_passes) {
-                    break;
-                }
-                continue;
-            }
-            if self.promote_inactive_to_active() && self.event_queue.next_time() == Some(self.time)
+            // §4.4.2, §4.5: the NBA region comes once the Active region is empty,
+            // and the processes an Active-region write's edge wakes (a clock
+            // generator's toggle) run in that region. A process that resumed
+            // from a delay at the edge's time and wrote with `<=` (a testbench's
+            // `#20 d <= 1;` landing on a clock edge) must not be seen by the
+            // edge's flops and waiters: detect this region's edges before the
+            // NBAs commit. With no NBA pending the order below is the same.
+            // Time 0 rescans every edge (`check_edges_pass`), so it keeps the
+            // order below.
+            if self.time > 0
+                && (!self.nba_fast.is_empty()
+                    || !self.nba_queue.is_empty()
+                    || !self.packed_nba.is_empty()
+                    || !self.packed_wide_nba.is_empty()
+                    || !self.pending_nba_triggers.is_empty()
+                    || !self.pending_nba_instance_triggers.is_empty()
+                    || self.delayed_nba_due())
             {
-                // Cont-assign propagation and edge-sensitive blocks are
-                // ACTIVE-region work (§4.4.2): complete them so the resumed
-                // `#0` observes settled combinational state (a $deposit
-                // through a port, a blocking write's fanout). NO NBA flush
-                // here (drain_edge_cascade would apply_nba) — the NBA region
-                // stays strictly after the inactive region (§4.5).
                 if self.dirty_any {
                     self.settle_combinatorial();
+                    if self.non_clock_edge_changed() {
+                        non_clock_change = true;
+                    }
                 }
-                self.check_edges();
-                continue;
-            }
-            break;
-        }
-        if let Some(t) = _t {
-            accum.t_process += t.elapsed().as_nanos() as u64;
-        }
-
-        if self.finished {
-            return;
-        }
-        // IEEE 1800-2017 §9.2.2.2: an always_comb with an empty inferred
-        // sensitivity list triggers exactly once at time zero, AFTER all
-        // initial/always procedures have started (run to their first delay).
-        // We deferred these out of the pre-initial settle; fire them now — at
-        // the end of the time-0 active region, once the initial blocks above
-        // have run and suspended — so a same-time pre-delay read of the output
-        // still observes X (matches a reference simulator).
-        // §9.2.2.2: with no start batch to close (no process at time 0)
-        // the held entries are released here.
-        if !self.comb_time0_held.is_empty() {
-            self.release_time0_held();
-        }
-        if self.time == 0 && !self.comb_time0_deferred_done && !self.comb_time0_deferred.is_empty()
-        {
-            self.comb_time0_deferred_done = true;
-            let deferred = std::mem::take(&mut self.comb_time0_deferred);
-            for entry in &deferred {
-                self.eval_comb_entry_full(entry);
-            }
-            self.comb_time0_deferred = deferred;
-        }
-        // Deliver `-> ev` triggers that fired during the pre-process settle
-        // now that every process has started and parked its waiters.
-        if self.time == 0 && !self.pending_t0_triggers.is_empty() {
-            let evs = std::mem::take(&mut self.pending_t0_triggers);
-            for ev in evs {
-                self.fire_canon_event(&ev);
-            }
-        }
-        // §23.3.3: a time-0 port or alias update the active loop above did
-        // not reach (it left early) is delivered no later than here.
-        if self.time == 0
-            && (!self.edge_t0_pending.is_empty()
-                || !self.time0_port_edges.is_empty()
-                || !self.time0_expr_port_events.is_empty()
-                || !self.time0_wide_port_edges.is_empty()
-                || !self.time0_alias_edges.is_empty()
-                || !self.time0_wide_alias_edges.is_empty())
-        {
-            self.deliver_time0_port_edges();
-        }
-        // §4.4.2, §4.5: the NBA region comes once the Active region is empty,
-        // and the processes an Active-region write's edge wakes (a clock
-        // generator's toggle) run in that region. A process that resumed
-        // from a delay at the edge's time and wrote with `<=` (a testbench's
-        // `#20 d <= 1;` landing on a clock edge) must not be seen by the
-        // edge's flops and waiters: detect this region's edges before the
-        // NBAs commit. With no NBA pending the order below is the same.
-        // Time 0 rescans every edge (`check_edges_pass`), so it keeps the
-        // order below.
-        if self.time > 0
-            && (!self.nba_fast.is_empty()
-                || !self.nba_queue.is_empty()
-                || !self.packed_nba.is_empty()
-                || !self.packed_wide_nba.is_empty()
-                || !self.pending_nba_triggers.is_empty()
-                || !self.pending_nba_instance_triggers.is_empty()
-                || self.delayed_nba_due())
-        {
-            if self.dirty_any {
-                self.settle_combinatorial();
-                if self.non_clock_edge_changed() {
-                    non_clock_change = true;
+                if !non_clock_change && !self.toggled_clock_positions.is_empty() {
+                    self.check_edges_clocks_only();
+                } else {
+                    self.check_edges();
                 }
-            }
-            if !non_clock_change && !self.toggled_clock_positions.is_empty() {
-                self.check_edges_clocks_only();
-            } else {
-                self.check_edges();
-            }
-            self.toggled_clock_positions.clear();
-            if self.finished {
-                return;
-            }
-            // §9.7.4: a `wait` the edge's processes made true resumes in this
-            // Active region too, before the NBAs commit (as in the cascade).
-            if self.promote_true_ungated_waiters() {
-                let prev = self.in_edge_cont;
-                self.in_edge_cont = true;
-                self.drain_condition_waiters(true, false);
-                self.in_edge_cont = prev;
+                self.toggled_clock_positions.clear();
                 if self.finished {
                     return;
+                }
+                // §9.7.4: a `wait` the edge's processes made true resumes in this
+                // Active region too, before the NBAs commit (as in the cascade).
+                if self.promote_true_ungated_waiters() {
+                    let prev = self.in_edge_cont;
+                    self.in_edge_cont = true;
+                    self.drain_condition_waiters(true, false);
+                    self.in_edge_cont = prev;
+                    if self.finished {
+                        return;
+                    }
                 }
             }
         }
@@ -4239,4 +4317,11 @@ impl Simulator {
             self.print_activity_report();
         }
     }
+}
+
+/// `XEZIM_QUIET_TICK=0`: run the Active region of every time step, also of
+/// one that only commits matured delayed NBAs (`Simulator::quiet_nba_tick`).
+fn quiet_tick_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| std::env::var("XEZIM_QUIET_TICK").ok().as_deref() != Some("0"))
 }
