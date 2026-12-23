@@ -13,7 +13,9 @@
 //! (`hold_backstop` / `release_backstop`). A second signal ends the process at
 //! once.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
+use std::sync::mpsc::{Sender, channel};
 
 /// Set by the SIGINT/SIGTERM handler; polled by the event loop so an
 /// interrupted run still finalizes its waveform dumps.
@@ -107,43 +109,44 @@ pub fn interrupted_exit_status() -> Option<i32> {
     (sig != 0).then_some(128 + sig)
 }
 
-/// Let a SIGINT or SIGTERM that is pending for the process run its handler
+/// Asks the thread that waits for the simulation thread for an answer.
+static WAITER: Mutex<Option<Sender<Sender<()>>>> = Mutex::new(None);
+
+/// Dropped when the simulation thread ends: nothing asks the waiting thread
+/// any more, so it can join.
+pub struct SignalWaiter(());
+
+impl Drop for SignalWaiter {
+    fn drop(&mut self) {
+        *WAITER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+}
+
+/// Called on the simulation thread. The thread that waits for it, the one the
+/// signals sent to the process go to, answers what it receives from `asks`.
+pub fn set_signal_waiter(asks: Sender<Sender<()>>) -> SignalWaiter {
+    *WAITER.lock().unwrap_or_else(|e| e.into_inner()) = Some(asks);
+    SignalWaiter(())
+}
+
+/// Let a SIGINT or SIGTERM that the process has received run its handler
 /// before the exit status is decided. Linux offers a signal sent to the
 /// process or its group to the main thread first, and the main thread only
 /// waits for the simulation thread, so it handles the signal whenever it is
 /// next scheduled. A run that signals its own group (`kill(0, SIGTERM)` from
 /// a VPI routine) could therefore end and pick its status before the handler
-/// set the flag, and exit 0 or 143 by timing. Blocking the two signals here
-/// makes `sigpending` report one the process has not taken yet; unblocking
-/// them again delivers it, on this thread or the main one, and this waits
-/// (100 ms at most) until the handler has recorded it.
+/// set the flag, and exit 0 or 143 by timing. A thread runs the handlers of
+/// its signals before anything else, so once the main thread has answered,
+/// the flag is set.
 fn take_pending_interrupt() {
     if !HANDLER_INSTALLED.load(Ordering::Relaxed) || INTERRUPT_SIGNAL.load(Ordering::Relaxed) != 0 {
         return;
     }
-    // SAFETY: these are local sigset_t buffers. sigemptyset initializes the
-    // input set, and pthread_sigmask and sigpending write their output sets.
-    let pending = unsafe {
-        let mut set: libc::sigset_t = std::mem::zeroed();
-        libc::sigemptyset(&mut set);
-        libc::sigaddset(&mut set, libc::SIGINT);
-        libc::sigaddset(&mut set, libc::SIGTERM);
-        let mut old: libc::sigset_t = std::mem::zeroed();
-        libc::pthread_sigmask(libc::SIG_BLOCK, &set, &mut old);
-        let mut pend: libc::sigset_t = std::mem::zeroed();
-        libc::sigpending(&mut pend);
-        let pending = libc::sigismember(&pend, libc::SIGINT) == 1
-            || libc::sigismember(&pend, libc::SIGTERM) == 1;
-        libc::pthread_sigmask(libc::SIG_SETMASK, &old, std::ptr::null_mut());
-        pending
-    };
-    // `INTERRUPTED` is set first, so a handler that is already running on
-    // the main thread is waited for too.
-    if pending || INTERRUPTED.load(Ordering::Relaxed) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(100);
-        while INTERRUPT_SIGNAL.load(Ordering::Relaxed) == 0 && std::time::Instant::now() < deadline
-        {
-            std::thread::yield_now();
+    let waiter = WAITER.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(waiter) = waiter {
+        let (answer, answered) = channel();
+        if waiter.send(answer).is_ok() {
+            let _ = answered.recv();
         }
     }
 }

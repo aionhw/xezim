@@ -24,7 +24,7 @@ pub mod ts_jit;
 
 pub use arena::{Arena, ArenaGuard, ArenaVec};
 pub use dispatch::{DispatchTable, NUM_OPCODES, Opcode, get_dispatch_table};
-pub use interrupt::interrupted_exit_status;
+pub use interrupt::{interrupted_exit_status, set_signal_waiter};
 pub use simulator::Simulator;
 pub use xezim_core::Value;
 pub use xezim_core::elaborate;
