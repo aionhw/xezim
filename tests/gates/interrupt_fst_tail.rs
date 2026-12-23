@@ -375,8 +375,15 @@ fn sigint_during_a_blocked_dpi_call_flushes_the_fst() {
     let c = s.write(
         "dpi",
         "c",
-        "#include <stdio.h>\n#include <unistd.h>\n\
-         void c_block(void) { fprintf(stderr, \"BLOCKING\\n\"); fflush(stderr); sleep(30); }\n",
+        "#include <stdio.h>\n#include <time.h>\n#include <errno.h>\n\
+         void c_block(void) { fprintf(stderr, \"BLOCKING\\n\"); fflush(stderr); \
+         // Block without letting the SIGINT handler end the wait early:\n\
+         // glibc's sleep() returns with the remainder on a caught signal, so\n\
+         // the run would (incorrectly) take the interrupt inside the C call\n\
+         // and finish through its normal exit. A restart-on-EINTR nanosleep\n\
+         // keeps the call blocked until the backstop alarm ends the process.\n\
+         struct timespec req = {30, 0};\n\
+         while (nanosleep(&req, &req) == -1 && errno == EINTR) {}\n}",
     );
     let so = s.path("dpi", "so");
     let ok = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()))
@@ -412,8 +419,10 @@ fn sigint_during_a_blocked_dpi_call_flushes_the_fst() {
     run.wait_for("BLOCKING", Duration::from_secs(10));
     let t0 = Instant::now();
     run.signal(libc::SIGINT);
-    // Nothing can take the interrupt inside the C call: the backstop ends the
-    // process after the grace period, once the tail is written.
+    // Nothing can take the interrupt inside the C call (the DPI body blocks
+    // in a restart-on-EINTR nanosleep, so the SIGINT handler only arms the
+    // backstop alarm): the backstop ends the process after the grace period,
+    // once the tail is written.
     let (status, out) = run.finish(Duration::from_secs(12));
     assert!(
         !status.success(),
