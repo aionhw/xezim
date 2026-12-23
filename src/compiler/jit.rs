@@ -347,6 +347,133 @@ pub unsafe extern "C" fn xezim_jit_inputs_have_xz(
     }
 }
 
+/// §6.12, §10.4.1: a blocking write of the real `bits` (an `f64` pattern) to
+/// `signal_table[id]`, converted to the target's type as the VM's
+/// `BlockingAssign` converts a real source (`fit_value_to_signal`). Native
+/// code also uses it for an integral source to a real target, after
+/// converting the source as `Value::to_f64` does.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_jit_store_real(sim: *mut u8, id: u64, bits: u64) {
+    unsafe {
+        let sim = &mut *(sim as *mut crate::compiler::simulator::Simulator);
+        sim.jit_store_real(id as usize, bits);
+    }
+}
+
+/// §20.3: `$time` (kind 0), `$stime` (1) or `$realtime` (2) in the executing
+/// scope's time unit, as `Insn::TimeRead` reads it. The real form returns
+/// the `f64` bit pattern.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_jit_time_read(sim: *mut u8, kind: u32) -> u64 {
+    unsafe {
+        let sim = &*(sim as *const crate::compiler::simulator::Simulator);
+        sim.jit_time_read(kind)
+    }
+}
+
+/// §6.12.2: a real converted to a `w`-bit integer (1 <= w < 64) as
+/// `Value::resize` converts it (`from_real_wrapped`: round half away from
+/// zero, wrap; a NaN or infinity is 0). Returns the value plane.
+#[unsafe(no_mangle)]
+pub extern "C" fn xezim_jit_real_to_int(bits: u64, w: u32) -> u64 {
+    xezim_core::Value::from_real_wrapped(f64::from_bits(bits), w)
+        .raw_bits()
+        .0
+}
+
+/// How native code hands one `Insn::NbaAssignDelayedReg` to the runtime:
+/// the instruction's payload plus the static type of its value and delay
+/// registers, from which the bridge rebuilds the `Value`s the VM would hold.
+#[derive(Debug, Clone)]
+pub struct JitDelayedNba {
+    pub data: super::bytecode::NbaAssignDelayedRegData,
+    /// (is_real, width, is_signed) of the value register.
+    pub value_ty: (bool, u32, bool),
+    /// (is_real, width, is_signed) of the delay register.
+    pub delay_ty: (bool, u32, bool),
+}
+
+impl JitDelayedNba {
+    /// The `Value` a register of type `ty` holds when its planes are (v, x).
+    pub fn rebuild(ty: (bool, u32, bool), v: u64, x: u64) -> xezim_core::Value {
+        let (real, w, signed) = ty;
+        if real {
+            return xezim_core::Value::from_f64(f64::from_bits(v));
+        }
+        let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+        let mut val = xezim_core::Value::from_inline(v & mask, x & mask, w);
+        val.is_signed = signed;
+        val
+    }
+}
+
+/// §9.4.5, §10.4.2: `lhs <= #(d) rhs`, scheduled as the VM's
+/// `NbaAssignDelayedReg` arm schedules it (`exec_compiled_delayed_nba`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_jit_nba_delayed(
+    sim: *mut u8,
+    desc: *const JitDelayedNba,
+    val_v: u64,
+    val_x: u64,
+    dly_v: u64,
+    dly_x: u64,
+) {
+    unsafe {
+        let sim = &mut *(sim as *mut crate::compiler::simulator::Simulator);
+        let d = &*desc;
+        let delay = JitDelayedNba::rebuild(d.delay_ty, dly_v, dly_x);
+        let value = JitDelayedNba::rebuild(d.value_ty, val_v, val_x);
+        sim.jit_nba_delayed(&d.data, &delay, value);
+    }
+}
+
+/// §20.8.2: one bridge per real math function that native code calls rather
+/// than inlining, each computing exactly what `RealMathOp::apply` computes
+/// (the same `f64` method, so the same libm routine) for the interpreter.
+macro_rules! real_math_bridges {
+    ($($op:ident => $name:ident),* $(,)?) => {
+        $(
+            #[unsafe(no_mangle)]
+            pub extern "C" fn $name(a: f64, b: f64) -> f64 {
+                super::bytecode::RealMathOp::$op.apply(a, b)
+            }
+        )*
+        /// The bridge symbol and address for `op`; None for the operations
+        /// native code computes inline (`$sqrt`, `$floor`, `$ceil`).
+        pub fn real_math_bridge(op: super::bytecode::RealMathOp) -> Option<(&'static str, *const u8)> {
+            match op {
+                $(super::bytecode::RealMathOp::$op => Some((stringify!($name), $name as *const u8)),)*
+                _ => None,
+            }
+        }
+        /// Every real math bridge, for symbol registration.
+        pub const REAL_MATH_BRIDGES: &[(&str, extern "C" fn(f64, f64) -> f64)] = &[
+            $((stringify!($name), $name),)*
+        ];
+    };
+}
+real_math_bridges! {
+    Ln => xezim_jit_rm_ln,
+    Log10 => xezim_jit_rm_log10,
+    Log2 => xezim_jit_rm_log2,
+    Exp => xezim_jit_rm_exp,
+    Sin => xezim_jit_rm_sin,
+    Cos => xezim_jit_rm_cos,
+    Tan => xezim_jit_rm_tan,
+    Asin => xezim_jit_rm_asin,
+    Acos => xezim_jit_rm_acos,
+    Atan => xezim_jit_rm_atan,
+    Sinh => xezim_jit_rm_sinh,
+    Cosh => xezim_jit_rm_cosh,
+    Tanh => xezim_jit_rm_tanh,
+    Asinh => xezim_jit_rm_asinh,
+    Acosh => xezim_jit_rm_acosh,
+    Atanh => xezim_jit_rm_atanh,
+    Pow => xezim_jit_rm_pow,
+    Atan2 => xezim_jit_rm_atan2,
+    Hypot => xezim_jit_rm_hypot,
+}
+
 /// Stubs when the feature is disabled — everything is None / no-op so
 /// `exec_bytecode` always falls through to the interpreter.
 #[cfg(not(feature = "jit"))]
@@ -388,6 +515,8 @@ mod stub {
         pub fn set_inline_bits_storage(&mut self, _ptr: u64, _len: u32) {}
         pub fn set_signal_widths(&mut self, _widths: Vec<u32>) {}
         pub fn set_signal_signed(&mut self, _signed: Vec<bool>) {}
+        pub fn set_signal_real(&mut self, _real: Vec<bool>) {}
+        pub fn set_real_typing(&mut self, _on: bool) {}
         pub fn set_nba_side_queue(&mut self, _base_ptr: u64, _len_ptr: u64, _cap: u32) {}
     }
 }
@@ -402,7 +531,11 @@ mod enabled {
         xezim_jit_schedule_nba, xezim_jit_schedule_nba_4s, xezim_jit_schedule_nba_bit_dyn,
         xezim_jit_schedule_nba_fast, xezim_jit_schedule_nba_range_dyn, xezim_jit_stmt_fallback,
         xezim_jit_store_signal, xezim_jit_store_signal_4s, xezim_jit_take_interrupt,
+        JitDelayedNba, REAL_MATH_BRIDGES, real_math_bridge, xezim_jit_nba_delayed,
+        xezim_jit_real_to_int,
+        xezim_jit_store_real, xezim_jit_time_read,
     };
+    use super::super::jit_real::{self, RealTyping};
     use cranelift::codegen::ir::{
         BlockArg, BlockCall, FuncRef, JumpTableData, MemFlags, StackSlot,
     };
@@ -442,6 +575,19 @@ mod enabled {
         /// Snapshot of `Simulator::signal_signed` — drives per-register
         /// signedness for sign-extension on Resize/AShr and signed compares.
         signal_signed_snapshot: Vec<bool>,
+        /// Snapshot of `Simulator::signal_real`: which signals hold a real
+        /// (§6.12), for the block's real typing (`jit_real`).
+        signal_real_snapshot: Vec<bool>,
+        /// Delayed-assignment descriptors whose addresses are baked into
+        /// native code (`xezim_jit_nba_delayed`); owned here so they live
+        /// as long as the code.
+        delayed_nbas: Vec<Box<JitDelayedNba>>,
+        /// Compile blocks that need the real-typed lowering (`jit_real`):
+        /// real arithmetic, time reads, real math, delayed assignments. Off
+        /// unless the caller turns it on, so only callers that run native
+        /// code in the VM's activation context (the edge-block dispatch)
+        /// get it.
+        real_typing: bool,
         /// JIT Stage 4 Tier C Path C1: (base_ptr, len_ptr, capacity) of
         /// the simulator's `jit_nba_side_queue`.  When set, NbaAssign
         /// codegen emits an inline write to this queue (no FFI),
@@ -534,6 +680,13 @@ mod enabled {
                 "xezim_jit_take_interrupt",
                 xezim_jit_take_interrupt as *const u8,
             );
+            builder.symbol("xezim_jit_store_real", xezim_jit_store_real as *const u8);
+            builder.symbol("xezim_jit_time_read", xezim_jit_time_read as *const u8);
+            builder.symbol("xezim_jit_nba_delayed", xezim_jit_nba_delayed as *const u8);
+            builder.symbol("xezim_jit_real_to_int", xezim_jit_real_to_int as *const u8);
+            for (name, f) in REAL_MATH_BRIDGES {
+                builder.symbol(*name, *f as *const u8);
+            }
             Some(Self {
                 module: ClJitModule::new(builder),
                 next_id: 0,
@@ -542,6 +695,9 @@ mod enabled {
                 block_scope_hint: None,
                 signal_widths_snapshot: Vec::new(),
                 signal_signed_snapshot: Vec::new(),
+                signal_real_snapshot: Vec::new(),
+                delayed_nbas: Vec::new(),
+                real_typing: false,
                 nba_side_queue: None,
             })
         }
@@ -566,6 +722,18 @@ mod enabled {
 
         pub fn set_signal_signed(&mut self, signed: Vec<bool>) {
             self.signal_signed_snapshot = signed;
+        }
+
+        /// Which signals hold a real. Without it every signal reads as
+        /// integral, so a block loading a real signal is typed wrongly —
+        /// callers that compile real blocks must set it first.
+        pub fn set_signal_real(&mut self, real: Vec<bool>) {
+            self.signal_real_snapshot = real;
+        }
+
+        /// Enable or disable the real-typed lowering for later compiles.
+        pub fn set_real_typing(&mut self, on: bool) {
+            self.real_typing = on;
         }
 
         /// Stage 4 Tier C Path C1: enable inline NBA queue writes by
@@ -673,6 +841,19 @@ mod enabled {
             xz_ptr: u64,
             xz_len: u32,
         ) -> Result<JitFn, ()> {
+            // One type per register before anything is emitted (§6.12): a
+            // block whose registers cannot be typed stays on the VM.
+            let typing: RealTyping =
+                match jit_real::analyze(insns, num_regs, &self.signal_real_snapshot) {
+                    Ok(t) if self.real_typing || t.is_trivial() => t,
+                    Ok(_) => return Err(()),
+                    Err(why) => {
+                        if std::env::var_os("XEZIM_JIT_BAIL_TRACE").is_some() {
+                            eprintln!("[JITBAIL] real typing: {why}");
+                        }
+                        return Err(());
+                    }
+                };
             let pointer_type = self.module.target_config().pointer_type();
 
             // Declare bridge signatures (shared across all compiled blocks).
@@ -964,6 +1145,76 @@ mod enabled {
                 .module
                 .declare_func_in_func(xz_check_id, &mut builder.func);
             let intr_ref = self.module.declare_func_in_func(intr_id, &mut builder.func);
+            // Real-typing bridges, declared only for a block that uses them.
+            let real_refs: Option<RealRefs> = if typing.is_trivial() {
+                None
+            } else {
+                let mut sr_sig = self.module.make_signature();
+                sr_sig.params.push(AbiParam::new(pointer_type)); // sim
+                sr_sig.params.push(AbiParam::new(types::I64)); // id
+                sr_sig.params.push(AbiParam::new(types::I64)); // f64 bits
+                let mut tr_sig = self.module.make_signature();
+                tr_sig.params.push(AbiParam::new(pointer_type)); // sim
+                tr_sig.params.push(AbiParam::new(types::I32)); // kind
+                tr_sig.returns.push(AbiParam::new(types::I64));
+                let mut nd_sig = self.module.make_signature();
+                nd_sig.params.push(AbiParam::new(pointer_type)); // sim
+                nd_sig.params.push(AbiParam::new(pointer_type)); // descriptor
+                for _ in 0..4 {
+                    nd_sig.params.push(AbiParam::new(types::I64)); // val v/x, delay v/x
+                }
+                let mut ri_sig = self.module.make_signature();
+                ri_sig.params.push(AbiParam::new(types::I64)); // f64 bits
+                ri_sig.params.push(AbiParam::new(types::I32)); // width
+                ri_sig.returns.push(AbiParam::new(types::I64));
+                let ri = self
+                    .module
+                    .declare_function("xezim_jit_real_to_int", Linkage::Import, &ri_sig)
+                    .map_err(|_| ())?;
+                let mut rm_sig = self.module.make_signature();
+                rm_sig.params.push(AbiParam::new(types::F64));
+                rm_sig.params.push(AbiParam::new(types::F64));
+                rm_sig.returns.push(AbiParam::new(types::F64));
+                let sr = self
+                    .module
+                    .declare_function("xezim_jit_store_real", Linkage::Import, &sr_sig)
+                    .map_err(|_| ())?;
+                let tr = self
+                    .module
+                    .declare_function("xezim_jit_time_read", Linkage::Import, &tr_sig)
+                    .map_err(|_| ())?;
+                let nd = self
+                    .module
+                    .declare_function("xezim_jit_nba_delayed", Linkage::Import, &nd_sig)
+                    .map_err(|_| ())?;
+                let mut math = Vec::new();
+                for insn in insns {
+                    if let Insn::RealMath(_, _, _, op) = insn {
+                        if math.iter().any(|(o, _)| o == op) {
+                            continue;
+                        }
+                        if let Some((name, _)) = real_math_bridge(*op) {
+                            let id = self
+                                .module
+                                .declare_function(name, Linkage::Import, &rm_sig)
+                                .map_err(|_| ())?;
+                            let fr = self.module.declare_func_in_func(id, &mut builder.func);
+                            math.push((*op, fr));
+                        }
+                    }
+                }
+                Some(RealRefs {
+                    store_real: self.module.declare_func_in_func(sr, &mut builder.func),
+                    time_read: self.module.declare_func_in_func(tr, &mut builder.func),
+                    nba_delayed: self.module.declare_func_in_func(nd, &mut builder.func),
+                    real_to_int: self.module.declare_func_in_func(ri, &mut builder.func),
+                    math,
+                })
+            };
+            // Register types at the current pc (`jit_real`): reset from the
+            // analysis at each basic-block entry, advanced by `transfer`.
+            let mut tstate: Vec<jit_real::Ty> = vec![jit_real::Ty::Unset; num_regs as usize];
+            let mut rr_buf: Vec<bool> = vec![false; num_regs as usize];
             // Ctrl-C poll on loop back-edges (see `xezim_jit_take_interrupt`):
             // the flag's address and the shared block that takes the
             // interrupt, created on the first backward branch.
@@ -1134,7 +1385,81 @@ mod enabled {
                     builder.switch_to_block(new_b);
                     live = true;
                 }
+                if let Some(e) = typing.entry.get(&i) {
+                    tstate.clone_from(e);
+                    for (b, t) in rr_buf.iter_mut().zip(&tstate) {
+                        *b = t.is_real();
+                    }
+                }
+                let rr: &[bool] = &rr_buf;
                 match insn {
+                    // §9.4.5: the delayed nonblocking assignment, with the
+                    // static type of both registers baked into a descriptor
+                    // the bridge rebuilds the VM's `Value`s from.
+                    Insn::NbaAssignDelayedReg(d) => {
+                        let ty = |r: u16| -> Result<(bool, u32, bool), ()> {
+                            let real = rr[r as usize];
+                            let w = if real { 64 } else { reg_widths[r as usize] };
+                            if w == 0 || w > 64 {
+                                return Err(());
+                            }
+                            Ok((real, w, !real && reg_signed[r as usize]))
+                        };
+                        let desc = Box::new(JitDelayedNba {
+                            data: (**d).clone(),
+                            value_ty: ty(d.value_reg)?,
+                            delay_ty: ty(d.delay_reg)?,
+                        });
+                        let dp = builder
+                            .ins()
+                            .iconst(pointer_type, &*desc as *const JitDelayedNba as i64);
+                        self.delayed_nbas.push(desc);
+                        let (vv, vx) =
+                            ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, d.value_reg);
+                        let (dv, dx) =
+                            ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, d.delay_reg);
+                        let refs = real_refs.as_ref().ok_or(())?;
+                        builder
+                            .ins()
+                            .call(refs.nba_delayed, &[sim_ptr, dp, vv, vx, dv, dx]);
+                    }
+                    other
+                        if typing.insn[i]
+                            && !matches!(
+                                other,
+                                Insn::BranchIfFalse(..)
+                                    | Insn::CmpBranch(..)
+                                    | Insn::LoadConst(..)
+                                    | Insn::LoadSignal(..)
+                                    | Insn::LoadSignalSigned(..)
+                                    | Insn::Move(..)
+                            ) =>
+                    {
+                        let refs = real_refs.as_ref().ok_or(())?;
+                        if emit_real_insn(
+                            &mut builder,
+                            other,
+                            sim_ptr,
+                            &reg_slots,
+                            &xz_slots,
+                            rr,
+                            &reg_widths,
+                            &reg_signed,
+                            refs,
+                            pointer_type,
+                        )
+                        .is_err()
+                        {
+                            if std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
+                                eprintln!(
+                                    "[JITBAIL] pc={} real {}",
+                                    i,
+                                    crate::compiler::bytecode::insn_opcode_name(other)
+                                );
+                            }
+                            return Err(());
+                        }
+                    }
                     Insn::BranchIfFalse(cond, target) => {
                         // §12.4 truth = any DEFINITE 1 (v & ~x): with raw
                         // val planes a Z bit carries v=1, so the bare plane
@@ -1146,8 +1471,15 @@ mod enabled {
                         let cx0 = builder
                             .ins()
                             .stack_load(types::I64, xz_slots[*cond as usize], 0);
-                        let ncx = builder.ins().bnot(cx0);
-                        let cv = builder.ins().band(cv0, ncx);
+                        let cv = if rr[*cond as usize] {
+                            // A real is true when it is not 0.0 (`is_nonzero`).
+                            let fv = builder.ins().bitcast(types::F64, MemFlags::new(), cv0);
+                            let z = builder.ins().f64const(0.0);
+                            builder.ins().fcmp(FloatCC::NotEqual, fv, z)
+                        } else {
+                            let ncx = builder.ins().bnot(cx0);
+                            builder.ins().band(cv0, ncx)
+                        };
                         let target_b = resolve_target(*target as usize, &pc_to_block);
                         let fall_b = if i + 1 < n {
                             pc_to_block[i + 1].unwrap_or(exit_block)
@@ -1247,6 +1579,21 @@ mod enabled {
                     }
                     Insn::CmpBranch(b_cmp_branch) => {let (kind, l, r, tmp, target) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target);
                         use crate::compiler::bytecode::CmpKind as CK;
+                        if typing.insn[i] {
+                            emit_real_cmp(
+                                &mut builder,
+                                pointer_type,
+                                &reg_slots,
+                                &xz_slots,
+                                rr,
+                                &reg_widths,
+                                &reg_signed,
+                                *kind,
+                                *tmp,
+                                *l,
+                                *r,
+                            )?;
+                        } else {
                         match kind {
                             CK::CaseEq => {
                                 let (lv, lx) =
@@ -1296,6 +1643,7 @@ mod enabled {
                                     cc,
                                 );
                             }
+                        }
                         }
                         let (tv, tx) = ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, *tmp);
                         let ntx = builder.ins().bnot(tx);
@@ -1600,6 +1948,35 @@ mod enabled {
                     signal_widths,
                     signal_signed,
                 );
+                // A real register is a 64-bit `f64` pattern whatever the
+                // integral tracking above inferred; a time read has the
+                // width of its `Value` (§20.3); a real converted in place to
+                // an integer is unsigned (`Value::from_real_wrapped`).
+                if !typing.is_trivial() {
+                    if let Insn::Resize(x, _) = insn
+                        && rr_buf[*x as usize]
+                    {
+                        reg_signed[*x as usize] = false;
+                    }
+                    jit_real::transfer(insn, &mut tstate, &self.signal_real_snapshot);
+                    if let Insn::Resize(x, _) = insn {
+                        rr_buf[*x as usize] = tstate[*x as usize].is_real();
+                    }
+                    if let Some(d) = crate::compiler::bytecode::BytecodeCompiler::dest_reg(insn) {
+                        rr_buf[d as usize] = tstate[d as usize].is_real();
+                    }
+                }
+                if let Some(d) = crate::compiler::bytecode::BytecodeCompiler::dest_reg(insn) {
+                    let d = d as usize;
+                    if rr_buf[d] {
+                        reg_widths[d] = 64;
+                        reg_signed[d] = false;
+                    } else if let Insn::TimeRead(_, k) = insn {
+                        let stime = *k == crate::compiler::bytecode::TimeReadKind::STime;
+                        reg_widths[d] = if stime { 32 } else { 64 };
+                        reg_signed[d] = false;
+                    }
+                }
             }
             // If control falls off the end still live, jump to exit.
             if live {
@@ -3612,6 +3989,267 @@ mod enabled {
         builder.ins().stack_store(result, regs[d as usize], 0);
     }
 
+    /// Bridges a block with real arithmetic calls (`jit_real`).
+    struct RealRefs {
+        store_real: FuncRef,
+        time_read: FuncRef,
+        nba_delayed: FuncRef,
+        real_to_int: FuncRef,
+        math: Vec<(crate::compiler::bytecode::RealMathOp, FuncRef)>,
+    }
+
+    /// Register `r` as an `f64`: a real register's value plane
+    /// reinterpreted, an integral one converted exactly as `Value::to_f64`
+    /// converts an inline value (x/z bits read as 0, a signed value sign
+    /// extended from its width).
+    fn real_f64(
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+        regs: &[StackSlot],
+        xz: &[StackSlot],
+        rr: &[bool],
+        reg_w: &[u32],
+        reg_s: &[bool],
+        r: u16,
+    ) -> Result<Value, ()> {
+        let (v, x) = ld2(builder, pointer_type, regs, xz, r);
+        if rr.get(r as usize).copied().unwrap_or(false) {
+            return Ok(builder.ins().bitcast(types::F64, MemFlags::new(), v));
+        }
+        let w = reg_w.get(r as usize).copied().unwrap_or(0);
+        let signed = reg_s.get(r as usize).copied().unwrap_or(false);
+        let nx = builder.ins().bnot(x);
+        let mut raw = builder.ins().band(v, nx);
+        if (1..64).contains(&w) {
+            let m = builder.ins().iconst(types::I64, ((1u64 << w) - 1) as i64);
+            raw = builder.ins().band(raw, m);
+        }
+        if signed {
+            if w == 0 {
+                return Err(());
+            }
+            if w < 64 {
+                let sh = builder.ins().iconst(types::I64, (64 - w) as i64);
+                let up = builder.ins().ishl(raw, sh);
+                raw = builder.ins().sshr(up, sh);
+            }
+            Ok(builder.ins().fcvt_from_sint(types::F64, raw))
+        } else {
+            Ok(builder.ins().fcvt_from_uint(types::F64, raw))
+        }
+    }
+
+    /// Write the real `f` into register `d` (value plane = bit pattern).
+    fn st_f64(
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+        regs: &[StackSlot],
+        xz: &[StackSlot],
+        d: u16,
+        f: Value,
+    ) {
+        let bits = builder.ins().bitcast(types::I64, MemFlags::new(), f);
+        let zero = builder.ins().iconst(types::I64, 0);
+        st2(builder, pointer_type, regs, xz, d, bits, zero);
+    }
+
+    /// §11.4.4, §11.4.5 on real operands: a determinate 1-bit result
+    /// (`Value::less_than` / `is_equal` / `is_not_equal` on `to_f64`), so a
+    /// NaN compares as Rust's operators compare it.
+    fn emit_real_cmp(
+        builder: &mut FunctionBuilder,
+        pointer_type: Type,
+        regs: &[StackSlot],
+        xz: &[StackSlot],
+        rr: &[bool],
+        reg_w: &[u32],
+        reg_s: &[bool],
+        kind: crate::compiler::bytecode::CmpKind,
+        d: u16,
+        l: u16,
+        r: u16,
+    ) -> Result<(), ()> {
+        use crate::compiler::bytecode::CmpKind as CK;
+        let cc = match kind {
+            CK::Eq => FloatCC::Equal,
+            CK::Neq => FloatCC::NotEqual,
+            CK::Lt => FloatCC::LessThan,
+            CK::Leq => FloatCC::LessThanOrEqual,
+            CK::Gt => FloatCC::GreaterThan,
+            CK::Geq => FloatCC::GreaterThanOrEqual,
+            CK::CaseEq => return Err(()),
+        };
+        let a = real_f64(builder, pointer_type, regs, xz, rr, reg_w, reg_s, l)?;
+        let b = real_f64(builder, pointer_type, regs, xz, rr, reg_w, reg_s, r)?;
+        let c = builder.ins().fcmp(cc, a, b);
+        let v = builder.ins().uextend(types::I64, c);
+        let zero = builder.ins().iconst(types::I64, 0);
+        st2(builder, pointer_type, regs, xz, d, v, zero);
+        Ok(())
+    }
+
+    /// The lowering of an instruction `jit_real` flagged, other than the
+    /// branches and the delayed assignment (emitted in `codegen_block`).
+    /// Each arm computes what the VM's `Value` operation computes when a
+    /// real is involved (§6.12, §11.3.1, §20.3, §20.8.2).
+    fn emit_real_insn(
+        builder: &mut FunctionBuilder,
+        insn: &Insn,
+        sim_ptr: Value,
+        regs: &[StackSlot],
+        xz: &[StackSlot],
+        rr: &[bool],
+        reg_w: &[u32],
+        reg_s: &[bool],
+        refs: &RealRefs,
+        pointer_type: Type,
+    ) -> Result<(), ()> {
+        use crate::compiler::bytecode::{
+            BinOpConstKind as K, CmpKind as CK, RealMathOp as M, TimeReadKind,
+        };
+        use Insn::*;
+        let f = |builder: &mut FunctionBuilder, r: u16| {
+            real_f64(builder, pointer_type, regs, xz, rr, reg_w, reg_s, r)
+        };
+        match insn {
+            // Bit-pattern copies: the generic lowering moves both planes
+            // unchanged, which is exactly a real's value.
+            LoadConst(..) | LoadSignal(..) | LoadSignalSigned(..) | Move(..) => return Err(()),
+            // `Value::resize(64)` of a real is the value itself; the flags
+            // are ignored by every real operation. A narrower `Resize` is
+            // the §6.12.2 conversion `jit_real` admitted (`to_int`): the
+            // register becomes `Value::from_real_wrapped(f, w)`.
+            Resize(x, w) if *w < 64 => {
+                let (v, _) = ld2(builder, pointer_type, regs, xz, *x);
+                let wc = builder.ins().iconst(types::I32, *w as i64);
+                let call = builder.ins().call(refs.real_to_int, &[v, wc]);
+                let iv = builder.inst_results(call)[0];
+                let zero = builder.ins().iconst(types::I64, 0);
+                st2(builder, pointer_type, regs, xz, *x, iv, zero);
+            }
+            Resize(..) | SetSigned(..) | ClearSigned(..) => {}
+            MoveResize(d, s, _) => {
+                let (v, x) = ld2(builder, pointer_type, regs, xz, *s);
+                st2(builder, pointer_type, regs, xz, *d, v, x);
+            }
+            Negate(d, s) => {
+                let a = f(builder, *s)?;
+                let r = builder.ins().fneg(a);
+                st_f64(builder, pointer_type, regs, xz, *d, r);
+            }
+            Add(d, l, r) | Sub(d, l, r) | Mul(d, l, r) | Div(d, l, r) => {
+                let a = f(builder, *l)?;
+                let b = f(builder, *r)?;
+                let res = match insn {
+                    Add(..) => builder.ins().fadd(a, b),
+                    Sub(..) => builder.ins().fsub(a, b),
+                    Mul(..) => builder.ins().fmul(a, b),
+                    _ => builder.ins().fdiv(a, b),
+                };
+                st_f64(builder, pointer_type, regs, xz, *d, res);
+            }
+            BinOpConst(b) => {
+                let a = f(builder, b.src)?;
+                let k = builder.ins().f64const(b.val.to_f64());
+                match b.kind {
+                    K::Add | K::Sub | K::Mul => {
+                        let res = match b.kind {
+                            K::Add => builder.ins().fadd(a, k),
+                            K::Sub => builder.ins().fsub(a, k),
+                            _ => builder.ins().fmul(a, k),
+                        };
+                        st_f64(builder, pointer_type, regs, xz, b.dest, res);
+                    }
+                    K::Eq => {
+                        let c = builder.ins().fcmp(FloatCC::Equal, a, k);
+                        let v = builder.ins().uextend(types::I64, c);
+                        let zero = builder.ins().iconst(types::I64, 0);
+                        st2(builder, pointer_type, regs, xz, b.dest, v, zero);
+                    }
+                    _ => return Err(()),
+                }
+            }
+            Lt(d, l, r) | Leq(d, l, r) | Gt(d, l, r) | Geq(d, l, r) | Eq(d, l, r)
+            | Neq(d, l, r) => {
+                let kind = match insn {
+                    Lt(..) => CK::Lt,
+                    Leq(..) => CK::Leq,
+                    Gt(..) => CK::Gt,
+                    Geq(..) => CK::Geq,
+                    Eq(..) => CK::Eq,
+                    _ => CK::Neq,
+                };
+                emit_real_cmp(
+                    builder,
+                    pointer_type,
+                    regs,
+                    xz,
+                    rr,
+                    reg_w,
+                    reg_s,
+                    kind,
+                    *d,
+                    *l,
+                    *r,
+                )?;
+            }
+            // §11.4.11: a known condition picks an arm; an unknown one gives
+            // the arm value when both arms are equal, else 0.0
+            // (`Value::merge_unknown` on reals).
+            Select(s) => {
+                let (cv, cx) = ld2(builder, pointer_type, regs, xz, s.cond);
+                let (ct, cf) = truthiness(builder, cv, cx);
+                let a = f(builder, s.r#then)?;
+                let b = f(builder, s.r#else)?;
+                let same = builder.ins().fcmp(FloatCC::Equal, a, b);
+                let ai = builder.ins().bitcast(types::I64, MemFlags::new(), a);
+                let bi = builder.ins().bitcast(types::I64, MemFlags::new(), b);
+                let zero = builder.ins().iconst(types::I64, 0);
+                let merged = builder.ins().select(same, ai, zero);
+                let on_f = builder.ins().select(cf, bi, merged);
+                let out = builder.ins().select(ct, ai, on_f);
+                st2(builder, pointer_type, regs, xz, s.dest, out, zero);
+            }
+            BlockingAssign(sig, val, _) => {
+                let a = f(builder, *val)?;
+                let bits = builder.ins().bitcast(types::I64, MemFlags::new(), a);
+                let id = builder.ins().iconst(types::I64, *sig as i64);
+                builder.ins().call(refs.store_real, &[sim_ptr, id, bits]);
+            }
+            TimeRead(d, kind) => {
+                let k = match kind {
+                    TimeReadKind::Time => 0,
+                    TimeReadKind::STime => 1,
+                    TimeReadKind::RealTime => 2,
+                };
+                let kc = builder.ins().iconst(types::I32, k);
+                let call = builder.ins().call(refs.time_read, &[sim_ptr, kc]);
+                let v = builder.inst_results(call)[0];
+                let zero = builder.ins().iconst(types::I64, 0);
+                st2(builder, pointer_type, regs, xz, *d, v, zero);
+            }
+            RealMath(d, a, b, op) => {
+                let x = f(builder, *a)?;
+                let res = match op {
+                    // IEEE 754 correctly rounded / exact operations: the
+                    // instruction computes what `f64::sqrt`/`floor`/`ceil` do.
+                    M::Sqrt => builder.ins().sqrt(x),
+                    M::Floor => builder.ins().floor(x),
+                    M::Ceil => builder.ins().ceil(x),
+                    _ => {
+                        let y = f(builder, *b)?;
+                        let fr = refs.math.iter().find(|(o, _)| o == op).ok_or(())?.1;
+                        let call = builder.ins().call(fr, &[x, y]);
+                        builder.inst_results(call)[0]
+                    }
+                };
+                st_f64(builder, pointer_type, regs, xz, *d, res);
+            }
+            _ => return Err(()),
+        }
+        Ok(())
+    }
+
     /// Diagnostic: name of the first insn `is_supported` rejects, for the
     /// XEZIM_COMB_PATHS coverage report. None = whole stream compilable.
     pub fn first_unsupported(insns: &[Insn]) -> Option<&'static str> {
@@ -3718,6 +4356,12 @@ mod enabled {
                 | BranchIfSignalFalse(..)
                 | CaseJump(..)
                 | Nop
+                // Only through the real-typed lowering (`jit_real`); an
+                // integral `Div` has no arm and fails `emit_insn`.
+                | Div(..)
+                | TimeRead(..)
+                | RealMath(..)
+                | NbaAssignDelayedReg(..)
         )
     }
 }
