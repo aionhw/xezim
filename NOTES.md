@@ -168,6 +168,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Drop the descheduled updates of a net's select drivers from the
+  delayed-update queue (§10.3.3). With two or more select drivers whose
+  pulses are shorter than their delays they piled up, and the run time grew
+  with the square of the simulated time.
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

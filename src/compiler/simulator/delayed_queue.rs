@@ -220,9 +220,14 @@ impl DelayedQueue {
         None
     }
 
-    /// Remove entry `k`. Other entries keep their indices.
-    pub(crate) fn remove(&mut self, k: usize) {
-        self.kill(k);
+    /// Remove entries `ks`, then drop the dead entries once they outnumber
+    /// the live ones, as a cancellation does. The other entries keep their
+    /// order, not their indices.
+    pub(crate) fn remove_all(&mut self, ks: &[usize]) {
+        for &k in ks {
+            self.kill(k);
+        }
+        self.compact();
     }
 
     pub(crate) fn retain(&mut self, mut keep: impl FnMut(&DelayedEntry) -> bool) {
@@ -385,5 +390,29 @@ mod tests {
                 assert!(q.iter().filter(|e| e.1 != DEAD).eq(v.iter()));
             }
         }
+    }
+
+    /// A net with two updates pending, one of them replaced by a later one
+    /// again and again (two select drivers of the net whose pulses are
+    /// shorter than their delays): the removed updates do not pile up.
+    #[test]
+    fn removed_entries_do_not_pile_up() {
+        let mut q = DelayedQueue::new();
+        q.push((10, 3, Value::from_u64(0, 2), None));
+        q.push((20, 3, Value::from_u64(1, 2), None));
+        for i in 0..10_000u64 {
+            let k = q.first_of(3).unwrap();
+            q.push((30 + i, 3, Value::from_u64(i & 3, 2), None));
+            q.remove_all(&[k]);
+            assert_eq!(q.count_of(3), 2);
+            assert!(
+                q.len() <= 2 * 2 + BLOCK,
+                "{} entries for 2 updates",
+                q.len()
+            );
+        }
+        let before = q.visits();
+        assert!(q.first_of(3).is_some());
+        assert!(q.visits() - before <= (2 * 2 + BLOCK) as u64);
     }
 }

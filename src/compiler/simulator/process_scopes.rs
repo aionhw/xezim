@@ -6329,10 +6329,7 @@ impl Simulator {
         if chain.len() > drop.len() + 1 {
             self.delayed_slice_chains = true;
         }
-        drop.sort_unstable();
-        for k in drop.into_iter().rev() {
-            self.delayed_updates.remove(k);
-        }
+        self.delayed_updates.remove_all(&drop);
     }
 
     /// Base signal id + (physical lo bit, width) for a CONSTANT select LHS —
