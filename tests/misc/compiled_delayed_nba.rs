@@ -195,7 +195,8 @@ module top;
   end
   initial begin
     #1 go = 1;
-    #1 $display("CHECK p=%h r1=%f r2=%f r3=%f", p, r1, r2, r3);
+    // A NaN prints with a platform-dependent sign; print whether it is one.
+    #1 $display("CHECK p=%h r1nan=%0d r2=%f r3nan=%0d", p, r1 != r1, r2, r3 != r3);
     #3 $display("CHECK p=%h", p);
   end
 endmodule
@@ -204,7 +205,7 @@ endmodule
     let (interpreted, _) = run(src, "nba_delay_edges_i", INTERPRETED);
     assert_eq!(compiled, interpreted, "compiled and interpreted output differ");
     assert_eq!(checks(&compiled), [
-        r#"CHECK p=5c r1=nan r2=16.000000 r3=nan"#,
+        r#"CHECK p=5c r1nan=1 r2=16.000000 r3nan=1"#,
         r#"CHECK p=5c"#,
     ], "{compiled}");
     assert!(!err.contains("reason=SystemCall_other"), "{err}");
