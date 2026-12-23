@@ -1035,7 +1035,18 @@ impl Simulator {
             return true;
         }
         let mut storages: HashSet<&str> = HashSet::default();
+        // The caller's automatic variables: an actual can name one, the
+        // callee's body can't.
+        let mut frame_vars: HashSet<&str> = HashSet::default();
         for s in aliases.values() {
+            if let Some((_, _, name)) = Self::ref_frame_parts(s) {
+                // One name twice is one variable twice, or two that nested
+                // blocks declare: neither is worth telling apart.
+                if !frame_vars.insert(name) {
+                    return false;
+                }
+                continue;
+            }
             if s.starts_with(REF_PIN_PREFIX)
                 || s.starts_with(REF_STATIC_PREFIX)
                 || s.starts_with(REF_QELEM_PREFIX)
@@ -1053,7 +1064,9 @@ impl Simulator {
             }
         }
         for (_, actual) in output_bindings.iter().chain(default_outs.iter()) {
-            if Self::ref_expr_may_name(actual, &storages, None) {
+            if Self::ref_expr_may_name(actual, &storages, None)
+                || Self::ref_expr_may_name(actual, &frame_vars, None)
+            {
                 return false;
             }
         }

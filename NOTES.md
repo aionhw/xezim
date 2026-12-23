@@ -187,6 +187,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Run a subroutine compiled, and call it directly, when a `ref` argument is
+  the caller's automatic variable (§13.5.2).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).
