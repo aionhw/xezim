@@ -357,8 +357,52 @@ impl BytecodeCompiler<'_> {
                     })
                 }
                 ExprKind::TypedPattern { pattern, .. } => expr_ok(pattern, bound, me, ext),
+                // §11.4.13: set membership reads its operand and its members
+                // and nothing else.
+                ExprKind::Inside(bx_inside) => {
+                    set_operand_ok(&bx_inside.expr, bound, me, ext)
+                        && bx_inside.ranges.iter().all(|m| set_member_ok(m, bound, me))
+                }
                 _ => false,
             }
+        }
+        // An `inside` operand, which the compiled test may read more than once:
+        // pure, and free of assignments, increments and calls that may write.
+        fn set_operand_ok(
+            e: &Expression,
+            bound: &HashSet<String>,
+            me: &BytecodeCompiler,
+            ext: bool,
+        ) -> bool {
+            let mut scan = super::fb_scan::FbScan::new(None);
+            scan.expr(e);
+            scan.names
+                .iter()
+                .all(|(_, flags)| flags & super::fb_scan::WRITE == 0)
+                && expr_ok(e, bound, me, ext)
+        }
+        // §11.4.13: a member keeps the function pure only as a constant the
+        // compiled `inside` folds (`inside_member_const`): a literal with no
+        // x or z, a parameter or an enum label (whose placeholder signal,
+        // `param_twin_value`, is still the parameter). A range, a formal or
+        // a variable (even one named like a parameter), an array, a
+        // wildcard or any other member keeps it impure, and the interpreter
+        // runs it.
+        fn set_member_ok(m: &Expression, bound: &HashSet<String>, me: &BytecodeCompiler) -> bool {
+            let mut root = m;
+            while let ExprKind::Paren(inner) = &root.kind {
+                root = inner;
+            }
+            if let ExprKind::Ident(h) = &root.kind
+                && (h.path.iter().any(|seg| bound.contains(&seg.name.name))
+                    || me.lookup_array_name(h).is_some()
+                    || me
+                        .lookup_signal_id_by_name(&BytecodeCompiler::hier_raw_name(h))
+                        .is_some_and(|id| me.param_twin_value(h, id).is_none()))
+            {
+                return false;
+            }
+            me.inside_member_const(m).is_some()
         }
         fn stmt_ok(
             st: &Statement,

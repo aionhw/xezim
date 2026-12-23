@@ -178,3 +178,6 @@ mod unpacked_array_copy_compiled;
 mod two_state_x_const_join;
 #[path = "perf/package_purity.rs"]
 mod package_purity;
+
+#[path = "perf/inside_purity.rs"]
+mod inside_purity;
