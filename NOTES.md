@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Deliver what a concurrent assertion's action block writes, assigns,
+  forces or triggers to its readers in the same time slot. A continuous
+  assignment or `always` block saw it only once something else ran in the
+  design (§4.4.2, §16.14.1).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).

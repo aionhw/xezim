@@ -833,3 +833,5 @@ mod proc_assign_nba_mask;
 mod proc_assign_nba_packed_wide;
 #[path = "scheduling/proc_assign_nba_wide_partial.rs"]
 mod proc_assign_nba_wide_partial;
+#[path = "scheduling/assertion_action_writes.rs"]
+mod assertion_action_writes;
