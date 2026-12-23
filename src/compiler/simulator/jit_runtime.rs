@@ -2637,6 +2637,26 @@ impl Simulator {
         self.table_modified = true;
     }
 
+    /// JIT bridge (`xezim_jit_nba_typed`): the VM's `Insn::NbaAssign` arm
+    /// (§10.4.2) on a register value native code rebuilt from its static
+    /// type: resized for assignment, then queued, superseding an entry
+    /// already queued for the signal (last write wins).
+    pub(crate) fn jit_nba_value(&mut self, sig_id: usize, value: Value, width: u32) {
+        let val = value.resize_for_assign(width);
+        if let Some(i) = self.nba_fast_index.get(sig_id) {
+            self.nba_fast[i].value = val;
+            self.nba_fast[i].mask = None;
+        } else {
+            self.nba_fast_index.insert(sig_id, self.nba_fast.len());
+            self.nba_fast.push(NbaFast {
+                block_index: 0,
+                signal_id: sig_id,
+                value: val,
+                mask: None,
+            });
+        }
+    }
+
     /// JIT bridge (`xezim_jit_time_read`): the VM's `Insn::TimeRead` arm
     /// (§20.3), returning the value plane of the `Value` it would build.
     pub(crate) fn jit_time_read(&self, kind: u32) -> u64 {

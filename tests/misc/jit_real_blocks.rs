@@ -11,7 +11,9 @@
 //! away from zero, overflow, shortreal, byte), every real math function, a
 //! real condition, an unknown ternary condition, division by zero and NaN
 //! comparisons, `$time`/`$stime`/`$realtime` under a scaled timescale and in
-//! a sub-instance, a loop, and a forced real target.
+//! a sub-instance, a loop, and a forced real target; real stores and their
+//! change detection; real nonblocking assignments; branches on a real
+//! constant; narrowing moves of a real; and `**` with a real operand.
 
 use std::process::Command;
 
@@ -266,6 +268,134 @@ module top;
 endmodule
 "#;
 
+/// `<=` with a real value or to a real target (§10.4.2, §6.12): real to
+/// real, real to `int`, `shortreal` and `logic [7:0]`, `int` to real, and
+/// two assignments to one target in a block (the last one wins), with an
+/// `always @` reader of a real target.
+const NBA: &str = r#"`timescale 1ns/1ps
+module top;
+  real rn = 0.5, rm = 0.0, rw = 0.0;
+  int ii = 3, in_ = 0, go = 0, nrn = 0;
+  shortreal sn = 0.0;
+  logic [7:0] l8 = 0;
+  always @(go) begin
+    rn <= rn * 1.5 + go;
+    in_ <= rn * 2.0;
+    rm <= ii - go;
+    rw <= rn;
+    rw <= -rn - 0.25;
+    sn <= rn / 3.0;
+    l8 <= rn * 100.0;
+  end
+  always @(rn) nrn = nrn + 1;
+  initial begin
+    repeat (6) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d rn=%h in=%0d rm=%h rw=%h sn=%h l8=%0d nrn=%0d", go, $realtobits(rn), in_,
+               $realtobits(rm), $realtobits(rw), $shortrealtobits(sn), l8, nrn);
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+/// A branch on `==` against a real constant (§11.4.5, §12.4): a real
+/// against 0.0 and -0.5, an `int` against 2.0, a real against an integer
+/// constant, and a vector with an x bit against 9.0.
+const REAL_CONST_BRANCH: &str = r#"`timescale 1ns/1ps
+module top;
+  real r = 0.0, out = 0.0;
+  int go = 0, i = 0, hits = 0;
+  logic [3:0] lx = 4'b10x1;
+  always @(go) begin
+    r = (go - 3) * 0.5;
+    i = go;
+    if (r == 0.0) hits = hits + 1;
+    if (r == -0.5) out = out + 1.0; else out = out - 0.25;
+    if (i == 2.0) out = out * 2.0;
+    if (r == 1) out = out + 10.0;
+    if (lx == 9.0) out = out + 100.0;
+  end
+  initial begin
+    repeat (7) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d r=%h out=%h hits=%0d", go, $realtobits(r), $realtobits(out), hits);
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+/// A real narrowed in a move (§6.12.2, §10.7): automatic locals assigned
+/// to `byte`, `int`, `shortint`, a part-select and a 64-bit vector, so the
+/// compiler emits resizing moves and a real-to-integer conversion; values
+/// round half away from zero and wrap.
+const NARROWING_MOVE: &str = r#"`timescale 1ns/1ps
+module top;
+  real r = 0.0, back = 0.0;
+  int go = 0, i = 0;
+  byte b = 0;
+  shortint s = 0;
+  logic [11:0] l12 = 0;
+  logic [63:0] l64 = 0;
+  always @(posedge go[0] or negedge go[0]) begin : blk
+    automatic real t;
+    automatic int k;
+    t = r * -2.5 + go * 0.5 - 0.5;
+    b = t;
+    k = t;
+    s = t * 1000.0;
+    l12[9:2] = t;
+    l64 = t * 1.0e17;
+    i = k + b;
+    r = t;
+    back = k;
+  end
+  initial begin
+    r = 1.0;
+    repeat (8) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d r=%h b=%0d k+b=%0d s=%0d l12=%0d l64=%h back=%h", go, $realtobits(r), b, i, s,
+               l12, l64, $realtobits(back));
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+/// `**` with a real operand (§11.4.3): real and integral bases and
+/// exponents, a negative base (NaN), 0.0 to a negative power (infinity),
+/// a zero exponent, and a real power stored to an `int`.
+const POWER: &str = r#"`timescale 1ns/1ps
+module top;
+  real r = 0.0, p1 = 0.0, p2 = 0.0, p3 = 0.0, p4 = 0.0, p5 = 0.0, p6 = 0.0;
+  int go = 0, i = 0, ip = 0;
+  always @(posedge go[0] or negedge go[0]) begin
+    r = go * 1.25 - 3.0;
+    i = go - 2;
+    p1 = r ** 2.5;
+    p2 = 2 ** r;
+    p3 = i ** 0.5;
+    p4 = r ** i;
+    p5 = (r - r) ** -1.0;
+    p6 = -r ** 0.0;
+    ip = r ** 2;
+  end
+  initial begin
+    repeat (7) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d p=%h,%h,%h,%h,%h,%h ip=%0d", go, $realtobits(p1), $realtobits(p2),
+               $realtobits(p3), $realtobits(p4), $realtobits(p5), $realtobits(p6), ip);
+    end
+    $finish;
+  end
+endmodule
+"#;
+
 #[test]
 fn exact_update_block_matches_the_vm() {
     check(EXACT, 1);
@@ -314,4 +444,24 @@ endmodule
 #[test]
 fn real_store_change_detection_matches_the_vm() {
     check(STORES, 7);
+}
+
+#[test]
+fn real_nonblocking_assignments_match_the_vm() {
+    check(NBA, 2);
+}
+
+#[test]
+fn branches_on_a_real_constant_match_the_vm() {
+    check(REAL_CONST_BRANCH, 1);
+}
+
+#[test]
+fn narrowing_moves_of_a_real_match_the_vm() {
+    check(NARROWING_MOVE, 1);
+}
+
+#[test]
+fn real_power_matches_the_vm() {
+    check(POWER, 1);
 }

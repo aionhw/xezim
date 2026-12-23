@@ -3730,7 +3730,10 @@ impl Simulator {
                 let typed_access = allow_real
                     && matches!(
                         insn,
-                        Insn::LoadSignal(..) | Insn::LoadSignalSigned(..) | Insn::BlockingAssign(..)
+                        Insn::LoadSignal(..)
+                            | Insn::LoadSignalSigned(..)
+                            | Insn::BlockingAssign(..)
+                            | Insn::NbaAssign(..)
                     );
                 if !typed_access
                     && self
@@ -3795,7 +3798,7 @@ impl Simulator {
                 }
             }
             if let Insn::CmpBranchConst(bx) = insn {
-                if bx.val.is_fill || bx.val.is_real || bx.val.width > 64 {
+                if bx.val.is_fill || (bx.val.is_real && !allow_real) || bx.val.width > 64 {
                     return false;
                 }
             }
