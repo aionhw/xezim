@@ -1,0 +1,235 @@
+//! §6.12, §11.3.1, §20.3, §20.8.2, §9.4.5: edge blocks of `real` arithmetic
+//! run as native code under `XEZIM_JIT=1` (a `--features jit` build), with
+//! every register typed real or integral at compile time (`jit_real`). The
+//! native run must print exactly what the four-state VM prints: every line,
+//! including the `$realtobits` patterns, so a NaN, a signed zero, a
+//! rounding or a conversion that differs in one bit fails.
+//!
+//! The designs cover the event-driven exact-update shape (`$realtime`,
+//! `$exp`, `$sqrt`, a real `<= #(d)` re-arm and a `$display` beside native
+//! code), conversions in both directions (signed, unsigned, x bits, ties
+//! away from zero, overflow, shortreal, byte), every real math function, a
+//! real condition, an unknown ternary condition, division by zero and NaN
+//! comparisons, `$time`/`$stime`/`$realtime` under a scaled timescale and in
+//! a sub-instance, a loop, and a forced real target.
+
+use std::process::Command;
+
+/// Run `src` (top `top`) with `env`; return (stdout, stderr).
+fn run(src: &str, env: &[(&str, &str)]) -> (String, String) {
+    static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "xezim_jit_real_{}_{}",
+        std::process::id(),
+        SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("create temporary directory");
+    let path = dir.join("design.sv");
+    std::fs::write(&path, src).expect("write design");
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_xezim"));
+    cmd.args(["--simulate", "-s", "top", "--no-cache"])
+        .arg(&path);
+    for v in [
+        "XEZIM_JIT",
+        "XEZIM_JIT_REAL",
+        "XEZIM_AOT",
+        "XEZIM_JIT_VERBOSE",
+    ] {
+        cmd.env_remove(v);
+    }
+    for (k, v) in env {
+        cmd.env(k, v);
+    }
+    let out = cmd.output().expect("run xezim");
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        out.status.success(),
+        "simulation failed:\n{stdout}\n{stderr}"
+    );
+    (stdout, stderr)
+}
+
+/// The simulation's own output: the banner lines name the build.
+fn body(stdout: &str) -> String {
+    stdout
+        .lines()
+        .filter(|l| !l.starts_with("===") && !l.starts_with("git "))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The VM run, the native run with real blocks kept off the JIT, and the
+/// native run must agree line for line; in a JIT build, every edge block
+/// must have compiled.
+fn check(src: &str, blocks: usize) {
+    let (vm, _) = run(src, &[("XEZIM_JIT", "0")]);
+    let (int_only, _) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_REAL", "0")]);
+    let (native, log) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_VERBOSE", "1")]);
+    let vm = body(&vm);
+    assert!(vm.lines().count() > 2, "no output:\n{vm}");
+    assert_eq!(body(&int_only), vm, "XEZIM_JIT_REAL=0 differs from the VM");
+    assert_eq!(body(&native), vm, "the native run differs from the VM");
+    if cfg!(feature = "jit") {
+        let want = format!("compiled {blocks}/{blocks} edge blocks");
+        assert!(log.contains(&want), "expected `{want}`:\n{log}");
+    }
+}
+
+const EXACT: &str = r#"`timescale 1fs/1fs
+module top;
+  real u = 0.0;
+  real s0 = 0.0, s1 = 0.0, t_last = 0.0;
+  int  wake = 0, gen = 0, n_wake = 0;
+  localparam real L0 = -2.0e5, L1 = -4.3e7, B0 = 3.0e3, B1 = 4.0e2, TOL = 1.0e-5;
+  real h, z, e, p, bnd, h_next, d0, d1;
+  always @(u or wake) begin : step
+    n_wake = n_wake + 1;
+    if ($realtime > t_last) begin
+      h = ($realtime - t_last) * 1.0e-15;
+      z = L0 * h; e = $exp(z); p = (z > -1.0e-5 && z < 1.0e-5) ? 1.0 + 0.5 * z : (e - 1.0) / z;
+      s0 = e * s0 + h * p * B0 * u;
+      z = L1 * h; e = $exp(z); p = (z > -1.0e-5 && z < 1.0e-5) ? 1.0 + 0.5 * z : (e - 1.0) / z;
+      s1 = e * s1 + h * p * B1 * u;
+    end
+    t_last = $realtime;
+    d0 = L0 * s0 + B0 * u; d1 = L1 * s1 + B1 * u;
+    bnd = (d0 < 0.0 ? -d0 : d0) * -L0 + (d1 < 0.0 ? -d1 : d1) * -L1;
+    h_next = (bnd > 0.0) ? $sqrt(2.0 * TOL / bnd) : 1.0e-6;
+    if (h_next > 1.0e-9) h_next = 1.0e-9;
+    gen = gen + 1;
+    if ((n_wake & 127) == 0)
+      $display("CHECK wake=%0d t=%0t s0=%h s1=%h", n_wake, $realtime, $realtobits(s0), $realtobits(s1));
+    wake <= #(h_next * 1.0e15) gen;
+  end
+  initial begin
+    repeat (4) begin
+      u = 1.0 - u;
+      #(2.0e8);
+    end
+    $display("CHECK wakes=%0d s0=%h s1=%h h=%h", n_wake, $realtobits(s0), $realtobits(s1), $realtobits(h_next));
+    $finish;
+  end
+endmodule
+"#;
+
+const CONVERSIONS: &str = r#"`timescale 1ns/1ps
+module top;
+  real r0 = 0.0, r1 = 0.0, r2 = 0.0, r3 = 0.0, r4 = 0.0, r5 = 0.0, r6 = 0.0;
+  real rt = 0.0, rq = 0.0, rz = 0.0, rn = 0.0, rf = 0.0, rd = 0.0;
+  shortreal sr = 0.0;
+  int i0 = 0, i1 = 0, i2 = 0, si = -5, trig = 0;
+  int unsigned big = 32'hF000_0001;
+  logic [7:0] lx = 8'b1x01_0011;
+  logic c1 = 1'bx;
+  logic [63:0] t64 = 0; logic [31:0] t32 = 0;
+  real m [0:21];
+  always @(trig) begin
+    r0 = trig * 1.25 - 0.5;
+    r1 = si * 1.5 + big;
+    r2 = lx + 0.5;
+    i0 = r0 * 3.0;
+    i1 = -r1 / 7.0;
+    i2 = r0 < lx;
+    sr = r1 / 3.0;
+    r3 = (r0 > 1.0) ? r0 : -r0;
+    r4 = c1 ? r0 : r0;
+    r5 = c1 ? r0 : r1;
+    r6 = -(r0 - r0);
+    rz = r0 / 0.0;
+    rn = (r0 - r0) / 0.0;
+    rq = (rn == rn) + (rn != rn) * 2 + (rn < 1.0) * 4 + (rz > 1.0e300) * 8;
+    if (r0) rf = rf + 1.0; else rf = rf - 1.0;
+    rt = $realtime;
+    t64 = $time;
+    t32 = $stime;
+    rd = $ln(r0 + 3.0) + $log10(r0 + 3.0) + $log2(r0 + 3.0) + $exp(-r0)
+       + $sin(r0) + $cos(r0) + $tan(r0) + $atan(r0) + $sinh(r0 / 4.0)
+       + $cosh(r0 / 4.0) + $tanh(r0) + $asinh(r0) + $acosh(r0 + 2.0)
+       + $atanh(r0 / 100.0) + $asin(r0 / 100.0) + $acos(r0 / 100.0)
+       + $pow(r0 + 1.0, 1.5) + $atan2(r0, 3.0) + $hypot(r0, 2.0)
+       + $floor(r0) + $ceil(r0) + $sqrt(r0 + 4.0);
+    r6 <= #(r0 + 0.25) r0 * 2.0;
+  end
+  initial begin
+    repeat (6) begin
+      #1.7 trig = trig + 1;
+      #0.5;
+      $display("T=%0t r0=%h r1=%h r2=%h i0=%0d i1=%0d i2=%0d sr=%h r3=%h r4=%h r5=%h",
+               $realtime, $realtobits(r0), $realtobits(r1), $realtobits(r2), i0, i1, i2,
+               $shortrealtobits(sr), $realtobits(r3), $realtobits(r4), $realtobits(r5));
+      $display("  r6=%h rz=%h rn=%h rq=%h rf=%h rt=%h t64=%0d t32=%0d rd=%h",
+               $realtobits(r6), $realtobits(rz), $realtobits(rn), $realtobits(rq), $realtobits(rf),
+               $realtobits(rt), t64, t32, $realtobits(rd));
+      #3;
+      $display("  later r6=%h", $realtobits(r6));
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+const CONTROL: &str = r#"`timescale 1ns/1ps
+module sub(input int go);
+  real t_sub = 0.0;
+  int n_sub = 0;
+  always @(go) begin
+    t_sub = $realtime;
+    n_sub = $time;
+  end
+endmodule
+module top;
+  real acc = 0.0, fr = 0.0, neg = 0.0, big = 0.0, lim = 0.0, k = 0.0;
+  shortreal sh = 0.0;
+  int go = 0, iv = -7, n = 0, rint = 0, rneg = 0, rbig = 0;
+  byte b8 = 0;
+  logic [15:0] u16 = 16'hFFFE;
+  sub u_sub(.go(go));
+  always @(go) begin
+    acc = 0.0;
+    k = 0.5;
+    for (n = 0; n < go + 3; n = n + 1) begin
+      acc = acc + k * n;
+      if (acc > 4.0) k = k / 2.0; else k = k * 1.5;
+    end
+    fr = iv;
+    sh = u16;
+    neg = -2.5 * go;
+    rint = neg;
+    rneg = -0.5 - go;
+    big = 1.0e30 * go;
+    rbig = big;
+    b8 = acc * 10.0;
+    lim = (acc > 3.0 && k < 1.0) ? acc : (k > 0.6 || acc < 0.0) ? -k : 0.25;
+  end
+  initial begin
+    force fr = 42.0;
+    repeat (5) begin
+      #1.25 go = go + 1;
+      #1;
+      $display("go=%0d acc=%h k=%h fr=%h sh=%h neg=%h rint=%0d rneg=%0d big=%h rbig=%0d b8=%0d lim=%h",
+               go, $realtobits(acc), $realtobits(k), $realtobits(fr), $shortrealtobits(sh),
+               $realtobits(neg), rint, rneg, $realtobits(big), rbig, b8, $realtobits(lim));
+      $display("  sub t=%h n=%0d", $realtobits(u_sub.t_sub), u_sub.n_sub);
+      if (go == 3) release fr;
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn exact_update_block_matches_the_vm() {
+    check(EXACT, 1);
+}
+
+#[test]
+fn real_conversions_and_math_match_the_vm() {
+    check(CONVERSIONS, 1);
+}
+
+#[test]
+fn real_control_flow_time_reads_and_force_match_the_vm() {
+    check(CONTROL, 2);
+}

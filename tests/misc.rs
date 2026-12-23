@@ -99,6 +99,8 @@ mod expression_coverage;
 mod comb_regvar_loop_fallback;
 #[path = "misc/compiled_delayed_nba.rs"]
 mod compiled_delayed_nba;
+#[path = "misc/jit_real_blocks.rs"]
+mod jit_real_blocks;
 #[path = "misc/compiled_realtime_expr.rs"]
 mod compiled_realtime_expr;
 #[path = "misc/compiled_timed_loop.rs"]
