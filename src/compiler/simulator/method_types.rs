@@ -95,14 +95,28 @@ impl Simulator {
         if let Some(w) = self.class_method_return_width(func) {
             return Some(w);
         }
-        let ExprKind::Ident(h) = &func.kind else {
-            return None;
+        let function = match &func.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 => {
+                self.module.functions.get(&h.path[0].name.name)
+            }
+            // §26.3: pkg::f has a declared result width in a comparison
+            // just as an unqualified function does. Sizing never calls it.
+            ExprKind::Ident(h) if h.path.len() == 2 && h.root.is_none()
+                && h.path.iter().all(|s| s.selects.is_empty())
+                && self.module.packages.contains(&h.path[0].name.name) =>
+            {
+                self.module.functions.get(&format!("{}::{}", h.path[0].name.name, h.path[1].name.name))
+            }
+            ExprKind::MemberAccess(ma) if matches!(&ma.expr.kind, ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty()
+                    && self.module.packages.contains(&h.path[0].name.name)) =>
+            {
+                let ExprKind::Ident(h) = &ma.expr.kind else { unreachable!() };
+                self.module.functions.get(&format!("{}::{}", h.path[0].name.name, ma.member.name))
+            }
+            _ => None,
         };
-        if h.path.len() != 1 {
-            return None;
-        }
-        let name = &h.path[0].name.name;
-        let fd = self.module.functions.get(name)?;
+        let fd = function?;
         if matches!(fd.return_type, DataType::Void { .. }) {
             return None;
         }

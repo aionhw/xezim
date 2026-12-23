@@ -280,7 +280,7 @@ fn design_cache_key_for(
     hash.text("nested-interface-clocks-constant-members-array-conditionals-v1");
     hash.text("constant-arithmetic-and-associative-keys-v1");
     // §7.4.2, §8.9: a static class array records the direction of every dimension.
-    hash.text("static-class-array-declared-bounds-v1");
+    hash.text("declared-queries-and-conditional-types-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());

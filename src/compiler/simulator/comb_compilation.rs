@@ -1126,7 +1126,7 @@ impl Simulator {
         Some(Self::flat_name_ident(name, expr.span))
     }
 
-    fn selected_path_storage(&self, expr: &Expression, modport: bool) -> Option<String> {
+    fn constant_path_spelling(&self, expr: &Expression) -> Option<(String, bool)> {
         fn append(
             e: &Expression,
             module: &ElaboratedModule,
@@ -1180,6 +1180,61 @@ impl Simulator {
         let mut path = String::new();
         let mut selected = false;
         append(expr, &self.module, &mut path, &mut selected)?;
+        Some((path, selected))
+    }
+
+    /// §20.7, §23.6: resolve storage named through a selected generate or
+    /// instance scope. An array root may have no scalar signal ID.
+    pub(super) fn query_hier_storage(&self, expr: &Expression) -> Option<String> {
+        match &expr.kind {
+            ExprKind::MemberAccess(_) => {}
+            ExprKind::Ident(h) if h.path.len() > 1
+                && h.path.last().is_some_and(|seg| seg.selects.is_empty()) => {}
+            _ => return None,
+        }
+        let (path, selected) = self.constant_path_spelling(expr)?;
+        if !selected {
+            return None;
+        }
+        let declared = |key: &str| {
+            self.has_fixed_array_dims(key)
+                || self.coll_shape_of(key).is_some()
+                || self.has_dynamic_array(key)
+                || self.has_queue_var(key)
+                || self.module.packed_full_dims.contains_key(key)
+                || self.signal_name_to_id.contains_key(key)
+        };
+        let rooted = path.strip_prefix("$root.");
+        let raw = rooted.unwrap_or(&path);
+        if rooted.is_none()
+            && let Some(first) = raw.split(['.', '[']).next()
+            && (self.method_local_shadows(first)
+                || self.dyn_name_lookup(first).is_some()
+                || self.module.var_decl_types.contains_key(first)
+                || self.hint_scoped(first).is_some_and(|key| {
+                    self.module.var_decl_types.contains_key(&key)
+                }))
+        {
+            return None;
+        }
+        if rooted.is_none()
+            && let Some(scope) = self.name_resolve_hint.borrow().as_deref()
+            && !scope.is_empty()
+        {
+            let scoped = format!("{scope}.{raw}");
+            if declared(&scoped) {
+                return Some(scoped);
+            }
+        }
+        if declared(raw) {
+            return Some(raw.to_owned());
+        }
+        let relative = raw.strip_prefix(&self.module.name)?.strip_prefix('.')?;
+        declared(relative).then(|| relative.to_owned())
+    }
+
+    fn selected_path_storage(&self, expr: &Expression, modport: bool) -> Option<String> {
+        let (path, selected) = self.constant_path_spelling(expr)?;
         if !selected {
             return None;
         }
@@ -1943,6 +1998,12 @@ impl Simulator {
             let Some((cls_part, prop)) = base.rsplit_once('.') else {
                 break;
             };
+            let array_member = prop.split('[').next().unwrap_or(prop);
+            if let Some(key) = self.static_fixed_key_in(cls_part, array_member) {
+                // Fixed class arrays have no signal ID for their elements.
+                // Their writes dirty a proxy shared by readers of the array.
+                return Some((key, 1, false));
+            }
             let mut key: Option<String> = None;
             if self.module.classes.contains_key(cls_part) {
                 key = self.static_prop_key(cls_part, prop);
@@ -3261,6 +3322,7 @@ impl Simulator {
                     .set_collection_denies(&self.module.dynamic_arrays, &self.module.queue_vars);
                 compiler.set_array_first_id(&self.array_first_id);
                 compiler.set_array_nd_first_id(&self.array_nd_first_id);
+                compiler.set_string_signals(&self.module.string_signals);
                 // Without the function table, `compile_pure_call` cannot even
                 // LOOK UP a callee, so any RHS containing a function call
                 // bailed to the AST interpreter (`Expr_Call`) — dragging the
@@ -3427,6 +3489,7 @@ impl Simulator {
                 compiler.set_packed_struct_layouts(&self.packed_struct_layouts);
                 compiler.set_array_first_id(&self.array_first_id);
                 compiler.set_array_nd_first_id(&self.array_nd_first_id);
+                compiler.set_string_signals(&self.module.string_signals);
                 // Same omission as the single-dest site above: without the
                 // function table a concat-LHS decode assign
                 // (`assign {a,b} = ({N{hit}} & f(w)) | ...`) could never

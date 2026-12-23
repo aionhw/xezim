@@ -1560,10 +1560,9 @@ impl Simulator {
         None
     }
 
-    /// §7.2.2, §7.8.6, §10.9.2: a class associative element or a
-    /// fixed-array member below it takes its declared unpacked struct type.
-    /// These elements have member storage, including unequal-width fields.
-    fn try_assign_class_assoc_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+    /// §7.2.2, §7.8.6, §7.10.1, §10.9.2: a class collection element
+    /// takes its declared unpacked struct type and is stored member by member.
+    fn try_assign_class_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
         if self.no_class_objects()
             || !matches!(lhs.kind, ExprKind::Index { .. })
             || !Self::cond_expr_is_effect_free(lhs, false)
@@ -1585,9 +1584,26 @@ impl Simulator {
         let Some((base, _)) = target.split_once('[') else {
             return false;
         };
-        if !self.is_associative_array(base) {
+        let assoc_row = if self.is_associative_array(base) {
+            None
+        } else if let ExprKind::Index { expr: parent, .. } = &lhs.kind {
+            self.class_struct_element_path(parent)
+                .filter(|row| matches!(self.declared_dim(row), Some(Dim::Assoc(_))))
+        } else {
+            None
+        };
+        let queue_index = if self.is_queue_store(base) {
+            let Some(index) = target[base.len()..].strip_prefix('[')
+                .and_then(|s| s.strip_suffix(']')).and_then(|s| s.parse::<i64>().ok())
+            else {
+                return false;
+            };
+            Some(index)
+        } else if self.is_associative_array(base) || assoc_row.is_some() {
+            None
+        } else {
             return false;
-        }
+        };
         let su = if let Some((dt, dims, nidx)) = self.struct_member_path_decl(&target) {
             if dims.len() != nidx {
                 return false;
@@ -1606,7 +1622,18 @@ impl Simulator {
         let Some(su) = su else {
             return false;
         };
+        let prepare_store = |sim: &mut Self| {
+            if let Some(index) = queue_index {
+                let index = Value::from_val_xz_words(&[index as u64], &[0], 64, true);
+                sim.prepare_sequence_write(base, &index).is_some()
+            } else {
+                assoc_row.as_deref().is_none_or(|row| sim.ensure_row(row))
+            }
+        };
         if let ExprKind::AssignmentPattern(items) = &rhs.kind {
+            if !prepare_store(self) {
+                return true;
+            }
             self.assign_pattern_into_struct(&target, &su, items);
             return true;
         }
@@ -1618,6 +1645,9 @@ impl Simulator {
         if let Some(src) = src
             && self.struct_storage_exists(&src, &su)
         {
+            if !prepare_store(self) {
+                return true;
+            }
             self.copy_unpacked_struct(&target, &src, &su);
             return true;
         }
@@ -2380,6 +2410,31 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        if !self.no_class_objects()
+            && has_pattern(rvalue)
+            && Self::cond_expr_is_effect_free(lvalue, false)
+            && let ExprKind::Index { expr: parent, index } = &lvalue.kind
+            && let Some(row) = self.class_struct_element_path(parent)
+            && let Some((shape, depth)) = self.coll_shape_at(&row)
+            && depth + 1 == shape.dims.len()
+            && matches!(shape.dims[depth], Dim::Assoc(_))
+            && let Some((root, _)) = row.split_once('[')
+            && let Some(ty) = self.class_member_coll_type(root).cloned()
+            && let Some(value) = self.eval_in_packed_type(rvalue, &ty)
+        {
+            if self.ensure_row(&row) {
+                if let Some(key) = self.eval_assoc_key(&row, index) {
+                    let fitted = self.fit_assoc_elem_val(&row, value);
+                    if self.assoc_set_scalar(&row, key, fitted) {
+                        self.touch_queue(&row);
+                    }
+                } else {
+                    self.warn_invalid_assoc_index(&row);
+                }
+            }
+            self.settle_after_proc_write();
+            return;
+        }
         if self.assign_class_scalar_row(lvalue, rvalue) {
             self.settle_after_proc_write();
             return;
@@ -2849,7 +2904,7 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
-        if self.try_assign_class_assoc_struct_value(lvalue, rvalue) {
+        if self.try_assign_class_collection_struct_value(lvalue, rvalue) {
             self.settle_after_proc_write();
             return;
         }

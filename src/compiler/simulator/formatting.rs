@@ -963,7 +963,7 @@ impl Simulator {
                         crate::elaborate::const_eval_i64_with_params(l, None).is_none()
                             || crate::elaborate::const_eval_i64_with_params(r, None).is_none()
                     }),
-                    _ => dims.iter().any(|d| {
+                    _ => self.packed_dims_name_class_param(decl_class, dims) || dims.iter().any(|d| {
                         matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
                             if crate::elaborate::const_eval_i64_with_params(left, None).is_none()
                                 || crate::elaborate::const_eval_i64_with_params(right, None).is_none())
@@ -1238,7 +1238,7 @@ impl Simulator {
             _ => None,
         };
         let has_param_dims = dims.is_some_and(|dims| {
-            dims.iter().any(|d| {
+            self.packed_dims_name_class_param(cn, dims) || dims.iter().any(|d| {
                 matches!(d, crate::ast::types::PackedDimension::Range { left, right, .. }
                     if crate::elaborate::const_eval_i64_with_params(left, None).is_none()
                         || crate::elaborate::const_eval_i64_with_params(right, None).is_none())

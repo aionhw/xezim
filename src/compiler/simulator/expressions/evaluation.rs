@@ -3100,7 +3100,11 @@ impl Simulator {
                     // each arm extends by its own signedness, so a signed 4
                     // bit -1 -> 8'hff and merges cleanly with the 8-bit arm —
                     // issue #2028 #12.
-                    let mw = t.width.max(e.width);
+                    let mw = t.width.max(e.width).max(arm_ctx);
+                    if arms_unsigned {
+                        t.is_signed = false;
+                        e.is_signed = false;
+                    }
                     if t.width < mw {
                         t = t.resize(mw);
                     }
@@ -3109,10 +3113,10 @@ impl Simulator {
                     }
                     t.merge_unknown(&e)
                 } else {
-                    let (taken, other): (&Expression, &Expression) = if c.is_true() {
-                        (then_expr, else_expr)
+                    let taken = if c.is_true() {
+                        then_expr
                     } else {
-                        (else_expr, then_expr)
+                        else_expr
                     };
                     let mut v = self.eval_expr_typed(taken, arm_ctx, arms_unsigned);
                     let str_result = self.operand_has_string_type(then_expr)
@@ -3120,32 +3124,15 @@ impl Simulator {
                     if str_result && !v.is_real && !self.operand_has_string_type(taken) {
                         v = v.sv_string_strip_nul();
                     }
-                    // §11.4.11 + §11.8.1: BOTH branches determine the result
-                    // type. If either is unsigned the result is unsigned, and
-                    // the narrower branch is then extended by the RESULT's
-                    // signedness — `x ? s : x` with `shortint s = -1` and
-                    // `int unsigned x` is 65535, not -1. Only the taken branch
-                    // is evaluated for its VALUE; the other is consulted for
-                    // its type — and only when it is a bare identifier, a
-                    // literal or a package's constant. That keeps the probe
-                    // side-effect-free AND cheap:
-                    // probing an arbitrary expression re-evaluated it, which
-                    // doubles the work in hot loops and goes EXPONENTIAL on
-                    // nested ternaries (each level probes a branch that itself
-                    // probes both of its branches — two ivtest cases went from
-                    // pass to TIMEOUT before this was narrowed).
-                    let other_is_cheap =
-                        matches!(&other.kind, ExprKind::Ident(_) | ExprKind::Number(_))
-                            || self.package_constant(other, None).is_some();
-                    if !str_result && !v.is_real && other_is_cheap {
-                        let o = self.eval_expr_ctx(other, ctx_width);
-                        if !o.is_real {
-                            if !o.is_signed {
-                                v.is_signed = false;
-                            }
-                            if o.width > v.width {
-                                v = v.resize(o.width);
-                            }
+                    // §11.6.1, §11.8.1: a plain read can still return its
+                    // declared width. Fit it to the type of the conditional
+                    // without evaluating the unselected expression.
+                    if !str_result && !v.is_real {
+                        if arms_unsigned {
+                            v.is_signed = false;
+                        }
+                        if v.width < arm_ctx || (v.is_fill && arm_ctx != 0) {
+                            v = v.resize_for_assign(arm_ctx);
                         }
                     }
                     v
@@ -4139,9 +4126,7 @@ impl Simulator {
                                 }
                                 return oob_default_val(self, &base_name, w);
                             }
-                        } else if let ExprKind::Ident(hier) = &cur.kind
-                            && rev_idxs.len() >= 3
-                        {
+                        } else if rev_idxs.len() >= 3 {
                             // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
                             let root = &base_name;
                             for split in 1..rev_idxs.len() {

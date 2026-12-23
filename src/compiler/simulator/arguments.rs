@@ -539,11 +539,18 @@ impl Simulator {
             } },
             _ => return None,
         };
-        if !self.class_member_names().static_or_param.contains(member)
-            || self
-                .local_stack
-                .last()
-                .is_some_and(|l| l.contains_key(head))
+        if !self.class_member_names().static_or_param.contains(member) {
+            return None;
+        }
+        if self.class_of_var(head).is_some()
+            && let Some(handle) = self.eval_ident_handle(head)
+            && let Some(instance) = self.heap.get(handle).and_then(Option::as_deref)
+            && (self.collection_is_static_in(&instance.class_name, member)
+                || self.static_fixed_key_in_spec(&instance.class_name, member, instance.spec()).is_some())
+        {
+            return self.handle_collection_name(handle, member);
+        }
+        if self.local_stack.last().is_some_and(|l| l.contains_key(head))
             || self.signal_name_to_id.contains_key(head)
         {
             return None;

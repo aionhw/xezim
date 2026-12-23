@@ -4744,6 +4744,11 @@ impl Simulator {
                 args[0] = folded;
                 return self.eval_expr_system_call_body(expr, ctx_width, name, &args);
             }
+            if let Some(store) = self.query_hier_storage(operand) {
+                let mut args = args.clone();
+                args[0] = Self::flat_name_ident(store, operand.span);
+                return self.eval_expr_system_call_body(expr, ctx_width, name, &args);
+            }
             // §20.7, §13.4.1: `$size` of a call returning an unpacked array
             // counts the elements it returns, the call running once.
             if name == "$size"
@@ -4813,7 +4818,7 @@ impl Simulator {
                     .unwrap_or(0);
                 let cur = args
                     .get(1)
-                    .map(|a| self.eval_expr(a))
+                    .map(|a| self.event_sample_value(a))
                     .unwrap_or_else(|| Value::zero(1));
                 let changed = self.vc_saved.get(&idx).is_none_or(|(_, prev)| *prev != cur);
                 Value::from_u64(changed as u64, 1)
@@ -4837,7 +4842,7 @@ impl Simulator {
                 };
                 let cur = args
                     .get(1)
-                    .map(|a| self.eval_expr(a))
+                    .map(|a| self.event_sample_value(a))
                     .unwrap_or_else(|| Value::zero(1));
                 let kind = args
                     .get(2)

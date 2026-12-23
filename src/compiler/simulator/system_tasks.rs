@@ -1732,6 +1732,11 @@ impl Simulator {
     /// character selects: `s[i]` on a scalar string is a `byte` (§6.16.3),
     /// so `s[0] < 0` is an integral, signed comparison, not a text one.
     pub(super) fn operand_is_string(&mut self, expr: &Expression) -> bool {
+        if matches!(&expr.kind, ExprKind::Index { expr: base, .. } if matches!(base.kind, ExprKind::Index { .. }))
+            && self.string_chain_scalar(expr)
+        {
+            return true;
+        }
         if !self.expr_is_string_valued(expr) {
             return false;
         }
@@ -2571,7 +2576,9 @@ impl Simulator {
             .get(store_name)
             .or_else(|| self.module.var_decl_types.get(name));
         if let Some(dt) = dt_opt {
-            let dims = if self.has_queue_var(store_name)
+            let dims = if let Some(shape) = self.root_coll_shape(store_name) {
+                shape.dims.len()
+            } else if self.has_queue_var(store_name)
                 || self.has_dynamic_array(store_name)
                 || self.has_assoc_entry(store_name)
             {
@@ -2630,7 +2637,9 @@ impl Simulator {
                 || static_coll
                 || static_fixed;
             if has_prop {
-                let dims = if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                let dims = if let Some(shape) = cd.prop_coll_shapes.get(prop) {
+                    shape.dims.len()
+                } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
                     d.len() + 1
                 } else if let Some(d) = cd.param_sized_props.get(prop) {
                     d.len()
@@ -2970,7 +2979,9 @@ impl Simulator {
                 || static_coll
                 || static_fixed
             {
-                let dims = if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
+                let dims = if let Some(shape) = cd.prop_coll_shapes.get(prop) {
+                    shape.dims.len()
+                } else if let Some((d, _, _)) = cd.array_of_coll_properties.get(prop) {
                     d.len() + 1
                 } else if let Some(d) = cd.param_sized_props.get(prop) {
                     d.len()
@@ -3024,7 +3035,9 @@ impl Simulator {
             || bare.is_some_and(|b| self.string_signals.contains(b))
             || decl_is_string(n)
             || bare.is_some_and(|b| b != n && decl_is_string(b));
-        let dims = if self.has_queue_var(n)
+        let dims = if let Some(shape) = self.root_coll_shape(n) {
+            shape.dims.len()
+        } else if self.has_queue_var(n)
             || self.has_dynamic_array(n)
             || self.has_assoc_entry(n)
         {

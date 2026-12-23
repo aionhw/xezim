@@ -1262,6 +1262,8 @@ impl<'a> BytecodeCompiler<'a> {
                     SelectKind::String
                 } else if self.method_handle_chain_class(then_expr).is_some()
                     || self.method_handle_chain_class(else_expr).is_some()
+                    || self.is_class_signal(then_expr)
+                    || self.is_class_signal(else_expr)
                 {
                     SelectKind::ClassHandle
                 } else {
@@ -1269,7 +1271,7 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 // §11.6.1: a self-determined integral conditional
                 // still extends both arms to the wider arm's width.
-                let result_width = if str_cond { ctx_width } else { arm_ctx };
+                let result_width = if str_cond { 0 } else { arm_ctx };
                 let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
                 let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {

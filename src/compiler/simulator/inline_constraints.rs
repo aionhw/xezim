@@ -1341,7 +1341,9 @@ impl Simulator {
             }
         };
         let mut bn = self.resolve_hier_name(bh);
-        if let Some(s) = self.instance_assoc_member(&bn) {
+        if let Some(s) = self.class_scoped_elem_store(cur) {
+            bn = std::borrow::Cow::Owned(s);
+        } else if let Some(s) = self.instance_assoc_member(&bn) {
             bn = std::borrow::Cow::Owned(s);
         } else if bh.path.len() >= 2 {
             // `obj.member` accessed from module/lower scope where the first

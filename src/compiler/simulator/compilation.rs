@@ -621,6 +621,9 @@ impl Simulator {
                     cd.queue_property_names.contains(name),
                     cd.prop_coll_shapes.get(name).cloned(),
                     cd.array_prop_decl_dims.get(name).cloned(),
+                    is_assoc
+                        .then(|| self.class_prop_elem_type(cd, name).cloned())
+                        .flatten(),
                     cd.queue_property_bounds.get(name).and_then(|bound| {
                         super::elaborate::const_eval_i64_with_params(
                             bound,
@@ -686,7 +689,8 @@ impl Simulator {
             class_metadata!(self.module.assoc_key_struct_types, entry(store)).or_insert(dt);
         }
         self.register_struct_member_collections();
-        for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, capacity) in static_cols
+        for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, elem_type, capacity) in
+            static_cols
         {
             if is_queue {
                 class_metadata!(self.module.queue_vars, insert(name.clone()));
@@ -697,6 +701,13 @@ impl Simulator {
             if is_assoc {
                 class_metadata!(self.module.associative_arrays, entry(name.clone()))
                     .or_insert(is_str);
+                // §7.8, §8.9: the shared store has the declaration's
+                // element type, regardless of the value last written.
+                class_metadata!(self.module.assoc_elem_widths, entry(name.clone()))
+                    .or_insert(width);
+                if let Some(dt) = elem_type {
+                    self.module.var_decl_types.entry(name.clone()).or_insert(dt);
+                }
                 if let Some(shape) = shape {
                     class_metadata!(self.module.coll_shapes, entry(name.clone())).or_insert(shape);
                 }

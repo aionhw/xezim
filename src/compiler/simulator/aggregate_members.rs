@@ -5800,15 +5800,14 @@ impl Simulator {
     pub(super) fn instance_param_scope(&self, handle: usize) -> HashMap<String, Value> {
         let mut params = self.copy_param_table();
         for (n, v) in self.instance_value_params(handle) {
-            params.entry(n).or_insert(v);
+            params.insert(n, v);
         }
         params
     }
 
     /// `instance_param_scope` borrowed rather than copied, for a lookup on
-    /// every method call (#1276): `values` holds `instance_value_params`
-    /// of the object, and a design parameter of the same name keeps its
-    /// precedence, as there.
+    /// every method call (#1276). The object's class parameters take
+    /// precedence over names in the enclosing design scope.
     pub(super) fn instance_param_env<'a>(
         &'a self,
         values: &'a HashMap<String, Value>,
@@ -5817,8 +5816,8 @@ impl Simulator {
             super::elaborate::ParamEnv::Single(&self.module.parameters)
         } else {
             super::elaborate::ParamEnv::Overlay {
-                base: values,
-                top: &self.module.parameters,
+                base: &self.module.parameters,
+                top: values,
             }
         }
     }

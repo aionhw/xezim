@@ -219,6 +219,24 @@ impl Simulator {
             lhs
         };
 
+        if let ExprKind::Index { expr: base, index } = &lhs.kind
+            && let ExprKind::MemberAccess(member) = &base.kind
+            && matches!(member.expr.kind, ExprKind::Index { .. })
+            && Self::cond_expr_is_effect_free(&member.expr, false)
+            && let Some(store) = self.expr_assoc_name(base)
+            && self.assoc_struct_key_type(&store).is_some()
+        {
+            let Some(key) = self.eval_assoc_key(&store, index) else {
+                self.warn_invalid_assoc_index(&store);
+                return false;
+            };
+            let fitted = self.fit_assoc_elem_val(&store, val.clone());
+            let changed = self.assoc_set_scalar(&store, key, fitted);
+            if changed {
+                self.touch_queue(&store);
+            }
+            return changed;
+        }
         // Packed geometry applies after reference, interface and $ rewrites.
         if (self.needs_declared_packed_access(lhs) || self.needs_static_packed_access(lhs))
             && let Some(changed) = self.write_declared_packed_access(lhs, val)

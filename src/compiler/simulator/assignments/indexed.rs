@@ -34,6 +34,36 @@ impl Simulator {
             }
             return changed;
         }
+        // An unpacked struct element keeps its members in separate cells.
+        if matches!(expr.kind, ExprKind::MemberAccess(_))
+            && Self::cond_expr_is_effect_free(expr, false)
+            && let Some(path) = self.class_struct_element_path(expr)
+            && let Some((ty, dims, selected)) = self.struct_member_path_decl(&path)
+            && dims.len() == selected
+        {
+            let ty = self.resolve_dt(&ty);
+            let mut current = self.eval_expr(expr);
+            if let Some(dims) = self.packed_select_dims(&ty, current.width) {
+                let label = self.eval_expr(index);
+                let Some((offset, width)) =
+                    Self::packed_chain_slice(u64::from(current.width), &dims, &[label])
+                else {
+                    return false;
+                };
+                let mut bits = val.resize_for_assign(width as u32);
+                if super::super::elaborate::is_type_two_state_resolved(
+                    &ty, &self.module.typedef_types,
+                ) {
+                    bits = bits.to_two_state();
+                }
+                let old = current.clone();
+                current.copy_bits_from(offset as usize, &bits, 0, width as usize);
+                if current == old {
+                    return false;
+                }
+                return self.assign_value(expr, &current);
+            }
+        }
         if let Some(r) = self.assoc_elem_bit_write(expr, index, val) {
             return r;
         }
@@ -1001,9 +1031,7 @@ impl Simulator {
                         }
                         return changed;
                     }
-                } else if let ExprKind::Ident(hier) = &cur.kind
-                    && rev_idxs.len() >= 3
-                {
+                } else if rev_idxs.len() >= 3 {
                     // Mixed fixed-outer + dynamic/fixed-inner (e.g., `int m23[2][][3]`).
                     let root = &base_name;
                     for split in 1..rev_idxs.len() {
