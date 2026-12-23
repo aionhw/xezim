@@ -106,3 +106,56 @@ fn realtime_in_expressions_compiles_and_matches_the_interpreter() {
         "the A/B run did not take the interpreter:\n{interpreted_err}"
     );
 }
+
+/// §3.14.2.2, §20.3: a time read in a package function and a class method
+/// declared under 1ns/1ps, called from a 1us/1ns module, reads in the
+/// declaring scope's unit whether the method body is compiled or not.
+#[test]
+fn realtime_in_package_and_class_methods_uses_the_declaring_unit() {
+    let src = r#"`timescale 1ns/1ps
+package tp;
+  function automatic real now_r();
+    return $realtime;
+  endfunction
+  function automatic longint now_t();
+    return $time;
+  endfunction
+  function automatic real scaled(input real k);
+    return $realtime * k + 0.5;
+  endfunction
+endpackage
+`timescale 1ns/1ps
+class C;
+  function real now();
+    return $realtime;
+  endfunction
+endclass
+`timescale 1us/1ns
+module top;
+  C c;
+  real a, b;
+  longint t;
+  initial begin
+    c = new;
+    #1.2345;
+    a = tp::now_r(); t = tp::now_t(); b = tp::scaled(2.0);
+    $display("CHECK pkg realtime=%0.6f time=%0d scaled=%0.6f class=%0.6f mod=%0.6f", a, t, b, c.now(), $realtime);
+    repeat (3) begin
+      #0.5;
+      $display("CHECK loop pkg=%0.6f class=%0.6f mod=%0.6f", tp::now_r(), c.now(), $realtime);
+    end
+  end
+  always @(a) $display("CHECK edge pkg=%0.6f", tp::scaled(1.0));
+endmodule
+"#;
+    let (compiled, _) = run(src, "realtime_methods_c", &[]);
+    let (interpreted, _) = run(src, "realtime_methods_i", &[("XEZIM_COMPILE_METHODS", "0")]);
+    assert_eq!(compiled, interpreted, "compiled and interpreted output differ");
+    assert_eq!(checks(&compiled), [
+        r#"CHECK pkg realtime=1235.000000 time=1235 scaled=2470.500000 class=1235.000000 mod=1.235000"#,
+        r#"CHECK edge pkg=1235.500000"#,
+        r#"CHECK loop pkg=1735.000000 class=1735.000000 mod=1.735000"#,
+        r#"CHECK loop pkg=2235.000000 class=2235.000000 mod=2.235000"#,
+        r#"CHECK loop pkg=2735.000000 class=2735.000000 mod=2.735000"#,
+    ], "{compiled}");
+}

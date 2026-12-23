@@ -169,3 +169,84 @@ endmodule
         "want the select and the event-control forms on the interpreter:\n{err}"
     );
 }
+
+/// §9.4.1: a negative integral delay is read as the interpreter reads it;
+/// a zero-delay whole write queued behind a partial NBA to the same
+/// variable lands after it (§10.4.2); real math on a negative signed
+/// integral operand (§20.8.2) converts it as the interpreter does.
+#[test]
+fn delayed_nba_edge_cases_and_signed_math_operands_match_the_interpreter() {
+    let src = r#"`timescale 1ns/1ns
+module top;
+  int  d = -1;
+  logic [7:0] p = 8'h00;
+  int  neg = -4;
+  real r1, r2, r3;
+  int  go = 0;
+  always @(go) begin
+    // A negative integral delay is a huge unsigned count, as the interpreter reads it.
+    p <= #(d) 8'h11;
+    // A queued partial NBA to the same variable, then a zero-delay whole write.
+    p[3:0] <= 4'ha;
+    p <= #(0) 8'h5c;
+    r1 = $sqrt(neg);
+    r2 = $pow(neg, 2);
+    r3 = $log2(-neg) + $pow(neg, 0.5);
+  end
+  initial begin
+    #1 go = 1;
+    #1 $display("CHECK p=%h r1=%f r2=%f r3=%f", p, r1, r2, r3);
+    #3 $display("CHECK p=%h", p);
+  end
+endmodule
+"#;
+    let (compiled, err) = run(src, "nba_delay_edges_c", &[("XEZIM_FALLBACK_SITES", "1")]);
+    let (interpreted, _) = run(src, "nba_delay_edges_i", INTERPRETED);
+    assert_eq!(compiled, interpreted, "compiled and interpreted output differ");
+    assert_eq!(checks(&compiled), [
+        r#"CHECK p=5c r1=nan r2=16.000000 r3=nan"#,
+        r#"CHECK p=5c"#,
+    ], "{compiled}");
+    assert!(!err.contains("reason=SystemCall_other"), "{err}");
+}
+
+/// §9.2: two edge processes drive one variable, one by a delayed NBA. The
+/// plainly-assigning process's inputs stay unchanged across clock edges
+/// while the delayed write lands between them, so it may not skip an edge
+/// as if it were the variable's only driver.
+#[test]
+fn delayed_nba_counts_as_a_second_driver() {
+    let src = r#"`timescale 1ns/1ns
+module top;
+  logic clk = 0, en = 0;
+  int  q = 0, go = 0, n = 0;
+  real dly = 2.5;
+  // Two edge processes drive q (§9.2): one by a delayed NBA, one plainly.
+  always @(go) q <= #(dly) q + 100;
+  always @(posedge clk) if (en) q <= q + 1;
+  always @(q) begin n = n + 1; $display("CHECK t=%0t q=%0d n=%0d", $time, q, n); end
+  initial begin
+    #1 en = 1;
+    #1 clk = 1; #1 clk = 0;
+    #1 go = 1;
+    // en and clk's other inputs stay unchanged across these edges while
+    // the delayed write lands between them.
+    #1 clk = 1; #1 clk = 0;
+    #1 clk = 1; #1 clk = 0;
+    #1 clk = 1; #1 clk = 0;
+    #2 $display("CHECK end q=%0d n=%0d", q, n);
+  end
+endmodule
+"#;
+    let (compiled, err) = run(src, "nba_delay_census_c", &[("XEZIM_FALLBACK_SITES", "1")]);
+    let (interpreted, _) = run(src, "nba_delay_census_i", INTERPRETED);
+    assert_eq!(compiled, interpreted, "compiled and interpreted output differ");
+    assert_eq!(checks(&compiled), [
+        r#"CHECK t=2 q=1 n=1"#,
+        r#"CHECK t=5 q=2 n=2"#,
+        r#"CHECK t=7 q=3 n=3"#,
+        r#"CHECK t=9 q=4 n=4"#,
+        r#"CHECK end q=4 n=4"#,
+    ], "{compiled}");
+    assert!(!err.contains("reason=nba_intra_timing"), "{err}");
+}
