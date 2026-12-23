@@ -138,8 +138,8 @@ fn delayed_nba_rearm_compiles_and_matches_the_interpreter() {
     );
 }
 
-/// An event control in the assignment, a select target and a `1step`
-/// delay keep the interpreter's arm.
+/// An event control in the assignment and a select target
+/// keep the interpreter's arm.
 #[test]
 fn other_intra_assignment_forms_stay_interpreted() {
     let src = r#"
@@ -250,4 +250,37 @@ endmodule
         r#"CHECK end q=4 n=4"#,
     ], "{compiled}");
     assert!(!err.contains("reason=nba_intra_timing"), "{err}");
+}
+
+/// §9.4.1 and §10.4.2: 1step is one precision tick. A zero-delay
+/// whole write must leave a later partial NBA in control of its bits.
+#[test]
+fn one_step_and_zero_delay_keep_distinct_update_times() {
+    let src = r#"
+`timescale 1ns/1ps
+module top;
+  bit go;
+  logic [7:0] v=0, w=0;
+  always @(posedge go) begin
+    v <= #1step 8'h42;
+    w <= #(0) 8'hc3;
+    w[3:0] <= 4'h5;
+  end
+  initial begin
+    #1 go=1;
+    #0 $display("CHECK now=%h %h",v,w);
+    #0.002 $display("CHECK later=%h %h",v,w);
+    $finish;
+  end
+  always @(v) $display("CHECK v=%h at %0t",v,$realtime);
+endmodule
+"#;
+    let (compiled, err) = run(src, "nba_step_c", &[("XEZIM_FALLBACK_SITES", "1")]);
+    let (interpreted, _) = run(src, "nba_step_i", INTERPRETED);
+    assert_eq!(compiled, interpreted);
+    assert_eq!(
+        checks(&compiled),
+        ["CHECK now=00 00", "CHECK v=42 at 1001", "CHECK later=42 c5"]
+    );
+    assert_eq!(err.matches("reason=nba_intra_timing").count(), 1, "{err}");
 }
