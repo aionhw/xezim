@@ -10,6 +10,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- What reads a net that nothing drives takes its undriven value when a force
+  of the net is released. It kept the forced value (§6.6.1, §10.6.2).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

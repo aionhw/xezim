@@ -666,7 +666,11 @@ impl Simulator {
                 // A NET with no continuous driver has nothing to re-drive it
                 // after a release, so it falls back to its natural undriven
                 // value (`z`, or the 0/1 pull of a tri0/tri1) — §6.6.1/§10.6.2.
+                // What reads the net takes that value too.
                 if let Some(default) = self.net_undriven_value(id) {
+                    if self.signal_table[id] != default {
+                        self.mark_dirty_id(id);
+                    }
                     write_sig!(self, id, default);
                 }
                 // The net takes its drivers' value at once: the reference

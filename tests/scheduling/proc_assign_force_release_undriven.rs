@@ -56,3 +56,42 @@ endmodule
         "{got}"
     );
 }
+
+/// What reads the net takes its undriven value at the release: continuous
+/// assignments, an `always` block, a gate, a port, and a release of the last
+/// forced bits. The expected values are those Icarus Verilog gives.
+#[test]
+fn readers_of_an_undriven_net_see_its_release() {
+    let src = r#"
+module rd(input wire [3:0] i, output wire [3:0] y);
+  assign y = i;
+endmodule
+module top;
+  wire [3:0] a, b, c, y;
+  tri1 t;
+  wire [3:0] ay = a, bz = ~b;
+  wire ty = t;
+  wire g;
+  reg [3:0] seen;
+  integer runs = 0;
+  rd u(c, y);
+  and (g, t, 1'b1);
+  always @(a) begin seen = a; runs = runs + 1; end
+  initial begin
+    #1 force a = 4'h3; force b[1:0] = 2'b01; force c = 4'h5; force t = 1'b0;
+    #1 $display("R| forced ay=%b bz=%b y=%b ty=%b g=%b seen=%b", ay, bz, y, ty, g, seen);
+    runs = 0;
+    release a; release b[1:0]; release c; release t;
+    #1 $display("R| after ay=%b bz=%b y=%b ty=%b g=%b seen=%b runs=%0d", ay, bz, y, ty, g, seen, runs);
+    $finish;
+  end
+endmodule
+"#;
+    let got = run("undriven_readers", src).join("\n");
+    assert_eq!(
+        got,
+        "forced ay=0011 bz=xx10 y=0101 ty=0 g=0 seen=0011\n\
+         after ay=zzzz bz=xxxx y=zzzz ty=1 g=1 seen=zzzz runs=1",
+        "{got}"
+    );
+}
