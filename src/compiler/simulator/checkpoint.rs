@@ -90,7 +90,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §4.9.4: Simulator::armed_output_*.
 // §10.6.2, §23.3.3: PartialForce::variable and ::stored. §10.6.1, §10.6.2:
 // Simulator::untracked_override_write and the release_* counters.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4c";
+// §30.7: PathRt::pulse_limits, PathRt::pulse_style and ModulePaths::pulsed.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4d";
 
 #[derive(Default)]
 struct Session {

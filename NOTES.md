@@ -121,6 +121,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
   the block's own write, so `always_ff @(posedge clk or negedge rst_n)`
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
+- Honor `showcancelled`, `noshowcancelled`, `pulsestyle_onevent` and
+  `pulsestyle_ondetect`: a pulse whose trailing edge would reach a path
+  output before its leading edge shows as x. They were ignored (§30.7.4).
+- Add `+pathpulse`, which applies the `PATHPULSE$` reject and error limits of
+  specify blocks (§30.7.1). Without it they are ignored, as before. An
+  ordinary specparam declared in one list with a `PATHPULSE$a$b` is no longer
+  lost.
 - Keep `$unsigned` on signed bitwise results so a wider assignment zero-extends
   the value, including when one operand is a signed constant (§11.8.1).
 - Accept a covergroup `iff` guard without parentheses on a coverpoint, a
