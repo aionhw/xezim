@@ -388,3 +388,31 @@ fn anon_enum_non_default_specialization_uses_default_values() {
     // Actual (gap): c16 reads the default specialization's 9, not 17.
     assert_eq!(lines, ["T|9 9 9 9 9 9"]);
 }
+
+/// §6.19, §8.23: `C::MEMBER` names the members of an enum written in a
+/// class's `parameter`, `localparam` or parameter port, inherited ones
+/// included, and the members of a ranged one (`R[3]`). A name the class
+/// doesn't declare is still an error.
+#[test]
+fn enum_members_of_parameters_are_members_of_the_class() {
+    let classes = "class a1; parameter enum {PA=3, PB} P = PA;\n\
+           localparam enum {LA=5, LB} LP = LA; endclass\n\
+         class a2 extends a1; endclass\n\
+         class a3 #(parameter enum {HA=7, HB} HP = HA); endclass\n\
+         class a4; localparam enum {R[3]=1} RP = R0; endclass\n";
+    let lines = run(&format!(
+        "{classes}module top;\n\
+           initial begin\n\
+             $display(\"T|%0d %0d %0d %0d %0d\", a1::PB, a1::LB, a2::PB, a3#()::HB, a4::R2);\n\
+           end\n\
+         endmodule\n"
+    ));
+    assert_eq!(lines, ["T|4 6 4 8 3"]);
+    let e = simulate(
+        &format!("{classes}module top; initial $display(a1::PC); endmodule\n"),
+        1000,
+    )
+    .err()
+    .expect("PC is not declared");
+    assert!(e.contains("'PC' is not a member of class 'a1'"), "{e}");
+}
