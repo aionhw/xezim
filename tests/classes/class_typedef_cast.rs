@@ -24,8 +24,9 @@ fn printed(name: &str, src: &str) -> Vec<String> {
         .collect()
 }
 
-/// Verilator's values. It runs no solver here and rejects a pattern in a
-/// cast, so `f`'s structure and `g`'s second value follow from the LRM.
+/// Verilator's values, except where it runs no solver (`g`'s second value),
+/// rejects a pattern in a cast (`f`'s structure) or keeps x in a cast to a
+/// 2-state type (`d`'s second value): those follow from the LRM.
 #[test]
 fn a_cast_to_a_class_typedef_takes_the_class_parameters() {
     let src = r#"package pk; localparam int P = 8; typedef logic [2:0] hid_t; endpackage

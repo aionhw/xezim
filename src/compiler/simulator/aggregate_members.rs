@@ -793,6 +793,13 @@ impl Simulator {
         None
     }
 
+    /// §8.25: the width of the type that the active object or specialization
+    /// binds to the class type parameter `name`.
+    pub(super) fn bound_type_name_width(&self, name: &str) -> Option<u32> {
+        let bound = self.resolve_type_param_binding(name)?;
+        self.concrete_type_width(bound.trim())
+    }
+
     /// §8.25/§7.4.1: the width of a type naming a class TYPE PARAMETER that
     /// the active object or specialization binds (`T`, `T [1:0]`): the bound
     /// type's width times the packed dimensions written after it. `None`

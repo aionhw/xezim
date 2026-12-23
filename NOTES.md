@@ -10,6 +10,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a cast to a type (`m_t'(a)`, `byte'(a)`) in the operands of a
+  comparison, `inside` or `case` outside compiled processes:
+  `(m_t'(a) + m_t'(b)) > 9'd80` dropped the carry (§6.24.1, §11.6.1).
+- Evaluate the operand of a cast to a class's type parameter at the width of
+  the type it is bound to: `T'(a + b)` dropped the carry (§6.24.1, §8.25).
 - Size a cast to a typedef of the enclosing class (`o_t'(v)`) by the
   class's parameters and constants, also in constraints. It was one bit
   wide, as was one to a method's own typedef sized by them (§6.18,
