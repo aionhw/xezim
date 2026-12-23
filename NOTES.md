@@ -53,8 +53,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
   (overlapping conditions, and no-true-with-no-trailing-else) and fix the
   §12.5.3 `priority case` false positive (overlapping case items are allowed;
-  only unique/unique0 flag multiple matches). Qualified `if`/`case` statements
-  are lowered back to the interpreter so the diagnostic checks are never dropped.
+  only unique/unique0 flag multiple matches). The diagnostic pre-pass runs on
+  the interpreted path; a compiled method still compiles a qualified `if`/`case`
+  as an ordinary one (never AST-fallback the whole method), so the hot RISC-V
+  `unique casez` decoder keeps `fallbacks == 0`.
+- Admit the members of an anonymous enum used as a class parameter or
+  `localparam` type (`parameter enum {PA, PB} P = PA`) as class-scope constants so `Cls::PA`
+  and a bare `PA` in a method resolve instead of being rejected as "not a member
+  of the class" (§6.19, §8.25).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
