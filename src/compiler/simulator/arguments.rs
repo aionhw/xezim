@@ -523,17 +523,24 @@ impl Simulator {
         if self.class_member_names().static_or_param.is_empty() {
             return None;
         }
-        let (head, member) = match &e.kind {
+        // §8.23: an explicit `Cls::member` names the class scope even
+        // when a property/local/signal shadows the class name; only the
+        // dotted form resolves through the shadowing declaration (§8.3).
+        let (head, member, scoped) = match &e.kind {
             ExprKind::Ident(h)
                 if h.path.len() == 2
                     && h.root.is_none()
                     && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                (h.path[0].name.name.as_str(), h.path[1].name.name.as_str())
+                (
+                    h.path[0].name.name.as_str(),
+                    h.path[1].name.name.as_str(),
+                    h.path[1].scoped,
+                )
             }
             ExprKind::MemberAccess(bx_member_access) => { let (expr, member) = (&bx_member_access.expr, &bx_member_access.member); match &expr.kind {
                 ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                    (h.path[0].name.name.as_str(), member.name.as_str())
+                    (h.path[0].name.name.as_str(), member.name.as_str(), bx_member_access.scoped)
                 }
                 _ => return None,
             } },
@@ -542,7 +549,7 @@ impl Simulator {
         if !self.class_member_names().static_or_param.contains(member) {
             return None;
         }
-        if self.class_of_var(head).is_some()
+        if !scoped && self.class_of_var(head).is_some()
             && let Some(handle) = self.eval_ident_handle(head)
             && let Some(instance) = self.heap.get(handle).and_then(Option::as_deref)
             && (self.collection_is_static_in(&instance.class_name, member)
@@ -550,8 +557,9 @@ impl Simulator {
         {
             return self.handle_collection_name(handle, member);
         }
-        if self.local_stack.last().is_some_and(|l| l.contains_key(head))
+        if !scoped && (self.local_stack.last().is_some_and(|l| l.contains_key(head))
             || self.signal_name_to_id.contains_key(head)
+            || self.enclosing_class_property_shadows(head))
         {
             return None;
         }
@@ -1411,6 +1419,7 @@ impl Simulator {
                         name: name.to_string(),
                         span: b.span,
                     },
+                    scoped: false,
                 })),
                 b.span,
             )
@@ -1601,6 +1610,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2449,6 +2459,7 @@ impl Simulator {
                                 name: fname.clone(),
                                 span: arg.span,
                             },
+                            scoped: false,
                         })),
                         arg.span,
                     );
@@ -2508,6 +2519,7 @@ impl Simulator {
                     span: base.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             return Expression::new(
                 ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
@@ -2529,6 +2541,7 @@ impl Simulator {
                     name: member.to_string(),
                     span: base.span,
                 },
+                scoped: false,
             })),
             base.span,
         )
@@ -4104,6 +4117,7 @@ impl Simulator {
             ExprKind::MemberAccess(bx_member_access14) => { let (expr, member) = (&bx_member_access14.expr, &bx_member_access14.member); ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(self.freeze_select_indices(expr, bad)),
                 member: member.clone(),
+                scoped: false,
             })) },
             ExprKind::Paren(x) => return self.freeze_select_indices(x, bad),
             _ => return e.clone(),

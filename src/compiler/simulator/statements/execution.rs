@@ -3028,6 +3028,7 @@ impl Simulator {
                                         span: lvalue.span,
                                     },
                                     selects,
+                                    scoped: false,
                                 }],
                                 span: lvalue.span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3045,6 +3046,7 @@ impl Simulator {
                                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                                         expr: Box::new(target),
                                         member: seg.name.clone(),
+                                        scoped: false,
                                     })),
                                     lvalue.span,
                                 );

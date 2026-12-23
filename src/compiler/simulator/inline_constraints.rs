@@ -2731,6 +2731,7 @@ impl Simulator {
                     path: vec![crate::ast::expr::HierPathSegment {
                         name: v.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: crate::ast::Span::dummy(),
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4025,6 +4026,7 @@ impl Simulator {
                                 span: member.span,
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         });
                         fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                         fh.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -4046,6 +4048,7 @@ impl Simulator {
                                     span: member.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             })
                             .collect(),
                         span: e.span,

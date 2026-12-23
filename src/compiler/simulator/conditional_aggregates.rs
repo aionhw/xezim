@@ -210,6 +210,7 @@ impl Simulator {
                         span: item.span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 item.span,
             );
@@ -422,6 +423,7 @@ impl Simulator {
                     span: rhs.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             rhs.span,
         ))
@@ -538,6 +540,7 @@ impl Simulator {
                                 span: expr.span,
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         expr.span,
                     )
@@ -552,6 +555,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(base),
                     member: member.clone(),
+                    scoped: false,
                 }))
             }
             _ => return e.clone(),
@@ -575,6 +579,7 @@ impl Simulator {
             vec![crate::ast::expr::HierPathSegment {
                 name: crate::ast::Identifier { name, span },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
         )
@@ -613,6 +618,7 @@ impl Simulator {
                             span: e.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     e.span,
                 );
@@ -631,6 +637,7 @@ impl Simulator {
                             span: e.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     e.span,
                 );
@@ -932,6 +939,7 @@ impl Simulator {
                                     span: expr.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             expr.span,
                         );
@@ -1093,6 +1101,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
             );

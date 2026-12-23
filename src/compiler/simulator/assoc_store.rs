@@ -617,6 +617,7 @@ impl Simulator {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(expr.clone()),
                         member: decl.name.clone(),
+                        scoped: false,
                     })),
                     expr.span,
                 );
@@ -3020,6 +3021,7 @@ impl Simulator {
                                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(var.clone()),
                                     member: decl.name.clone(),
+                                    scoped: false,
                                 })),
                                 var.span,
                             );

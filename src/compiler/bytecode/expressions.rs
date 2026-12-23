@@ -3149,6 +3149,15 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             } },
             ExprKind::MemberAccess(bx_member_access2) => {let (base, member) = (&bx_member_access2.expr, &bx_member_access2.member);
+                if bx_member_access2.scoped {
+                    if let Some(v) = self.class_scoped_enum(base, &member.name) {
+                        let dest = self.alloc_reg();
+                        self.emit(Insn::LoadConst(dest, Box::new(v)));
+                        return Some(dest);
+                    }
+                    self.bail("scoped_member_read");
+                    return None;
+                }
                 // §6.6.7/§7.2: a member of a pure function's unpacked-struct
                 // result (`res('{...}).V`, every struct nettype's resolved
                 // value) inlines over scalars.
@@ -3582,6 +3591,13 @@ impl<'a> BytecodeCompiler<'a> {
                 None
             }
             ExprKind::Call(bx_call1) => {let (func, args) = (&bx_call1.func, &bx_call1.args);
+                if matches!(&func.kind, ExprKind::MemberAccess(access) if access.scoped)
+                    || matches!(&func.kind, ExprKind::Ident(h) if h.path.len() >= 2
+                        && h.path.last().is_some_and(|s| s.scoped))
+                {
+                    self.bail("scoped_call");
+                    return None;
+                }
                 if let Some(reg) = self.compile_module_queue_pop(func, args) {
                     return Some(reg);
                 }

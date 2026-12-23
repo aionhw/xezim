@@ -1301,9 +1301,39 @@ impl Simulator {
     /// from the object's class chain. `None` for any other name.
     pub(super) fn class_member_coll_type(&self, name: &str) -> Option<&DataType> {
         // A static member's store `Cls::member` (`Cls#<spec>::member`).
-        // A member of an element (`q[0].m`) is no collection of this
-        // property's element type.
-        if let Some((cls, member)) = name.split_once("::") {
+        // The member follows the LAST `::`: a colliding package class's
+        // key itself contains one (`p1::lib#8::pts`), as may a
+        // specialization argument. An element index rides after the
+        // member (`Cls::map[pkg::foo]`, a row of one), and its key may
+        // itself contain `::` — strip the trailing `[...]` suffix(es)
+        // first, or the last `::` splits inside the key. A `[...]` in
+        // the `#<spec>` (`Cls#int[3]::map`) precedes the member's `::`
+        // and is preserved: only a bracket group with a `::` before it
+        // is an element index. A member of an element (`q[0].m`) is no
+        // collection of this property's element type.
+        let mut base = name;
+        while base.ends_with(']') {
+            let mut depth = 0usize;
+            let mut open = None;
+            for (i, b) in base.bytes().enumerate().rev() {
+                match b {
+                    b']' => depth += 1,
+                    b'[' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            open = Some(i);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let Some(open) = open.filter(|&i| base[..i].contains("::")) else {
+                break;
+            };
+            base = &base[..open];
+        }
+        if let Some((cls, member)) = base.rsplit_once("::") {
             if member.contains('.') {
                 return None;
             }

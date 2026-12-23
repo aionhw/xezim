@@ -527,6 +527,7 @@ impl<'a> BytecodeCompiler<'a> {
                     h.path.push(HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     self.ident_may_be_real(&h)
                 }

@@ -113,6 +113,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(chain),
                     member: seg.name.clone(),
+                    scoped: false,
                 })),
                 span,
             );
@@ -1127,6 +1128,7 @@ impl Simulator {
             ExprKind::MemberAccess(bx_member_access3) => { let (expr, member) = (&bx_member_access3.expr, &bx_member_access3.member); ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(self.member_read_width_probe(expr)),
                 member: member.clone(),
+                scoped: false,
             })) },
             ExprKind::Paren(inner) => {
                 ExprKind::Paren(Box::new(self.member_read_width_probe(inner)))

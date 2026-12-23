@@ -2332,6 +2332,18 @@ impl<'a> Ck<'a> {
                 _ => Ty::Unknown,
             } },
             ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
+                // §8.23: `C::member` types in class C's scope, not through
+                // a shadowing property named C.
+                if bx_member_access.scoped
+                    && let ExprKind::Ident(h) = &expr.kind
+                    && h.path.len() == 1
+                    && self.env.classes.contains_key(&h.path[0].name.name)
+                {
+                    return self.member_ty(
+                        Ty::Class(h.path[0].name.name.as_str().into()),
+                        &member.name,
+                    );
+                }
                 let t = self.ty_of(expr);
                 self.member_ty(t, &member.name)
             }
@@ -2656,6 +2668,14 @@ impl<'a> Ck<'a> {
                 {let _expr = &bx_member_access3.expr;
                     return;
                 }
+                // §8.23: explicit scope resolution bypasses a namesake property.
+                ExprKind::MemberAccess(access) if access.scoped
+                    && matches!(&access.expr.kind, ExprKind::Ident(h)
+                        if h.path.len() == 1 && self.env.classes.contains_key(&h.path[0].name.name)) =>
+                {
+                    let ExprKind::Ident(h) = &access.expr.kind else { unreachable!() };
+                    (Ty::Class(h.path[0].name.name.as_str().into()), vec![&access.member])
+                }
                 ExprKind::MemberAccess(bx_member_access4) => { let (expr, member) = (&bx_member_access4.expr, &bx_member_access4.member); (self.ty_of(expr), vec![member]) },
                 ExprKind::Ident(h) if h.root.is_none() && h.path.len() > 1 => {
                     let mut base = if h.path[0].name.name == "this" {
@@ -2663,6 +2683,10 @@ impl<'a> Ck<'a> {
                             Some(c) if !self.scoped_body => Ty::Class(c.as_str().into()),
                             _ => return,
                         }
+                    } else if h.path[1].scoped
+                        && self.env.classes.contains_key(&h.path[0].name.name)
+                    {
+                        Ty::Class(h.path[0].name.name.as_str().into())
                     } else {
                         match self.lookup_var(&h.path[0].name.name) {
                             Some(t) => t,

@@ -1188,6 +1188,7 @@ impl<'a> BytecodeCompiler<'a> {
                 h.path.push(crate::ast::expr::HierPathSegment {
                     name: member.clone(),
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 self.packed_struct_member_target(&h)
                     .map(|(_, _, mw)| mw)

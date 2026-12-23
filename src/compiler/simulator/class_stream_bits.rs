@@ -455,6 +455,7 @@ impl Simulator {
             path.push(crate::ast::expr::HierPathSegment {
                 name: id,
                 selects: Vec::new(),
+                scoped: false,
             });
             let hier = HierarchicalIdentifier {
                 root: h.root.clone(),
@@ -471,6 +472,7 @@ impl Simulator {
             ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(expr.clone()),
                 member: id,
+                scoped: false,
             })),
             expr.span,
         )

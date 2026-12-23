@@ -767,6 +767,7 @@ impl Simulator {
                         span: crate::ast::Span::dummy(),
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span: crate::ast::Span::dummy(),
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2728,26 +2729,29 @@ impl Simulator {
     ) -> Option<Expression> {
         fn collect(
             e: &Expression,
-            out: &mut Vec<crate::ast::Identifier>,
+            out: &mut Vec<(crate::ast::Identifier, bool)>,
             allow_this: bool,
         ) -> bool {
             match &e.kind {
                 ExprKind::Ident(h) if h.path.iter().all(|s| s.selects.is_empty()) => {
-                    out.extend(h.path.iter().map(|s| s.name.clone()));
+                    out.extend(h.path.iter().map(|s| (s.name.clone(), s.scoped)));
                     true
                 }
                 ExprKind::This if allow_this => {
-                    out.push(crate::ast::Identifier {
-                        name: "this".to_string(),
-                        span: e.span,
-                    });
+                    out.push((
+                        crate::ast::Identifier {
+                            name: "this".to_string(),
+                            span: e.span,
+                        },
+                        false,
+                    ));
                     true
                 }
                 ExprKind::MemberAccess(bx_member_access23) => {let (expr, member) = (&bx_member_access23.expr, &bx_member_access23.member);
                     if !collect(expr, out, allow_this) {
                         return false;
                     }
-                    out.push(member.clone());
+                    out.push((member.clone(), bx_member_access23.scoped));
                     true
                 }
                 _ => false,
@@ -2767,9 +2771,10 @@ impl Simulator {
                 module_scoped: false,
                 path: names
                     .into_iter()
-                    .map(|name| crate::ast::expr::HierPathSegment {
+                    .map(|(name, scoped)| crate::ast::expr::HierPathSegment {
                         name,
                         selects: Vec::new(),
+                        scoped,
                     })
                     .collect(),
                 span,
@@ -2935,6 +2940,7 @@ impl Simulator {
                     .map(|name| crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier { name, span: e.span },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect(),
                 span: e.span,
@@ -4360,6 +4366,7 @@ impl Simulator {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             })
             .collect()
     }
@@ -4495,6 +4502,7 @@ impl Simulator {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             })
             .collect();
         Some(Expression::new(
@@ -4671,6 +4679,7 @@ impl Simulator {
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(recv),
                             member: member.clone(),
+                            scoped: false,
                         })),
                         e.span,
                     ))
@@ -4773,6 +4782,7 @@ impl Simulator {
                     segs.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     return Some(Self::resolved_iface_expr(segs, e.span));
                 }
@@ -4784,6 +4794,7 @@ impl Simulator {
                     path.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: false,
                     });
                     return Some(Self::resolved_iface_expr(path, e.span));
                 }
@@ -4791,6 +4802,7 @@ impl Simulator {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(nb),
                         member: member.clone(),
+                        scoped: false,
                     })),
                     e.span,
                 ))

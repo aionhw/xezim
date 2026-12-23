@@ -1068,7 +1068,7 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 match h.path.as_slice() {
                     [seg] => (seg.name.name.as_str(), None),
-                    [.., seg] if h.path.len() >= 2 => (
+                    [.., seg] if h.path.len() >= 2 && !seg.scoped => (
                         seg.name.name.as_str(),
                         Some(Cow::Owned(Self::dotted_head_expr(h))),
                     ),
@@ -1076,6 +1076,7 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
             ExprKind::MemberAccess(bx_member_access6) => {let (expr, member) = (&bx_member_access6.expr, &bx_member_access6.member);
+                if bx_member_access6.scoped { return None; }
                 (member.name.as_str(), Some(Cow::Borrowed(expr.as_ref())))
             }
             _ => return None,
@@ -1404,6 +1405,7 @@ impl<'a> BytecodeCompiler<'a> {
                 Some((name.to_string(), true, None))
             }
             crate::ast::expr::ExprKind::MemberAccess(bx_member_access7) => {let (base, member) = (&bx_member_access7.expr, &bx_member_access7.member);
+                if bx_member_access7.scoped { return None; }
                 let m = member.name.as_str();
                 // A receiver of another declared class (`p.contents` with
                 // `pattern p`) is admitted by THAT class's collections. A
@@ -1418,7 +1420,8 @@ impl<'a> BytecodeCompiler<'a> {
             crate::ast::expr::ExprKind::Ident(h)
                 if h.root.is_none()
                     && h.path.len() >= 2
-                    && h.path.iter().all(|seg| seg.selects.is_empty()) =>
+                    && h.path.iter().all(|seg| seg.selects.is_empty())
+                    && !h.path.last().is_some_and(|seg| seg.scoped) =>
             {
                 let base = Self::dotted_head_expr(h);
                 let m = h.path.last()?.name.name.as_str();
@@ -1468,6 +1471,7 @@ impl<'a> BytecodeCompiler<'a> {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(expr),
                     member: seg.name.clone(),
+                    scoped: false,
                 })),
                 h.span,
             );

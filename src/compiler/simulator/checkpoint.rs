@@ -87,7 +87,7 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.9: Simulator::has_static_class_arrays.
 // §9.4.3: ClassLayout::write_keys and ::coll_write_keys and Simulator::cond_waiter_gate hold
 // name hashes, not filter bits.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x49";
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4a";
 
 #[derive(Default)]
 struct Session {

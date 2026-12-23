@@ -1374,6 +1374,7 @@ impl Simulator {
                                         path: vec![crate::ast::expr::HierPathSegment {
                                             name: id.clone(),
                                             selects: Vec::new(),
+                                            scoped: false,
                                         }],
                                         span: *span,
                                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3038,6 +3039,7 @@ impl Simulator {
                 EventControl::Identifier(id) if self.is_shadowed_by_non_event_local(&id.name) => {
                     Some(Self::hier_ident_expr(
                         vec![crate::ast::expr::HierPathSegment {
+                            scoped: false,
                             name: id.clone(),
                             selects: Vec::new(),
                         }],

@@ -5058,6 +5058,14 @@ impl Simulator {
                 self.handle_collection_name(handle, &leaf)?
             }
             ExprKind::MemberAccess(bx_member_access16) => {let (expr, member) = (&bx_member_access16.expr, &bx_member_access16.member);
+                if bx_member_access16.scoped
+                    && let ExprKind::Ident(h) = &expr.kind
+                    && h.path.len() == 1
+                    && self.module.classes.contains_key(&h.path[0].name.name)
+                    && self.member_is_static_coll(&h.path[0].name.name, &member.name)
+                {
+                    self.class_scoped_static_coll(&h.path[0].name.name, &member.name)?
+                } else {
                 // Only a name some class declares as a collection can name
                 // one here; anything else is answered before the receiver is
                 // evaluated, which for a struct receiver (`s.m0`, a
@@ -5070,6 +5078,7 @@ impl Simulator {
                 // handles in local/formal collections (`q[i].data`).
                 let handle = self.eval_live_object_receiver(expr)?;
                 self.handle_collection_name(handle, &member.name)?
+                }
             }
             _ => return None,
         };

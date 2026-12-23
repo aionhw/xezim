@@ -568,6 +568,7 @@ impl Simulator {
                                     name: n.to_string(),
                                     span: arg.span,
                                 },
+                                scoped: false,
                             })),
                             arg.span,
                         );
@@ -1126,6 +1127,7 @@ impl Simulator {
                                     span: arg.span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span: arg.span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1149,6 +1151,7 @@ impl Simulator {
                             span: arg.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: arg.span,
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2019,6 +2022,7 @@ impl Simulator {
                     span: h.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
             fh.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -2131,6 +2135,7 @@ impl Simulator {
                     span: h.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
             fh.cached_signal_id = crate::ast::cache::SignalCache::new(None);
             fh.cached_resolved_name = crate::ast::cache::NameCache::new();

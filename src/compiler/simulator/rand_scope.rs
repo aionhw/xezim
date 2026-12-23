@@ -1851,6 +1851,7 @@ impl Simulator {
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: ident(&names[0]),
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1864,6 +1865,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(e),
                     member: ident(n),
+                    scoped: false,
                 })),
                 span,
             );
@@ -2914,6 +2916,7 @@ impl Simulator {
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(oa.clone()),
                             member: crate::ast::Identifier { name: prop.clone(), span },
+                            scoped: false,
                         })),
                         span,
                     ),
@@ -3208,6 +3211,7 @@ impl Simulator {
                     .iter()
                     .map(|s| self.rewrite_back_ref_expr(sub, target, sub_access, s, bound))
                     .collect(),
+                scoped: false,
             })
             .collect()
     }
@@ -3288,6 +3292,7 @@ impl Simulator {
                                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                                         expr: Box::new(cur),
                                         member: seg.name.clone(),
+                                        scoped: false,
                                     })),
                                     e.span,
                                 );
@@ -3310,6 +3315,7 @@ impl Simulator {
                             ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(sub_access.clone()),
                                 member: segs[0].name.clone(),
+                                scoped: false,
                             })),
                             e.span,
                         );
@@ -3319,6 +3325,7 @@ impl Simulator {
                                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(cur),
                                     member: seg.name.clone(),
+                                    scoped: false,
                                 })),
                                 e.span,
                             );
@@ -3347,6 +3354,7 @@ impl Simulator {
                                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(sub_access.clone()),
                                     member: member.clone(),
+                                    scoped: false,
                                 })),
                                 e.span,
                             )
@@ -3355,6 +3363,7 @@ impl Simulator {
                                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                                     expr: Box::new(expr.as_ref().clone()),
                                     member: member.clone(),
+                                    scoped: false,
                                 })),
                                 e.span,
                             )
@@ -3364,6 +3373,7 @@ impl Simulator {
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(inner),
                             member: member.clone(),
+                            scoped: false,
                         })),
                         e.span,
                     ),

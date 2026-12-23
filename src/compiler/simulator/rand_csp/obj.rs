@@ -66,6 +66,7 @@ fn seg(name: &str, span: crate::ast::Span) -> crate::ast::expr::HierPathSegment 
             span,
         },
         selects: Vec::new(),
+        scoped: false,
     }
 }
 
@@ -1061,6 +1062,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(out),
                     member: name,
+                    scoped: false,
                 })),
                 span,
             );

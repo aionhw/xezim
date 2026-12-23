@@ -1117,6 +1117,12 @@ impl<'a> BytecodeCompiler<'a> {
             self.bail("formal_packed_outer_dim_target");
             return false;
         }
+        // §8.23: explicit `Cls::member <= v` is a class-scope store;
+        // the AST path resolves it exactly.
+        if matches!(&lhs.kind, ExprKind::MemberAccess(access) if access.scoped) {
+            self.bail("nba_target_scoped_member");
+            return false;
+        }
         if self.frame_bound_target(lhs) {
             self.bail("nba_frame_target");
             return false;
@@ -2344,6 +2350,7 @@ impl<'a> BytecodeCompiler<'a> {
                             name: m.to_string(),
                             span: lhs.span,
                         },
+                        scoped: false,
                     })),
                     lhs.span,
                 )),
@@ -2468,6 +2475,12 @@ impl<'a> BytecodeCompiler<'a> {
             && self.unnormalized_struct_formal_base(lhs, true)
         {
             self.bail("formal_packed_outer_dim_target");
+            return false;
+        }
+        // §8.23: explicit `Cls::member = v` is a class-scope store, not
+        // a shadowing property's member; the AST path resolves it exactly.
+        if matches!(&lhs.kind, ExprKind::MemberAccess(access) if access.scoped) {
+            self.bail("blocking_target_scoped_member");
             return false;
         }
         if self.inst_array_multidim_elem(lhs) {

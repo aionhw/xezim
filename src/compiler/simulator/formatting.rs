@@ -1373,11 +1373,13 @@ impl Simulator {
                             name: key,
                             span: member.span,
                         },
+                        scoped: false,
                     }))
                 } else {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(self.class_qualified_canon(inner)?),
                         member: member.clone(),
+                        scoped: false,
                     }))
                 }
             }

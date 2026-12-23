@@ -1747,6 +1747,7 @@ impl Simulator {
                                     path: vec![crate::ast::expr::HierPathSegment {
                                         name: d.name.clone(),
                                         selects: vec![],
+                                        scoped: false,
                                     }],
                                     span: d.span,
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4300,6 +4301,7 @@ impl Simulator {
             // before the assignment paths evaluate the object handle.
             ExprKind::MemberAccess(bx_member_access15) => { let (expr, member) = (&bx_member_access15.expr, &bx_member_access15.member); Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped: bx_member_access15.scoped,
                     expr: Box::new(self.resolve_dollar_in_lvalue(expr)),
                     member: member.clone(),
                 })),
@@ -4626,6 +4628,7 @@ impl Simulator {
             // the NBA region and every such write was silently dropped.
             ExprKind::MemberAccess(bx_member_access19) => { let (expr, member) = (&bx_member_access19.expr, &bx_member_access19.member); Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped: bx_member_access19.scoped,
                     expr: Box::new(self.freeze_lvalue_indices(expr)),
                     member: member.clone(),
                 })),

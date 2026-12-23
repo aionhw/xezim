@@ -221,6 +221,7 @@ impl Simulator {
             expr: Self::hier_ident_expr(vec![HierPathSegment {
                 name: crate::ast::Identifier { name: clk.clone(), span },
                 selects: Vec::new(),
+                scoped: false,
             }], span),
             edge,
             iff: None,
@@ -342,6 +343,7 @@ impl Simulator {
                 let seg = crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name, span },
                     selects: Vec::new(),
+                    scoped: false,
                 };
                 *e = Self::hier_ident_expr(vec![seg], span);
                 return;
@@ -3355,6 +3357,7 @@ impl Simulator {
                                 span: crate::ast::Span::dummy(),
                             },
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         crate::ast::Span::dummy(),
                     ),

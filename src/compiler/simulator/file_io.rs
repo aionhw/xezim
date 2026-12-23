@@ -1401,6 +1401,7 @@ impl Simulator {
                     out.push(crate::ast::expr::HierPathSegment {
                         name: member.clone(),
                         selects: Vec::new(),
+                        scoped: bx_member_access.scoped,
                     });
                     true
                 }

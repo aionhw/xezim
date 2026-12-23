@@ -83,6 +83,8 @@ mod compiled_method_static_locals;
 mod static_local_init_once;
 #[path = "classes/class_param_default_scope.rs"]
 mod class_param_default_scope;
+#[path = "classes/foreach_parameterized_class_scope.rs"]
+mod foreach_parameterized_class_scope;
 #[path = "classes/class_param_string_ref_formal_key_walk.rs"]
 mod class_param_string_ref_formal_key_walk;
 #[path = "classes/class_queue_struct_prop_copy.rs"]

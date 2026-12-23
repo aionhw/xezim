@@ -2332,6 +2332,14 @@ impl Simulator {
         lvalue: &Expression,
         rvalue: &Expression,
     ) {
+        // §8.25.1: `pkg::Class::static_coll` as a target — the whole
+        // collection, an element, or a field below it — is assigned
+        // through the same base shape the parameterized spelling
+        // strips to, so both name one store.
+        if let Some(canon) = self.pkg_class_static_canon(lvalue, true) {
+            self.exec_stmt_blocking_assign_body(stmt, &canon, rvalue);
+            return;
+        }
         // §23.6, §25.9: a virtual-interface variable named hierarchically
         // (`top.vif = a;`) is assigned as its bare name is.
         let hier_lvalue = match &lvalue.kind {

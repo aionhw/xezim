@@ -1398,6 +1398,7 @@ impl Simulator {
                 path: vec![crate::ast::expr::HierPathSegment {
                     name: crate::ast::Identifier { name: flat, span },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1627,6 +1628,7 @@ impl Simulator {
         path.push(crate::ast::expr::HierPathSegment {
             name: member.clone(),
             selects: Vec::new(),
+            scoped: false,
         });
         let rooted = path.len() > 1 && path[0].name.name == "$root";
         if rooted {
@@ -1685,6 +1687,7 @@ impl Simulator {
                 path.push(crate::ast::expr::HierPathSegment {
                     name: member.clone(),
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 true
             }
@@ -2529,6 +2532,7 @@ impl Simulator {
                                             span: crate::ast::Span::dummy(),
                                         },
                                         selects: Vec::new(),
+                                        scoped: false,
                                     }],
                                     span: crate::ast::Span::dummy(),
                                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -2568,6 +2572,7 @@ impl Simulator {
                                 path: vec![crate::ast::expr::HierPathSegment {
                                     name: crate::ast::Identifier { name: leaf, span },
                                     selects: Vec::new(),
+                                    scoped: false,
                                 }],
                                 span,
                                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -3863,6 +3868,7 @@ impl Simulator {
                                     span: crate::ast::Span::dummy(),
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             })
                             .collect(),
                         span: crate::ast::Span::dummy(),
@@ -4237,6 +4243,7 @@ impl Simulator {
                                     span,
                                 },
                                 selects: Vec::new(),
+                                scoped: false,
                             }],
                             span,
                             cached_signal_id: crate::ast::cache::SignalCache::new(None),

@@ -90,6 +90,7 @@ fn ident(name: &str, span: Span) -> Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -182,6 +183,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
                     span: base.span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             });
         }
         return Expression::new(
@@ -206,6 +208,7 @@ fn member_chain_expr(base: &Expression, path: &str) -> Expression {
                     name: seg.to_string(),
                     span: base.span,
                 },
+                scoped: false,
             })),
             base.span,
         );

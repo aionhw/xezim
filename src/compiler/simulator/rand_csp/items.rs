@@ -145,6 +145,7 @@ impl Simulator {
                 span,
             },
             selects: Vec::new(),
+            scoped: false,
         };
         let through = |name: &str, span: crate::ast::Span| {
             if elem {
@@ -186,6 +187,7 @@ impl Simulator {
                             name: part.to_string(),
                             span,
                         },
+                        scoped: false,
                     })),
                     span,
                 );
@@ -197,6 +199,7 @@ impl Simulator {
                         name: name.to_string(),
                         span,
                     },
+                    scoped: false,
                 })),
                 span,
             )

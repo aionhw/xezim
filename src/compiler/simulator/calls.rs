@@ -238,12 +238,37 @@ impl Simulator {
             ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(selected),
                 member: member.clone(),
+                scoped: false,
             })),
             func.span,
         ))
     }
 
     pub(super) fn eval_call_inner(&mut self, func: &Expression, args: &[Expression]) -> Value {
+        // §8.23: explicit `Cls::static_method(...)` dispatches in the
+        // class scope even when a property/local/signal shadows Cls;
+        // the dotted form calls through the shadowing object (§8.3).
+        let scoped_static_call = match &func.kind {
+            ExprKind::MemberAccess(access) if access.scoped => match &access.expr.kind {
+                ExprKind::Ident(h) if h.path.len() == 1 && h.root.is_none() => {
+                    Some((h.path[0].name.name.clone(), access.member.name.clone()))
+                }
+                _ => None,
+            },
+            ExprKind::Ident(h)
+                if h.path.len() == 2 && h.root.is_none() && h.path[1].scoped =>
+            {
+                Some((h.path[0].name.name.clone(), h.path[1].name.name.clone()))
+            }
+            _ => None,
+        };
+        if let Some((cls, mname)) = scoped_static_call
+            && self.module.classes.contains_key(&cls)
+            && self.is_static_method(&cls, &mname)
+            && let Some(v) = self.exec_static_method(&cls, &mname, args)
+        {
+            return v;
+        }
         if let Some(rewritten) = self.qualified_collection_method(func) {
             return self.eval_call_inner(&rewritten, args);
         }
@@ -277,6 +302,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(this_rel),
                     member: member.clone(),
+                    scoped: false,
                 })),
                 func.span,
             );
@@ -292,6 +318,7 @@ impl Simulator {
         {let (_recv, member) = (&bx_member_access4.expr, &bx_member_access4.member);
             let func = Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped: bx_member_access4.scoped,
                     expr: Box::new(frozen),
                     member: member.clone(),
                 })),
@@ -387,11 +414,28 @@ impl Simulator {
             if hier.path.len() >= 3
                 && hier.path[0].selects.is_empty()
                 && self.module.packages.contains(&hier.path[0].name.name)
+                // `pkg::Class::static_coll.method(...)` is not a package
+                // variable: stripping the package leaves `Class.coll`,
+                // whose static key has no specialization, so a
+                // parameterized class's collection keyed to a bare,
+                // separate store (§8.25.1 default specialization).
+                // `expr_assoc_name` resolves the qualified receiver.
+                && !(hier.path.len() >= 4
+                    && hier.path[1].selects.is_empty()
+                    && hier.path[2].selects.is_empty()
+                    && self.pkg_class_static_member(
+                        &hier.path[0].name.name,
+                        &hier.path[1].name.name,
+                        &hier.path[2].name.name,
+                    ))
             {
                 let mut stripped = hier.clone();
                 stripped.path.remove(0);
-                if let Some(key) =
-                    self.pkg_qual_collection_key(&hier.path[0].name.name, &hier.path[1].name.name)
+                if let Some(key) = self
+                    .pkg_qual_collection_key(&hier.path[0].name.name, &hier.path[1].name.name)
+                    .or_else(|| {
+                        self.pkg_var_storage(&hier.path[0].name.name, &hier.path[1].name.name)
+                    })
                 {
                     stripped.path[0].name.name = key;
                 }
@@ -434,7 +478,7 @@ impl Simulator {
         // paths — sees it. Only when the first segment names a package or
         // class (not a local/signal), so plain dotted receivers are untouched.
         if let ExprKind::MemberAccess(bx_member_access8) = &func.kind {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member);
-            if let Some(flat) = Self::flatten_scoped_member_chain(expr, member) {
+            if let Some(flat) = Self::flatten_scoped_member_chain(expr, member, bx_member_access8.scoped) {
                 if let ExprKind::Ident(fh) = &flat.kind {
                     let n0 = fh.path[0].name.name.as_str();
                     // A middle segment that is a STATIC COLLECTION member of
@@ -596,8 +640,19 @@ impl Simulator {
                     // stores per-DECLARING class (`ClassName::coll`, matching
                     // `spec_static_coll_key`); a non-colliding one keeps the
                     // bare name its in-class accessors and store use.
+                    // §8.23: the receiver's second segment joined by `::`
+                    // names the class scope even under a shadowing
+                    // property; the dotted form is the property's member.
+                    let recv_scoped = match &recv.kind {
+                        ExprKind::MemberAccess(access) => access.scoped,
+                        ExprKind::Ident(h) => {
+                            h.path.get(1).is_some_and(|s| s.scoped)
+                        }
+                        _ => false,
+                    };
                     if let Some((cls, coll)) = recv_name.split_once('.') {
                         if self.module.classes.contains_key(cls)
+                            && (recv_scoped || !self.enclosing_class_property_shadows(cls))
                             && self.member_is_static_coll(cls, coll)
                         {
                             // A bare scope binds the default
@@ -608,11 +663,36 @@ impl Simulator {
                             recv_name = if self.static_coll_name_collides(coll)
                                 || self.class_is_parameterized(cls)
                             {
-                                self.static_prop_key(cls, coll)
+                                // The class-scoped key supplies the
+                                // specialization a bare scope names — the
+                                // current one inside the class, else the
+                                // default (§8.25.1) — where the plain
+                                // static key stayed sig-less for a
+                                // colliding package class (`p1::lib.seqs`
+                                // in a function/task/method keyed to
+                                // `p1::lib::seqs`, an empty store) and
+                                // initializes that specialization.
+                                self.class_scoped_static_coll(cls, coll)
                                     .unwrap_or_else(|| coll.to_string())
                             } else {
                                 coll.to_string()
                             };
+                        } else if let Some((pkg, rest)) = recv_name.split_once('.')
+                            && let Some((cls, coll)) = rest.split_once('.')
+                            && !coll.contains('.')
+                        {
+                            // `pkg::Class::staticColl.method(...)` in a
+                            // function/task/method flattens to the dotted
+                            // `pkg.Class.staticColl`: resolve the
+                            // package-qualified class scope (§26.3,
+                            // §8.25.1) instead of leaving the bare
+                            // member name, whose store is a different
+                            // (empty) one.
+                            let (pkg, cls, coll) =
+                                (pkg.to_string(), cls.to_string(), coll.to_string());
+                            if let Some(key) = self.pkg_class_static_coll_key(&pkg, &cls, &coll) {
+                                recv_name = key;
+                            }
                         }
                     }
                     if (self.has_dynamic_array(&recv_name)

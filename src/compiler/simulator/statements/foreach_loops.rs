@@ -2102,6 +2102,7 @@ impl Simulator {
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(cur),
                             member: seg.name.clone(),
+                            scoped: false,
                         })),
                         span,
                     );
@@ -2119,6 +2120,7 @@ impl Simulator {
             }
             ExprKind::MemberAccess(bx_member_access2) => { let (expr, member) = (&bx_member_access2.expr, &bx_member_access2.member); Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped: bx_member_access2.scoped,
                     expr: Box::new(self.foreach_array_value_expr(expr)),
                     member: member.clone(),
                 })),

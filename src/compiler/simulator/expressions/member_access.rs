@@ -140,6 +140,7 @@ impl Simulator {
         &mut self,
         expr: &Box<Expression>,
         member: &crate::ast::Identifier,
+        scoped: bool,
         ctx_width: u32,
     ) -> Value {
         // #1108: a whole array member of an instance-array element
@@ -158,6 +159,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(this_rel),
                     member: member.clone(),
+                    scoped: false,
                 })),
                 expr.span,
             );
@@ -286,6 +288,7 @@ impl Simulator {
                                     expr.span,
                                 )),
                                 member: member.clone(),
+                                scoped: false,
                             })),
                             expr.span,
                         );
@@ -365,9 +368,12 @@ impl Simulator {
                 && self.module.classes.contains_key(&h.path[0].name.name)
             {
                 let scope = &h.path[0].name.name;
-                if let Some(v) = self
-                    .class_qualified_instance_value(scope, &member.name)
-                    .or_else(|| self.class_scoped_const(scope, &member.name))
+                // §8.3/§8.23: dotted `C.member` under a shadowing
+                // property is the property's member, not the class scope.
+                if (scoped || !self.enclosing_class_property_shadows(scope))
+                    && let Some(v) = self
+                        .class_qualified_instance_value(scope, &member.name)
+                        .or_else(|| self.class_scoped_const(scope, &member.name))
                 {
                     return v;
                 }
@@ -492,6 +498,7 @@ impl Simulator {
         if self.design_has_tagged_unions() {
             let full = Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped,
                     expr: expr.clone(),
                     member: member.clone(),
                 })),
@@ -1167,9 +1174,11 @@ impl Simulator {
                     .unwrap_or_else(|| hier.path[0].name.name.clone());
                 let cls = &eff_cls;
                 if self.module.classes.contains_key(cls)
-                    && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
-                    && !self.signal_name_to_id.contains_key(cls.as_str())
-                    && !self.sig_contains_key(cls)
+                    && (scoped
+                        || (!self.enclosing_class_property_shadows(cls)
+                            && !self.local_stack.last().is_some_and(|m| m.contains_key(cls))
+                            && !self.signal_name_to_id.contains_key(cls.as_str())
+                            && !self.sig_contains_key(cls)))
                 {
                     // `Class::method` with NO parens invokes a
                     // parameterless STATIC function (LRM §13.4.1) —

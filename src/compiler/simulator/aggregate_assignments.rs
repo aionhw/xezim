@@ -367,13 +367,85 @@ impl Simulator {
             && hi.path.len() == 2
             && hi.path.iter().all(|s| s.selects.is_empty())
             && self.module.classes.contains_key(&hi.path[0].name.name)
+            && (hi.path[1].scoped
+                || !self.enclosing_class_property_shadows(&hi.path[0].name.name))
         {
             let (cls, member) = (&hi.path[0].name.name, &hi.path[1].name.name);
-            return match self.class_scoped_static_coll(cls, member) {
-                Some(key) => self.assign_static_collection_pattern(cls, member, &key, items),
+            let key = self
+                .class_scoped_static_coll(cls, member)
+                .or_else(|| self.static_fixed_key_in(cls, member));
+            return match key {
+                Some(key) => {
+                    self.ensure_bare_class_scope_statics(&cls.to_string());
+                    self.assign_static_collection_pattern(cls, member, &key, items)
+                }
                 None => false,
             };
         }
+        // The same reference unflattened, as a module function/task or a
+        // class method carries it: `MemberAccess(Ident(["p1::lib"]), q)`
+        // for a colliding package class (§26.3, §8.25.1 — inside the
+        // class's own method it names the current specialization), or
+        // `MemberAccess(Ident(["Cls"]), q)` generally. Without this the
+        // pattern fell through to an object-handle lookup of the class
+        // name and was silently dropped. A local/signal shadowing a
+        // plain class name keeps the object path below.
+        if let ExprKind::MemberAccess(access) = &lvalue.kind
+            && let crate::ast::expr::MemberAccessData { expr: base, member, scoped } = &**access
+            && let ExprKind::Ident(b) = &base.kind
+            && b.path.len() == 1
+            && b.path[0].selects.is_empty()
+            && self.module.classes.contains_key(&b.path[0].name.name)
+            && (self.is_mangled_pkg_class(&b.path[0].name.name)
+                || *scoped
+                || (!self.enclosing_class_property_shadows(&b.path[0].name.name)
+                    && !self.signal_name_to_id.contains_key(&b.path[0].name.name)
+                    && !self
+                        .local_stack
+                        .last()
+                        .is_some_and(|m| m.contains_key(&b.path[0].name.name))))
+            && let Some(key) = self
+                .class_scoped_static_coll(&b.path[0].name.name.clone(), &member.name.clone())
+                .or_else(|| self.static_fixed_key_in(&b.path[0].name.name, &member.name))
+        {
+            let (cls, member) = (b.path[0].name.name.clone(), member.name.clone());
+            self.ensure_bare_class_scope_statics(&cls);
+            return self.assign_static_collection_pattern(&cls, &member, &key, items);
+        }
+        // §8.25.1: `pkg::Cls::q = '{...}` — the package-qualified class
+        // scope, in flattened Ident or canonical MemberAccess form.
+        let pkg_scope = match &lvalue.kind {
+            ExprKind::Ident(hi)
+                if hi.path.len() == 3 && hi.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                Some((
+                    hi.path[0].name.name.clone(),
+                    hi.path[1].name.name.clone(),
+                    hi.path[2].name.name.clone(),
+                ))
+            }
+            ExprKind::MemberAccess(outer) => match &outer.expr.kind {
+                ExprKind::MemberAccess(inner) => match &inner.expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                        Some((
+                            h.path[0].name.name.clone(),
+                            inner.member.name.clone(),
+                            outer.member.name.clone(),
+                        ))
+                    }
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        if let Some((pkg, cls, member)) = pkg_scope
+            && let Some(owner) = self.pkg_class_static_owner(&pkg, &cls, &member)
+            && let Some(key) = self.pkg_class_static_coll_key(&pkg, &cls, &member)
+        {
+            return self.assign_static_collection_pattern(&owner, &member, &key, items);
+        }
+        // The lvalue is either `obj.q`/`this.q` (MemberAccess) or a two-
         // The lvalue is either `obj.q`/`this.q` (MemberAccess) or a two-
         // segment `c.q` (flattened Ident). Resolve the object handle + member
         // from both forms.
@@ -536,7 +608,87 @@ impl Simulator {
             cur = cd.extends.as_deref();
         }
         let Some((is_assoc, w)) = decl else {
-            return false;
+            // §8.9/§10.9: a fixed-size static array is not in
+            // `static_collections`; its pattern writes the elements of
+            // the shared store at `key` in declaration index order
+            // (left bound first, §7.4.2) instead of falling through to
+            // the object-handle path and being silently dropped.
+            let mut cur = Some(class);
+            let mut fixed = None;
+            while let Some(cn) = cur {
+                let Some(cd) = self.module.classes.get(cn) else {
+                    break;
+                };
+                if let Some(&(_, lo, hi, w)) =
+                    cd.static_fixed_arrays.iter().find(|(n, ..)| n == member)
+                {
+                    let first = cd
+                        .array_prop_decl_dims
+                        .get(member)
+                        .and_then(|d| d.first().copied())
+                        .map(|(l, _)| l)
+                        .unwrap_or(lo);
+                    fixed = Some((first, lo, hi, w));
+                    break;
+                }
+                cur = cd.extends.as_deref();
+            }
+            let Some((first, lo, hi, w)) = fixed else {
+                return false;
+            };
+            let exprs = self.pattern_ordered(items);
+            let elem_dt = self.class_member_coll_type(key).cloned();
+            let struct_elem = elem_dt.as_ref().filter(|dt| {
+                matches!(
+                    self.resolve_dt_ref(dt),
+                    DataType::Struct(su) if Self::spreads_member_wise(su)
+                )
+            });
+            let step: i64 = if first == hi && hi != lo { -1 } else { 1 };
+            // §10.9: keyed items name their index; `default:` fills every
+            // element no other item names. (Positional+keyed mixes are
+            // parse-rejected, so the three forms never compete.)
+            let mut writes: Vec<(i64, &Expression)> = Vec::new();
+            let mut default_expr: Option<&Expression> = None;
+            for item in items {
+                match item {
+                    AssignmentPatternItem::Keyed(k, e) => {
+                        if let Some(idx) = self.eval_expr(k).to_i64() {
+                            writes.push((idx, e));
+                        }
+                    }
+                    AssignmentPatternItem::Default(e) => default_expr = Some(e),
+                    _ => {}
+                }
+            }
+            if let Some(e) = default_expr {
+                let named: Vec<i64> = writes.iter().map(|(i, _)| *i).collect();
+                let mut idx = lo;
+                while idx <= hi {
+                    if !named.contains(&idx) {
+                        writes.push((idx, e));
+                    }
+                    idx += 1;
+                }
+            }
+            for (i, e) in exprs.iter().enumerate() {
+                writes.push((first + step * i as i64, e));
+            }
+            for (idx, e) in writes {
+                if idx < lo || idx > hi {
+                    continue;
+                }
+                let elem = format!("{}[{}]", key, idx);
+                if self.assoc_row_item(&elem, None, e) {
+                    continue;
+                }
+                if let Some(dt) = struct_elem {
+                    self.assign_pattern_or_leaf(&elem, dt, e);
+                } else {
+                    self.pattern_leaf_at_elem_width(&elem, e, w);
+                }
+            }
+            return true;
         };
         if is_assoc {
             self.assign_class_assoc_pattern(key, w, items);

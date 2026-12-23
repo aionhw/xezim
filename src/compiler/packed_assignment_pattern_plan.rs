@@ -85,6 +85,7 @@ pub(crate) fn type_name_expr(ty: &DataType) -> Option<Expression> {
             ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(e),
                 member: id.clone(),
+                scoped: false,
             })),
             id.span,
         );
@@ -1546,6 +1547,7 @@ pub(crate) fn ident_expr(id: &crate::ast::Identifier) -> Expression {
             path: vec![HierPathSegment {
                 name: id.clone(),
                 selects: Vec::new(),
+                scoped: false,
             }],
             span: id.span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),

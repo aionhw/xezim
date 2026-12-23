@@ -180,6 +180,7 @@ impl Simulator {
                         path: vec![crate::ast::expr::HierPathSegment {
                             name: id.clone(),
                             selects: Vec::new(),
+                            scoped: false,
                         }],
                         span: id.span,
                         cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -366,6 +367,7 @@ impl Simulator {
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(ne),
                             member: member.clone(),
+                            scoped: false,
                         })),
                         e.span,
                     )

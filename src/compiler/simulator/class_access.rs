@@ -1548,7 +1548,10 @@ impl Simulator {
         // this to bare `map`, so an in-method write (per-spec) is never seen
         // by a module-scope read (bare). Only STATIC COLLECTIONS are
         // intercepted — scalar statics keep their own resolution path.
-        if hier.path.len() == 2 {
+        if hier.path.len() == 2
+            && (hier.path[1].scoped
+                || !self.enclosing_class_property_shadows(&hier.path[0].name.name))
+        {
             if let Some((base, sig)) = self.resolve_typedef_spec(&hier.path[0].name.name) {
                 let member = &hier.path[1].name.name;
                 if self.member_is_static_coll(&base, member) {

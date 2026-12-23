@@ -232,6 +232,7 @@ fn design_cache_key_for(
     let mut hash = CacheHash::new();
     hash.bytes(XEZIM_BYTECODE_MAGIC);
     // §23.9, §27.4: generated continuous assignments retain the bound delay operands.
+    hash.text("class-scope-member-marker-v1");
     hash.text("generate-continuous-delay-binding-v1");
     // §7.4.1, §23.3.3: an input port whose actual presents a different
     // packed shape keeps its own net; re-elaborate designs cached before
@@ -788,6 +789,7 @@ fn make_bare_ident(name: &str, span: ast::Span) -> ast::expr::Expression {
                     span,
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span,
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1062,6 +1064,7 @@ pub fn defer_static_syscall_inits(
                 ast::expr::ExprKind::MemberAccess(Box::new(ast::expr::MemberAccessData {
                     expr: Box::new(make_bare_ident(&p.name.name, name.span)),
                     member: name.clone(),
+                    scoped: false,
                 })),
                 name.span,
             )

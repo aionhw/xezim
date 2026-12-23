@@ -912,6 +912,7 @@ impl Simulator {
                         bare.path = vec![crate::ast::expr::HierPathSegment {
                             name: last.name.clone(),
                             selects: Vec::new(),
+                            scoped: false,
                         }];
                         bare.cached_resolved_name = crate::ast::cache::NameCache::new();
                         bare.cached_signal_id = crate::ast::cache::SignalCache::new(None);

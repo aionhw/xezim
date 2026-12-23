@@ -1654,6 +1654,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1670,6 +1671,7 @@ impl Simulator {
                         name: seg.name.name.clone(),
                         span,
                     },
+                    scoped: false,
                 })),
                 span,
             );
@@ -1726,6 +1728,7 @@ impl Simulator {
             ExprKind::MemberAccess(Box::new(MemberAccessData {
                 expr: Box::new(sb.clone()),
                 member: member.clone(),
+                scoped: false,
             })),
             sb.span,
         );
@@ -2482,6 +2485,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 });
                 h2.cached_signal_id = crate::ast::cache::SignalCache::new(None);
                 h2.cached_resolved_name = crate::ast::cache::NameCache::new();
@@ -2494,6 +2498,7 @@ impl Simulator {
                         name: member.to_string(),
                         span,
                     },
+                    scoped: false,
                 })),
                 span,
             ),
@@ -2550,6 +2555,7 @@ impl Simulator {
                         name: member.to_string(),
                         span: expr.span,
                     },
+                    scoped: false,
                 })),
                 expr.span,
             );
@@ -4412,6 +4418,7 @@ impl Simulator {
                             span: e.span,
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     })
                     .collect(),
                 span: e.span,
@@ -5121,6 +5128,7 @@ impl Simulator {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(e),
                         member: seg.name.clone(),
+                        scoped: false,
                     })),
                     span,
                 );
@@ -6973,6 +6981,7 @@ impl Simulator {
             }
             ExprKind::MemberAccess(bx_member_access36) => { let (expr, member) = (&bx_member_access36.expr, &bx_member_access36.member); Some(Expression::new(
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    scoped: bx_member_access36.scoped,
                     expr: Box::new(self.hold_elem_ref_indices(expr)?),
                     member: member.clone(),
                 })),

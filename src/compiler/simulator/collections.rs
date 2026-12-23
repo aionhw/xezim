@@ -3393,6 +3393,7 @@ impl Simulator {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(base),
                         member: member.clone(),
+                        scoped: false,
                     })),
                     lhs.span,
                 ))
@@ -6221,6 +6222,7 @@ impl Simulator {
                         span,
                     },
                     selects: Vec::new(),
+                    scoped: false,
                 }],
                 span,
                 cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -6565,6 +6567,7 @@ impl Simulator {
                             ExprKind::MemberAccess(Box::new(MemberAccessData {
                                 expr: Box::new(std_expr),
                                 member,
+                                scoped: false,
                             })),
                             func.span,
                         )),

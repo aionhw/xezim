@@ -45,6 +45,37 @@ impl Simulator {
         lhs: &Expression,
         val: &Value,
     ) -> bool {
+        // §8.23: explicit `Cls::static_prop = v` writes the class scope
+        // even when a property/local/signal shadows Cls — before any
+        // rewrite below can re-root it through the shadowing declaration.
+        // The dotted form keeps resolving through that declaration (§8.3).
+        let scoped_static = match &lhs.kind {
+            ExprKind::MemberAccess(access) if access.scoped => match &access.expr.kind {
+                ExprKind::Ident(h) if h.path.len() == 1 && h.root.is_none() => {
+                    Some((h.path[0].name.name.clone(), access.member.name.clone()))
+                }
+                _ => None,
+            },
+            ExprKind::Ident(h)
+                if h.path.len() == 2
+                    && h.root.is_none()
+                    && h.path[1].scoped
+                    && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                Some((h.path[0].name.name.clone(), h.path[1].name.name.clone()))
+            }
+            _ => None,
+        };
+        if let Some((cls, prop)) = scoped_static
+            && self.module.classes.contains_key(&cls)
+            && !self.member_is_static_coll(&cls, &prop)
+            && self.static_fixed_key_in(&cls, &prop).is_none()
+            && self.class_declares_static_scalar(&cls, &prop)
+            && self.class_scoped_static_coll(&cls, &prop).is_none()
+            && self.class_static_set(&cls, &prop, val.clone())
+        {
+            return true;
+        }
         // §8.25: `p#(3)::SQ[2][1] = v` writes that specialization's store of
         // a multi-dimensional static array.
         if (matches!(
@@ -105,6 +136,12 @@ impl Simulator {
                 return self.assign_value_inner(&stripped, val);
             }
         }
+        // §8.25.1: a `pkg::Class::static_coll` target the package strip
+        // left qualified (it is not a package variable) resolves
+        // through the parameterized spelling's base shape.
+        if let Some(canon) = self.pkg_class_static_canon(lhs, true) {
+            return self.assign_value_inner(&canon, val);
+        }
         if let Some(flat) = self.top_rooted_member_lvalue(lhs) {
             return self.assign_value_inner(&flat, val);
         }
@@ -123,6 +160,7 @@ impl Simulator {
                             span: crate::ast::Span::dummy(),
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: crate::ast::Span::dummy(),
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -1064,9 +1102,10 @@ impl Simulator {
                         let cls = hier.path[0].name.name.clone();
                         let prop = hier.path[1].name.name.clone();
                         if self.module.classes.contains_key(&cls)
-                            && !self
-                                .signal_name_to_id
-                                .contains_key(self.resolve_hier_name(hier).as_ref())
+                            && (hier.path[1].scoped
+                                || !self
+                                    .signal_name_to_id
+                                    .contains_key(self.resolve_hier_name(hier).as_ref()))
                             && self.class_static_set(&cls, &prop, val.clone())
                         {
                             return true;

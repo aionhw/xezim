@@ -421,6 +421,7 @@ impl Simulator {
                             span: crate::ast::Span::dummy(),
                         },
                         selects: Vec::new(),
+                        scoped: false,
                     }],
                     span: crate::ast::Span::dummy(),
                     cached_signal_id: crate::ast::cache::SignalCache::new(None),
@@ -4164,6 +4165,26 @@ impl Simulator {
         ctx: &str,
         spec: Option<&(String, String)>,
     ) -> String {
+        // A bare `pkg::cls::coll` reference to a colliding package
+        // class arrives under its mangled key (`p1::lib`) with no
+        // specialization active: it names the default specialization
+        // (§8.25.1), the store `pkg::cls#()::coll` uses, not a sig-less
+        // split. Inside the class the active specialization is the
+        // class's own and stands.
+        let default_spec;
+        let spec = match spec {
+            Some(s) => Some(s),
+            None if self.is_mangled_pkg_class(ctx)
+                && self
+                    .current_spec
+                    .as_ref()
+                    .is_none_or(|(base, _)| base != ctx) =>
+            {
+                default_spec = (ctx.to_string(), self.canonicalize_spec_sig(ctx, ""));
+                Some(&default_spec)
+            }
+            None => None,
+        };
         // Walk ctx's inheritance chain for a STATIC collection property.
         // Static collections are registered in `static_collections`
         // (name, is_assoc, width) — NOT queue_properties/assoc_properties,
@@ -6530,6 +6551,7 @@ impl<'a> ConstSpecExprParser<'a> {
             let mut path = vec![crate::ast::expr::HierPathSegment {
                 name: crate::ast::Identifier { name: first, span },
                 selects: Vec::new(),
+                scoped: false,
             }];
             loop {
                 self.skip_ws_and_comments()?;
@@ -6542,6 +6564,7 @@ impl<'a> ConstSpecExprParser<'a> {
                     path.push(crate::ast::expr::HierPathSegment {
                         name: crate::ast::Identifier { name: seg, span },
                         selects: Vec::new(),
+                        scoped: false,
                     });
                 } else {
                     break;
@@ -6567,6 +6590,7 @@ impl<'a> ConstSpecExprParser<'a> {
                     ExprKind::MemberAccess(Box::new(MemberAccessData {
                         expr: Box::new(ident_expr),
                         member: crate::ast::Identifier { name: mem, span },
+                        scoped: false,
                     })),
                     span,
                 ));

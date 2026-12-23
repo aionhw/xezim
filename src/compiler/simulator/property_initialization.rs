@@ -664,6 +664,7 @@ pub(super) fn prop_ident_expr(name: &str) -> Expression {
                     span: crate::ast::Span::dummy(),
                 },
                 selects: Vec::new(),
+                scoped: false,
             }],
             span: crate::ast::Span::dummy(),
             cached_signal_id: crate::ast::cache::SignalCache::new(None),
