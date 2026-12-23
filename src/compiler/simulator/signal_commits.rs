@@ -1280,11 +1280,57 @@ impl Simulator {
         true
     }
 
+    /// §10.6.2: put back the forced bits of `id` after a store that wrote
+    /// the table directly, past `write_sig!` (the interpreter's bit,
+    /// part-select and element stores, which report here). A signal a
+    /// force holds only in part keeps the store on its other bits; any
+    /// other forced signal keeps its forced value. One `is_empty` branch
+    /// while nothing is forced.
+    #[inline(always)]
+    fn reapply_force_to_signal(&mut self, id: usize) {
+        if !self.forced_signals.is_empty() {
+            self.reapply_force_slow(id);
+        }
+    }
+
+    #[inline(never)]
+    fn reapply_force_slow(&mut self, id: usize) {
+        // A net forced in part keeps its drivers' value on its other bits
+        // too.
+        let partly = self.partial_forces.contains_key(&id)
+            && !self.force_active_ids.contains(&id)
+            && !self.proc_assign_signals.contains_key(&id);
+        let Some(fv) = self.forced_signals.get_mut(&id) else {
+            return;
+        };
+        let cur = &mut self.signal_table[id];
+        if partly {
+            if let Some(pf) = self.partial_forces.get_mut(&id) {
+                pf.note_direct_store(cur, fv);
+                pf.pin(cur, fv);
+            }
+            if *fv == *cur {
+                return;
+            }
+            fv.clone_from(cur);
+        } else if *cur != *fv {
+            cur.clone_from(fv);
+        } else {
+            return;
+        }
+        if let Some(h) = self.signal_has_xz.get_mut(id) {
+            *h = u8::from(self.signal_table[id].has_xz());
+        }
+        self.sync_mirror(id);
+    }
+
     #[inline(always)]
     fn after_signal_write_inner(&mut self, id: usize, premirrored: bool, changed: u64) {
         if id >= self.signal_table.len() {
             return;
         }
+        self.reapply_force_to_signal(id);
+        arm_edge_writers!(self, id);
         let changed = if self.apply_sticky_deposit_to_signal(id) { u64::MAX } else { changed };
         if self.fast_quiet_obs
             && self.active_force_exprs.is_empty()
@@ -2215,12 +2261,116 @@ impl Simulator {
             _ => false,
         }
     }
+    /// §4.9.4: attribute the stores and queued NBAs that follow to gateable
+    /// block `bi`, about to run, so its own writes to its outputs leave it
+    /// asleep (`arm_edge_writers!`). The previous attribution, for
+    /// `end_own_writes`; `None` when nothing is attributed.
+    #[inline(always)]
+    pub(super) fn begin_own_writes(&mut self, bi: usize) -> Option<(u32, u32)> {
+        if self.armed_output_bitmap.is_empty()
+            || !self.edge_block_gateable.get(bi).copied().unwrap_or(false)
+        {
+            return None;
+        }
+        let prev = (self.arm_own_block, self.nba_own_cur_start);
+        self.arm_own_block = bi as u32;
+        self.nba_own_cur_start = self.nba_fast.len() as u32;
+        Some(prev)
+    }
+
+    /// End `begin_own_writes`: record the NBAs the block queued.
+    #[inline(always)]
+    pub(super) fn end_own_writes(&mut self, prev: Option<(u32, u32)>) {
+        let Some(prev) = prev else {
+            return;
+        };
+        let (start, end) = (self.nba_own_cur_start, self.nba_fast.len() as u32);
+        if end > start {
+            self.nba_own_ranges.push((start, end, self.arm_own_block));
+        }
+        (self.arm_own_block, self.nba_own_cur_start) = prev;
+    }
+
+    /// Record `nba_fast[idx]`, merged from a parallel chunk, as queued by
+    /// block `bi`.
+    #[inline(always)]
+    pub(super) fn note_own_nba(&mut self, idx: usize, bi: u32) {
+        if self.armed_output_bitmap.is_empty()
+            || !self
+                .edge_block_gateable
+                .get(bi as usize)
+                .copied()
+                .unwrap_or(false)
+        {
+            return;
+        }
+        let idx = idx as u32;
+        if let Some(last) = self.nba_own_ranges.last_mut()
+            && last.2 == bi
+            && last.1 == idx
+        {
+            last.1 += 1;
+            return;
+        }
+        self.nba_own_ranges.push((idx, idx + 1, bi));
+    }
+
+    /// The `nba_fast` entry queued for `id` in this window, which the
+    /// caller merges an NBA into. An entry a gateable block queued, merged
+    /// into by anyone else, commits as nobody's own (`nba_own_taint`).
+    #[inline(always)]
+    pub(super) fn nba_slot(&mut self, id: usize) -> Option<usize> {
+        let slot = self.nba_fast_index.get(id);
+        if let Some(i) = slot
+            && (i as u32) < self.nba_own_cur_start
+            && !self.nba_own_ranges.is_empty()
+        {
+            self.nba_own_taint.push(i as u32);
+        }
+        slot
+    }
+
+    /// `nba_slot` for the last entry queued for `id`, whatever was queued
+    /// since (`NbaFastIndex::latest`).
+    #[inline(always)]
+    pub(super) fn nba_latest_slot(&mut self, id: usize) -> Option<usize> {
+        let slot = self.nba_fast_index.latest(id);
+        if let Some(i) = slot
+            && (i as u32) < self.nba_own_cur_start
+            && !self.nba_own_ranges.is_empty()
+        {
+            self.nba_own_taint.push(i as u32);
+        }
+        slot
+    }
+
     pub(super) fn build_armed_edge_state(&mut self, arm_extra: &[Vec<u32>]) {
         self.armed_input_bitmap.clear();
         self.armed_input_ranges.clear();
         self.armed_input_blocks.clear();
         self.armed_input_masks.clear();
+        self.armed_output_bitmap.clear();
+        self.armed_output_ranges.clear();
+        self.armed_output_blocks.clear();
         self.edge_block_armed.clear();
+        // The writers of each signal, from the sorted (signal, block) pairs
+        // of the gateable blocks: a store from another process wakes them
+        // in every mode that skips edges (`arm_edge_writers!`).
+        if let Some(&(last, _)) = self.edge_block_write_pairs.last() {
+            let len = last as usize + 1;
+            self.armed_output_bitmap = vec![0u64; len.div_ceil(64)];
+            self.armed_output_ranges = vec![(0, 0); len];
+            self.armed_output_blocks
+                .reserve(self.edge_block_write_pairs.len());
+            for writers in self.edge_block_write_pairs.chunk_by(|a, b| a.0 == b.0) {
+                let sid = writers[0].0 as usize;
+                let lo = self.armed_output_blocks.len() as u32;
+                self.armed_output_blocks
+                    .extend(writers.iter().map(|&(_, bi)| bi));
+                self.armed_output_ranges[sid] = (lo, self.armed_output_blocks.len() as u32);
+                self.armed_output_bitmap[sid >> 6] |= 1u64 << (sid & 63);
+            }
+        }
         if !self.armed_edge || !self.event_skip {
             return;
         }
@@ -3131,12 +3281,14 @@ impl Simulator {
         found
     }
 
-    /// Lift a force on cell `id` so a replacing force's own write lands.
+    /// Lift a force on cell `id`, part forces included, so a replacing
+    /// force's own write lands and holds every bit (§10.6.2).
     pub(super) fn unforce_cell(&mut self, id: usize) {
         if is_packed_id(id) {
             self.packed.release_forced(id);
         } else {
             self.forced_signals.remove(&id);
+            self.partial_forces.remove(&id);
             self.ctl_note_external_write(id);
         }
     }

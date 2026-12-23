@@ -1266,6 +1266,7 @@ impl Simulator {
             // guarded write below lands, then re-arm with the new value.
             if let HdlObj::Slot(id) = t.obj {
                 self.unforce_cell(id);
+                self.force_active_ids.insert(id);
             }
             self.forced_names.remove(&t.key);
             self.remove_active_force_expr(&t.key);
@@ -1309,6 +1310,9 @@ impl Simulator {
             HdlObj::Named(_) => None,
         };
         self.release_override(Some((t.key.as_str(), id)));
+        if let Some(id) = id {
+            self.resume_proc_assign(id);
+        }
         true
     }
 }

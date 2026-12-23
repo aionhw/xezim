@@ -553,6 +553,15 @@ impl Simulator {
             self.assign_value(&lhs, val);
             return prev != self.ref_alias_peek(storage);
         }
+        // §13.5.2, §23.3.3: the store reaches the variable behind a forced
+        // port before the compare with the table (see `note_port_store`).
+        if !self.forced_signals.is_empty()
+            && let Some(&id) = self.signal_name_to_id.get(storage)
+            && self.forced_signals.contains_key(&id)
+        {
+            let whole = val.resize(self.signal_widths[id]);
+            self.note_port_store(id, 0, &whole, None);
+        }
         let prev = self.get_signal_value_by_name(storage);
         self.set_signal_value_by_name(storage, val.clone());
         prev.as_ref() != self.get_signal_value_by_name(storage).as_ref()

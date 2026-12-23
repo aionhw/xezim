@@ -133,6 +133,8 @@ mod elaboration_runaway_guards;
 mod escaped_identifier_matches_nonescaped;
 #[path = "misc/event_argument.rs"]
 mod event_argument;
+#[path = "misc/flop_rearm.rs"]
+mod flop_rearm;
 #[path = "misc/loop_runs_past_ten_million.rs"]
 mod loop_runs_past_ten_million;
 #[path = "misc/for_loop_var_declaration.rs"]
@@ -141,6 +143,10 @@ mod for_loop_var_declaration;
 mod force_assign_override_restore;
 #[path = "misc/force_release_semantics.rs"]
 mod force_release_semantics;
+#[path = "misc/force_select_of_element_member.rs"]
+mod force_select_of_element_member;
+#[path = "misc/force_variable_part.rs"]
+mod force_variable_part;
 #[path = "misc/foreach_loop_variable_count.rs"]
 mod foreach_loop_variable_count;
 #[path = "misc/forever_break_continue.rs"]
@@ -285,6 +291,8 @@ mod parameter_value_references;
 mod parser_gaps2;
 #[path = "misc/parser_stmt_gaps.rs"]
 mod parser_stmt_gaps;
+#[path = "misc/part_force_on_variable_storage.rs"]
+mod part_force_on_variable_storage;
 #[path = "misc/part_select_constant_bounds.rs"]
 mod part_select_constant_bounds;
 #[path = "misc/part_select_negative_bound_compiled.rs"]
@@ -789,6 +797,8 @@ mod percent_t_default_units;
 mod sdf_receiver_bits_hdl_delay;
 #[path = "misc/continuous_assign_time_scope.rs"]
 mod continuous_assign_time_scope;
+#[path = "misc/release_member_of_packed_element.rs"]
+mod release_member_of_packed_element;
 #[path = "misc/lifetime_virtual_interface.rs"]
 mod lifetime_virtual_interface;
 

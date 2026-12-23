@@ -85,7 +85,10 @@ use serde::ser::{SerializeSeq, Serializer};
 // §9.4.3, §7.8: ClassLayout::coll_write_bits (saved with inst_templates).
 // §12.7.3: a foreach whose body waits retains its struct-keyed loop variable.
 // §8.9: Simulator::has_static_class_arrays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x48";
+// §4.9.4: Simulator::armed_output_*.
+// §10.6.2, §23.3.3: PartialForce::variable and ::stored. §10.6.1, §10.6.2:
+// Simulator::untracked_override_write and the release_* counters.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4a";
 
 #[derive(Default)]
 struct Session {
@@ -1476,6 +1479,9 @@ checkpoint_state!(
     armed_input_blocks,
     armed_input_masks,
     armed_input_ranges,
+    armed_output_bitmap,
+    armed_output_blocks,
+    armed_output_ranges,
     array_elem_ids,
     array_local_packed_dims,
     assert_ctl,
@@ -1810,6 +1816,7 @@ checkpoint_state!(
     persisted_method_context_hash,
     pid_src_file,
     plain_class_types,
+    port_shadow_none,
     preponed_ids,
     prev_val,
     prev_wide,
@@ -1892,6 +1899,9 @@ checkpoint_state!(
     ref_identity_stack,
     ref_park_flags,
     ref_redirect_hot,
+    release_index_evals,
+    release_noop_skips,
+    release_target_walks,
     return_flag,
     return_value,
     rng,
@@ -2013,6 +2023,7 @@ checkpoint_state!(
     typedef_target_cache,
     typeref_class_memo,
     udp_runtime,
+    untracked_override_write,
     var_class_types,
     var_container_types,
     var_type_args,

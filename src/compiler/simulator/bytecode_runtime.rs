@@ -3974,7 +3974,7 @@ impl Simulator {
                 Insn::NbaAssignConst(b_nba_assign_const2) => {let (sig_id, k, _width) = (&b_nba_assign_const2.signal_id, &b_nba_assign_const2.val, &b_nba_assign_const2.width);
                     let sig_id = &(*sig_id as usize);
                     // Const pre-resized at fuse time: compare, clone only on change.
-                    if let Some(i) = self.nba_fast_index.get(*sig_id) {
+                    if let Some(i) = self.nba_slot(*sig_id) {
                         // §10.4.2 last-write-wins. A value already QUEUED for
                         // this signal in this time step is what it will become,
                         // so the elision below must not compare against
@@ -4133,7 +4133,7 @@ impl Simulator {
                     // signal is what it will become, so the elision must not
                     // compare against the stale signal_table value — overwrite
                     // the queued entry instead.
-                    if let Some(i) = self.nba_fast_index.get(*sig_id) {
+                    if let Some(i) = self.nba_slot(*sig_id) {
                         self.nba_fast[i].value = val;
                         self.nba_fast[i].mask = None;
                     } else {
@@ -4185,7 +4185,7 @@ impl Simulator {
                     let Some(idx) = self.signal_table[*idx_sig as usize].to_index() else {
                         let val = miss_val();
                         let sig_id = *sig_id as usize;
-                        if let Some(i) = self.nba_fast_index.get(sig_id) {
+                        if let Some(i) = self.nba_slot(sig_id) {
                             self.nba_fast[i].value = val;
                             self.nba_fast[i].mask = None;
                         } else if self.signal_table[sig_id] != val || !self.nba_queue.is_empty() {
@@ -4218,7 +4218,7 @@ impl Simulator {
                         None => miss_val(),
                     };
                     let sig_id = *sig_id as usize;
-                    if let Some(i) = self.nba_fast_index.get(sig_id) {
+                    if let Some(i) = self.nba_slot(sig_id) {
                         self.nba_fast[i].value = val;
                         self.nba_fast[i].mask = None;
                     } else {
@@ -4267,7 +4267,7 @@ impl Simulator {
                     }
                     if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             let (base_v, base_x) = target.raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
@@ -4303,7 +4303,7 @@ impl Simulator {
                                 mask: Some(nba_mask),
                             });
                         }
-                    } else if let Some(i) = self.nba_fast_index.get(id) {
+                    } else if let Some(i) = self.nba_slot(id) {
                         let target = &mut self.nba_fast[i].value;
                         target.copy_bits_from(low as usize, &val, 0, w as usize);
                         nba_mask_union_range(
@@ -4382,7 +4382,7 @@ impl Simulator {
                         });
                     } else if self.signal_widths[id] <= 64 && !self.signal_real[id] {
                         let (src_v, src_x) = val.raw_bits();
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             let (base_v, base_x) = target.raw_bits();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
@@ -4412,7 +4412,7 @@ impl Simulator {
                             });
                         }
                     } else {
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
                             target.copy_bits_from(low as usize, &val, 0, copy_count);
                             nba_mask_union_range(
@@ -4443,7 +4443,7 @@ impl Simulator {
                             self.vm_regs[*val_reg as usize].get_bit(0),
                             self.signal_two_state.get(id).copied().unwrap_or(false),
                         );
-                        if let Some(i) = self.nba_fast_index.get(id) {
+                        if let Some(i) = self.nba_slot(id) {
                             self.nba_fast[i].value.set_bit(idx, bit);
                             nba_mask_union_bit(&mut self.nba_fast[i], self.signal_widths[id], idx);
                         } else {
@@ -4554,14 +4554,17 @@ impl Simulator {
                     // honors this, but the raw-bit fast path below writes
                     // `signal_table` directly — so an edge/procedural block's
                     // blocking assign overrode a force. Treat a forced target as
-                    // already handled (drop the write on BOTH paths).
-                    let mut handled =
+                    // already handled (drop the write on BOTH paths), except a
+                    // variable forced only in part: its other bits take the
+                    // store, through `write_sig!` on the slow path (§10.6.2).
+                    let forced =
                         !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id);
+                    let mut handled = forced && !self.partly_forced_variable(id);
                     // Fast inline path for <=64-bit signals (including 2-state
                     // targets, coercing X/Z -> 0 before change detection).
                     let dst_two_state = self.signal_two_state.get(id).copied().unwrap_or(false);
                     let src_ref = &self.vm_regs[*val_reg as usize];
-                    if !handled
+                    if !forced
                         // Step 9e: width 0 (a class-handle signal — the plan
                         // widths of class formals are 0) must skip the raw-bit
                         // fast path: the mask degenerates to 0 and the write
@@ -4636,6 +4639,11 @@ impl Simulator {
                     }
                     if !handled {
                         let val = self.fit_value_to_signal(id, &self.vm_regs[*val_reg as usize]);
+                        if forced {
+                            // §23.3.3: before the compare (see
+                            // `note_port_store`).
+                            self.note_port_store(id, 0, &val, None);
+                        }
                         if self.signal_table[id] != val {
                             if !self.dirty_signals[id] {
                                 self.dirty_signals[id] = true;
@@ -4758,10 +4766,20 @@ impl Simulator {
                             self.signal_two_state.get(id).copied().unwrap_or(false),
                         );
                         // §10.6.2: a forced signal keeps its forced value
-                        // (this writes the table directly, past `write_sig!`).
+                        // (this writes the table directly, past `write_sig!`),
+                        // and a variable forced only in part takes the bit
+                        // unless it is one of the forced ones.
                         let forced = !self.forced_signals.is_empty()
                             && self.forced_signals.contains_key(&id);
-                        if !forced && idx < self.signal_widths[id] as usize {
+                        if forced {
+                            if idx < self.signal_widths[id] as usize
+                                && self.partly_forced_variable(id)
+                            {
+                                let mut piece = Value::new(1);
+                                piece.set_bit(0, bit);
+                                self.store_partly_forced(id, idx, &piece);
+                            }
+                        } else if idx < self.signal_widths[id] as usize {
                             let cur = self.signal_table[id].get_bit(idx);
                             if cur != bit {
                                 self.signal_table[id].set_bit(idx, bit);
@@ -4797,8 +4815,12 @@ impl Simulator {
                     // whole-signal branch below drops the write in
                     // `write_sig!`; the partial ones write the table
                     // directly, so check here (one branch when nothing is
-                    // forced, as in `write_sig!`).
+                    // forced, as in `write_sig!`). A variable forced only in
+                    // part takes the store on its other bits.
                     if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+                        if self.partly_forced_variable(id) {
+                            self.store_partly_forced(id, low as usize, &val);
+                        }
                         pc += 1;
                         continue;
                     }
@@ -4901,6 +4923,9 @@ impl Simulator {
                     // §10.6.2: a forced signal keeps its forced value, as in
                     // `BlockingAssignRange`.
                     if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+                        if self.partly_forced_variable(id) {
+                            self.store_partly_forced(id, low as usize, &val);
+                        }
                         pc += 1;
                         continue;
                     }
@@ -5107,7 +5132,7 @@ impl Simulator {
                                 let (bv, bx) = val.raw_bits();
                                 self.queue_packed_nba(eid, bv, bx);
                             }
-                        } else if let Some(i) = self.nba_fast_index.get(eid) {
+                        } else if let Some(i) = self.nba_slot(eid) {
                             self.nba_fast[i].value = val;
                             self.nba_fast[i].mask = None;
                         } else {
@@ -5248,7 +5273,7 @@ impl Simulator {
                             // current value while an earlier NBA sat queued.
                             let mut v = val.resize_for_assign(sig_w);
                             v.is_signed = self.signal_signed[eid];
-                            if let Some(i) = self.nba_fast_index.get(eid) {
+                            if let Some(i) = self.nba_slot(eid) {
                                 self.nba_fast[i].value = v;
                                 self.nba_fast[i].mask = None;
                             } else {
@@ -5265,7 +5290,7 @@ impl Simulator {
                                 });
                             }
                         } else {
-                            if let Some(i) = self.nba_fast_index.get(eid) {
+                            if let Some(i) = self.nba_slot(eid) {
                                 let target = &mut self.nba_fast[i].value;
                                 for bit_pos in low..=high_eff {
                                     target.set_bit(
@@ -5409,10 +5434,15 @@ impl Simulator {
                         // §10.6.2: a forced element keeps its forced value. The
                         // partial store below writes the table directly, past
                         // `write_sig!`, so check here as `BlockingAssignRange`
-                        // does (one branch when nothing is forced). A packed
-                        // cell's own store keeps its force.
+                        // does (one branch when nothing is forced), and store
+                        // into the other bits of an element forced only in
+                        // part as it does. A packed cell's own store keeps its
+                        // force.
                         if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&eid)
                         {
+                            if self.partly_forced_variable(eid) {
+                                self.store_partly_forced(eid, low as usize, &val);
+                            }
                             pc += 1;
                             continue;
                         }

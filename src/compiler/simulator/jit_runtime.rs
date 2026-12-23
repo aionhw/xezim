@@ -88,11 +88,12 @@ impl Simulator {
         let sig_w = self.signal_widths[id];
         let w = if width == 0 { sig_w } else { width };
         let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
+        let forced = !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id);
         // No-change fast exit on raw planes — the overwhelmingly common case
         // in a settled design — before any Value is built. Only exact-width
         // Inline storage takes it; everything else falls through to the
         // full compare (resize semantics, Wide, real).
-        if w == sig_w {
+        if w == sig_w && !forced {
             if let Some([ov, ox]) = self.signal_inline_bits.get(id) {
                 if *ov == val_bits & mask && *ox == xz_bits & mask {
                     return;
@@ -108,6 +109,10 @@ impl Simulator {
             new_val = new_val.resize(sig_w);
         }
         new_val.is_signed = self.signal_signed[id];
+        if forced {
+            // §23.3.3: before the compare (see `note_port_store`).
+            self.note_port_store(id, 0, &new_val, None);
+        }
         if self.signal_table[id] != new_val {
             self.mark_dirty_id(id);
             write_sig!(self, id, new_val);
@@ -133,6 +138,10 @@ impl Simulator {
             new_val = new_val.resize(sig_w);
         }
         new_val.is_signed = self.signal_signed[id];
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            // §23.3.3: before the compare (see `note_port_store`).
+            self.note_port_store(id, 0, &new_val, None);
+        }
         if self.signal_table[id] != new_val {
             self.mark_dirty_id(id);
             write_sig!(self, id, new_val);
@@ -172,8 +181,10 @@ impl Simulator {
         // Unchanged-elision, mirroring the interpreter's NbaAssign arm: a
         // value already equal to the signal is not queued — UNLESS an entry
         // for this id is already pending, where §10.4.2 last-write-wins
-        // requires superseding it.
-        if w == sig_w {
+        // requires superseding it, or a force holds the signal, whose table
+        // value is the forced one (§23.3.3, see `note_port_store`).
+        if w == sig_w && (self.forced_signals.is_empty() || !self.forced_signals.contains_key(&id))
+        {
             if let Some([ov, ox]) = self.signal_inline_bits.get(id) {
                 if *ov == val_bits & mask
                     && *ox == xz_bits & mask
@@ -307,7 +318,7 @@ impl Simulator {
         if oob_write_discard(high as i64, low as i64, sig_w) {
             return;
         }
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             let target = &mut self.nba_fast[i].value;
             for bit_pos in low..=high_eff {
                 target.set_bit(bit_pos as usize, val.get_bit((bit_pos - low) as usize));
@@ -355,7 +366,7 @@ impl Simulator {
             (0, _) => LogicBit::X,
             _ => LogicBit::Z,
         };
-        if let Some(i) = self.nba_fast_index.get(id) {
+        if let Some(i) = self.nba_slot(id) {
             self.nba_fast[i].value.set_bit(idx, bit);
             if let Some(existing_mask) = &mut self.nba_fast[i].mask {
                 if existing_mask.width != self.signal_widths[id] {
@@ -404,12 +415,6 @@ impl Simulator {
         if id >= self.signal_table.len() {
             return;
         }
-        // §10.6.2: a forced signal keeps its forced value. The paths below
-        // write the table directly, past `write_sig!`, so check here as the
-        // VM's `BlockingAssignRange` does.
-        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
-            return;
-        }
         // §6.11.1/§6.11.2: 2-state signals drop X/Z -> 0 on partial writes too.
         if xz_bits != 0 && self.signal_two_state.get(id).copied().unwrap_or(false) {
             val_bits &= !xz_bits;
@@ -417,6 +422,19 @@ impl Simulator {
         }
         let (low, high) = if hi >= lo { (lo, hi) } else { (hi, lo) };
         let w = high - low + 1;
+        // §10.6.2: a forced signal keeps its forced value. The paths below
+        // write the table directly, past `write_sig!`, so check here as the
+        // VM's `BlockingAssignRange` does, and store into the other bits of
+        // a variable forced only in part as it does.
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            if self.partly_forced_variable(id) {
+                let pw = w.min(64);
+                let m = if pw >= 64 { u64::MAX } else { (1u64 << pw) - 1 };
+                let piece = Value::from_inline(val_bits & m, xz_bits & m, pw);
+                self.store_partly_forced(id, low as usize, &piece);
+            }
+            return;
+        }
         let sig_w = self.signal_widths[id];
         // Word path: masked insert on the raw planes when everything fits
         // one u64 — replaces the per-bit get_bit/set_bit loop (which was a
@@ -596,6 +614,10 @@ impl Simulator {
             resized.is_signed = self.signal_signed[id];
             resized
         };
+        // §23.3.3: before the compare (see `note_port_store`).
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            self.note_port_store(id, 0, &resized, None);
+        }
         let changed = self.signal_table[id] != resized;
         if changed {
             write_sig!(self, id, resized);
