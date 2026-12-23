@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Size a cast to a typedef of the enclosing class (`o_t'(v)`) by the
+  class's parameters and constants, also in constraints. It was one bit
+  wide (§6.18, §6.24.1, §8.25).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
