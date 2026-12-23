@@ -1064,6 +1064,8 @@ mod submodule_struct_array_member_writes;
 #[path = "types/loop_variable_from_x.rs"]
 mod loop_variable_from_x;
 
+#[path = "types/sized_select_bounds.rs"]
+mod sized_select_bounds;
 #[path = "types/assign_ext_like_and_patterns.rs"]
 mod assign_ext_like_and_patterns;
 #[path = "types/ch6_perf_memory_arch.rs"]
