@@ -954,6 +954,7 @@ mod virtual_interfaces;
 mod waveforms;
 mod assert_ctl;
 mod code_cov;
+mod fsm_cov;
 mod dpi_export;
 mod dpi_task;
 pub(crate) use dpi_task::run_on_simulation_stack;
@@ -990,11 +991,13 @@ pub use checkpoint::{
     set_restore as set_checkpoint_restore, set_save_at as set_checkpoint_save_at,
 };
 pub(crate) use code_cov::{
-    COND_FN as COV_COND_FN, HIT_TASK as COV_HIT_TASK, marker_id as cov_marker_id,
+    COND_FN as COV_COND_FN, FSM_TASK as COV_FSM_TASK, HIT_TASK as COV_HIT_TASK,
+    marker_id as cov_marker_id,
 };
 pub use code_cov::{
-    CodeCoverage, KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
-    parse_kinds as parse_code_coverage_kinds, set_code_coverage, set_coverage_db_path,
+    CodeCoverage, KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_FSM_STATE,
+    KIND_FSM_TRANSITION, KIND_STATEMENT, KIND_TOGGLE, parse_kinds as parse_code_coverage_kinds,
+    set_code_coverage, set_coverage_db_path,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};

@@ -162,9 +162,17 @@ fn bare_names_and_dash_c() {
 #[test]
 fn coverage_type_lists() {
     use xezim::compiler::simulator::{
-        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_FSM_STATE, KIND_FSM_TRANSITION,
+        KIND_STATEMENT, KIND_TOGGLE,
     };
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
+    let all = KIND_STATEMENT
+        | KIND_BRANCH
+        | KIND_TOGGLE
+        | KIND_CONDITION
+        | KIND_EXPRESSION
+        | KIND_FSM_STATE
+        | KIND_FSM_TRANSITION;
+    let fsm = KIND_FSM_STATE | KIND_FSM_TRANSITION;
     let none = String::new();
     assert_eq!(coverage_types("all"), Some((all, none.clone())));
     assert_eq!(coverage_types("ALL"), Some((all, none.clone())));
@@ -180,8 +188,9 @@ fn coverage_type_lists() {
     assert_eq!(coverage_types("T"), Some((KIND_TOGGLE, none.clone())));
     assert_eq!(
         coverage_types("B:E:F:U:e"),
-        Some((KIND_STATEMENT | KIND_BRANCH | KIND_EXPRESSION, "f".to_string()))
+        Some((KIND_STATEMENT | KIND_BRANCH | KIND_EXPRESSION | fsm, none.clone()))
     );
+    assert_eq!(coverage_types("F"), Some((fsm, none.clone())));
     assert_eq!(coverage_types("U"), Some((0, none)));
     for bad in ["", "tb", "B:", ":T", "B,T", "x", "t.sv", "+cover=s"] {
         assert_eq!(coverage_types(bad), None, "{}", bad);
@@ -206,12 +215,14 @@ fn coverage_types_never_take_a_source_file() {
         (
             d.clone(),
             &["-f", "cfg/all.f"][..],
-            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\", \
+             \"fsm_state\", \"fsm_transition\"",
         ),
         (
             d.join("cfg"),
             &["-coverage", "all"],
-            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\"",
+            "\"statement\", \"branch\", \"toggle\", \"condition\", \"expression\", \
+             \"fsm_state\", \"fsm_transition\"",
         ),
         (d.clone(), &["-f", "cfg/toggle.f"], "\"toggle\""),
     ] {

@@ -213,7 +213,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_CODE_COVERAGE",
-        "Coverage: collect code coverage, like --code-coverage=<kinds> (stmt,branch,toggle,condition,expression,all); the flag wins",
+        "Coverage: collect code coverage, like --code-coverage=<kinds> (stmt,branch,toggle,condition,expression,fsm,fsm_state,fsm_transition,all); the flag wins",
     ),
     (
         "XEZIM_COMB_GRAPH",
