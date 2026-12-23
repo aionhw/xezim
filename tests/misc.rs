@@ -93,6 +93,8 @@ mod clocked_loop_case_nest_compiled;
 mod code_coverage;
 #[path = "misc/condition_coverage.rs"]
 mod condition_coverage;
+#[path = "misc/expression_coverage.rs"]
+mod expression_coverage;
 #[path = "misc/comb_regvar_loop_fallback.rs"]
 mod comb_regvar_loop_fallback;
 #[path = "misc/compiled_write_path_gates.rs"]

@@ -21,8 +21,9 @@ pub const KIND_STATEMENT: u8 = 1;
 pub const KIND_BRANCH: u8 = 2;
 pub const KIND_TOGGLE: u8 = 4;
 pub const KIND_CONDITION: u8 = 8;
+pub const KIND_EXPRESSION: u8 = 16;
 /// Result names of the kinds, bit `i` of a kind mask naming entry `i`.
-const KIND_NAMES: [&str; 4] = ["statement", "branch", "toggle", "condition"];
+const KIND_NAMES: [&str; 5] = ["statement", "branch", "toggle", "condition", "expression"];
 type Tallies = [Tally; KIND_NAMES.len()];
 
 /// `$__xz_cov(<n>)`: counts counter `n` (a statement or a branch arm).
@@ -73,7 +74,8 @@ pub(crate) fn code_coverage() -> Option<CodeCoverage> {
 }
 
 /// The kinds a `--code-coverage` list names: `stmt` (or `statement`, `s`),
-/// `branch` (`b`), `toggle` (`t`) or `all`, separated by commas.
+/// `branch` (`b`), `toggle` (`t`), `condition` (`c`) or `expression` (`e`),
+/// separated by commas.
 pub fn parse_kinds(spec: &str) -> Result<u8, String> {
     let mut kinds = 0u8;
     for k in spec.split(',').map(str::trim).filter(|k| !k.is_empty()) {
@@ -82,10 +84,13 @@ pub fn parse_kinds(spec: &str) -> Result<u8, String> {
             "branch" | "b" => KIND_BRANCH,
             "toggle" | "t" => KIND_TOGGLE,
             "condition" | "cond" | "c" => KIND_CONDITION,
-            "all" => KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION,
+            "expression" | "expr" | "e" => KIND_EXPRESSION,
+            "all" => {
+                KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION
+            }
             _ => {
                 return Err(format!(
-                    "unknown code coverage kind '{}' (want stmt, branch, toggle, condition or all)",
+                    "unknown code coverage kind '{}' (want stmt, branch, toggle, condition, expression or all)",
                     k
                 ));
             }
@@ -194,6 +199,17 @@ struct ConditionSite {
     true_counter: u32,
     false_counter: u32,
     false_includes_true: bool,
+}
+
+/// One boolean subexpression used outside a control-flow guard: a paired
+/// `true` / `false` counter on the same `$__xz_covc` runtime path.
+#[derive(serde::Serialize)]
+struct ExpressionSite {
+    scope: u32,
+    span: Span,
+    kind: &'static str,
+    true_counter: u32,
+    false_counter: u32,
 }
 
 /// One 64-bit word of a tracked signal, as toggle coverage last saw it.
@@ -339,6 +355,7 @@ pub(crate) struct CodeCov {
     stmts: Vec<StmtSite>,
     branches: Vec<BranchSite>,
     conditions: Vec<ConditionSite>,
+    expressions: Vec<ExpressionSite>,
     counters: u32,
     /// Continuous assignment (origin span start, end, scope) -> its counter.
     ca_counter: HashMap<(usize, usize, String), u32>,
@@ -586,6 +603,7 @@ impl Instr<'_> {
             StatementKind::BlockingAssign { lvalue, mut rvalue } => {
                 self.count(span, "statement", out);
                 self.expr(&mut rvalue);
+                self.expression(&mut rvalue, "assign");
                 out.push(rebuilt(StatementKind::BlockingAssign { lvalue, rvalue }));
             }
             StatementKind::NonblockingAssign {
@@ -595,6 +613,7 @@ impl Instr<'_> {
             } => {
                 self.count(span, "statement", out);
                 self.expr(&mut rvalue);
+                self.expression(&mut rvalue, "assign");
                 out.push(rebuilt(StatementKind::NonblockingAssign {
                     lvalue,
                     delay,
@@ -622,6 +641,7 @@ impl Instr<'_> {
             StatementKind::Return(Some(mut e)) => {
                 self.count(span, "statement", out);
                 self.expr(&mut e);
+                self.expression(&mut e, "return");
                 out.push(rebuilt(StatementKind::Return(Some(e))));
             }
             kind => {
@@ -932,6 +952,71 @@ impl Instr<'_> {
         );
     }
 
+    /// Instrument the boolean subexpressions in a value-producing expression,
+    /// outside the control-flow guards covered by condition coverage.
+    fn expression(&mut self, e: &mut Expression, label: &'static str) {
+        if self.kinds & KIND_EXPRESSION == 0 {
+            return;
+        }
+        self.probe_expression(e, label);
+    }
+
+    fn probe_expression(&mut self, e: &mut Expression, label: &'static str) {
+        let splits = matches!(
+            e.kind,
+            ExprKind::Binary {
+                op: BinaryOp::LogAnd | BinaryOp::LogOr,
+                ..
+            } | ExprKind::Unary {
+                op: UnaryOp::LogNot,
+                ..
+            } | ExprKind::Paren(_)
+        );
+        if splits {
+            match &mut e.kind {
+                ExprKind::Binary { left, right, .. } => {
+                    self.probe_expression(left, label);
+                    self.probe_expression(right, label);
+                    self.wrap_expression(e, "logical");
+                }
+                ExprKind::Unary { operand, .. } => {
+                    self.probe_expression(operand, label);
+                    self.wrap_expression(e, "logical");
+                }
+                ExprKind::Paren(inner) => self.probe_expression(inner, label),
+                _ => {}
+            }
+        } else if Self::atomic_condition(e) {
+            self.wrap_expression(e, label);
+        }
+    }
+
+    fn expression_site(&mut self, span: Span, label: &'static str) -> (u32, u32) {
+        let t = self.counter();
+        let f = self.counter();
+        self.cov.expressions.push(ExpressionSite {
+            scope: self.scope,
+            span,
+            kind: label,
+            true_counter: t,
+            false_counter: f,
+        });
+        (t, f)
+    }
+
+    fn wrap_expression(&mut self, e: &mut Expression, label: &'static str) {
+        let (t, _) = self.expression_site(e.span, label);
+        let cspan = e.span;
+        let expr = std::mem::replace(e, Expression::new(ExprKind::Empty, cspan));
+        *e = Expression::new(
+            ExprKind::SystemCall(Box::new(SystemCallData {
+                name: COND_FN.to_string(),
+                args: vec![number(t, cspan), expr],
+            })),
+            cspan,
+        );
+    }
+
     /// Wrap the condition of every `?:` in `e` (see `COND_FN`). Stops at
     /// system calls, whose arguments some tasks read by shape.
     fn expr(&mut self, e: &mut Expression) {
@@ -1096,6 +1181,16 @@ struct ConditionRow {
 }
 
 #[derive(Clone)]
+struct ExpressionRow {
+    file: String,
+    line: u32,
+    start: usize,
+    kind: &'static str,
+    true_count: u64,
+    false_count: u64,
+}
+
+#[derive(Clone)]
 struct ToggleRow {
     name: String,
     rise: Vec<u32>,
@@ -1109,6 +1204,7 @@ struct Report {
     stmts: Vec<StmtRow>,
     branches: Vec<BranchRow>,
     conditions: Vec<ConditionRow>,
+    expressions: Vec<ExpressionRow>,
     toggles: Vec<ToggleRow>,
 }
 
@@ -1172,6 +1268,10 @@ impl Report {
             t[3].total += 2;
             t[3].covered += (c.true_count > 0) as u64 + (c.false_count > 0) as u64;
         }
+        for e in &self.expressions {
+            t[4].total += 2;
+            t[4].covered += (e.true_count > 0) as u64 + (e.false_count > 0) as u64;
+        }
         t
     }
 
@@ -1225,6 +1325,20 @@ impl Report {
             }
         }
         self.conditions = merged;
+        self.expressions.sort_by(|a, b| {
+            (&a.file, a.line, a.start, a.kind).cmp(&(&b.file, b.line, b.start, b.kind))
+        });
+        let mut merged: Vec<ExpressionRow> = Vec::with_capacity(self.expressions.len());
+        for e in self.expressions.drain(..) {
+            match merged.last_mut() {
+                Some(m) if m.file == e.file && m.start == e.start && m.kind == e.kind => {
+                    m.true_count += e.true_count;
+                    m.false_count += e.false_count;
+                }
+                _ => merged.push(e),
+            }
+        }
+        self.expressions = merged;
         self.toggles.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
@@ -1234,6 +1348,7 @@ impl Report {
         self.stmts.extend(o.stmts.iter().cloned());
         self.branches.extend(o.branches.iter().cloned());
         self.conditions.extend(o.conditions.iter().cloned());
+        self.expressions.extend(o.expressions.iter().cloned());
         let mut by_name: HashMap<String, usize> = self
             .toggles
             .iter()
@@ -1326,6 +1441,22 @@ impl Report {
             }
             out.push_str("],\n");
         }
+        if kinds & KIND_EXPRESSION != 0 {
+            out.push_str(&format!("{}\"expressions\": [", indent));
+            for (i, e) in self.expressions.iter().enumerate() {
+                out.push_str(&format!(
+                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"true\": {}, \"false\": {}}}",
+                    if i == 0 { "" } else { ", " },
+                    json_escape(&e.file),
+                    e.line,
+                    e.start,
+                    e.kind,
+                    e.true_count,
+                    e.false_count
+                ));
+            }
+            out.push_str("],\n");
+        }
         if kinds & KIND_TOGGLE != 0 {
             out.push_str(&format!("{}\"toggles\": [", indent));
             let list32 = |v: &[u32]| {
@@ -1387,6 +1518,7 @@ impl Simulator {
             stmts: Vec::new(),
             branches: Vec::new(),
             conditions: Vec::new(),
+            expressions: Vec::new(),
             counters: 0,
             ca_counter: HashMap::default(),
             inst_paths: inst_paths.clone(),
@@ -1396,7 +1528,7 @@ impl Simulator {
         // `compile` and `build_comb_entries` take them (`cov_initial`,
         // `cov_contassign`): most of them are still lazy here, and building
         // them early would change the order and the passes they go through.
-        if kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION) != 0 {
+        if kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION | KIND_EXPRESSION) != 0 {
             let mut program = std::mem::take(&mut self.module.program_initial_blocks);
             for ib in program.iter_mut() {
                 if let Some(sc) =
@@ -1547,7 +1679,7 @@ impl Simulator {
             return ib;
         };
         let kinds = cov.kinds;
-        if kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION) != 0
+        if kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION | KIND_EXPRESSION) != 0
             && !Self::cov_synthesized_initial(&ib.stmt)
         {
             let paths = std::mem::take(&mut cov.inst_paths);
@@ -1598,6 +1730,7 @@ impl Simulator {
             scope: sc,
         };
         ins.expr(&mut ca.rhs);
+        ins.expression(&mut ca.rhs, "assign");
         let mut counter = None;
         if kinds & KIND_STATEMENT != 0 {
             let key = (span.start as usize, span.end as usize, scope);
@@ -2183,6 +2316,18 @@ impl Simulator {
                 } else {
                     count(c.false_counter)
                 },
+            });
+        }
+        for e in &cov.expressions {
+            let src = cov.scopes[e.scope as usize].src;
+            let (file, line) = lines.locate(e.span, src).unwrap_or_default();
+            reports[e.scope as usize].expressions.push(ExpressionRow {
+                file,
+                line,
+                start: e.span.start as usize,
+                kind: e.kind,
+                true_count: count(e.true_counter),
+                false_count: count(e.false_counter),
             });
         }
         if let Some(t) = &cov.toggle {
