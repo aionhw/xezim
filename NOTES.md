@@ -417,6 +417,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   delayed nonblocking updates without splitting their queue. Event-floor
   micro-benchmarks (`bench/event_floor/`) run 4–13% fewer instructions per
   wake.
+- Lower it further: a lean edge pass for a detect over a few changed signals,
+  no call into an idle region drain, a FIFO for delayed nonblocking updates
+  scheduled in time order, and no Active-region pass over a time step that
+  only commits delayed updates. The event-floor micro-benchmarks run 10–32%
+  fewer instructions per wake (`XEZIM_EDGE_SMALL_PASS=0` and
+  `XEZIM_QUIET_TICK=0` turn the first and last off for A/B checks).
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
