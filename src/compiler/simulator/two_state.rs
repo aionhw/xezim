@@ -8302,6 +8302,8 @@ impl Simulator {
         self.edge_block_parallel.clear();
         self.edge_block_scope.clear();
         self.edge_block_needs_hint.clear();
+        self.edge_block_reads_timescale.clear();
+        self.edge_block_ts_exp.clear();
         self.edge_block_light.clear();
         self.edge_block_insn_len.clear();
 
@@ -8339,25 +8341,41 @@ impl Simulator {
         }
 
         for (idx, cb) in self.compiled_edge_blocks.iter().enumerate() {
-            let has_fallback = cb.as_ref().is_some_and(|cb| {
-                cb.instructions.iter().any(|insn| {
-                    matches!(
+            // A time read or a delayed write reads only the executing scope's
+            // timescale (§3.14.2, §20.3): the block needs its scope installed
+            // as `timescale_scope_override`, not the name-resolution set-up
+            // of an AST fallback.
+            let is_timescale_insn = |insn: &super::bytecode::Insn| {
+                matches!(
+                    insn,
+                    super::bytecode::Insn::TimeRead(..)
+                        | super::bytecode::Insn::NbaAssignDelayedReg(..)
+                )
+            };
+            let mut has_timescale_insn = false;
+            let mut has_scope_fallback = false;
+            if let Some(cb) = cb.as_ref() {
+                for insn in &cb.instructions {
+                    if is_timescale_insn(insn) {
+                        has_timescale_insn = true;
+                    } else if matches!(
                         insn,
                         super::bytecode::Insn::StmtFallback(..)
                             | super::bytecode::Insn::CovHit(..)
                             | super::bytecode::Insn::EvalExprFallback(..)
-                            | super::bytecode::Insn::TimeRead(..)
                             | super::bytecode::Insn::RealMath(..)
-                            | super::bytecode::Insn::NbaAssignDelayedReg(..)
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
                             | super::bytecode::Insn::AssertImm(..)
                             | super::bytecode::Insn::QualViolation(..)
                             | super::bytecode::Insn::QualCheck(..)
-                    )
-                })
-            });
+                    ) {
+                        has_scope_fallback = true;
+                    }
+                }
+            }
+            let has_fallback = has_timescale_insn || has_scope_fallback;
             // NbaAssignBitDyn and NbaAssignRange read signal_table.clone() in
             // the parallel path and produce a full-register NbaFast entry with
             // only the addressed sub-range modified. When multiple parallel
@@ -8474,6 +8492,7 @@ impl Simulator {
             // Non-compiled blocks (AST-only) always need hint.
             self.edge_block_needs_hint
                 .push(has_fallback || cb.is_none());
+            self.edge_block_reads_timescale.push(has_timescale_insn);
             let has_format = cb.as_ref().is_some_and(|cb| {
                 cb.instructions
                     .iter()

@@ -11,8 +11,7 @@ impl Simulator {
     /// as a huge integer (the old `to_u64()` did, scheduling the continuation
     /// astronomically far out so it never fired and the process was lost).
     pub(in crate::compiler::simulator) fn eval_delay_ticks(&mut self, d: &Expression) -> u64 {
-        let (_, prec_exp) = self.current_timescale_exp();
-        let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);
+        let precision_diff = self.current_precision_diff();
         self.eval_delay_ticks_with_precision(d, precision_diff)
     }
 
@@ -102,8 +101,7 @@ impl Simulator {
         // `compile_nba_intra_delay` admits only ids that fit a `SigId`, so
         // never a `PackedMem` element id.
         debug_assert!(!super::packed_mem::is_packed_id(id));
-        let (_, prec_exp) = self.current_timescale_exp();
-        let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);
+        let precision_diff = self.current_precision_diff();
         let span = crate::ast::Span::new(d.delay_span.0, d.delay_span.1);
         let ticks = self.delay_value_to_ticks_at(delay_val, span, precision_diff);
         if ticks == 0 {

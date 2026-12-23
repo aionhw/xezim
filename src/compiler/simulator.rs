@@ -2741,6 +2741,17 @@ pub struct Simulator {
     /// `current_timescale_exp` (instances and their timescales are fixed
     /// after elaboration).
     timescale_exp_by_scope: RefCell<HashMap<String, (i32, i32)>>,
+    /// While an edge block that reads the timescale runs: the block and its
+    /// scope's timeunit / precision exponents (`edge_block_ts_exp`).
+    /// `current_timescale_exp` answers from it while the installed
+    /// `timescale_scope_override` is still that block's scope, so a compiled
+    /// `<= #d` or `$time` costs no scope-map probe per wake.
+    #[serde(skip)]
+    timescale_block_memo: Option<(usize, (i32, i32))>,
+    /// `secs_to_exp(tick_s)` and the `tick_s` bits it was computed from, so
+    /// a delay's precision difference costs no `log10` per evaluation.
+    #[serde(skip)]
+    tick_exp_cache: Cell<(u64, i32)>,
     /// Scopes resolved to their enclosing instance's module definition, for
     /// the profile (`[PROF] timescale_scope_walks`).
     timescale_scope_walks: Cell<u64>,
@@ -3399,6 +3410,13 @@ pub struct Simulator {
     /// needs `name_resolve_hint` to be set for AST-exec). When false, the
     /// save/restore clone of the RefCell string can be skipped.
     edge_block_needs_hint: Vec<bool>,
+    /// Per edge block: it has a timescale instruction (`TimeRead`,
+    /// `NbaAssignDelayedReg`); its dispatch installs `timescale_block_memo`.
+    edge_block_reads_timescale: Vec<bool>,
+    /// Per edge block, filled on its first dispatch: the timeunit / precision
+    /// exponents of its scope (§3.14.2), as `current_timescale_exp` gives
+    /// them with the block's `timescale_scope_override` installed.
+    edge_block_ts_exp: Vec<Option<(i32, i32)>>,
     /// Per edge block: no fallback, no `Format`, compiled — the block can
     /// neither resolve a bare name nor print `%m`, so the per-firing scope
     /// bookkeeping in `exec_bytecode` (a String clone into

@@ -4266,9 +4266,11 @@ impl Simulator {
                 };
                 let saved_activation_scope = self.activation_scope.replace(Some(activation));
                 self.timescale_scope_override = Some(ts_scope);
+                let saved_memo = self.enter_block_timescale(bi);
                 if !self.exec_bytecode(bi) {
                     self.exec_statement(&blocks[bi].stmt);
                 }
+                self.timescale_block_memo = saved_memo;
                 let pool = &mut self.hint_string_pool;
                 Self::recycle_string(pool, self.timescale_scope_override.take());
                 Self::recycle_string(pool, self.name_resolve_hint.replace(saved_hint));

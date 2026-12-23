@@ -6023,6 +6023,10 @@ impl Simulator {
             }),
             timescale_scope_override: None,
             timescale_exp_by_scope: std::cell::RefCell::default(),
+            timescale_block_memo: None,
+            // NaN bits: never equal to a real `tick_s`, so the first call
+            // computes the exponent.
+            tick_exp_cache: std::cell::Cell::new((u64::MAX, 0)),
             timescale_scope_walks: std::cell::Cell::new(0),
             strength_resolve_scratch: Vec::new(),
             pending_ret_collection: None,
@@ -6160,6 +6164,8 @@ impl Simulator {
                 || std::env::var("XEZIM_EDGE_BLOCK_STATS").ok().as_deref() == Some("1"),
             edge_block_scope: Vec::new(),
             edge_block_needs_hint: Vec::new(),
+            edge_block_reads_timescale: Vec::new(),
+            edge_block_ts_exp: Vec::new(),
             edge_block_light: Vec::new(),
             edge_block_insn_len: Vec::new(),
             vm_regs: Default::default(),

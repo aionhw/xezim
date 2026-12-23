@@ -1481,7 +1481,7 @@ impl Simulator {
         if ticks == 0 {
             return "0".to_string();
         }
-        let tick_exp = Self::secs_to_exp(self.tick_s);
+        let tick_exp = self.tick_exp();
         let mut fs = ticks as i128;
         for _ in 0..(tick_exp + 15).max(0) {
             fs *= 10;

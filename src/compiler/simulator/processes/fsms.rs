@@ -382,7 +382,7 @@ impl Simulator {
                     .copied()
                     .unwrap_or((self.module.timeunit_exp, self.module.timeprecision_exp))
             };
-            prec_exp - Self::secs_to_exp(self.tick_s)
+            prec_exp - self.tick_exp()
         });
         self.fsm_precision_diff = pd;
         // Roadmap step 13: the native form suspends by RETURNING — no VM
@@ -621,7 +621,7 @@ impl Simulator {
 
         let precision_diff = *fast.delay_precision_diff.get_or_insert_with(|| {
             let (_, prec_exp) = self.current_timescale_exp();
-            prec_exp - Self::secs_to_exp(self.tick_s)
+            prec_exp - self.tick_exp()
         });
         let delay = if let Some((compiled, result_reg)) = &fast.compiled_delay {
             let saved_len = self.vm_regs.len();
