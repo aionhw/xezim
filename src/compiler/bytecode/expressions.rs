@@ -3150,6 +3150,16 @@ impl<'a> BytecodeCompiler<'a> {
                     self.emit(Insn::TimeRead(r, kind));
                     Some(r)
                 }
+                // §20.8.2: a real math function with its full operand
+                // list; each operand compiles self-determined, as the
+                // interpreter evaluates it, and is read as a real at run
+                // time (`Value::to_f64`). Any other arity stays on the
+                // interpreter.
+                n if RealMathOp::from_name(n).is_some_and(|(_, k)| k == args.len())
+                    && let Some(r) = self.compile_real_math(n, args) =>
+                {
+                    Some(r)
+                }
                 other => {
                     let _ = other;
                     if std::env::var_os("XEZIM_PROBE_SYSCALL").is_some() {

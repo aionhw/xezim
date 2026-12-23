@@ -1750,6 +1750,8 @@ impl Simulator {
                     Insn::StmtFallback(..)
                     | Insn::EvalExprFallback(..)
                     | Insn::TimeRead(..)
+                    | Insn::RealMath(..)
+                    | Insn::NbaAssignDelayedReg(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
                     | Insn::StoreDynElem(..)

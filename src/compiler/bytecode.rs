@@ -2132,7 +2132,9 @@ impl<'a> BytecodeCompiler<'a> {
         // lowered immediate assertion — its tally and report read the
         // executing block's scope (see `vm_assert_imm`), so every
         // has_fallback-gated context install must cover it too. §20.3: so
-        // is a time read, which scales to the executing block's time unit.
+        // is a time read, which scales to the executing block's time unit,
+        // and a delayed nonblocking assignment (§9.4.5), whose delay rounds
+        // to the executing block's precision.
         let has_fallback = self.insns.iter().any(|i| {
             matches!(
                 i,
@@ -2140,6 +2142,7 @@ impl<'a> BytecodeCompiler<'a> {
                     | Insn::StoreDynElem(..)
                     | Insn::AssertImm(..)
                     | Insn::TimeRead(..)
+                    | Insn::NbaAssignDelayedReg(..)
             )
         });
         // Any signal written nonblockingly twice — counting the partial forms,

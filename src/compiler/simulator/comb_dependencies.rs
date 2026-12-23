@@ -428,7 +428,9 @@ fn instruction<const COUNT: bool>(
         | WaitEdge(..)
         | CovHit(..)
         | QueuePop(..)
-        | TimeRead(..) => return Err(Reason::ObservableOrStateful),
+        | TimeRead(..)
+        | RealMath(..)
+        | NbaAssignDelayedReg(..) => return Err(Reason::ObservableOrStateful),
         LoadConst(..) | Resize(..) | Add(..) | Sub(..) | Mul(..) | Div(..) | Mod(..)
         | BitAnd(..) | BitOr(..) | BitXor(..) | BitXnor(..) | LogAnd(..) | LogOr(..) | Eq(..)
         | Neq(..) | CaseEq(..) | CaseLut(..) | CaseJump(..) | CaseMaskJump(..) | CmpBranch(..)

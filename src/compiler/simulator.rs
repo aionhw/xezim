@@ -325,7 +325,9 @@ thread_local! {}
 // §11.5.1, §6.3.1: a select store into a local keeps the z bits beside it.
 // §26.3: an inlined package body calls the subroutines its package names.
 // §20.3: `$time`, `$stime` and `$realtime` with no arguments compile to `Insn::TimeRead`.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e0;
+// §20.8.2, §9.4.5: real math functions compile to `Insn::RealMath`, and `lhs <= #(d) rhs`
+// to a whole variable to `Insn::NbaAssignDelayedReg`.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e1;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

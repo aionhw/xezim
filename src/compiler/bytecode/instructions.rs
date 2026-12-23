@@ -886,6 +886,135 @@ pub enum Insn {
     /// four-state VM executes it; every other executor and optimizer treats
     /// it as unsupported, as it treated the expression fallback it replaces.
     TimeRead(RegId, TimeReadKind),
+    /// §20.8.2: a real math function of one or two operands, `dest =
+    /// op(a)` or `dest = op(a, b)` (`b` is ignored by the one-operand
+    /// functions), each operand read as the interpreter reads its
+    /// self-determined argument (`Value::to_f64`) and the result a real.
+    /// Kept last for the same reason. Only the four-state VM executes it.
+    RealMath(RegId, RegId, RegId, RealMathOp),
+    /// §9.4.5, §10.4.2: `lhs <= #(d) rhs` to a whole module variable, with
+    /// the delay evaluated on every execution: the value and delay registers
+    /// are scheduled as the interpreter's nonblocking-assignment arm
+    /// schedules them (the delay in the executing scope's precision, x/z
+    /// read as zero; a zero delay in this time step's NBA region, any other
+    /// in the region `d` ticks out). Kept last for the same reason. Only the
+    /// four-state VM executes it.
+    NbaAssignDelayedReg(Box<NbaAssignDelayedRegData>),
+}
+
+/// The function an `Insn::RealMath` computes (§20.8.2, Table 20-4), each
+/// the `f64` method the interpreter calls for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum RealMathOp {
+    Ln,
+    Log10,
+    Exp,
+    Sqrt,
+    Floor,
+    Ceil,
+    Sin,
+    Cos,
+    Tan,
+    Asin,
+    Acos,
+    Atan,
+    Sinh,
+    Cosh,
+    Tanh,
+    Asinh,
+    Acosh,
+    Atanh,
+    /// Two operands.
+    Pow,
+    /// Two operands: `$atan2(y, x)`.
+    Atan2,
+    /// Two operands.
+    Hypot,
+}
+
+impl RealMathOp {
+    /// The operation for a system function name, and its operand count.
+    pub fn from_name(name: &str) -> Option<(Self, usize)> {
+        use RealMathOp::*;
+        Some(match name {
+            "$ln" => (Ln, 1),
+            "$log10" => (Log10, 1),
+            "$exp" => (Exp, 1),
+            "$sqrt" => (Sqrt, 1),
+            "$floor" => (Floor, 1),
+            "$ceil" => (Ceil, 1),
+            "$sin" => (Sin, 1),
+            "$cos" => (Cos, 1),
+            "$tan" => (Tan, 1),
+            "$asin" => (Asin, 1),
+            "$acos" => (Acos, 1),
+            "$atan" => (Atan, 1),
+            "$sinh" => (Sinh, 1),
+            "$cosh" => (Cosh, 1),
+            "$tanh" => (Tanh, 1),
+            "$asinh" => (Asinh, 1),
+            "$acosh" => (Acosh, 1),
+            "$atanh" => (Atanh, 1),
+            "$pow" => (Pow, 2),
+            "$atan2" => (Atan2, 2),
+            "$hypot" => (Hypot, 2),
+            _ => return None,
+        })
+    }
+
+    /// The result, as the interpreter's system-function arm computes it.
+    #[inline]
+    pub fn apply(self, a: f64, b: f64) -> f64 {
+        use RealMathOp::*;
+        match self {
+            Ln => a.ln(),
+            Log10 => a.log10(),
+            Exp => a.exp(),
+            Sqrt => a.sqrt(),
+            Floor => a.floor(),
+            Ceil => a.ceil(),
+            Sin => a.sin(),
+            Cos => a.cos(),
+            Tan => a.tan(),
+            Asin => a.asin(),
+            Acos => a.acos(),
+            Atan => a.atan(),
+            Sinh => a.sinh(),
+            Cosh => a.cosh(),
+            Tanh => a.tanh(),
+            Asinh => a.asinh(),
+            Acosh => a.acosh(),
+            Atanh => a.atanh(),
+            Pow => a.powf(b),
+            Atan2 => a.atan2(b),
+            Hypot => a.hypot(b),
+        }
+    }
+}
+
+/// Payload of `Insn::NbaAssignDelayedReg`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct NbaAssignDelayedRegData {
+    pub signal_id: SigId,
+    pub value_reg: RegId,
+    pub delay_reg: RegId,
+    /// The target's assignment width (§10.7), as for `NbaAssign`.
+    pub width: u32,
+    /// Source span of the delay expression, for the interpreter's
+    /// pathological-delay warning.
+    pub delay_span: (u32, u32),
+}
+impl NbaAssignDelayedRegData {
+    #[inline]
+    pub fn boxed(
+        signal_id: SigId,
+        value_reg: RegId,
+        delay_reg: RegId,
+        width: u32,
+        delay_span: (u32, u32),
+    ) -> Box<Self> {
+        Box::new(Self { signal_id, value_reg, delay_reg, width, delay_span })
+    }
 }
 
 /// Which system function an `Insn::TimeRead` reads (§20.3.1–§20.3.3).
@@ -1875,6 +2004,7 @@ impl Insn {
                 | NbaAssignConst(..)
                 | BranchIfSignalFalse(..)
                 | NbaAssignArrayRead(..)
+                | NbaAssignDelayedReg(..)
         )
     }
 
@@ -2203,7 +2333,9 @@ impl Insn {
             | AssignPendingColl(..)
             | AssertImm(..)
             | EvalExprFallback(..)
-            | TimeRead(..) => return false,
+            | TimeRead(..)
+            | RealMath(..)
+            | NbaAssignDelayedReg(..) => return false,
         }
         true
     }
@@ -2342,5 +2474,7 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::InitLocalColl(..) => "InitColl",
         Insn::EvalExprFallback(..) => "EvalExpr",
         Insn::TimeRead(..) => "TimeRead",
+        Insn::RealMath(..) => "RealMath",
+        Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
     }
 }

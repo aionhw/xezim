@@ -200,6 +200,8 @@ impl Opcode {
             | Insn::QueuePop(..)
             | Insn::StoreDynElem(..)
             | Insn::TimeRead(..) => Self::StmtFallback,
+            Insn::RealMath(..) => Self::Pow,
+            Insn::NbaAssignDelayedReg(..) => Self::NbaAssign,
             Insn::SetSigned(_) => Self::SetSigned,
             Insn::ClearSigned(_) => Self::ClearSigned,
             Insn::DropXz(_) => Self::DropXz,

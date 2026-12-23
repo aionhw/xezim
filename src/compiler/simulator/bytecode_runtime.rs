@@ -971,6 +971,8 @@ impl Simulator {
                 Insn::StmtFallback(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
+                | Insn::RealMath(..)
+                | Insn::NbaAssignDelayedReg(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -1605,6 +1607,8 @@ impl Simulator {
                 | Insn::StmtFallback(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::TimeRead(..)
+                | Insn::RealMath(..)
+                | Insn::NbaAssignDelayedReg(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -4501,6 +4505,20 @@ impl Simulator {
                         }
                         TimeReadKind::RealTime => Value::from_f64(self.time_in_current_unit()),
                     };
+                }
+                // §20.8.2: the interpreter's real math function arm, on the
+                // operands' self-determined values.
+                Insn::RealMath(dest, a, b, op) => {
+                    let x = self.vm_regs[*a as usize].to_f64();
+                    let y = self.vm_regs[*b as usize].to_f64();
+                    self.vm_regs[*dest as usize] = Value::from_f64(op.apply(x, y));
+                }
+                // §9.4.5, §10.4.2: `lhs <= #(d) rhs` to a whole variable,
+                // scheduled as `exec_nba_value_assign` schedules it.
+                Insn::NbaAssignDelayedReg(d) => {
+                    let delay_val = self.vm_regs[d.delay_reg as usize].clone();
+                    let value = self.vm_regs[d.value_reg as usize].clone();
+                    self.exec_compiled_delayed_nba(d, &delay_val, value);
                 }
                 Insn::EvalExprFallback(b_eval_expr_fallback) => {let (payload, r, ctxw) = (&b_eval_expr_fallback.fallback, &b_eval_expr_fallback.dest, &b_eval_expr_fallback.width);
                     // Expression-level AST escape hatch: interpret one

@@ -383,6 +383,15 @@ impl<'a> BytecodeCompiler<'a> {
                 f(d.value_reg);
                 f(d.delay_reg);
             }
+            Insn::NbaAssignDelayedReg(d) => {
+                f(d.value_reg);
+                f(d.delay_reg);
+            }
+            // §20.8.2: one or two real operands (`b` repeats `a` for one).
+            Insn::RealMath(_, a, b, _) => {
+                f(*a);
+                f(*b);
+            }
             Insn::NbaAssignRange(b_nba_assign_range) => { let (_, _, _, v) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg); f(*v) }, Insn::BlockingAssignRange(b_blocking_assign_range) => { let (_, _, _, v) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg); f(*v) },
             Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => { let (_, h, l, v) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg); {
                 f(*h);
@@ -746,6 +755,8 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::LoadConst(d, _) => Some(*d), Insn::LoadSignal(d, _) => Some(*d), Insn::LoadSignalSigned(d, _) => Some(*d), Insn::LoadStaticLocal(d, _) => Some(*d), Insn::LoadProcessStatus(d, _) => Some(*d), Insn::LoadSignalRange(b_load_signal_range) => { let (d, _, _, _) = (&b_load_signal_range.dest, &b_load_signal_range.signal_id, &b_load_signal_range.left, &b_load_signal_range.right); Some(*d) }, Insn::LoadSignalBit(d, _, _) => Some(*d), Insn::LoadSignalRangeDyn(b_load_signal_range_dyn1) => { let (d, _, _, _) = (&b_load_signal_range_dyn1.dest, &b_load_signal_range_dyn1.signal_id, &b_load_signal_range_dyn1.lo_reg, &b_load_signal_range_dyn1.width); Some(*d) }, Insn::LoadArrayElem(b_load_array_elem1) => { let (d, _, _) = (&b_load_array_elem1.dest, &b_load_array_elem1.array, &b_load_array_elem1.index_reg); Some(*d) }, Insn::LoadDynElem(b_load_dyn_elem1) => { let (d, _, _) = (&b_load_dyn_elem1.dest, &b_load_dyn_elem1.op, &b_load_dyn_elem1.index_reg); Some(*d) }, Insn::Pow(d, _, _) => Some(*d), Insn::Add(d, _, _) => Some(*d), Insn::Sub(d, _, _) => Some(*d), Insn::Mul(d, _, _) => Some(*d), Insn::Div(d, _, _) => Some(*d), Insn::Mod(d, _, _) => Some(*d), Insn::BitAnd(d, _, _) => Some(*d), Insn::BitOr(d, _, _) => Some(*d), Insn::BitXor(d, _, _) => Some(*d), Insn::BitXnor(d, _, _) => Some(*d), Insn::LogAnd(d, _, _) => Some(*d), Insn::LogOr(d, _, _) => Some(*d), Insn::Eq(d, _, _) => Some(*d), Insn::Neq(d, _, _) => Some(*d), Insn::CaseEq(d, _, _) => Some(*d), Insn::CasezEq(d, _, _) => Some(*d), Insn::CasexEq(d, _, _) => Some(*d), Insn::Lt(d, _, _) => Some(*d), Insn::Leq(d, _, _) => Some(*d), Insn::Gt(d, _, _) => Some(*d), Insn::Geq(d, _, _) => Some(*d), Insn::Shl(d, _, _) => Some(*d), Insn::Shr(d, _, _) => Some(*d), Insn::AShr(d, _, _) => Some(*d), Insn::BitNot(d, _) => Some(*d), Insn::LogNot(d, _) => Some(*d), Insn::Negate(d, _) => Some(*d), Insn::ReduceAnd(d, _) => Some(*d), Insn::ReduceOr(d, _) => Some(*d), Insn::ReduceXor(d, _) => Some(*d), Insn::Move(d, _) => Some(*d), Insn::MoveResize(d, _, _) => Some(*d), Insn::Replicate(d, _, _) => Some(*d), Insn::BinOpConst(b_bin_op_const2) => { let (d, _, _, _) = (&b_bin_op_const2.dest, &b_bin_op_const2.src, &b_bin_op_const2.val, &b_bin_op_const2.kind); Some(*d) }, Insn::BitSelect(d, _, _) => Some(*d), Insn::BitSelectConst(d, _, _) => Some(*d), Insn::RangeSelect(b_range_select1) => { let (d, _, _, _) = (&b_range_select1.dest, &b_range_select1.base, &b_range_select1.left, &b_range_select1.right); Some(*d) }, Insn::RangeSelectW(b_range_select_w1) => { let (d, _, _, _, _) = (&b_range_select_w1.dest, &b_range_select_w1.base, &b_range_select_w1.idx, &b_range_select_w1.width, &b_range_select_w1.up); Some(*d) }, Insn::RangeSelectConst(b_range_select_const2) => { let (d, _, _, _) = (&b_range_select_const2.dest, &b_range_select_const2.base, &b_range_select_const2.left, &b_range_select_const2.right); Some(*d) }, Insn::Concat(d, _) => Some(*d), Insn::Select(b_select2) => { let (d, _, _, _) = (&b_select2.dest, &b_select2.cond, &b_select2.r#then, &b_select2.r#else); Some(*d) }, Insn::CaseLut(b_case_lut1) => { let (d, _, _, _) = (&b_case_lut1.dest, &b_case_lut1.base, &b_case_lut1.table, &b_case_lut1.default); Some(*d) }, Insn::CmpBranch(b_cmp_branch3) => { let (_, _, _, d, _) = (&b_cmp_branch3.kind, &b_cmp_branch3.l, &b_cmp_branch3.r, &b_cmp_branch3.r#tmp, &b_cmp_branch3.target); Some(*d) },
             // §20.3: a time read replaces its destination.
             Insn::TimeRead(d, _) => Some(*d),
+            // §20.8.2: a real math function replaces its destination.
+            Insn::RealMath(d, ..) => Some(*d),
             // Four-state execution leaves the dead lowering scratch untouched.
             Insn::CmpBranchConst(..) => None,
             _ => None,
@@ -1612,6 +1623,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignDelayedReg(..)
                 | Insn::BlockingAssignDelayedSliceReg(..)
+                | Insn::NbaAssignDelayedReg(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -4125,6 +4137,8 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::QueuePop(d, ..) => store(&mut rw, *d, None),
                 // §20.3: a time read is 64 or 32 bits, or a real; untracked.
                 Insn::TimeRead(d, _) => store(&mut rw, *d, None),
+                // §20.8.2: a real (64 bits); untracked like a time read.
+                Insn::RealMath(d, ..) => store(&mut rw, *d, None),
                 Insn::LoadCollElem(d) => store(&mut rw, d.dest, None),
                 // Collection element store defines nothing (the storage key
                 // is a flat string in `signals`).
@@ -4467,6 +4481,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::BlockingAssignDelayed(..)
                 | Insn::BlockingAssignDelayedReg(..)
                 | Insn::BlockingAssignDelayedSliceReg(..)
+                | Insn::NbaAssignDelayedReg(..)
                 | Insn::BlockingAssignRange(..)
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
@@ -4707,7 +4722,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // integer, anything else is untouched.
                 Insn::DropXz(_) => {}, Insn::RealToInt(_) => {}
                 // -- no register writes: state flows through --
-                Insn::BlockingAssignDelayedReg(..) | Insn::BlockingAssignDelayedSliceReg(..) => {}
+                Insn::BlockingAssignDelayedReg(..)
+                | Insn::BlockingAssignDelayedSliceReg(..)
+                | Insn::NbaAssignDelayedReg(..) => {}
                 Insn::Jump(_) => {}, Insn::BranchIfFalse(_, _) => {}, Insn::BranchUnlessZero(_, _) => {}, Insn::BranchIfSignalFalse(_, _, _) => {}, Insn::CmpBranch(b_cmp_branch16) => { let (_, _, _, _, _) = (&b_cmp_branch16.kind, &b_cmp_branch16.l, &b_cmp_branch16.r, &b_cmp_branch16.r#tmp, &b_cmp_branch16.target); {} }, Insn::CmpBranchConst(b_cmp_branch_const) => { let (_, _, _, _, _) = (&b_cmp_branch_const.kind, &b_cmp_branch_const.src, &b_cmp_branch_const.val, &b_cmp_branch_const.tmp, &b_cmp_branch_const.target); {} }, Insn::BlockingAssign(_, _, _) => {}, Insn::BlockingAssignDelayed(b_blocking_assign_delayed3) => { let (_, _, _) = (&b_blocking_assign_delayed3.signal_id, &b_blocking_assign_delayed3.value_reg, &b_blocking_assign_delayed3.delay); {} }, Insn::NbaAssign(_, _, _) => {}, Insn::BlockingAssignRange(b_blocking_assign_range4) => { let (_, _, _, _) = (&b_blocking_assign_range4.signal_id, &b_blocking_assign_range4.hi, &b_blocking_assign_range4.lo, &b_blocking_assign_range4.value_reg); {} }, Insn::NbaAssignRange(b_nba_assign_range4) => { let (_, _, _, _) = (&b_nba_assign_range4.signal_id, &b_nba_assign_range4.hi, &b_nba_assign_range4.lo, &b_nba_assign_range4.value_reg); {} }, Insn::BlockingAssignBitDyn(_, _, _) => {}, Insn::NbaAssignBitDyn(_, _, _) => {}, Insn::BlockingAssignArray(b_blocking_assign_array1) => { let (_, _, _, _) = (&b_blocking_assign_array1.array, &b_blocking_assign_array1.index_reg, &b_blocking_assign_array1.value_reg, &b_blocking_assign_array1.width); {} }, Insn::NbaAssignArray(b_nba_assign_array1) => { let (_, _, _, _) = (&b_nba_assign_array1.array, &b_nba_assign_array1.index_reg, &b_nba_assign_array1.value_reg, &b_nba_assign_array1.width); {} }, Insn::BlockingAssignArrayRange(b_blocking_assign_array_range1) => { let (_, _, _, _, _) = (&b_blocking_assign_array_range1.array, &b_blocking_assign_array_range1.index_reg, &b_blocking_assign_array_range1.hi_reg, &b_blocking_assign_array_range1.lo_reg, &b_blocking_assign_array_range1.value_reg); {} }, Insn::NbaAssignArrayRange(b_nba_assign_array_range1) => { let (_, _, _, _, _) = (&b_nba_assign_array_range1.array, &b_nba_assign_array_range1.index_reg, &b_nba_assign_array_range1.hi_reg, &b_nba_assign_array_range1.lo_reg, &b_nba_assign_array_range1.value_reg); {} }, Insn::NbaAssignArrayRead(b_nba_assign_array_read) => { let (_, _, _, _) = (&b_nba_assign_array_read.dst_sig, &b_nba_assign_array_read.array, &b_nba_assign_array_read.idx_sig, &b_nba_assign_array_read.width); {} }
                 // -- anything else: unknown effects, forget everything --
                 _ => clean.clear(),
