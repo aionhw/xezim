@@ -439,6 +439,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   checks. A clocked RTL pipeline runs 4% fewer instructions per cycle, an
   NBA fan-out 5% fewer, and a clocked block of 64 nonblocking counters 13%
   fewer.
+- Process resumes and quiet time steps: a process FSM the timing wheel wakes
+  resumes without the general process wrapper's bookkeeping, and installs
+  its name scope only when something reads it; an edge pass with nothing to
+  detect is skipped; and a time step whose only work is such a resume or a
+  clock generator toggle, and whose writes reach no edge-sensitive block in
+  their static fanout, ends without the time step's other regions (§4.4.2).
+  A clocked RTL pipeline on a two-phase clock process runs 10% fewer
+  instructions per cycle, the clock process alone 28% fewer, and an
+  `always #5 clk = ~clk` generator alone 30% fewer (`XEZIM_LEAN_RESUME=0`
+  turns the lean resume and the early end off for A/B checks).
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
