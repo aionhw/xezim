@@ -61,6 +61,7 @@ fn run(jit: bool) -> Vec<String> {
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .args(["--no-cache", path.to_str().unwrap()])
         .env("XEZIM_JIT", if jit { "1" } else { "0" })
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_CACHE_DIR", dir.join("cache"))
         .output()
         .expect("run xezim");

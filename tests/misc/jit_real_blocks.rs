@@ -39,9 +39,13 @@ fn run(src: &str, env: &[(&str, &str)]) -> (String, String) {
         "XEZIM_JIT_PLAIN_NATIVE",
         "XEZIM_AOT",
         "XEZIM_JIT_VERBOSE",
+        "XEZIM_JIT_HOT",
     ] {
         cmd.env_remove(v);
     }
+    // Every block native from its first wake, unless a test asks for
+    // on-demand compilation.
+    cmd.env("XEZIM_JIT_EAGER", "1");
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -56,6 +60,11 @@ fn run(src: &str, env: &[(&str, &str)]) -> (String, String) {
     (stdout, stderr)
 }
 
+/// On-demand compilation: two wakes on the VM, then native code from the end
+/// of that time slot on.
+const ON_DEMAND: [(&str, &str); 3] =
+    [("XEZIM_JIT", "1"), ("XEZIM_JIT_EAGER", "0"), ("XEZIM_JIT_HOT", "2")];
+
 /// The simulation's own output: the banner lines name the build.
 fn body(stdout: &str) -> String {
     stdout
@@ -66,19 +75,21 @@ fn body(stdout: &str) -> String {
 }
 
 /// The VM run, the native run with real blocks kept off the JIT, the native
-/// run with plain-real stores through their bridge, and the native run must
-/// agree line for line; in a JIT build, every edge block
-/// must have compiled.
+/// run with plain-real stores through their bridge, the native run, and the
+/// run that compiles each block on demand after its second wake must agree
+/// line for line; in a JIT build, every edge block must have compiled.
 fn check(src: &str, blocks: usize) -> String {
     let (vm, _) = run(src, &[("XEZIM_JIT", "0")]);
     let (int_only, _) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_REAL", "0")]);
     let (bridged, _) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_PLAIN_NATIVE", "0")]);
     let (native, log) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_VERBOSE", "1")]);
+    let (on_demand, _) = run(src, &ON_DEMAND);
     let vm = body(&vm);
     assert!(vm.lines().count() > 2, "no output:\n{vm}");
     assert_eq!(body(&int_only), vm, "XEZIM_JIT_REAL=0 differs from the VM");
     assert_eq!(body(&bridged), vm, "XEZIM_JIT_PLAIN_NATIVE=0 differs from the VM");
     assert_eq!(body(&native), vm, "the native run differs from the VM");
+    assert_eq!(body(&on_demand), vm, "on-demand compilation differs from the VM");
     let want = format!("compiled {blocks}/{blocks} edge blocks");
     assert!(log.contains(&want), "expected `{want}`:\n{log}");
     vm
@@ -597,4 +608,61 @@ fn narrowing_moves_of_a_real_match_the_vm() {
 #[test]
 fn real_power_matches_the_vm() {
     check(POWER, 1);
+}
+
+/// On-demand compilation (`XEZIM_JIT_HOT`): a block runs on the VM until its
+/// wake budget is spent and switches to native code at the end of that time
+/// slot. The output must not change at the switch, for an edge block with a
+/// real nonblocking assignment and for a real comb entry (§6.12, §10.4.2,
+/// §9.2.2.2). A block the gates refuse (a 128-bit vector) is queued once and
+/// never tried again.
+#[test]
+fn on_demand_compilation_matches_the_vm() {
+    let src = r#"`timescale 1ns/1ns
+module top;
+  logic clk = 0;
+  int n = 0;
+  real r = 0.0, rc;
+  logic [127:0] wide = 0;
+  always @(posedge clk) begin
+    n <= n + 1;
+    r <= r * 0.5 + 1.25;
+  end
+  always @(posedge clk) wide <= {wide[126:0], ~wide[127]};
+  always_comb rc = r * 2.0 + n;
+  initial begin
+    repeat (12) begin
+      #5 clk = 1;
+      #5 clk = 0;
+      $display("T %0d %0.6f %0.6f %h", n, r, rc, wide);
+    end
+    $finish;
+  end
+endmodule
+"#;
+    let (vm, _) = run(src, &[("XEZIM_JIT", "0")]);
+    let vm = body(&vm);
+    assert!(vm.contains("T 12 2.499390 16.998779 00000000000000000000000000000fff"), "{vm}");
+    for hot in ["1", "3", "64"] {
+        let (out, log) = run(
+            src,
+            &[
+                ("XEZIM_JIT", "1"),
+                ("XEZIM_JIT_EAGER", "0"),
+                ("XEZIM_JIT_HOT", hot),
+                ("XEZIM_JIT_VERBOSE", "1"),
+            ],
+        );
+        assert_eq!(body(&out), vm, "XEZIM_JIT_HOT={hot} differs from the VM:\n{log}");
+        assert!(!log.contains("compiled 1/2 edge blocks"), "{log}");
+        // The last batch line carries the totals: blocks compiled, of
+        // blocks queued.
+        let last = log.lines().filter(|l| l.contains("hot blocks in")).last();
+        if hot == "64" {
+            assert!(last.is_none(), "no block wakes 64 times:\n{log}");
+        } else {
+            let last = last.unwrap_or_else(|| panic!("no batch:\n{log}"));
+            assert!(last.contains("(total 2 of 3 in "), "{log}");
+        }
+    }
 }

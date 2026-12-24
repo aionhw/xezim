@@ -449,7 +449,11 @@ mod cli {
             let actual = Scratch::new().simulate(
                 super::NATIVE_ARRAY_STORES,
                 &[],
-                &[("XEZIM_JIT", "1"), ("XEZIM_AOT", aot)],
+                &[
+                    ("XEZIM_JIT", "1"),
+                    ("XEZIM_JIT_EAGER", "1"),
+                    ("XEZIM_AOT", aot),
+                ],
             );
             assert_eq!(actual, "arrays 0a 0a", "XEZIM_AOT={aot}");
         }

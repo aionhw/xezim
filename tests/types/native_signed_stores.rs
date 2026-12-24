@@ -19,6 +19,7 @@ fn run(src: &str, jit: &str, aot: &str) -> String {
         .args(["--no-cache", "-s", "top"])
         .arg(&path)
         .env("XEZIM_JIT", jit)
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_AOT", aot)
         .output()
         .expect("run design");

@@ -35,7 +35,10 @@ fn signed_members_and_concatenation_operands() {
         "T|ops fffffffffffffffc ffffffffffffffff fffffffffffffffe fffffffffffffffc 1 -3",
         "T|concat 0000000000007ffe 00000000000000e3",
     ];
-    for (tag, env) in [("default", vec![]), ("jit", vec![("XEZIM_JIT", "1")])] {
+    for (tag, env) in [
+        ("default", vec![]),
+        ("jit", vec![("XEZIM_JIT", "1"), ("XEZIM_JIT_EAGER", "1")]),
+    ] {
         assert_eq!(run(&env, tag), expected, "{tag}");
     }
 }

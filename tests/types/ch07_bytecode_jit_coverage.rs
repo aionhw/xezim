@@ -469,7 +469,11 @@ endmodule
     }
 
     // 2. Cranelift JIT (`XEZIM_JIT=1`)
-    let jit_out = run_cli_with_env("jit", src, &[("XEZIM_JIT", "1")]);
+    let jit_out = run_cli_with_env(
+        "jit",
+        src,
+        &[("XEZIM_JIT", "1"), ("XEZIM_JIT_EAGER", "1")],
+    );
     for line in &expected {
         assert!(
             jit_out.contains(line),

@@ -55,6 +55,7 @@ fn run(jit: bool) -> String {
     ]);
     if jit {
         cmd.env("XEZIM_JIT", "1");
+        cmd.env("XEZIM_JIT_EAGER", "1");
     }
     let output = cmd.output().unwrap();
     let mut text = String::from_utf8_lossy(&output.stdout).to_string();

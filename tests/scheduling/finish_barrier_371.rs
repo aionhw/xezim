@@ -112,6 +112,7 @@ fn native_finish_stops_following_assignment() {
         .args(["--no-cache", "-s", "top"])
         .arg(&source)
         .env("XEZIM_JIT", "1")
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_JIT_VERBOSE", "1")
         .env("XEZIM_TWO_STATE", "0")
         .env_remove("XEZIM_AOT")

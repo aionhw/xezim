@@ -11,6 +11,7 @@ fn run(name: &str, source: &str, jit: bool) -> String {
         .args(["--no-cache", "-s", "top"])
         .arg(path)
         .env("XEZIM_JIT", if jit { "1" } else { "0" })
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_FALLBACK_SITES", "1")
         .env("XEZIM_METHOD_TIER", "0")
         .output()

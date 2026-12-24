@@ -129,6 +129,7 @@ endmodule
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
         .env("XEZIM_JIT", "1")
+        .env("XEZIM_JIT_EAGER", "1")
         .args(["--no-cache", "tb.sv", "-s", "t"])
         .output()
         .expect("spawn xezim");

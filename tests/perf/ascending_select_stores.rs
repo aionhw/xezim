@@ -25,6 +25,8 @@ fn run(src: &str, env: (&str, &str)) -> String {
         .args(["--no-cache", "-s", "top"])
         .arg(&path)
         .env(env.0, env.1)
+        // Native code from the first wake, not after `XEZIM_JIT_HOT` wakes.
+        .env("XEZIM_JIT_EAGER", "1")
         .output()
         .expect("run design");
     let _ = std::fs::remove_dir_all(&dir);

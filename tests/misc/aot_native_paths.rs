@@ -20,6 +20,7 @@ fn run_aot(src: &str) -> String {
         .args(["--no-cache", "--verbose", "-s", "tb", "--max-time", "1000"])
         .arg(&f)
         .env("XEZIM_JIT", "1")
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_AOT", "1")
         .output()
         .expect("run xezim");
@@ -257,6 +258,7 @@ endmodule
             .args(["--no-cache", "-s", "tb", "--max-time", "1000"])
             .arg(&f)
             .env("XEZIM_JIT", "1")
+            .env("XEZIM_JIT_EAGER", "1")
             .env("XEZIM_AOT", "1")
             .env("XEZIM_JIT_VERBOSE", "1")
             .env("XEZIM_CACHE_DIR", &cache)
@@ -311,6 +313,7 @@ endmodule
             .args(["--no-cache", "--verbose", "-s", "tb"])
             .arg(&src)
             .env("XEZIM_JIT", "1")
+            .env("XEZIM_JIT_EAGER", "1")
             .env("XEZIM_AOT", "1")
             .env("XEZIM_AOT_SKIP_TWO_STATE", "1")
             .env("XEZIM_TWO_STATE", tier)
