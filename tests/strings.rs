@@ -97,6 +97,8 @@ mod p_format_recursive;
 mod p_format_string_parameter;
 #[path = "strings/percent_p_string_values.rs"]
 mod percent_p_string_values;
+#[path = "strings/port_net_release.rs"]
+mod port_net_release;
 #[path = "strings/ref_arg_assoc_writeback.rs"]
 mod ref_arg_assoc_writeback;
 #[path = "strings/ref_arg_collection_writeback.rs"]

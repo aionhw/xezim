@@ -1309,10 +1309,13 @@ impl Simulator {
             HdlObj::Slot(id) => Some(id),
             HdlObj::Named(_) => None,
         };
+        let mut names = Rc::from([]);
         if let Some(id) = id {
+            names = self.forced_net_names(id);
             vpi_value::lift_net_force(self, id);
         }
         self.release_override(Some((t.key.as_str(), id)));
+        self.redrive_net_names(&names);
         if let Some(id) = id {
             self.resume_proc_assign(id);
         }

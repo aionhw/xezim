@@ -100,12 +100,13 @@ impl Simulator {
         // A `release` executed inside the pass (by a level-sensitive block
         // evaluated as a comb entry) could not re-drive its net because the
         // entry table was taken out: do it now and settle again until quiet.
-        // In a clocked block (a settle an event starts there) a part release
-        // waits for the first settle after the edge pass: a refresh there
-        // does not run the drivers.
+        // A deferred process settle skips continuous drivers. Keep the
+        // release pending for the full pass. A partial force also needs
+        // the first settle outside the clocked block to re-pin its bits.
         let mut rounds = 0;
         let edge = self.in_edge_block;
         while rounds < 8
+            && !self.proc_settle_defer
             && !(self.pending_release_ids.is_empty() && (edge || self.pending_repin_ids.is_empty()))
         {
             rounds += 1;

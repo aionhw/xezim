@@ -276,6 +276,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   they had.
 - A force of part of a net that is updated while a task with a local variable of
   the net's name runs writes the net. It wrote the local (§10.6.2).
+- A release of a port-connected net by `uvm_hdl_release` or `vpi_put_value`
+  gives every name of the net its driven value at once. Reads in the same time
+  step saw the forced value (§10.6.2, §23.3.3.7, §38.34).
+- A release from `vpi_put_value` of a net that nothing drives gives it `z`, or
+  the pull of a `tri0` or `tri1`. It kept the forced value (§6.6.1, §10.6.2,
+  §38.34, #2582).
+- A release made from C while the design settles, or by a `release` statement
+  in the same settle as a call to C, gives a net its drivers' value. It left the
+  net at the forced value or `z` until a driver's input changed (§10.6.2).
 - A force or procedural `assign` whose expression calls a function that stores
   a variable runs to its end. It overflowed the stack or hung (§10.6.1,
   §10.6.2).

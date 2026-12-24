@@ -744,6 +744,9 @@ pub unsafe extern "C" fn vpi_put_value(
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
             let target = PutTarget::new(h);
+            // Capture aliases before lifting any force. A slice can release
+            // the last forced bit, in which case all names need their drivers.
+            let names = sim.forced_net_names(sig_id);
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
                 let peers = vpi_api::port_net_peers(sim, sig_id);
@@ -785,6 +788,7 @@ pub unsafe extern "C" fn vpi_put_value(
             // blocks whose clock/data/output depends on the released signal.
             sim.invalidate_edge_blocks_for_release(Some(sig_id));
             sim.dirty_any = true;
+            sim.redrive_net_names(&names);
             sim.resume_proc_assign(sig_id);
             return std::ptr::null_mut();
         }
