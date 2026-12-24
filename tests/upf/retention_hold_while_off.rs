@@ -59,7 +59,7 @@ set_retention ret0 -domain PD_SW -elements {u_ret} -retention_power_net VDD -ret
 set_retention_control ret0 -domain PD_SW -save_signal {save high} -restore_signal {restore high}
 "#;
 
-fn run() -> String {
+fn run(source: &str) -> String {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xezim_upf_ret_hold_{}_{}",
@@ -67,7 +67,7 @@ fn run() -> String {
         SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("repro.sv"), SOURCE).unwrap();
+    std::fs::write(dir.join("repro.sv"), source).unwrap();
     std::fs::write(dir.join("repro.upf"), INTENT).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
@@ -92,7 +92,7 @@ fn run() -> String {
 /// retained register still reads `1010` while off and after power-up.
 #[test]
 fn a_write_while_off_does_not_reach_the_retained_register() {
-    let text = run();
+    let text = run(SOURCE);
     assert!(text.contains("BEFORE q=1010 p=1010"), "{text}");
     assert!(text.contains("WHILE_OFF q=1010 r=1010"), "{text}");
     assert!(text.contains("AFTER q=1010"), "{text}");
@@ -102,7 +102,33 @@ fn a_write_while_off_does_not_reach_the_retained_register() {
 /// while off, and after power-up both registers take writes again.
 #[test]
 fn unretained_logic_is_corrupted_and_writes_resume_after_power_up() {
-    let text = run();
+    let text = run(SOURCE);
     assert!(text.contains(" p=xxxx\n"), "{text}");
     assert!(text.contains("WRITTEN q=0110 p=0110"), "{text}");
+}
+
+/// IEEE 1801 §6.53. A chain of wire aliases carries the retained value
+/// without turning driven nets into additional storage.
+#[test]
+fn retention_follows_single_driver_aliases() {
+    for connection in [
+        "wire [3:0] a; assign a = r; assign q = a;",
+        "wire [3:0] a = r; wire [3:0] b = a; assign q = b;",
+    ] {
+        let text = run(&SOURCE.replace("assign q = r;", connection));
+        assert!(text.contains("WHILE_OFF q=1010 r=1010 p=xxxx"), "{text}");
+        assert!(text.contains("WRITTEN q=0110 p=0110"), "{text}");
+    }
+}
+
+/// IEEE 1801 §6.53. A resolved net with multiple drivers is not an alias
+/// of the retained register, even if one driver currently supplies Z.
+#[test]
+fn retention_stops_at_multiple_drivers() {
+    let text = run(&SOURCE.replace(
+        "assign q = r;",
+        "wire [3:0] a = r; assign a = 4'bz; assign q = a;",
+    ));
+    assert!(text.contains("BEFORE q=1010 p=1010"), "{text}");
+    assert!(text.contains("WHILE_OFF q=xxxx r=1010 p=xxxx"), "{text}");
 }

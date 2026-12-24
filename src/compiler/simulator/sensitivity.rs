@@ -1185,7 +1185,7 @@ impl Simulator {
     /// (`module.functions`), as the call-site walk in `collect_expr_reads`
     /// looks it up: the scoped name, the bare name, or an instance's
     /// `<inst>.<name>` registration. A DPI import or a method is not one.
-    fn names_user_function(func: &Expression, module: &ElaboratedModule) -> bool {
+    pub(super) fn names_user_function(func: &Expression, module: &ElaboratedModule) -> bool {
         if Self::scoped_function_key(func, module).is_some() {
             return true;
         }

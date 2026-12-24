@@ -693,7 +693,7 @@ fn a_force_and_release_from_c_of_a_bit_keep_the_deposits_beside_it() {
             format!("T| release bit 7 w=00010000 pw=00010000 un=10101010 pp={bit7}"),
             "T| deposit w=00010000 pw=00010000 un=11001100 pp=zzzzzzzz".to_string(),
             "T| force bit 0 w=00010000 pw=00010000 un=11001101 pp=zzzzzzz1".to_string(),
-            "T| release bit 0 w=00010000 pw=00010000 un=11001101 pp=zzzzzzzz".to_string(),
+            "T| release bit 0 w=00010000 pw=00010000 un=1100110z pp=zzzzzzzz".to_string(),
         ];
         assert_eq!(
             run("deposit", DEPOSIT, "--dpi-lib", sticky),
@@ -826,4 +826,36 @@ fn a_part_force_or_release_in_a_settle_leaves_the_other_bits_to_the_drivers() {
         "T| e=03 sw=35 sv=15 runs 1 1 1 1 3 6",
     ];
     check("follow", FOLLOW, &expected);
+}
+
+/// §6.6.1, §38.34. Releasing the last selected force restores the net's
+/// high impedance or pull value, just as releasing a whole net does.
+#[test]
+fn selected_release_restores_undriven_defaults() {
+    let sv = r#"
+module top;
+ import "DPI-C" context function void vf(input string n, input int v);
+ import "DPI-C" context function void vr(input string n);
+ wire [3:0] w,x;
+ tri0 [3:0] p;
+ tri1 [3:0] q;
+ initial begin
+   #1 $display("T| initial w=%b p=%b q=%b x=%b",w,p,q,x);
+   vf("top.w[1]",1); vf("top.p[1]",1); vf("top.q[1]",0); vf("top.x",15);
+   vf("top.w[3]",1); vf("top.q[3]",0);
+   #1 $display("T| forced w=%b p=%b q=%b x=%b",w,p,q,x);
+   vr("top.w[1]"); vr("top.p[1]"); vr("top.q[1]"); vr("top.x");
+   #1 $display("T| partial w=%b q=%b",w,q);
+   vr("top.w[3]"); vr("top.q[3]");
+   #1 $display("T| released w=%b p=%b q=%b x=%b",w,p,q,x);
+   $finish;
+ end
+endmodule
+"#;
+    check("selected_defaults", sv, &[
+        "T| initial w=zzzz p=0000 q=1111 x=zzzz",
+        "T| forced w=1z1z p=0010 q=0101 x=1111",
+        "T| partial w=1zzz q=0111",
+        "T| released w=zzzz p=0000 q=1111 x=zzzz",
+    ]);
 }

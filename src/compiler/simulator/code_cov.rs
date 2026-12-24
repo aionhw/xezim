@@ -176,22 +176,28 @@ fn simple_state_name(e: &Expression) -> Option<&str> {
 
 /// The marker observes the RHS separately. Only duplicate reads and pure
 /// operators, never calls, increment expressions or assignment expressions.
-fn fsm_observable(e: &Expression) -> bool {
+fn fsm_observable(e: &Expression, module: &ElaboratedModule) -> bool {
+    let observable = |expr: &Expression| fsm_observable(expr, module);
     use crate::ast::expr::UnaryOp;
     match &e.kind {
         ExprKind::Number(_) => true,
-        ExprKind::Ident(h) => h.path.iter().all(|p| p.selects.iter().all(fsm_observable)),
-        ExprKind::Paren(inner) => fsm_observable(inner),
+        // §13.4. A zero-argument function can omit the parentheses.
+        ExprKind::Ident(h) => {
+            !Simulator::names_user_function(e, module)
+                && !h.path.last().is_some_and(|p| module.dpi_imports.contains_key(&p.name.name))
+                && h.path.iter().all(|p| p.selects.iter().all(observable))
+        }
+        ExprKind::Paren(inner) => observable(inner),
         ExprKind::Unary { op, operand } => {
             !matches!(op, UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr)
-                && fsm_observable(operand)
+                && observable(operand)
         }
-        ExprKind::Binary { left, right, .. } => fsm_observable(left) && fsm_observable(right),
+        ExprKind::Binary { left, right, .. } => observable(left) && observable(right),
         ExprKind::Conditional { condition, then_expr, else_expr } => {
-            fsm_observable(condition) && fsm_observable(then_expr) && fsm_observable(else_expr)
+            observable(condition) && observable(then_expr) && observable(else_expr)
         }
-        ExprKind::Index { expr, index } => fsm_observable(expr) && fsm_observable(index),
-        ExprKind::Concatenation(parts) => parts.iter().all(fsm_observable),
+        ExprKind::Index { expr, index } => observable(expr) && observable(index),
+        ExprKind::Concatenation(parts) => parts.iter().all(observable),
         _ => false,
     }
 }
@@ -451,7 +457,7 @@ struct Instr<'a> {
     scope: u32,
     /// Whether assignments to an extracted state machine's variable get the
     /// `$__xz_fsm` hook: only a clocked block that writes it is a transition.
-    fsm: bool,
+    fsm: Option<&'a ElaboratedModule>,
 }
 
 impl CodeCov {
@@ -478,7 +484,8 @@ impl Instr<'_> {
         span: Span,
         out: &mut Vec<Statement>,
     ) {
-        if !self.fsm || !kinds_fsm(self.cov.kinds) {
+        let Some(module) = self.fsm else { return };
+        if !kinds_fsm(self.cov.kinds) {
             return;
         }
         let Some(name) = simple_state_name(lvalue) else {
@@ -487,7 +494,7 @@ impl Instr<'_> {
         let Some(&fsm) = self.cov.fsm_index.get(&(self.scope, name.to_string())) else {
             return;
         };
-        if fsm_observable(rvalue) {
+        if fsm_observable(rvalue, module) {
             out.push(fsm_hit(fsm, rvalue, span));
         }
     }
@@ -1756,7 +1763,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
-                        fsm: false,
+                        fsm: None,
                     }
                     .wrap(s);
                 }
@@ -1774,7 +1781,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
-                        fsm: false,
+                        fsm: None,
                     }
                     .wrap(s);
                 }
@@ -1805,7 +1812,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
-                        fsm: clocked,
+                        fsm: clocked.then_some(&self.module),
                     }
                     .always(s, kind);
                 }
@@ -1855,7 +1862,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
-                        fsm: false,
+                        fsm: None,
                     }
                     .stmts(items.into_vec()).into();
                 }
@@ -1872,7 +1879,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
-                        fsm: false,
+                        fsm: None,
                     }
                     .stmts(items.into_vec()).into();
                 }
@@ -1919,7 +1926,7 @@ impl Simulator {
                     cov: &mut cov,
                     kinds,
                     scope: sc,
-                    fsm: false,
+                    fsm: None,
                 }
                 .wrap(s);
             }
@@ -1958,7 +1965,7 @@ impl Simulator {
             cov,
             kinds,
             scope: sc,
-            fsm: false,
+            fsm: None,
         };
         ins.expr(&mut ca.rhs);
         ins.expression(&mut ca.rhs, "assign");
@@ -2175,7 +2182,7 @@ impl Simulator {
                     cov: &mut *cov,
                     kinds,
                     scope: sc,
-                    fsm: false,
+                    fsm: None,
                 }
                 .stmts(body.into_vec()).into();
             }

@@ -962,6 +962,28 @@ impl Simulator {
         }
     }
 
+    /// §6.6.1, §38.34. When the final selected force is lifted, restore
+    /// only the released lanes. Other lanes may still hold deposits.
+    pub(in crate::compiler::simulator) fn restore_undriven_bits(
+        &mut self,
+        names: &[usize],
+        (lsb, width): (u32, u32),
+    ) {
+        for &id in names {
+            if !self.forced_signals.contains_key(&id)
+                && let Some(default) = self.net_undriven_value(id)
+            {
+                let mut value = self.signal_table[id].clone();
+                value.copy_bits_from(lsb as usize, &default, lsb as usize, width as usize);
+                if value != self.signal_table[id] {
+                    write_sig!(self, id, value);
+                    self.mark_dirty_id(id);
+                    self.dirty_any = true;
+                }
+            }
+        }
+    }
+
     /// The value of net `id` when no continuous assignment drives it: `z`,
     /// or the 0 or 1 of a tri0 or tri1 (§6.6.1). `None` when something
     /// drives it, or when `id` is a variable.

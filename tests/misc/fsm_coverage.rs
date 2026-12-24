@@ -416,7 +416,7 @@ module top;
   int calls;
   function automatic state_t advance();
     calls++;
-    return RUN;
+    return calls == 1 ? RUN : IDLE;
   endfunction
   always #1 clk = ~clk;
   always @(posedge clk)
@@ -426,17 +426,20 @@ module top;
       default: state <= IDLE;
     endcase
   initial begin
-    #4 $display("calls=%0d", calls);
+    #4 $display("calls=%0d state=%b", calls, state);
     $finish;
   end
 endmodule
 "#;
     for kind in ["fsm", "all"] {
         let flag = format!("--code-coverage={kind}");
-        let out = run(&d, src, &["--simulate", "-s", "top", &flag]);
-        assert!(out.status.success(), "{out:?}");
-        assert!(String::from_utf8_lossy(&out.stdout).contains("calls=1"), "{out:?}");
-        assert_eq!(states(fsm_of(&coverage(&d))).len(), 2);
+        for rhs in ["advance()", "advance", "(advance)"] {
+            let src = src.replace("<= advance()", &format!("<= {rhs}"));
+            let out = run(&d, &src, &["--simulate", "-s", "top", &flag]);
+            assert!(out.status.success(), "{out:?}");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("calls=1 state=1"), "{out:?}");
+            assert_eq!(states(fsm_of(&coverage(&d))).len(), 2);
+        }
     }
     let _ = std::fs::remove_dir_all(d);
 }

@@ -155,7 +155,7 @@ fn upf_information_queries_follow_the_elaborated_root() {
 module leaf; wire unused; endmodule
 module bench;
   leaf a();
-  longint obj, it, first, second, last;
+  longint obj, it, other, first, second, last, again;
   initial begin
     UPF::supply_on("VA", 1.0);
     #2 obj = 1000; // First domain in the generated information model.
@@ -164,8 +164,11 @@ module bench;
         UPF::upf_query_object_properties(obj, UPF::UPF_CURRENT_VALUE)));
     it = UPF::upf_query_object_properties(obj, UPF::UPF_POWER_STATES);
     first = UPF::upf_iter_get_next(it);
+    other = UPF::upf_query_object_properties(obj, UPF::UPF_POWER_STATES);
     second = UPF::upf_iter_get_next(it);
     last = UPF::upf_iter_get_next(it);
+    again = UPF::upf_iter_get_next(other);
+    $display("T|independent=%b", other != it && again == first);
     $display("T|iterator=%b", first != 0 && second != 0 && first != second && last == 0);
     $finish;
   end
@@ -183,7 +186,7 @@ add_power_state PDA -state {ON -logic_expr {PDA.primary == ACTIVE}} -state {OFF 
 "#,
         "bench",
     );
-    for line in ["T|path=/bench/PDA", "T|state=ON", "T|iterator=1"] {
+    for line in ["T|path=/bench/PDA", "T|state=ON", "T|iterator=1", "T|independent=1"] {
         assert!(text.contains(line), "{line} missing in {text}");
     }
 }

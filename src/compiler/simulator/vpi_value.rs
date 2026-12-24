@@ -746,11 +746,7 @@ pub unsafe extern "C" fn vpi_put_value(
             let target = PutTarget::new(h);
             // Whole-net restoration overwrites deposits on unrelated bits.
             // A selected release handles its peers in c_release_bits.
-            let names = if target.slice.is_some() {
-                Rc::from([])
-            } else {
-                sim.forced_net_names(sig_id)
-            };
+            let names = sim.forced_net_names(sig_id);
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
                 let peers = vpi_api::port_net_peers(sim, sig_id);
@@ -792,7 +788,11 @@ pub unsafe extern "C" fn vpi_put_value(
             // blocks whose clock/data/output depends on the released signal.
             sim.invalidate_edge_blocks_for_release(Some(sig_id));
             sim.dirty_any = true;
-            sim.redrive_net_names(&names);
+            if let Some(slice) = target.slice {
+                sim.restore_undriven_bits(&names, slice);
+            } else {
+                sim.redrive_net_names(&names);
+            }
             sim.resume_proc_assign(sig_id);
             return std::ptr::null_mut();
         }
