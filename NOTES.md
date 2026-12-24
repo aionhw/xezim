@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `C::MEMBER` names a member of an enum written in a `parameter` or
+  `localparam` of class `C`. It was rejected as not a member of the class
+  (§6.19, §8.23).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
