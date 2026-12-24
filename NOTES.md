@@ -10,6 +10,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
+  the output. It was counted as annotated and the output kept its specify
+  delay (§32.4.1).
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).
