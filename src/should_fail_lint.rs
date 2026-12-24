@@ -1960,6 +1960,13 @@ fn check_stream_legality(
                     let ExprKind::RangeSelect(rs) = &opnd.kind else {
                         continue;
                     };
+                    // A RangeSelect operand with an explicit slice size
+                    // (`{<<8{v32[31:0]}}`) is a packed part-select, not a
+                    // `with [range]` — only the `with` form (no slice size)
+                    // imposes the one-dimensional unpacked-base rule.
+                    if so.slice_size.is_some() {
+                        continue;
+                    }
                     let base_name = match &rs.expr.kind {
                         ExprKind::Ident(h) => &h.path[0].name.name,
                         _ => "",
@@ -2104,52 +2111,45 @@ fn check_stmt_stream(
         | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
             // §11.4.12: an unsized constant number is illegal as a
             // concatenation operand when the concatenation must form a pinned
-            // width (a packed/scalar target). Assignment patterns to
-            // unpacked arrays/queues (`q = {1,2,3,4,5}`) are unaffected, so
-            // only scan the RHS when the LHS names a fixed-width packed var.
+            // width. This applies when the whole right-hand side IS a
+            // concatenation/replication assigned to a fixed-width packed var;
+            // a concatenation nested inside a call/expression (a function
+            // argument, an index, etc.) does not itself need a pinned width
+            // and its unsized constants are legal.
             if let ExprKind::Ident(h) = &lvalue.kind {
                 if h.root.is_none()
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
                     && vw.contains_key(&h.path[0].name.name)
                 {
-                    for_each_expr(rvalue, &mut |node| match &node.kind {
-                        ExprKind::Concatenation(xs) => {
-                            for x in xs {
-                                let px = x;
-                                if let ExprKind::Number(n) = &px.kind
-                                    && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
-                                {
-                                    errs.push(xezim_core::elaborate::span_error_of(
-                                        elab,
-                                        px.span,
-                                        owner,
-                                        "unsized constant number is not allowed in a \
-                                         concatenation when the target has a fixed width \
-                                         (LRM 1800-2023 §11.4.12)",
-                                    ));
-                                }
+                    let check_concat = |cs: &[Expression], owner: &str, errs: &mut Vec<String>| {
+                        for x in cs {
+                            if let ExprKind::Number(n) = &x.kind
+                                && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
+                            {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    x.span,
+                                    owner,
+                                    "unsized constant number is not allowed in a \
+                                     concatenation when the target has a fixed width \
+                                     (LRM 1800-2023 §11.4.12)",
+                                ));
                             }
                         }
-                        ExprKind::Replication(rep) => {
-                            for x in &rep.exprs {
-                                let px = x;
-                                if let ExprKind::Number(n) = &px.kind
-                                    && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
-                                {
-                                    errs.push(xezim_core::elaborate::span_error_of(
-                                        elab,
-                                        px.span,
-                                        owner,
-                                        "unsized constant number is not allowed in a \
-                                         concatenation when the target has a fixed width \
-                                         (LRM 1800-2023 §11.4.12)",
-                                    ));
-                                }
-                            }
+                    };
+                    fn peel_par(e: &Expression) -> &Expression {
+                        match &e.kind {
+                            ExprKind::Paren(x) => peel_par(x),
+                            _ => e,
                         }
+                    }
+                    let rp = peel_par(rvalue);
+                    match &rp.kind {
+                        ExprKind::Concatenation(xs) => check_concat(xs, owner, errs),
+                        ExprKind::Replication(rep) => check_concat(&rep.exprs, owner, errs),
                         _ => {}
-                    });
+                    }
                 }
             }
             if let ExprKind::StreamOp(so) = &rvalue.kind {
@@ -3646,65 +3646,48 @@ fn check_part_select_legality(
     }
     let p = Some(&elab.parameters);
     // (msb, lsb) of an ident's declared packed range direction, if any.
-    fn decl_left_right(
+    // The (left, right) of the SINGLE packed range dimension of a Data/Net
+    // variable, only when the type has exactly one packed dimension. A
+    // part-select `q[a:b]` of a MULTI-dimensional packed array is an element
+    // select whose direction comparison against a single bit range is
+    // meaningless, and the constant evaluator cannot be trusted to resolve
+    // parameter-expression bounds (`[Cfg.W/S:0][Cfg.S-1:0]`) to exact ranges,
+    // so the reversed-bounds check applies only to singly-dimensioned,
+    // term-wise-resolvable vectors.
+    fn single_packed_range(
         name: &str,
         items: &[ModuleItem],
         p: Option<&ParamMap>,
     ) -> Option<(i64, i64)> {
         for it in items {
-            match it {
+            let dt: &DataType = match it {
                 ModuleItem::DataDeclaration(d) => {
-                    if d.declarators.iter().any(|x| x.name.name == name) {
-                        for pd in packed_dims_of(&d.data_type) {
-                            if let PackedDimension::Range { left, right, .. } = pd {
-                                if let (Some(l), Some(r)) = (
-                                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
-                                ) {
-                                    return Some((l, r));
-                                }
-                            }
-                        }
+                    if !d.declarators.iter().any(|x| x.name.name == name) {
+                        continue;
                     }
+                    &d.data_type
                 }
                 ModuleItem::NetDeclaration(d) => {
-                    if d.declarators.iter().any(|x| x.name.name == name) {
-                        for pd in packed_dims_of(&d.data_type) {
-                            if let PackedDimension::Range { left, right, .. } = pd {
-                                if let (Some(l), Some(r)) = (
-                                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
-                                ) {
-                                    return Some((l, r));
-                                }
-                            }
-                        }
+                    if !d.declarators.iter().any(|x| x.name.name == name) {
+                        continue;
                     }
+                    &d.data_type
                 }
-                ModuleItem::ParameterDeclaration(pr) | ModuleItem::LocalparamDeclaration(pr) => {
-                    if let xezim_core::ast::decl::ParameterKind::Data {
-                        data_type,
-                        assignments,
-                    } = &pr.kind
-                    {
-                        if assignments.iter().any(|a| a.name.name == name) {
-                            for pd in packed_dims_of(data_type) {
-                                if let PackedDimension::Range { left, right, .. } = pd {
-                                    if let (Some(l), Some(r)) = (
-                                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
-                                        xezim_core::elaborate::const_eval_i64_with_params(
-                                            right, p,
-                                        ),
-                                    ) {
-                                        return Some((l, r));
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                _ => {}
+                _ => continue,
+            };
+            let dims = packed_dims_of(dt);
+            if dims.len() != 1 {
+                return None;
             }
+            if let PackedDimension::Range { left, right, .. } = &dims[0] {
+                if let (Some(l), Some(r)) = (
+                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                ) {
+                    return Some((l, r));
+                }
+            }
+            return None;
         }
         None
     }
@@ -3712,8 +3695,7 @@ fn check_part_select_legality(
         e: &Expression,
         real_vars: &std::collections::HashSet<String>,
         real_params: &std::collections::HashSet<String>,
-    ) -> bool {
-        match &e.kind {
+    ) -> bool {        match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_)),
             ExprKind::Ident(h) => {
                 h.root.is_none()
@@ -3760,9 +3742,24 @@ fn check_part_select_legality(
                     }
                     Some(v)
                 }
-                _ => xezim_core::elaborate::const_eval_i64_with_params(e, p),
+                NumberLiteral::Integer { .. } => {
+                    xezim_core::elaborate::const_eval_i64_with_params(e, p)
+                }
+                _ => None,
             },
-            _ => xezim_core::elaborate::const_eval_i64_with_params(e, p),
+            // A bare parameter/localparam reference resolves to its exact
+            // declared value. Any arithmetic expression (e.g. `3'd7 + 3'd2`)
+            // whose width the constant evaluator folds differently than SV's
+            // self-determined rules is deliberately NOT accepted here, so the
+            // reversed-bounds check never sees a wrong value.
+            ExprKind::Ident(h) => {
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
+                    xezim_core::elaborate::const_eval_i64_with_params(e, p)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     };
     let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
@@ -3783,8 +3780,10 @@ fn check_part_select_legality(
                 }
                 // Reversed bounds: the first must address a MORE significant bit
                 // than the second, matching the declared vector range order.
-                // Skip unpacked-array variables, where `[a:b]` is a legal slice.
-                if let Some((dl, dr)) = decl_left_right(
+                // Skip unpacked-array variables (slice) and multi-dimensional
+                // packed arrays (`q[1:1]` is an element select — the direction
+                // comparison does not apply). Use the single packed range only.
+                if let Some((dl, dr)) = single_packed_range(
                     base_ident_name(&rd.expr),
                     items,
                     p,
@@ -4220,6 +4219,25 @@ fn check_misc_legality(
             }
             DataType::Real { .. } => "real".to_string(),
             DataType::Simple { kind, .. } => format!("simple:{kind:?}"),
+            DataType::TypeReference { name, dimensions, .. } => {
+                // Compare by type path only (no source spans): two identical
+                // typedef references must map to the same key, and the Debug
+                // of TypeName embeds Span, so build the path explicitly.
+                let path = name
+                    .scopes
+                    .iter()
+                    .map(|s| s.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join("::");
+                let joined = if path.is_empty() {
+                    name.name.name.as_str().to_string()
+                } else {
+                    format!("{path}::{}", name.name.name)
+                };
+                format!("tref:{joined}:dims={}", dimensions.len())
+            }
+            DataType::Struct(_) => "struct".to_string(),
+            DataType::Enum(_) => "enum".to_string(),
             other => format!("{other:?}"),
         }
     }
@@ -4396,6 +4414,34 @@ fn check_replication_legality(
             }
         }
     }
+    // Names of module parameters/localparams and of ordinary variables. A
+    // replication multiplier referencing only parameters is a constant
+    // expression; only a multiplier that references an ordinary variable is
+    // illegal under §11.4.12.1.
+    let mut params = std::collections::HashSet::new();
+    let mut vars = std::collections::HashSet::new();
+    for it in items {
+        match it {
+            ModuleItem::ParameterDeclaration(pr) | ModuleItem::LocalparamDeclaration(pr) => {
+                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &pr.kind {
+                    for a in assignments {
+                        params.insert(a.name.name.clone());
+                    }
+                }
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    vars.insert(decl.name.name.clone());
+                }
+            }
+            ModuleItem::NetDeclaration(d) => {
+                for decl in &d.declarators {
+                    vars.insert(decl.name.name.clone());
+                }
+            }
+            _ => {}
+        }
+    }
     fn is_string(e: &Expression, strings: &std::collections::HashSet<String>) -> bool {
         match &e.kind {
             ExprKind::StringLiteral(_) => true,
@@ -4410,12 +4456,52 @@ fn check_replication_legality(
         }
     }
     let p = Some(&elab.parameters);
+    // §11.4.12.1: an lvalue may not be a concatenation whose operand is a
+    // replication (`{a, {2{b}}} = x`). This is a structural rule on the
+    // lvalue's concatenation shape only — a replication inside an index/
+    // select (`q[{1{$}}-1] = 8`) is a legal element-select lvalue.
+    fn lv_has_structural_replication(e: &Expression) -> bool {
+        let e = match &e.kind {
+            ExprKind::Paren(x) => x.as_ref(),
+            _ => e,
+        };
+        match &e.kind {
+            ExprKind::Replication(_) => true,
+            ExprKind::Concatenation(xs) => {
+                xs.iter().any(|x| matches!(x.kind, ExprKind::Replication(_)))
+            }
+            _ => false,
+        }
+    }
+    fn count_refs_var(
+        e: &Expression,
+        vars: &std::collections::HashSet<String>,
+        params: &std::collections::HashSet<String>,
+    ) -> bool {
+        let mut found = false;
+        for_each_expr(e, &mut |x| {
+            if let ExprKind::Ident(h) = &x.kind {
+                if h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && vars.contains(&h.path[0].name.name)
+                    && !params.contains(&h.path[0].name.name)
+                {
+                    found = true;
+                }
+            }
+        });
+        found
+    }
     let nonconst_rep = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
         if let ExprKind::Replication(rd) = &e.kind {
             let const_count =
                 xezim_core::elaborate::const_eval_i64_with_params(&rd.count, p).is_some();
             let body_is_string = rd.exprs.iter().all(|x| is_string(x, &strings));
-            if !const_count && !body_is_string {
+            if !const_count
+                && !body_is_string
+                && count_refs_var(&rd.count, &vars, &params)
+            {
                 errs.push(xezim_core::elaborate::span_error_of(
                     elab,
                     e.span,
@@ -4436,13 +4522,7 @@ fn check_replication_legality(
         if let StatementKind::BlockingAssign { lvalue, rvalue }
         | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
         {
-            let mut has_rep = false;
-            for_each_expr(lvalue, &mut |x| {
-                if matches!(x.kind, ExprKind::Replication(_)) {
-                    has_rep = true;
-                }
-            });
-            if has_rep {
+            if lv_has_structural_replication(lvalue) {
                 errs.push(xezim_core::elaborate::span_error_of(
                     elab,
                     stmt.span,
@@ -4464,13 +4544,7 @@ fn check_replication_legality(
             ModuleItem::InitialConstruct(i) => walk_stmt(&i.stmt, owner, elab, &nonconst_rep, errs),
             ModuleItem::ContinuousAssign(ca) => {
                 for (l, r) in &ca.assignments {
-                    let mut has_rep = false;
-                    for_each_expr(l, &mut |x| {
-                        if matches!(x.kind, ExprKind::Replication(_)) {
-                            has_rep = true;
-                        }
-                    });
-                    if has_rep {
+                    if lv_has_structural_replication(l) {
                         errs.push(xezim_core::elaborate::span_error_of(
                             elab,
                             ca.span,
