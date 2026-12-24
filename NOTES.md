@@ -291,6 +291,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- A write of a signal wider than 64 bits wakes only the combinational readers
+  of the parts that changed (§4.5, §9.2.2.2). Whole-signal stores, copies,
+  two-word windows, fills and the four-state VM's stores reported every part
+  they covered, so a reader of one field of a wide record or struct ran again
+  whenever any other field moved. `XEZIM_SENS_CHECK=1` runs every skipped
+  reader again after each settle and stops the run at a stale value.
 - Compile calls of functions that select a formal, local or result declared
   with an ascending range or one that does not end at 0 (`input [0:7] a;`).
   Each select is mapped to its bit position when the call is inlined

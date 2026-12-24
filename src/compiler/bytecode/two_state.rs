@@ -1177,6 +1177,43 @@ pub fn sig_span_mask(width: u32, lo: u32, n: u32) -> u64 {
     (u64::MAX >> (63 - last)) & (u64::MAX << first)
 }
 
+/// Sensitivity mask, in `sig_span_mask` chunks, of exactly the changed bits
+/// `d` of a `width`-bit signal, where bit `i` of `d` is signal bit `lo + i`:
+/// a chunk is in the mask when any of its bits changed, so a write reports
+/// the chunks it moved rather than every chunk it covered. Zero when `d`
+/// is. (Bits past chunk 63 map to chunk 63, as in `sig_span_mask`.)
+#[inline]
+pub fn sig_diff_mask(width: u32, lo: u32, mut d: u64) -> u64 {
+    if d == 0 {
+        return 0;
+    }
+    let sh = sig_chunk_shift(width);
+    if sh == 0 {
+        if lo >= 63 {
+            return 1u64 << 63;
+        }
+        let spill = if lo == 0 { 0 } else { d >> (63 - lo) >> 1 };
+        return (d << lo) | if spill != 0 { 1u64 << 63 } else { 0 };
+    }
+    let mut m = 0u64;
+    loop {
+        let k = lo.saturating_add(d.trailing_zeros()) >> sh;
+        if k >= 63 {
+            return m | (1u64 << 63);
+        }
+        m |= 1u64 << k;
+        // Skip the rest of chunk `k`: its next chunk starts `next` bits in.
+        let next = ((k + 1) << sh) - lo;
+        if next >= 64 {
+            return m;
+        }
+        d &= u64::MAX << next;
+        if d == 0 {
+            return m;
+        }
+    }
+}
+
 /// log2 of the chunk size `sig_span_mask` uses for a `width`-bit signal.
 #[inline(always)]
 pub fn sig_chunk_shift(width: u32) -> u32 {

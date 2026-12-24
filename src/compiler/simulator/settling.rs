@@ -1984,6 +1984,10 @@ impl Simulator {
             || !self.bit_sens_pending.is_empty()
         {
             self.bit_sens_refresh();
+            self.build_sig_part_read();
+        } else if self.sig_part_read.len() != self.comb_dep_offsets.len().saturating_sub(1) {
+            // Not carried by a checkpoint.
+            self.build_sig_part_read();
         }
         if !self.ctl_rearm_pending.is_empty() {
             for s in std::mem::take(&mut self.ctl_rearm_pending) {
@@ -2463,6 +2467,11 @@ impl Simulator {
         // Settle census (folded back once, like the counters above).
         let mut n_writes = 0u64;
         let mut n_dep_edges = 0u64;
+        // XEZIM_SENS_CHECK (`sens_check.rs`): every dependent a change mask
+        // skips is noted, and run again once the settle converges.
+        let mut sens = self.sens_check.take();
+        let mut sens_verifying = false;
+        let mut sens_verify_next = false;
 
         // Trigger every comb entry that depends on signal `$id`, written by
         // entry `$eidx`. This is exactly what `mark_dirty_id($id)` plus the
@@ -2504,6 +2513,9 @@ impl Simulator {
                         // Bit-granular sensitivity: this dependent reads
                         // none of the bits that changed.
                         if __e.mask & __chg == 0 {
+                            if let Some(sc) = sens.as_mut() {
+                                sc.note_skip(__e, __tid, $eidx, __chg);
+                            }
                             continue;
                         }
                         let __dep = __e.entry as usize;
@@ -2630,14 +2642,22 @@ impl Simulator {
         // that each write a default value and then overwrite it back to the
         // pre-eval value would otherwise re-trigger each other forever.
         let mut net_snap: Vec<(usize, Value)> = Vec::new();
+        // The outputs of an entry evaluated off the two-state path, kept
+        // before it runs so the propagation reports the bits that moved
+        // (`value_chg_mask`) instead of the whole signal: any store the
+        // four-state VM, a native plan or the interpreter makes is covered,
+        // and an output not listed keeps the whole-signal mask.
+        let mut vm_snap: Vec<(usize, u32)> = Vec::new();
+        let mut vm_buf: Vec<u64> = Vec::new();
 
         // A converged batch can spend its last propagation pass before its
         // read-only observers run. Let that observer pass complete.
-        while total_iters < limit || obs_pass_next {
+        while total_iters < limit || obs_pass_next || sens_verify_next {
             let _iteration = total_iters;
             total_iters += 1;
             let mut evaluated_any = false;
             let obs_pass = std::mem::take(&mut obs_pass_next);
+            sens_verify_next = false;
             let capture_churn = _iteration + CHURN_TAIL >= limit;
 
             // Take the current worklist and sort by eidx (topo order).
@@ -2938,6 +2958,13 @@ impl Simulator {
 
                 n_evals += 1;
                 net_snap.clear();
+                if sens_verifying && let Some(sc) = sens.as_mut() {
+                    sc.snap_outputs(
+                        eidx,
+                        &entries[eidx].cold.write_signal_ids,
+                        &self.signal_table,
+                    );
+                }
                 if _iteration > 0 {
                     n_repass += 1;
                     if matches!(
@@ -3147,6 +3174,35 @@ impl Simulator {
                     }
                 }
                 if !ts_fast {
+                    vm_snap.clear();
+                    vm_buf.clear();
+                    // A few wide outputs, of up to 4096 bits each, that some
+                    // dependent reads only part of: copying more per
+                    // evaluation would cost more than the wakes it saves.
+                    // (Any other output keeps the mask its write reports.)
+                    if entries[eidx].cold.write_signal_ids.len() <= 8
+                        && matches!(
+                            entries[eidx].item,
+                            CombItem::CompiledAlwaysBlock { .. }
+                                | CombItem::CompiledContAssign { .. }
+                                | CombItem::AlwaysBlock { .. }
+                                | CombItem::ContAssign { .. }
+                        )
+                    {
+                        for &wid in &entries[eidx].cold.write_signal_ids {
+                            let wid = wid as usize;
+                            if self.sig_part_read.get(wid).copied().unwrap_or(false) {
+                                let off = vm_buf.len() as u32;
+                                if Self::snap_words(
+                                    &self.signal_table[wid],
+                                    self.signal_widths[wid],
+                                    &mut vm_buf,
+                                ) {
+                                    vm_snap.push((wid, off));
+                                }
+                            }
+                        }
+                    }
                     if self.proc_depth != 0 && !self.ts_ctl.is_empty() {
                         self.ts_ctl_set_masked(eidx, &mut dep_edges, false);
                     }
@@ -3327,13 +3383,34 @@ impl Simulator {
                                         self.schedule_delayed(*dst_id, resized);
                                     }
                                 } else if self.signal_table[*dst_id] != resized {
+                                    // The chunks that move, for a net some
+                                    // dependent reads only part of (all of
+                                    // them when only, say, the signedness
+                                    // differs).
+                                    let chg = if self
+                                        .sig_part_read
+                                        .get(*dst_id)
+                                        .copied()
+                                        .unwrap_or(false)
+                                    {
+                                        match Self::value_chg_mask(
+                                            dst_w,
+                                            &self.signal_table[*dst_id],
+                                            &resized,
+                                        ) {
+                                            0 => u64::MAX,
+                                            c => c,
+                                        }
+                                    } else {
+                                        u64::MAX
+                                    };
                                     write_sig!(self, *dst_id, resized);
                                     self.table_modified = true;
                                     if capture_churn {
                                         churn.push((*dst_id, eidx));
                                     }
                                     note_toggle!(*dst_id);
-                                    trigger_deps!(*dst_id, eidx, u64::MAX);
+                                    trigger_deps!(*dst_id, eidx, chg);
                                 }
                             }
                             n_dc += 1;
@@ -3766,6 +3843,11 @@ impl Simulator {
                     };
                 let n_recs = self.ts_rec_n;
                 if n_recs != 0 {
+                    if let Some(sc) = sens.as_mut()
+                        && entries[eidx].cold.write_signal_ids.is_empty()
+                    {
+                        sc.learn_ts_writes(eidx, self.ts_rec0.0, n_recs, &self.ts_recs);
+                    }
                     let (sig_id, chg) = self.ts_rec0;
                     let eff = net_chg(
                         sig_id,
@@ -3803,6 +3885,11 @@ impl Simulator {
                 }
                 let dirty_after = self.dirty_list.len();
                 if dirty_after > dirty_before {
+                    if let Some(sc) = sens.as_mut()
+                        && entries[eidx].cold.write_signal_ids.is_empty()
+                    {
+                        sc.learn_writes(eidx, &self.dirty_list[dirty_before..dirty_after]);
+                    }
                     for di in dirty_before..dirty_after {
                         let sig_id = self.dirty_list[di];
                         // Consume the dirty flag — we're propagating it now.
@@ -3813,13 +3900,30 @@ impl Simulator {
                         if !ts_fast {
                             self.dirty_signals[sig_id] = false;
                         }
-                        let eff = net_chg(
+                        let mut eff = net_chg(
                             sig_id,
                             u64::MAX,
                             &self.signal_table,
                             &self.signal_widths,
                             &self.signal_real,
                         );
+                        // An output kept in `vm_snap` reports the chunks that
+                        // differ from before the evaluation, however many
+                        // stores moved it. If no bit differs (a store changed
+                        // only, say, the signedness), it keeps the mask above.
+                        if eff != 0
+                            && !ts_fast
+                            && let Some(&(_, off)) = vm_snap.iter().find(|(id, _)| *id == sig_id)
+                        {
+                            let d = Self::snap_chg_mask(
+                                self.signal_widths[sig_id],
+                                &vm_buf[off as usize..],
+                                &self.signal_table[sig_id],
+                            );
+                            if d != 0 {
+                                eff &= d;
+                            }
+                        }
                         if eff != 0 {
                             if capture_churn {
                                 churn.push((sig_id, eidx));
@@ -3890,13 +3994,59 @@ impl Simulator {
                     gate_queued[g] = false;
                     let (dst, new_bit) = self.fused_gate_eval(&self.gate_ops[g]);
                     let obs = self.gate_obs[g];
+                    // XEZIM_SENS_CHECK's extra run: a gate that a mask
+                    // skipped must not change its output.
+                    let sens_old = if sens_verifying {
+                        self.signal_table.get(dst.sig_id as usize).cloned()
+                    } else {
+                        None
+                    };
                     if self.gate_lane_commit(dst, new_bit, obs, slow) {
                         n_writes += 1;
+                        if let (Some(old), Some(sc)) = (sens_old, sens.as_mut()) {
+                            self.sens_check_gate_fail(
+                                sc,
+                                &entries,
+                                g as u32,
+                                dst.sig_id as usize,
+                                &old,
+                            );
+                        }
                     }
                 }
                 n_evals += gate_queue.len() as u64;
                 n_dc += gate_queue.len() as u64;
+                if sens_verifying && let Some(sc) = sens.as_mut() {
+                    sc.evals += gate_queue.len() as u64;
+                }
                 gate_queue.clear();
+            }
+            if let Some(sc) = sens.as_mut() {
+                if sens_verifying {
+                    sens_verifying = false;
+                    self.sens_check_compare(sc, &entries);
+                }
+                // Converged: run every dependent a mask skipped once more
+                // (after a stale value the run is ending: stop checking).
+                if sc.fails == 0
+                    && !sc.pending.is_empty()
+                    && next_list.is_empty()
+                    && held_obs.is_empty()
+                {
+                    sc.queue(
+                        lane_on,
+                        &mut triggered,
+                        &mut next_list,
+                        &mut gate_queue,
+                        &mut gate_queued,
+                    );
+                    sens_verifying = true;
+                    sens_verify_next = true;
+                    self.dirty_list.clear();
+                    self.dirty_any = false;
+                    cur_list.clear();
+                    continue;
+                }
             }
             // The rest has converged: the held observers run alone.
             if !held_obs.is_empty() && next_list.is_empty() {
@@ -3928,6 +4078,17 @@ impl Simulator {
         // the next settle, as an entry left in `next_list` does.
         next_list.append(&mut held_obs);
         self.comb_observer = observer;
+        if let Some(sc) = sens.as_mut() {
+            // An unconverged settle leaves its skips to the entries it left
+            // triggered.
+            sc.pending.clear();
+            sc.snap.clear();
+            sc.verify.clear();
+            sc.verify_gates.clear();
+            // Evaluations the check added, left out of the counters.
+            n_evals = n_evals.saturating_sub(std::mem::take(&mut sc.evals));
+        }
+        self.sens_check = sens;
         self.entry_evals += n_evals;
         self.prof_settle_dc_count += n_dc;
         self.prof_settle_ab_count += n_ab;
