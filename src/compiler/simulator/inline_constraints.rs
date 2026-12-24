@@ -1571,8 +1571,15 @@ impl Simulator {
             .map(|i| i.class_name.to_string());
         while let Some(cn) = cur {
             if let Some(cd) = self.module.classes.get(&cn) {
+                let hidden = if self.shadowed_prop_mask != 0 {
+                    self.props_declared_below(handle, &cn)
+                } else {
+                    HashSet::default()
+                };
                 for p in &cd.random_properties {
-                    out.insert(p.clone());
+                    if Self::rand_decl_live(cd, p, &hidden) {
+                        out.insert(p.clone());
+                    }
                 }
                 cur = cd.extends.clone();
             } else {

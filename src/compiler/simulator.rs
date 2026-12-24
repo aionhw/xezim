@@ -335,7 +335,8 @@ thread_local! {}
 // §7.4, §7.4.6, §6.19: local array elements keep their sign; a 2-state one reads 0 out of range.
 // §7.4.1, §7.4.5, §11.6.1: a select into an element of a local array, or of an array of packed
 // arrays, takes the element's declared width and range.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e4;
+// §8.14: a collection a derived class redeclares, or redeclares as another kind, stays interpreted.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e5;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -855,7 +856,7 @@ macro_rules! write_sig {
 // §7.4, §7.4.6, §6.19: local array elements keep their sign; a 2-state one reads 0 out of range.
 // §7.4.1, §7.4.5, §11.6.1: a select into an element of a local array, or of an array of packed
 // arrays, takes the element's declared width and range.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB132";
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB133";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

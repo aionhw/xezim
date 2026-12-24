@@ -889,7 +889,7 @@ impl Simulator {
         let mut cur = Some(class_name.clone());
         while let Some(cname) = cur {
             if let Some(class_def) = self.module.classes.get(&cname).cloned() {
-                for prop in &self.randomize_members(&class_def, &rand_disabled) {
+                for prop in &self.randomize_members(handle, &class_def, &rand_disabled) {
                     let enum_t = class_def
                         .properties
                         .get(prop)
@@ -1071,6 +1071,7 @@ impl Simulator {
                         let mut con = ClassConstraint::clone(con);
                         // §18.5.3: `default :/ w` items as explicit ranges.
                         self.expand_dist_defaults(handle, &mut con.items);
+                        self.scope_constraint_items(handle, &cname, &mut con.items);
                         // §18.5.9: an item that reads a rand variable of an
                         // enclosing object of this call through a handle
                         // back to it (`item.addr`) constrains that object's
@@ -1824,6 +1825,9 @@ impl Simulator {
                     };
                     is_coll =
                         cd.queue_properties.contains_key(p) || cd.array_properties.contains_key(p);
+                    if Self::class_declares_member(cd, p) {
+                        break;
+                    }
                     cn = cd.extends.clone();
                 }
                 if is_coll {
@@ -4087,6 +4091,7 @@ impl Simulator {
                     items.extend(con.items.iter().cloned());
                     // §18.5.3: `default :/ w` items as explicit ranges.
                     self.expand_dist_defaults(sub, &mut items[start..]);
+                    self.scope_constraint_items(sub, &cn, &mut items[start..]);
                 }
                 cur = cd.extends.clone();
             }
@@ -4373,7 +4378,19 @@ impl Simulator {
         chain: &[std::sync::Arc<crate::compiler::elaborate::ElaboratedClass>],
     ) {
         for (ci, cdef) in chain.iter().enumerate() {
+            // §8.14: the names the more derived classes declare.
+            let hidden: HashSet<&str> = if self.shadowed_prop_mask != 0 {
+                chain[..ci]
+                    .iter()
+                    .flat_map(|c| c.properties.keys().map(String::as_str))
+                    .collect()
+            } else {
+                HashSet::default()
+            };
             for prop in cdef.array_of_coll_properties.keys() {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
                 let Some(inst) = self.heap.get(handle).and_then(|o| o.as_deref()) else {
                     continue;
                 };
@@ -4400,6 +4417,9 @@ impl Simulator {
                 }
             }
             for prop in cdef.queue_properties.keys() {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
                 let Some(inst) = self.heap.get(handle).and_then(|o| o.as_deref()) else {
                     continue;
                 };
@@ -4501,6 +4521,9 @@ impl Simulator {
                 }
             }
             for (prop, &(lo, hi, _)) in &cdef.array_properties {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
                 if self
                     .heap
                     .get(handle)
@@ -4539,6 +4562,9 @@ impl Simulator {
                 }
             }
             for (prop, (shape, _)) in &cdef.array_nd_properties {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
                 if self
                     .heap
                     .get(handle)
@@ -4607,6 +4633,9 @@ impl Simulator {
                 }
             }
             for (prop, &(width, _)) in &cdef.queue_properties {
+                if !Self::coll_decl_live(&cdef.name, prop, &hidden) {
+                    continue;
+                }
                 let root = prop.split('[').next().unwrap_or(prop);
                 if self
                     .heap

@@ -352,7 +352,7 @@ impl Simulator {
                 let Some(cd) = self.module.classes.get(&cn) else {
                     break;
                 };
-                for prop in &self.randomize_members(cd, disabled.unwrap_or(&HashSet::default())) {
+                for prop in &self.randomize_members(sub, cd, disabled.unwrap_or(&HashSet::default())) {
                     if seen.insert(prop.clone())
                         && cd.queue_properties.contains_key(prop)
                         && self.prop_class_type(sub, prop).is_none()
@@ -559,7 +559,7 @@ impl Simulator {
             members.extend(cd.array_nd_properties.keys().cloned());
             members.extend(cd.queue_properties.keys().cloned());
             members.extend(cd.assoc_properties.keys().cloned());
-            for name in self.randomize_members(&cd, &rand_disabled) {
+            for name in self.randomize_members(sub, &cd, &rand_disabled) {
                 if !seen_var.insert(name.clone()) {
                     continue;
                 }
@@ -657,6 +657,7 @@ impl Simulator {
                     items.extend(con.items.iter().cloned());
                     // §18.5.3: `default :/ w` items as explicit ranges.
                     self.expand_dist_defaults(sub, &mut items[start..]);
+                    self.scope_constraint_items(sub, &cn, &mut items[start..]);
                 }
             }
             cur = cd.extends.clone();

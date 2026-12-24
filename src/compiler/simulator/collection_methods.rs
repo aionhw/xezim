@@ -3559,6 +3559,9 @@ impl Simulator {
                 {
                     return true;
                 }
+                if Self::class_declares_member(cd, prop) {
+                    break;
+                }
                 cur = cd.extends.clone();
             } else {
                 break;
@@ -3664,6 +3667,9 @@ impl Simulator {
             if let Some(kt) = cd.assoc_key_types.get(member) {
                 return Some(kt.clone());
             }
+            if Self::class_declares_member(cd, member) {
+                return None;
+            }
             cur = cd.extends.as_deref()?;
         }
         None
@@ -3768,6 +3774,9 @@ impl Simulator {
             let statics = statics.then_some(&cd.static_assoc_key_types);
             if let Some(kt) = cd.assoc_key_types.get(arr).or_else(|| statics?.get(arr)) {
                 return Some(kt.clone());
+            }
+            if Self::class_declares_member(cd, arr) {
+                return None;
             }
             cur = cd.extends.clone();
         }
@@ -5022,6 +5031,10 @@ impl Simulator {
         if let Some(n) = indexed.filter(|n| self.has_dynamic_array(n)) {
             return Some(n);
         }
+        // §8.14: a hidden member of the reference's declared class
+        // (`base_h.p`).
+        let seen = self.shadowed_coll_rewrite(arg);
+        let arg = seen.as_ref().unwrap_or(arg);
         let cname = match &arg.kind {
             ExprKind::Ident(h) if h.path.len() == 1 => {
                 let mut n = self.resolve_hier_name(h);

@@ -171,7 +171,15 @@ impl Simulator {
                     .heap
                     .get(handle)
                     .and_then(|o| o.as_ref())
-                    .is_some_and(|i| i.contains_prop(q.as_str()));
+                    .is_some_and(|i| {
+                        // A hidden associative array has no scalar cell.
+                        i.contains_prop(q.as_str())
+                            || cdef.assoc_properties.contains_key(&q)
+                                && self
+                                    .prop_owners(&i.class_name)
+                                    .get(&pname)
+                                    .is_some_and(|(c, _)| *c != cdef.name)
+                    });
                 let slot = if shadowed { q.clone() } else { pname.clone() };
                 self.inst_key_scratch = q;
                 slot
@@ -182,7 +190,7 @@ impl Simulator {
             // call-bearing deferral below evaluated it as a scalar and
             // left the array empty.
             if let Some((n_expr, src_expr)) = Self::sized_new_parts(init) {
-                let scoped = format!("{}#{}", handle, pname);
+                let scoped = format!("{}#{}", handle, slot);
                 if self.has_dynamic_array(scoped.as_str()) {
                     self.fill_sized_new(&scoped, n_expr, src_expr);
                     continue;
@@ -301,7 +309,7 @@ impl Simulator {
             if let ExprKind::AssignmentPattern(items) = &init.kind
                 && cdef.assoc_properties.contains_key(&pname)
             {
-                let scoped = format!("{}#{}", handle, pname);
+                let scoped = format!("{}#{}", handle, slot);
                 let val_w = cdef.properties.get(&pname).map(|s| s.width).unwrap_or(32);
                 self.assign_class_assoc_pattern(&scoped, val_w, items);
                 continue;
@@ -314,16 +322,16 @@ impl Simulator {
                 use std::fmt::Write as _;
                 let mut q = std::mem::take(&mut self.inst_key_scratch);
                 q.clear();
-                let _ = write!(q, "{}#{}", handle, pname);
+                let _ = write!(q, "{}#{}", handle, slot);
                 let hit = self.has_dynamic_array(q.as_str());
                 self.inst_key_scratch = q;
                 hit
             };
             if is_queue_init {
-                let scoped_q = format!("{}#{}", handle, pname);
+                let scoped_q = format!("{}#{}", handle, slot);
                 if let ExprKind::AssignmentPattern(items) = &init.kind
                     && let Some(su) = self
-                        .collection_elem_struct(handle, &pname)
+                        .collection_elem_struct(handle, &slot)
                         .filter(Self::spreads_member_wise)
                 {
                     // Calls, including ones nested in a pattern, read the queue before it grows. The resize drops a value stored earlier, so a saved call is written last.
@@ -370,7 +378,7 @@ impl Simulator {
                 && let Some(elem_dt) = self.class_prop_elem_type(cdef, &pname).cloned()
                 && !matches!(self.resolve_dt(&elem_dt), DataType::Struct(su) if Self::spreads_member_wise(&su))
             {
-                let scoped = format!("{}#{}", handle, pname);
+                let scoped = format!("{}#{}", handle, slot);
                 if let Some((dims, _)) = self.unpacked_decl_shape(&scoped) {
                     let lists: Vec<Vec<i64>> = dims
                         .iter()
@@ -400,7 +408,7 @@ impl Simulator {
             // spread (`assign_pattern_array`) uses.
             if let Some(&(lo, hi, _w)) = cdef.array_properties.get(&pname) {
                 let (lo, hi) = self.inst_fixed_bounds(cdef, handle, &pname, (lo, hi));
-                let scoped = format!("{}#{}", handle, pname);
+                let scoped = format!("{}#{}", handle, slot);
                 if let ExprKind::AssignmentPattern(items) = &init.kind {
                     // §10.9.1: the items start at the declared left bound.
                     let descending = (self.unpacked_decl_dims_of(&scoped))
@@ -551,7 +559,7 @@ impl Simulator {
             // §7.9.9: so does another associative array (`= other`, a row
             // `= m[k]` of a multidimensional one, a call returning one).
             if cdef.assoc_properties.contains_key(&pname) {
-                let scoped = format!("{}#{}", handle, pname);
+                let scoped = format!("{}#{}", handle, slot);
                 if matches!(init.kind, ExprKind::AssignmentPattern(_)) {
                     if self.is_associative_array(&scoped) {
                         self.assign_whole_coll(&scoped, None, init);

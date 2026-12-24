@@ -1511,6 +1511,18 @@ impl Simulator {
         out
     }
 
+    /// §8.14: `names` without the ones a derived class redeclares when either
+    /// declaration is a collection. The store such a name means depends on
+    /// the object and on the class that names it, which the interpreter
+    /// settles; compiled code does not admit it.
+    fn without_hidden_colls(&self, mut names: HashSet<String>) -> HashSet<String> {
+        let hidden = &self.class_member_names().hidden_colls;
+        if !hidden.is_empty() {
+            names.retain(|n| !hidden.contains(n));
+        }
+        names
+    }
+
     /// class-perf Step 9b: the `static_collections` names of `cname`'s
     /// chain — bare-receiver admission only (see
     /// `PreboundCompiledMethod::static_coll_members`).
@@ -2668,10 +2680,14 @@ impl Simulator {
                 is_void_result,
                 is_collection_result,
                 string_formals: std::rc::Rc::new(string_formals),
-                coll_members: std::rc::Rc::new(self.class_coll_member_names(cname)),
-                static_coll_members: std::rc::Rc::new(self.class_static_coll_member_names(cname)),
+                coll_members: std::rc::Rc::new(
+                    self.without_hidden_colls(self.class_coll_member_names(cname)),
+                ),
+                static_coll_members: std::rc::Rc::new(
+                    self.without_hidden_colls(self.class_static_coll_member_names(cname)),
+                ),
                 coll_elem_members: std::rc::Rc::new(
-                    self.class_coll_elem_member_names(handle, cname),
+                    self.without_hidden_colls(self.class_coll_elem_member_names(handle, cname)),
                 ),
                 coll_elem_packed_dims: std::rc::Rc::new(self.class_coll_elem_packed_dims(cname)),
                 coll_elem_widths: std::rc::Rc::new(self.class_coll_elem_widths(cname)),
@@ -3146,6 +3162,9 @@ impl Simulator {
                             {
                                 return true;
                             }
+                            if Simulator::class_declares_member(cd, member) {
+                                return false;
+                            }
                             cur = cd.extends.clone();
                         }
                         false
@@ -3458,7 +3477,12 @@ impl Simulator {
                         facts.instance_string_fields.insert(class.clone(), string_fields);
                         facts
                             .instance_string_colls
-                            .insert(class.clone(), self.class_string_coll_member_names(class));
+                            .insert(
+                                class.clone(),
+                                self.without_hidden_colls(
+                                    self.class_string_coll_member_names(class),
+                                ),
+                            );
                         let widths: HashMap<String, u32> = fields
                             .iter()
                             .filter_map(|f| match self.class_prop_width_fixed(class, f) {
@@ -3527,7 +3551,7 @@ impl Simulator {
                             .collect();
                         let structs = self.class_unpacked_struct_member_names(0, class);
                         colls.members = self
-                            .class_coll_member_names(class)
+                            .without_hidden_colls(self.class_coll_member_names(class))
                             .into_iter()
                             .filter(|m| {
                                 !strings.contains(m)

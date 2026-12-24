@@ -968,6 +968,9 @@ impl Simulator {
                     }
                     return Self::gc_builtin_non_handle_type(concrete).then_some(false);
                 }
+                if Self::class_declares_member(cd, member) {
+                    return None;
+                }
                 class = cd.extends.as_deref();
             }
             return None;

@@ -100,6 +100,10 @@ pub(super) type PropOwners = HashMap<String, (String, Arc<super::elaborate::Elab
 /// none of them skips the per-class checks for that kind.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct ClassMemberNames {
+    /// Names declared by a class and by one derived from it, at least one of
+    /// the two as a collection (§8.14). Which store such a name means depends
+    /// on the object, so compiled code leaves it to the interpreter.
+    pub(super) hidden_colls: HashSet<String>,
     pub(super) statics: HashSet<String>,
     /// Cheap prefilter for selected static-property accesses.
     #[serde(with = "serde_big_array")]

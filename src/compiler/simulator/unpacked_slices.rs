@@ -130,6 +130,9 @@ impl Simulator {
                         .map_or(ew, |v| v.width);
                     return Some((dims, ew));
                 }
+                if Self::class_declares_member(cd, member) {
+                    return None;
+                }
                 class = cd.extends.as_deref()?;
             }
             return None;

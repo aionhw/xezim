@@ -2739,6 +2739,19 @@ impl Simulator {
                     // `class_assoc_member`, so user methods still dispatch
                     // below; a package head (`pkg::arr.size()`) resolves no
                     // handle and falls to the plain-name dispatch.
+                    if self.shadowed_prop_mask != 0 && self.prop_maybe_shadowed(&arr) {
+                        // §8.14: the copy the receiver's declared class sees.
+                        let recv = Expression::new(
+                            ExprKind::Ident(Box::new(hier_prefix(hier))),
+                            hier.span,
+                        );
+                        if let Some(seen) = self.shadowed_coll_rewrite(&recv)
+                            && let Some(scoped) = self.expr_assoc_name(&seen)
+                            && let Some(res) = self.eval_builtin_method(&scoped, m, args)
+                        {
+                            return res;
+                        }
+                    }
                     if hier.path.len() >= 3 {
                         let head = hier.path[0].name.name.as_str();
                         let mut handle = if head == "this" || head == "super" {

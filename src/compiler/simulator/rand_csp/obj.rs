@@ -586,7 +586,7 @@ impl Simulator {
                 break;
             }
             let cd = self.module.classes.get(&cn)?;
-            for m in self.randomize_members(cd, &rand_disabled) {
+            for m in self.randomize_members(sub, cd, &rand_disabled) {
                 let Some(sig) = cd.properties.get(&m) else {
                     continue;
                 };

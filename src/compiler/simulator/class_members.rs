@@ -508,6 +508,9 @@ impl Simulator {
             idxs.push(index);
             cur = b;
         }
+        // §8.14: the declaration a hidden member's reference sees.
+        let seen = self.shadowed_rewrite(cur);
+        let cur = seen.as_ref().unwrap_or(cur);
         // The receiver: `obj.m` / `this.m` (MemberAccess or 2-seg Ident), or a
         // bare `m` inside a method.
         let (handle, member) = match &cur.kind {
@@ -582,6 +585,9 @@ impl Simulator {
                 found = true;
                 break;
             }
+            if Self::class_declares_member(cd, &member) {
+                return None;
+            }
             cur_cn = cd.extends.clone();
         }
         if !found {
@@ -607,7 +613,7 @@ impl Simulator {
     /// §8.13, §8.25: the specialization of the parameterized class
     /// `declaring` that class `class_name` inherits from; `None` when
     /// `class_name` is parameterized, so its own specialization decides.
-    fn extended_spec(&self, class_name: &str, declaring: &str) -> Option<(String, String)> {
+    pub(super) fn extended_spec(&self, class_name: &str, declaring: &str) -> Option<(String, String)> {
         // The nearest parameterized ancestor binds the ones above it.
         let (base, sig) = self.inherited_param_spec(class_name)?;
         let sig = self.ancestor_spec(&base, &sig, declaring)?;
@@ -720,6 +726,40 @@ impl Simulator {
         }
         let sig = self.spec_sig_for_args(&class, None)?;
         Some((class.clone(), Some((class, sig))))
+    }
+
+    /// §8.25: the specialization of the parameterized class `class` that the
+    /// class of `inst` is or extends.
+    pub(super) fn hidden_base_spec(
+        &self,
+        inst: &super::class_state::ClassInstance,
+        class: &str,
+    ) -> Option<(String, String)> {
+        if !self.class_is_parameterized(class) {
+            return None;
+        }
+        match inst.spec() {
+            Some((base, sig)) => Some((class.to_string(), self.ancestor_spec(base, sig, class)?)),
+            None => self.extended_spec(&inst.class_name, class),
+        }
+    }
+
+    /// §8.9, §8.14: the store of the static collection `member` of `class`, a
+    /// base of the class of `inst`, in the specialization that class extends
+    /// (`class d extends b #(12)`, §8.25).
+    fn hidden_static_store(
+        &self,
+        inst: &super::class_state::ClassInstance,
+        class: &str,
+        member: &str,
+    ) -> Option<String> {
+        let extended = self.hidden_base_spec(inst, class);
+        let spec = extended.as_ref().or(inst.spec());
+        if self.collection_is_static_in(class, member) {
+            Some(self.spec_static_coll_key_in_class_with(member, class, spec))
+        } else {
+            self.static_fixed_key_in_spec(class, member, spec)
+        }
     }
 
     /// §8.9, §8.15: the store key of the static array `super.member` names in
@@ -1217,6 +1257,9 @@ impl Simulator {
                 if cd.static_collections.iter().any(|(n, _, _)| n == name) {
                     return true;
                 }
+                if cd.properties.contains_key(name) {
+                    return false;
+                }
                 cur = cd.extends.as_deref();
             } else {
                 break;
@@ -1275,6 +1318,23 @@ impl Simulator {
             }
         }
         let member = segs[segs.len() - 1];
+        // §8.14: the copy the last handle's declared class sees.
+        if self.prop_maybe_shadowed(member) {
+            let mut path = Self::chain_expr(&[segs[0].to_string()], crate::ast::Span::dummy());
+            if let ExprKind::Ident(p) = &mut path.kind {
+                let head = p.path[0].clone();
+                p.path.extend(segs[1..].iter().map(|s| {
+                    let mut seg = head.clone();
+                    seg.name.name = s.to_string();
+                    seg
+                }));
+            }
+            if let Some(seen) = self.shadowed_member_rewrite(&path)
+                && let ExprKind::MemberAccess(m) = &seen.kind
+            {
+                return Some(Self::handle_member_key(h, &m.member.name));
+            }
+        }
         // The final object's CLASS must declare the member as an
         // array/collection property — this is what keeps an unrelated
         // name whose value happens to collide with a live handle from
@@ -1294,6 +1354,9 @@ impl Simulator {
                 || cd.assoc_properties.contains_key(member)
             {
                 return Some(format!("{}#{}", h, member));
+            }
+            if Self::class_declares_member(cd, member) {
+                return None;
             }
             cur = cd.extends.clone();
         }
@@ -1377,6 +1440,9 @@ impl Simulator {
                 || cd.array_nd_properties.contains_key(member)
             {
                 return Some(format!("{}#{}", handle, member));
+            }
+            if Self::class_declares_member(cd, member) {
+                return None;
             }
             cur = cd.extends.clone();
         }
@@ -1471,6 +1537,14 @@ impl Simulator {
             }
             return self.static_fixed_key_in(&ctx, name);
         };
+        // §8.14: a name some class redeclares names the declaration the
+        // running method's class sees.
+        if self.shadowed_prop_mask != 0
+            && self.prop_maybe_shadowed(name)
+            && let Some(store) = self.shadowed_member_store(handle, name)
+        {
+            return store;
+        }
         // Use the runtime class of `this` (from the heap) rather than the
         // lexical class_context_stack.  When a bare method call (e.g. `body()`)
         // is inlined without updating class_context_stack, the stack still
@@ -1571,6 +1645,9 @@ impl Simulator {
             if self.prop_bound_collection(handle, cn, name) {
                 return Some(Self::handle_member_key(handle, name));
             }
+            if cd.properties.contains_key(name) {
+                break;
+            }
             cur = cd.extends.as_deref();
         }
         if !declared {
@@ -1584,6 +1661,34 @@ impl Simulator {
                 .insert(name.to_string());
         }
         None
+    }
+
+    /// §8.14: the store of the bare member `name` of `this` (`handle`) when
+    /// the running method's class sees a declaration that the object's class
+    /// hides: `Some(Some(key))` for a collection, `Some(None)` when what it
+    /// sees is no collection. `None` when the plain name is the one seen.
+    #[cold]
+    #[inline(never)]
+    fn shadowed_member_store(&self, handle: usize, name: &str) -> Option<Option<String>> {
+        let view = match self.vm_light_class.as_deref() {
+            Some(c) => c.as_str(),
+            None => self.class_context_stack.last()?.as_deref()?,
+        };
+        let inst = self.heap.get(handle)?.as_deref()?;
+        // The context can be a caller's, unrelated to this object.
+        let mut cur = Some(inst.class_name.as_str());
+        while cur != Some(view) {
+            cur = self.module.classes.get(cur?)?.extends.as_deref();
+        }
+        let key = self.shadowed_prop_key_in(view, handle, name)?;
+        let class = key.rsplit_once("::")?.0;
+        if self.module.classes.get(class)?.static_properties.contains(name) {
+            return Some(self.hidden_static_store(inst, class, name));
+        }
+        Some(
+            (self.class_assoc_member(class, &key) || self.prop_bound_collection(handle, class, name))
+                .then(|| Self::handle_member_key(handle, &key)),
+        )
     }
 
     /// Build (once per class) the flattened member -> kind map described on
@@ -1614,6 +1719,8 @@ impl Simulator {
 
     pub(super) fn build_class_coll_index(&self, class_name: &str) {
         let mut map: HashMap<String, Option<String>> = HashMap::default();
+        // §8.14: a nearer declaration of any kind hides a base collection.
+        let mut hidden: HashSet<&str> = HashSet::default();
         let mut cur: Option<&str> = Some(class_name);
         while let Some(cn) = cur {
             let Some(cd) = self.module.classes.get(cn) else {
@@ -1625,12 +1732,18 @@ impl Simulator {
                 .chain(cd.queue_properties.keys())
                 .chain(cd.array_properties.keys())
                 .chain(cd.array_nd_properties.keys())
+                .filter(|k| !hidden.contains(k.as_str()))
             {
                 map.entry(k.clone()).or_insert(None);
             }
-            for (n, ..) in cd.static_fixed_arrays.iter() {
+            for (n, ..) in cd
+                .static_fixed_arrays
+                .iter()
+                .filter(|(n, ..)| !hidden.contains(n.as_str()))
+            {
                 map.entry(n.clone()).or_insert_with(|| Some(cn.to_string()));
             }
+            hidden.extend(cd.properties.keys().map(String::as_str));
             cur = cd.extends.as_deref();
         }
         self.class_coll_index
@@ -1667,7 +1780,7 @@ impl Simulator {
                     raws.push(raw);
                 }
             }
-            if unbound {
+            if unbound || cd.properties.contains_key(name) {
                 break;
             }
             cur = cd.extends.as_deref();
@@ -1851,6 +1964,9 @@ impl Simulator {
                     {
                         return true;
                     }
+                    if cd.properties.contains_key(member) {
+                        return false;
+                    }
                     cur = cd.extends.as_deref();
                 }
                 None => return false,
@@ -1879,6 +1995,12 @@ impl Simulator {
         }
         let inst = self.heap.get(handle).and_then(|x| x.as_ref())?;
         let cn = inst.class_name.as_str();
+        // §8.14: `Base::s` of a static that the object's class hides.
+        if let Some((base, plain)) = member.rsplit_once("::")
+            && self.member_is_static_prop(base, plain)
+        {
+            return self.hidden_static_store(inst, base, plain);
+        }
         if self.class_assoc_member(cn, member) || self.prop_bound_collection(handle, cn, member) {
             Some(Self::handle_member_key(handle, member))
         } else if self.collection_is_static_in(cn, member) {
@@ -2293,6 +2415,11 @@ impl Simulator {
     /// base expression is either a bare member (`m` — uses `this`) or a
     /// member of another object (`obj.m`). Returns `<handle>#<member>`.
     pub(super) fn expr_assoc_name(&mut self, expr: &Expression) -> Option<String> {
+        // §8.14: a member the object's class redeclares is the copy the
+        // reference's declared class sees.
+        if let Some(seen) = self.shadowed_rewrite(expr) {
+            return self.expr_assoc_name(&seen);
+        }
         // §7.8: a collection MEMBER OF A STRUCT property (`obj.pkt.qmem[k]`,
         // `pkt.qmem.push_back(v)`, `pkt.dmem = new[n]`) stores under the
         // instance-scoped `<handle>#<prop>.<member>`, registered on first
@@ -2481,6 +2608,12 @@ impl Simulator {
                         }
                     }
                     obj_member(self, &bh.path[0].name.name, &member.name)
+                }
+                // §8.14: a hidden member of a flattened handle chain
+                // (`h.b.q` spelled `h.b` + `base::q` by the rewrite above).
+                ExprKind::Ident(_) if member.name.contains("::") => {
+                    let h = self.eval_handle_expr(base).filter(|&h| h != 0)?;
+                    self.handle_collection_name(h, &member.name)
                 }
                 // `arr[i].member` — base is an array INDEX expression.
                 // Evaluate the element to a class handle and resolve the
@@ -4945,6 +5078,17 @@ impl Simulator {
                 }
                 // An element of a collection PROPERTY reached through a
                 // handle — `e.ag[0]`, `a.b.ag[i]` (either parse shape).
+                _ if self.shadowed_prop_mask != 0
+                    && let Some(seen) = self.shadowed_coll_rewrite(base) =>
+                {
+                    self.eval_handle_expr(&Expression::new(
+                        ExprKind::Index {
+                            expr: Box::new(seen),
+                            index: index.clone(),
+                        },
+                        expr.span,
+                    ))
+                }
                 ExprKind::MemberAccess(bx_member_access23) => {let (ob, member) = (&bx_member_access23.expr, &bx_member_access23.member);
                     let oh = self.eval_handle_expr(ob).filter(|&h| h != 0)?;
                     let coll = self.handle_collection_name(oh, &member.name)?;

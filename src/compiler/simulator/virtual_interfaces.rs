@@ -234,6 +234,9 @@ impl Simulator {
                         if cd.virtual_iface_properties.contains_key(raw) {
                             return Some(None);
                         }
+                        if Self::class_declares_member(cd, raw) {
+                            break;
+                        }
                         cur = cd.extends.as_deref();
                     }
                 }
