@@ -120,13 +120,25 @@ fn cond_true_default() -> fn(&mut Simulator, &Option<Arc<Expression>>) -> bool {
     Simulator::timing_cond_true
 }
 
-/// One operand of a path condition's `&&`: a one-bit signal, and the values
-/// that make the operand a known 0.
+/// One operand of a condition's `&&`: a one-bit signal, and the values that
+/// make the operand a known 0.
 #[derive(Clone, Copy)]
-struct CondTerm {
-    sig: u32,
+pub(super) struct CondTerm {
+    pub(super) sig: u32,
     /// Bit `c` is set for the value `Value::get_bit_code` calls `c`.
     off: u8,
+}
+
+impl CondTerm {
+    fn is_false(self, signal: &Value) -> bool {
+        self.off >> signal.get_bit_code(0) & 1 != 0
+    }
+
+    /// Whether the operand is a known 1: it is for the other known value.
+    pub(super) fn is_true(self, signal: &Value) -> bool {
+        let code = signal.get_bit_code(0);
+        code < 2 && self.off >> code & 1 == 0
+    }
 }
 
 /// The enabling condition of a path, made when it is first evaluated.
@@ -930,17 +942,22 @@ impl Simulator {
             .max()
     }
 
-    /// `cond` as terms: an `&&` of one-bit signals, `!signal`, and signals
-    /// compared with `1'b0` or `1'b1`. It is a known 0, and disables the path
-    /// (§30.4.4.1), exactly when an operand is.
     fn path_cond_terms(&self, cond: &PathCond) -> Option<Box<[CondTerm]>> {
-        let mut terms = Vec::new();
         match (&cond.source, cond.enable.get().map(|e| &e.kind)) {
-            (Some(source), _) => self.add_cond_terms(&source.flat(), &mut terms)?,
+            (Some(source), _) => self.cond_terms(&source.flat()),
             // `path_enable_expr` of the condition, restored.
-            (None, Some(ExprKind::Binary { left, .. })) => self.add_cond_terms(left, &mut terms)?,
-            _ => return None,
+            (None, Some(ExprKind::Binary { left, .. })) => self.cond_terms(left),
+            _ => None,
         }
+    }
+
+    /// `e` as terms, when it is an `&&` of one-bit signals, `!signal`, and
+    /// signals compared with `1'b0` or `1'b1`. It is a known 0, which disables
+    /// a module path (§30.4.4.1), exactly when an operand is, and a known 1,
+    /// which enables a timing check (§31.7), exactly when all are.
+    pub(super) fn cond_terms(&self, e: &Expression) -> Option<Box<[CondTerm]>> {
+        let mut terms = Vec::new();
+        self.add_cond_terms(e, &mut terms)?;
         Some(terms.into())
     }
 
@@ -1023,10 +1040,9 @@ impl Simulator {
                 _ if path.ifnone => false,
                 None => true,
                 Some(cond) => match cond.terms.get_or_init(|| self.path_cond_terms(cond)) {
-                    Some(terms) => !terms.iter().any(|t| {
-                        let code = self.signal_table[t.sig as usize].get_bit_code(0);
-                        t.off >> code & 1 != 0
-                    }),
+                    Some(terms) => !terms
+                        .iter()
+                        .any(|t| t.is_false(&self.signal_table[t.sig as usize])),
                     None => {
                         exprs.push((i, cond.enable()));
                         false
