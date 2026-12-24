@@ -61,7 +61,10 @@ fn pauses_runs_examines_and_finishes() {
         .unwrap();
     let mut c = Client::connect(&sock);
     assert_eq!(c.line(), "paused 0");
+    assert_eq!(c.ask("run 1"), "paused 0");
+    assert_eq!(c.ask("run 0"), "paused 0");
     assert_eq!(c.ask("run 30"), "paused 30");
+    assert_eq!(c.ask("run 4"), "paused 30");
     assert_eq!(c.ask("time"), "time 30");
     // posedges at 5, 15, 25: three increments.
     assert_eq!(c.ask("examine cnt"), "value cnt 00000011");

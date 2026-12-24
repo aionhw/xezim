@@ -568,16 +568,10 @@ impl Simulator {
         fitted
     }
 
-    /// §6.12.2: a REAL stored into an element of the nested collection whose
-    /// chain of selects `expr` roots at a plain name (`m[k1][k2]`, `a[i][k]`,
-    /// `q[i][k]`), rounded to the element type's width and stamped with its
-    /// signedness. `None` for an integral value, a real element type, or a
-    /// root whose element type is unknown (the caller stores `val` as is).
-    /// Only a real value pays the lookups.
-    pub(super) fn fit_real_nested_elem(&self, expr: &Expression, val: &Value) -> Option<Value> {
-        if !val.is_real {
-            return None;
-        }
+    /// §6.12.2, §7.4.5. The root declares the element type of a
+    /// nested collection. Its dynamically created rows need not have
+    /// separate type metadata.
+    pub(super) fn fit_nested_elem(&self, expr: &Expression, val: &Value) -> Option<Value> {
         let mut cur = expr;
         while let ExprKind::Index { expr: inner, .. } = &cur.kind {
             cur = inner;
@@ -604,9 +598,9 @@ impl Simulator {
                     Some(&self.module.typedefs),
                 )
             });
-        let mut v = Self::real_to_int(val.to_f64(), w.max(1));
-        v.is_signed = super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types);
-        Some(v)
+        let signed = super::elaborate::is_type_signed_resolved(dt, &self.module.typedef_types);
+        let two_state = super::elaborate::is_type_two_state_resolved(dt, &self.module.typedef_types);
+        Some(Self::fit_queue_elem_to(Some((w.max(1), signed, two_state)), val.clone()))
     }
 
     /// The context width of a value stored into an element of associative

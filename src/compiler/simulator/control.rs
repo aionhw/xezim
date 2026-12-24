@@ -160,7 +160,12 @@ impl Simulator {
                     continue;
                 }
             }
-            break;
+            // The next event may still lie beyond the newly requested
+            // deadline. Stay paused until a command covers that slot.
+            if next_time <= c.pause_at {
+                break;
+            }
+            c.say(format!("paused {}", self.time));
         }
         self.control = Some(c);
     }

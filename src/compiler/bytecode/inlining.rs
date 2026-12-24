@@ -637,6 +637,46 @@ impl<'a> BytecodeCompiler<'a> {
                 .flatten()
                 .and_then(|v| i64::try_from(v).ok())
         };
+        // §11.5.1. Prove the full indexed part stays inside the vector.
+        // For example, 1 + 8*k ranges from 1 to 25 for an unsigned
+        // two-bit k. Do not widen a narrow operation or assume no wrap.
+        fn bounds(
+            e: &Expression,
+            leaf: &dyn Fn(&Expression) -> Option<(i64, i64)>,
+        ) -> Option<(i64, i64)> {
+            match &e.kind {
+                ExprKind::Paren(x) => bounds(x, leaf),
+                ExprKind::Binary { op, left, right } => {
+                    let (a, b) = bounds(left, leaf)?;
+                    let (c, d) = bounds(right, leaf)?;
+                    match op {
+                        BinaryOp::Add => Some((a.checked_add(c)?, b.checked_add(d)?)),
+                        BinaryOp::Mul => Some((a.checked_mul(c)?, b.checked_mul(d)?)),
+                        _ => None,
+                    }
+                }
+                _ => leaf(e),
+            }
+        }
+        let label_bounds = |e: &Expression| {
+            let (lo, hi) = bounds(e, &|v| match &v.kind {
+                ExprKind::Number(_) => {
+                    let k = fold(v)?;
+                    (k >= 0).then_some((k, k))
+                }
+                ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1
+                    && h.path[0].selects.is_empty() => {
+                    let i = fd.ports.iter().position(|p| p.name.name == h.path[0].name.name)?;
+                    let dt = Self::port_effective_type(&fd.ports, i);
+                    let w = name_width(h);
+                    ((1..32).contains(&w) && self.decl_signedness(dt, None) == Some(false)
+                        && fd.ports[i].dimensions.is_empty())
+                        .then(|| (0, (1i64 << w) - 1))
+                }
+                _ => None,
+            })?;
+            (hi <= i32::MAX as i64 && keeps_value(e, &name_width)).then_some((lo, hi))
+        };
         // The bit position of label `x` inside range `(l, r)`.
         let bit = |(l, r): (i64, i64), x: i64| if l < r { r - x } else { x - r };
         let mut ok = true;
@@ -689,12 +729,28 @@ impl<'a> BytecodeCompiler<'a> {
                     let inside =
                         |a: i64, b: i64| r.0.min(r.1) <= a.min(b) && a.max(b) <= r.0.max(r.1);
                     // §11.5.1: a constant part-select runs the way its range
-                    // is declared. A part-select is rebased only with
-                    // constant bounds, or a constant base and width, that put
-                    // it inside the range. A store through one with a
+                    // is declared. Only rebase proven in-range selects.
+                    // A store through one with a
                     // run-time base wrote nothing when part of it lay outside
                     // (`g[k +: 2]` with `k` 0 on `[8:1]` left label 1).
-                    let lsb = match (*kind, fold(&**left), fold(&**right)) {
+                    let base = fold(left);
+                    let width = fold(right);
+                    if base.is_none() && *kind != RangeKind::Constant
+                        && let Some(w) = width.filter(|w| *w > 0)
+                        && let Some((lo, hi)) = label_bounds(left)
+                    {
+                        let up = *kind == RangeKind::IndexedUp;
+                        if (up && inside(lo, hi.saturating_add(w - 1)))
+                            || (!up && inside(lo.saturating_sub(w - 1), hi))
+                        {
+                            **left = to_bit(r, left);
+                            if ascending {
+                                *kind = if up { RangeKind::IndexedDown } else { RangeKind::IndexedUp };
+                            }
+                            return;
+                        }
+                    }
+                    let lsb = match (*kind, base, width) {
                         (RangeKind::Constant, Some(a), Some(b))
                             if (if ascending { a <= b } else { a >= b }) && inside(a, b) =>
                         {

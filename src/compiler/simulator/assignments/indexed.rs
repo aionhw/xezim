@@ -572,7 +572,7 @@ impl Simulator {
             let elem = format!("{}[{}]", qn, k);
             // §6.12.2: a real rounds to the element type.
             let conv;
-            let val = match self.fit_real_nested_elem(expr, val) {
+            let val = match self.fit_nested_elem(expr, val) {
                 Some(v) => {
                     conv = v;
                     &conv
@@ -594,7 +594,7 @@ impl Simulator {
                 return false;
             };
             let v = self
-                .fit_real_nested_elem(expr, val)
+                .fit_nested_elem(expr, val)
                 .unwrap_or_else(|| val.clone());
             let fitted = self.fit_assoc_elem_val(&an, v);
             let changed = self.assoc_set_scalar(&an, key, fitted);
@@ -610,7 +610,7 @@ impl Simulator {
         // recursion guards see nothing (IEEE 1800-2023 §7.8.1).
         if let Some((base, key)) = self.multidim_assoc_elem(expr, index) {
             let conv;
-            let val = match self.fit_real_nested_elem(expr, val) {
+            let val = match self.fit_nested_elem(expr, val) {
                 Some(v) => {
                     conv = v;
                     &conv

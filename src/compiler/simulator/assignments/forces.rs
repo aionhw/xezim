@@ -820,6 +820,11 @@ impl Simulator {
         target: Option<(&str, Option<usize>)>,
     ) {
         if let Some((name, id)) = target {
+            // §10.6.2. Releasing a net without a force must leave any
+            // deposit intact, even when a different signal is forced.
+            let was_forced = self.forced_names.contains(name)
+                || id.is_some_and(|id| self.forced_signals.contains_key(&id)
+                    || self.force_active_ids.contains(&id) || self.partial_forces.contains_key(&id));
             if let Some(id) = id {
                 self.partial_forces.remove(&id);
                 self.force_active_ids.remove(&id);
@@ -865,7 +870,7 @@ impl Simulator {
                 // after a release, so it falls back to its natural undriven
                 // value (`z`, or the 0/1 pull of a tri0/tri1) — §6.6.1/§10.6.2.
                 // What reads the net takes that value too.
-                if let Some(default) = self.net_undriven_value(id) {
+                if was_forced && let Some(default) = self.net_undriven_value(id) {
                     if self.signal_table[id] != default {
                         self.mark_dirty_id(id);
                     }
@@ -3443,6 +3448,14 @@ impl Simulator {
         // MemberAccess shapes (struct fields, class properties) keep the
         // previous behaviour.
         if let Some(name) = self.flat_member_name(lv) {
+            // §23.8. Method bodies can retain a top-qualified lvalue.
+            // The signal table stores it relative to that top.
+            if let Some(relative) = name.strip_prefix(&*self.module.name)
+                .and_then(|s| s.strip_prefix('.'))
+                && let Some(&id) = self.signal_name_to_id.get(relative)
+            {
+                return Some((relative.to_owned(), Some(id)));
+            }
             if let Some(&id) = self.signal_name_to_id.get(name.as_str()) {
                 return Some((name, Some(id)));
             }

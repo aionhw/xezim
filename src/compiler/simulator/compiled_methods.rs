@@ -2100,6 +2100,7 @@ impl Simulator {
     /// index mapping as the declared type.
     fn declares_unsupported_packed_range(
         &self,
+        result: Option<&crate::ast::types::DataType>,
         ports: &[crate::ast::decl::FunctionPort],
         body: &[crate::ast::stmt::Statement],
     ) -> bool {
@@ -2159,7 +2160,8 @@ impl Simulator {
                     .any(|child| walk(child, f)),
             }
         }
-        ports.iter().any(|p| unsupported(&p.data_type))
+        result.is_some_and(unsupported)
+            || ports.iter().any(|p| unsupported(&p.data_type))
             || body.iter().any(|s| walk(s, &unsupported))
     }
 
@@ -2338,7 +2340,13 @@ impl Simulator {
             // that is not `[N-1:0]` (`input logic [12:1] a`) is selected by
             // its labels, which the compiled selects do not rebase: `a[i]`
             // read bit i, so a hot function read the wrong bit or x (#650).
-            if self.declares_unsupported_packed_range(ports, body) {
+            // §13.4.1. The implicit result variable uses its declared
+            // labels too. Use the existing range-aware interpreter path.
+            let result = match &kind {
+                CompiledBodyKind::Function(f) => Some(&f.return_type),
+                _ => None,
+            };
+            if self.declares_unsupported_packed_range(result, ports, body) {
                 trace_decline("packed-index-layout");
                 self.compiled_method_skip.insert((cid, mid, spec_id));
                 return None;

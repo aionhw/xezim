@@ -4741,7 +4741,10 @@ impl Simulator {
 
     pub(super) fn current_spec_relates_to(&self, class: &str) -> bool {
         self.current_spec.as_ref().is_some_and(|(b, s)| {
-            b == class || self.class_extends(&self.spec_entry_cow(b, s), class)
+            // §8.25. A virtual-interface property can give the active
+            // specialization its own elaborated class entry.
+            b == class || (self.class_origin(class) == b && class == format!("{b}<{s}>"))
+                || self.class_extends(&self.spec_entry_cow(b, s), class)
         })
     }
 

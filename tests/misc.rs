@@ -824,3 +824,6 @@ mod non_ascii_source;
 
 #[path = "misc/unrolled_loop_after_jump.rs"]
 mod unrolled_loop_after_jump;
+
+#[path = "misc/scope_and_array_regressions.rs"]
+mod scope_and_array_regressions;

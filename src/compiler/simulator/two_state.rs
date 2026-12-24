@@ -6413,6 +6413,17 @@ impl Simulator {
             fn leaf_of(n: &str) -> &str {
                 n.rsplit('.').next().unwrap_or(n)
             }
+            // §10.6.2, §23.3.3.7. A merged input port can be forced
+            // under another name. Do not propagate that force backwards
+            // across an ordinary continuous assignment.
+            let mut override_ids = HashSet::default();
+            if !override_leaves.is_empty() {
+                for (name, &id) in self.signal_name_to_id.iter() {
+                    if override_leaves.contains(leaf_of(name)) {
+                        override_ids.insert(id);
+                    }
+                }
+            }
             let mut buf_collapsed = 0usize;
             // §10.11: an alias member is ONE physical net with the other
             // members of its group. Merging it into an unrelated net (or
@@ -6494,6 +6505,8 @@ impl Simulator {
                         continue;
                     };
                     if lid == rid
+                        || override_ids.contains(&lid)
+                        || override_ids.contains(&rid)
                         || self.signal_widths[lid] != self.signal_widths[rid]
                         || self.signal_signed[lid] != self.signal_signed[rid]
                         || self.signal_real[lid] != self.signal_real[rid]

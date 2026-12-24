@@ -1346,14 +1346,14 @@ impl<'a> BytecodeCompiler<'a> {
         let saved_bail = self.bail_reason;
         for k in 0..count as i64 {
             let si = self.alloc_reg();
-            self.emit(Insn::LoadConst(si, Box::new(Value::from_u64((sl + k * sstep) as u64, 32))));
+            self.emit(Insn::LoadConst(si, Box::new(Value::from_u64((sl + k * sstep) as u64, 64))));
             let Some((sarr, si)) = self.array_operand_index(src.clone(), si) else {
                 break;
             };
             let v = self.alloc_reg();
             self.emit(Insn::LoadArrayElem(LoadArrayElemData::boxed(v, sarr, si)));
             let di = self.alloc_reg();
-            self.emit(Insn::LoadConst(di, Box::new(Value::from_u64((dl + k * dstep) as u64, 32))));
+            self.emit(Insn::LoadConst(di, Box::new(Value::from_u64((dl + k * dstep) as u64, 64))));
             let Some((darr, di)) = self.array_operand_index(dst.clone(), di) else {
                 break;
             };

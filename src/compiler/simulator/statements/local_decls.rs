@@ -1317,14 +1317,18 @@ impl Simulator {
                             insert(name.clone(), bounds)
                         );
                     }
+                    // §7.4.5. An automatic frame can reuse the same
+                    // storage key at a different rank on its next call.
                     match shape.len() {
                         2 => {
+                            class_metadata!(self.module.arrays_nd, remove(&name));
                             class_metadata!(
                                 self.module.arrays_2d,
                                 insert(name.clone(), (shape[0], shape[1], w))
                             );
                         }
                         _ => {
+                            class_metadata!(self.module.arrays_2d, remove(&name));
                             class_metadata!(
                                 self.module.arrays_nd,
                                 insert(name.clone(), (shape.clone(), w))

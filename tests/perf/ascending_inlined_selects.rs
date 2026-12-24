@@ -389,3 +389,35 @@ endmodule
     );
     assert!(!text.contains("[COMPILE_FAIL_SAMPLE]"), "{text}");
 }
+
+/// §7.4.1, §11.5.1. The two-bit selector always names one complete
+/// byte. Both directions can be rebased without a partial store (#2573).
+#[test]
+fn bounded_indexed_part_selects_inline() {
+    let text = run(
+        r#"
+module top;
+  function automatic logic [7:0] pick(input logic [1:32] w, input logic [1:0] k);
+    pick = w[1 + 8 * k +: 8] ^ w[25:32];
+  endfunction
+  function automatic logic [7:0] down(input logic [1:32] w, input logic [1:0] k);
+    down = w[8 + 8 * k -: 8];
+  endfunction
+  logic [31:0] data = 32'h12345678;
+  logic [1:0] index;
+  wire [7:0] a = pick(data, index);
+  wire [7:0] b = down(data, index);
+  initial for (int i = 0; i < 4; i++) begin
+    index = i;
+    #1 $display("byte %h %h", a, b);
+  end
+endmodule
+"#,
+        ("XEZIM_PROFILE_TIMING", "1"),
+    );
+    for row in ["byte 6a 12", "byte 4c 34", "byte 2e 56", "byte 00 78"] {
+        assert!(text.contains(row), "{text}");
+    }
+    assert_eq!(entry_hist(&text, "contassign_ast"), 0, "{text}");
+    assert!(entry_hist(&text, "contassign_c") > 0, "{text}");
+}

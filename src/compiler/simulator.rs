@@ -336,7 +336,8 @@ thread_local! {}
 // §7.4.1, §7.4.5, §11.6.1: a select into an element of a local array, or of an array of packed
 // arrays, takes the element's declared width and range.
 // §8.14: a collection a derived class redeclares, or redeclares as another kind, stays interpreted.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e5;
+// 31e6: preserve 64-bit unpacked labels (§7.6) and check method result ranges (§13.4.1).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e6;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
