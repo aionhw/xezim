@@ -36,30 +36,50 @@ fn results(dir: &Path) -> String {
     std::fs::read_to_string(dir.join("cov.json")).unwrap_or_default()
 }
 
-fn stmt(line: u32, kind: &str, count: u64) -> String {
-    format!(
-        "{{\"file\": \"t.sv\", \"line\": {}, \"kind\": \"{}\", \"count\": {}}}",
-        line, kind, count
-    )
+fn has_stmt(root: &serde_json::Value, line: u32, kind: &str, count: u64) -> bool {
+    root["code_coverage"]["scopes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|scope| scope["statements"].as_array())
+        .flatten()
+        .any(|row| {
+            row["line"].as_u64() == Some(line as u64)
+                && row["kind"].as_str() == Some(kind)
+                && row["count"].as_u64() == Some(count)
+        })
 }
 
 /// The counts of the arms of the branch at `line` of kind `kind`.
-fn arm_counts(json: &str, line: u32, kind: &str) -> Vec<u64> {
-    let key = format!("\"line\": {}, \"kind\": \"{}\", \"arms\": [", line, kind);
-    let start = json
-        .find(&key)
-        .unwrap_or_else(|| panic!("no {kind} at {line}: {json}"));
-    let rest = &json[start + key.len()..];
-    let arms = &rest[..rest.find("]}").unwrap()];
-    arms.split("\"count\": ")
-        .skip(1)
-        .map(|c| {
-            c.chars()
-                .take_while(|ch| ch.is_ascii_digit())
-                .collect::<String>()
-                .parse()
-                .unwrap()
+fn arm_rows(json: &str, line: u32, kind: &str) -> Vec<(u64, String, u64)> {
+    let root: serde_json::Value = serde_json::from_str(json).unwrap();
+    root["code_coverage"]["scopes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|scope| scope["branches"].as_array())
+        .flatten()
+        .find(|branch| {
+            branch["line"].as_u64() == Some(line as u64) && branch["kind"].as_str() == Some(kind)
         })
+        .unwrap_or_else(|| panic!("no {kind} at {line}: {json}"))["arms"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|arm| {
+            (
+                arm["line"].as_u64().unwrap(),
+                arm["arm"].as_str().unwrap().to_owned(),
+                arm["count"].as_u64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+fn arm_counts(json: &str, line: u32, kind: &str) -> Vec<u64> {
+    arm_rows(json, line, kind)
+        .into_iter()
+        .map(|(_, _, count)| count)
         .collect()
 }
 
@@ -128,6 +148,7 @@ fn statement_counts() {
         !json.contains("\"branches\"") && !json.contains("\"toggles\""),
         "{json}"
     );
+    let root: serde_json::Value = serde_json::from_str(&json).unwrap();
     for (line, kind, count) in [
         (18, "always", 8),
         (18, "statement", 8),
@@ -149,16 +170,19 @@ fn statement_counts() {
         (7, "statement", 1),
         (8, "statement", 1),
     ] {
-        assert!(
-            json.contains(&stmt(line, kind, count)),
-            "line {line}: {json}"
-        );
+        assert!(has_stmt(&root, line, kind, count), "line {line}: {json}");
     }
-    assert!(json.contains("\"line\": 3, \"kind\": \"assign\""), "{json}");
+    assert!(has_stmt(&root, 3, "assign", 4), "{json}");
     for line in [5, 20, 33] {
         assert!(
-            !json.contains(&format!("\"line\": {line}, \"kind\"")),
-            "{json}"
+            root["code_coverage"]["scopes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|scope| scope["statements"].as_array())
+                .flatten()
+                .all(|row| row["line"].as_u64() != Some(line)),
+            "unexpected statement at line {line}: {json}"
         );
     }
     assert!(
@@ -181,33 +205,27 @@ fn branch_arms() {
         String::from_utf8_lossy(&out.stderr)
     );
     let json = results(&d);
-    assert!(
-        json.contains(
-            "{\"file\": \"t.sv\", \"line\": 20, \"kind\": \"if\", \"arms\": [\
-         {\"line\": 21, \"arm\": \"if\", \"count\": 1}, \
-         {\"line\": 20, \"arm\": \"else (implicit)\", \"count\": 0}]}"
-        ),
-        "{json}"
+    assert_eq!(
+        arm_rows(&json, 20, "if"),
+        [
+            (21, "if".to_owned(), 1),
+            (20, "else (implicit)".to_owned(), 0),
+        ]
     );
     assert_eq!(arm_counts(&json, 30, "if"), [0, 1]);
     assert_eq!(arm_counts(&json, 32, "ternary"), [1, 0]);
-    assert!(
-        json.contains(
-            "{\"file\": \"t.sv\", \"line\": 33, \"kind\": \"case\", \"arms\": [\
-         {\"line\": 34, \"arm\": \"item\", \"count\": 1}, \
-         {\"line\": 35, \"arm\": \"item\", \"count\": 0}]}"
-        ),
-        "{json}"
+    assert_eq!(
+        arm_rows(&json, 33, "case"),
+        [(34, "item".to_owned(), 1), (35, "item".to_owned(), 0)]
     );
-    assert!(
-        json.contains(
-            "{\"file\": \"t.sv\", \"line\": 5, \"kind\": \"case\", \"arms\": [\
-         {\"line\": 6, \"arm\": \"item\", \"count\": 1}, \
-         {\"line\": 7, \"arm\": \"item\", \"count\": 1}, \
-         {\"line\": 8, \"arm\": \"item\", \"count\": 1}, \
-         {\"line\": 5, \"arm\": \"default (implicit)\", \"count\": 1}]}"
-        ),
-        "{json}"
+    assert_eq!(
+        arm_rows(&json, 5, "case"),
+        [
+            (6, "item".to_owned(), 1),
+            (7, "item".to_owned(), 1),
+            (8, "item".to_owned(), 1),
+            (5, "default (implicit)".to_owned(), 1),
+        ]
     );
     assert!(
         json.contains("\"branch\": {\"covered\": 8, \"total\": 12, \"percent\": 66.67}"),
@@ -420,13 +438,13 @@ endmodule
             .output()
             .expect("run xezim");
         assert!(out.status.success());
-        let json = results(&d);
-        json[json.find("\"code_coverage\"").unwrap()..].to_string()
+        results(&d)
     };
-    let default = code(&[]);
-    let four_state = code(&[("XEZIM_TWO_STATE", "0")]);
-    assert_eq!(default, four_state);
-    assert!(default.contains(&stmt(5, "always_ff", 5)), "{default}");
+    let default: serde_json::Value = serde_json::from_str(&code(&[])).unwrap();
+    let four_state: serde_json::Value =
+        serde_json::from_str(&code(&[("XEZIM_TWO_STATE", "0")])).unwrap();
+    assert_eq!(default["code_coverage"], four_state["code_coverage"]);
+    assert!(has_stmt(&default, 5, "always_ff", 5), "{default}");
     let _ = std::fs::remove_dir_all(&d);
 }
 

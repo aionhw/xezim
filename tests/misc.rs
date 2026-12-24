@@ -97,6 +97,8 @@ mod condition_coverage;
 mod expression_coverage;
 #[path = "misc/fsm_coverage.rs"]
 mod fsm_coverage;
+#[path = "misc/ucis_export.rs"]
+mod ucis_export;
 #[path = "misc/comb_regvar_loop_fallback.rs"]
 mod comb_regvar_loop_fallback;
 #[path = "misc/compiled_delayed_nba.rs"]

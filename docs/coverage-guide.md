@@ -460,6 +460,29 @@ and position. An entry has no name.
 All instances of a module share one entry: its counts are the sum over the
 instances.
 
+### UCIS 1.0 XML export
+
+Set the results path's extension to `.xml` or `.ucis` (case-insensitive) to
+write the Accellera UCIS 1.0 XML Interchange Format instead of native JSON:
+
+```bash
+XEZIM_COV_DB=cov.xml xezim --code-coverage=all design.sv
+# The library path setter accepts the same extensions.
+```
+
+The document uses the standard `UCIS` namespace and contains `sourceFiles`,
+one `historyNodes` test record, and one `instanceCoverages` record per code
+coverage scope or assertion. Statement, branch, condition, expression, FSM
+state/transition and assertion counts map to their corresponding UCIS nodes.
+XML text and attributes are escaped, and source references use the same file
+and line locations as the native results.
+
+This is an export of the current run, not a UCISDB implementation. Toggle and
+covergroup XML export are not yet available: their native records currently
+lack source or bin-definition metadata needed for faithful UCIS objects. Those
+counts remain available in JSON. The UCIS C API, reading/merging UCIS
+databases, and text/HTML reports are also unsupported.
+
 ### The summary lines
 
 `--verbose` (or `XEZIM_VERBOSE=1`) adds `[COV]` lines at the end of the run, on
@@ -824,17 +847,19 @@ The results file gains a `code_coverage` member:
 | `scopes[].scope` | The instance path from the top (`tb.u_cnt`), or the package, `$unit` or module name |
 | `scopes[].design_unit` | The module or interface of the instance; the scope's own name otherwise |
 | `scopes[].kind` | `instance`, `package`, `unit` or `module` (see [Scopes](#scopes)) |
+| `scopes[].file`, `.line` | Declaration source of the instance, module or package, when source text is available |
 | `scopes[].statement`, `.branch`, `.toggle`, `.condition`, `.expression`, `.fsm_state`, `.fsm_transition` | The scope's totals, like the design totals |
-| `scopes[].statements[]` | Every counted statement, count 0 included, in source order: `file`, `line`, `kind` and `count`. `kind` is `statement`, `assign`, `always`, `always_comb`, `always_ff`, `always_latch`, `for`, `foreach`, `while`, `do`, `repeat`, `forever`, `delay`, `event` or `wait` |
-| `scopes[].branches[]` | Every branch: `file`, `line`, `kind` (`if`, `case`, `casez`, `casex`, `case inside`, `randcase` or `ternary`) and `arms[]`, each with `line`, `arm` (`if`, `else if`, `else`, `else (implicit)`, `item`, `default`, `default (implicit)`, `true` or `false`) and `count` |
-| `scopes[].conditions[]` | Every atomic condition: `file`, `line`, `start`, `kind` (`if`, `else if`, `while`, `do while`, `for` or `ternary`), `true` and `false` counts |
-| `scopes[].expressions[]` | Every expression site: `file`, `line`, `start`, `kind` (`assign`, `return` or `logical`), `true` and `false` counts |
+| `scopes[].statements[]` | Every counted statement, count 0 included, in source order: `file`, `line`, `start`, `kind` and `count`. `kind` is `statement`, `assign`, `always`, `always_comb`, `always_ff`, `always_latch`, `for`, `foreach`, `while`, `do`, `repeat`, `forever`, `delay`, `event` or `wait` |
+| `scopes[].branches[]` | Every branch: `file`, `line`, `start`, `kind` (`if`, `case`, `casez`, `casex`, `case inside`, `randcase` or `ternary`) and `arms[]`, each with `line`, `arm` (`if`, `else if`, `else`, `else (implicit)`, `item`, `default`, `default (implicit)`, `true` or `false`) and `count` |
+| `scopes[].conditions[]` | Every atomic condition: `file`, `line`, `start`, `kind` (`if`, `else if`, `while`, `do while`, `for` or `ternary`), preprocessed source `text`, `true` and `false` counts |
+| `scopes[].expressions[]` | Every expression site: `file`, `line`, `start`, `kind` (`assign`, `return` or `logical`), preprocessed source `text`, `true` and `false` counts |
 | `scopes[].toggles[]` | Every tracked signal: `signal` (its name within the scope), `width`, and `rise[]` and `fall[]` with one count per bit, bit 0 (the rightmost) first |
 | `scopes[].fsms[]` | Every state machine: `fsm` (the state variable), `width`, `states[]` (`state`, `value`, `count`, in value order) and `transitions[]` (`from`, `to`, `count`). The arrays are those the kinds asked for: `states[]` for `fsm_state`, `transitions[]` for `fsm_transition` |
 | `code_coverage.design_units[]` | One entry per module, interface or package: `design_unit`, `instances`, the totals, and `statements`, `branches`, `conditions`, `expressions`, `fsms` and `toggles` with the counts of all its instances added up. A statement, arm, outcome or bin is covered when any instance covered it |
 
-Only the kinds collected appear. Several statements on one line are separate
-entries with the same `line`.
+Only the kinds collected appear. Several statements or branches on one line
+are separate entries with the same `line`; their `start` byte offsets in the
+preprocessed source distinguish them.
 
 With `--verbose`, the end of the run prints the `[COV]` lines of the
 [example](#an-example) as well.
@@ -936,12 +961,12 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
 
 **Not supported at all:**
 
-- Coverage databases in other formats. Code coverage supports statement,
-  branch, toggle, condition, expression and FSM; see
-  [Code coverage limits](#code-coverage-limits).
-- Coverage databases in other formats (such as UCIS), text or HTML coverage
-  reports, and merging results across runs (the files can be added up with
-  `jq`: see [Several runs](#several-runs) and
+- UCIS toggle and covergroup export, the UCIS C API, and reading or merging
+  UCIS databases. The XML exporter supports statement, branch, condition,
+  expression, FSM and assertion records; see
+  [UCIS 1.0 XML export](#ucis-10-xml-export).
+- Text or HTML coverage reports, and merging results across runs (the native
+  JSON files can be added up with `jq`: see [Several runs](#several-runs) and
   [Adding runs together](#adding-code-coverage-runs-together)).
 - The coverage system functions `$coverage_control`, `$coverage_get`,
   `$coverage_get_max`, `$coverage_merge`, `$coverage_save`, `$set_coverage_db_name`
@@ -981,7 +1006,7 @@ it.
 | Flag / variable | Effect |
 |---|---|
 | (none) | Covergroups and assertions are always collected. A run with any of them writes `./xezim_cov.json` |
-| `XEZIM_COV_DB=<path>` | Write the results file to `<path>`; `/dev/null` to skip it |
+| `XEZIM_COV_DB=<path>` | Write native JSON to `<path>`, or UCIS 1.0 XML when the extension is `.xml` / `.ucis`; `/dev/null` to skip it |
 | `--verbose`, `XEZIM_VERBOSE=1` | Print the `[COV]` summary lines on stderr, along with the other engine lines |
 | `+seed=<n>` | Seed the random generator, for reproducible random stimulus and coverage |
 | `--error-exit` | Exit nonzero after any `$error`, including one from an assertion's action block, and after an `illegal_bins` hit |

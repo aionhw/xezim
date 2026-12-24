@@ -240,6 +240,8 @@ struct Scope {
     unit: String,
     kind: &'static str,
     src: Option<u32>,
+    /// Source declaration of this instance/module/package, for UCIS export.
+    decl: Option<(String, u32)>,
 }
 
 #[derive(serde::Serialize)]
@@ -1276,6 +1278,135 @@ impl Lines<'_> {
     }
 }
 
+/// Offset of a module/interface/program/package declaration, ignoring comments
+/// and string contents. Elaboration keeps instance offsets but not definition
+/// spans; the defining source text is still available for this small lookup.
+fn definition_offset(text: &str, name: &str) -> Option<usize> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut declaration = None;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_whitespace() {
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            i += 2;
+            while i < bytes.len() && bytes[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            i += 2;
+            while i + 1 < bytes.len() && &bytes[i..i + 2] != b"*/" {
+                i += 1;
+            }
+            i = (i + 2).min(bytes.len());
+            continue;
+        }
+        if bytes[i] == b'"' {
+            i += 1;
+            while i < bytes.len() {
+                if bytes[i] == b'\\' {
+                    i += 2;
+                } else {
+                    let end = bytes[i] == b'"';
+                    i += 1;
+                    if end {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        let start = i;
+        let escaped = bytes[i] == b'\\';
+        if escaped {
+            i += 1;
+            while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+        } else if bytes[i].is_ascii_alphabetic() || bytes[i] == b'_' || bytes[i] == b'$' {
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'$'))
+            {
+                i += 1;
+            }
+        } else {
+            i += 1;
+            declaration = None;
+            continue;
+        }
+        let token = &text[start..i];
+        let token = token.strip_prefix('\\').unwrap_or(token);
+        if let Some(keyword) = declaration {
+            if matches!(token, "automatic" | "static") {
+                continue;
+            }
+            declaration = None;
+            if token == name {
+                return Some(keyword);
+            }
+        }
+        if matches!(token, "module" | "interface" | "program" | "package") {
+            declaration = Some(start);
+        }
+    }
+    None
+}
+
+/// Source text for one coverage expression. Preprocessed text is intentional:
+/// it is the expression whose counters were actually instrumented.
+fn expression_text(module: &ElaboratedModule, src: Option<u32>, span: Span) -> String {
+    src.and_then(|src| module.source_texts.get(src as usize))
+        .and_then(|text| text.get(span.start as usize..span.end as usize))
+        .map(|text| text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+}
+
+/// Declaration source of a scope. Child instances already carry their exact
+/// source offset; top-level definitions use `definition_offset` above.
+fn scope_declaration(
+    module: &ElaboratedModule,
+    unit: &str,
+    instance: &str,
+) -> Option<(String, u32)> {
+    let mut lines = Lines {
+        module,
+        nl: HashMap::default(),
+    };
+    if !instance.is_empty()
+        && let Some(record) = module.instances.iter().find(|item| item.path == instance)
+    {
+        let parent_unit = if record.parent.is_empty() {
+            if module.name == xezim_core::MULTI_TOP_WRAPPER {
+                record.def_name.to_string()
+            } else {
+                module.name.clone()
+            }
+        } else {
+            module
+                .instances
+                .iter()
+                .find(|item| item.path == record.parent)
+                .map(|item| item.def_name.to_string())
+                .unwrap_or_default()
+        };
+        let src = module.src_file_of_module.get(&parent_unit).copied();
+        if let Some(found) = lines.locate(
+            Span::from_usize(record.src_pos, record.src_pos.saturating_add(1)),
+            src,
+        ) {
+            return Some(found);
+        }
+    }
+    let src = module.src_file_of_module.get(unit).copied()?;
+    let offset = definition_offset(module.source_texts.get(src as usize)?, unit)?;
+    lines.locate(Span::from_usize(offset, offset + 1), Some(src))
+}
+
 /// One reported statement, arm or toggle row after locating and merging.
 #[derive(Clone)]
 struct StmtRow {
@@ -1308,6 +1439,7 @@ struct ConditionRow {
     line: u32,
     start: usize,
     kind: &'static str,
+    text: String,
     true_count: u64,
     false_count: u64,
 }
@@ -1318,6 +1450,7 @@ struct ExpressionRow {
     line: u32,
     start: usize,
     kind: &'static str,
+    text: String,
     true_count: u64,
     false_count: u64,
 }
@@ -1559,10 +1692,11 @@ impl Report {
             out.push_str(&format!("{}\"statements\": [", indent));
             for (i, s) in self.stmts.iter().enumerate() {
                 out.push_str(&format!(
-                    "{}{{\"file\": \"{}\", \"line\": {}, \"kind\": \"{}\", \"count\": {}}}",
+                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"count\": {}}}",
                     if i == 0 { "" } else { ", " },
                     json_escape(&s.file),
                     s.line,
+                    s.start,
                     s.kind,
                     s.count
                 ));
@@ -1573,10 +1707,11 @@ impl Report {
             out.push_str(&format!("{}\"branches\": [", indent));
             for (i, b) in self.branches.iter().enumerate() {
                 out.push_str(&format!(
-                    "{}{{\"file\": \"{}\", \"line\": {}, \"kind\": \"{}\", \"arms\": [",
+                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"arms\": [",
                     if i == 0 { "" } else { ", " },
                     json_escape(&b.file),
                     b.line,
+                    b.start,
                     b.kind
                 ));
                 for (j, a) in b.arms.iter().enumerate() {
@@ -1596,12 +1731,13 @@ impl Report {
             out.push_str(&format!("{}\"conditions\": [", indent));
             for (i, c) in self.conditions.iter().enumerate() {
                 out.push_str(&format!(
-                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"true\": {}, \"false\": {}}}",
+                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"text\": \"{}\", \"true\": {}, \"false\": {}}}",
                     if i == 0 { "" } else { ", " },
                     json_escape(&c.file),
                     c.line,
                     c.start,
                     c.kind,
+                    json_escape(&c.text),
                     c.true_count,
                     c.false_count
                 ));
@@ -1612,12 +1748,13 @@ impl Report {
             out.push_str(&format!("{}\"expressions\": [", indent));
             for (i, e) in self.expressions.iter().enumerate() {
                 out.push_str(&format!(
-                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"true\": {}, \"false\": {}}}",
+                    "{}{{\"file\": \"{}\", \"line\": {}, \"start\": {}, \"kind\": \"{}\", \"text\": \"{}\", \"true\": {}, \"false\": {}}}",
                     if i == 0 { "" } else { ", " },
                     json_escape(&e.file),
                     e.line,
                     e.start,
                     e.kind,
+                    json_escape(&e.text),
                     e.true_count,
                     e.false_count
                 ));
@@ -2067,6 +2204,7 @@ impl Simulator {
         let i = cov.scopes.len() as u32;
         cov.scopes.push(Scope {
             name,
+            decl: scope_declaration(module, &unit, inst),
             unit,
             kind: "instance",
             src,
@@ -2104,6 +2242,7 @@ impl Simulator {
         let i = cov.scopes.len() as u32;
         cov.scopes.push(Scope {
             name: name.to_string(),
+            decl: scope_declaration(&self.module, src_key, ""),
             unit: name.to_string(),
             kind,
             src,
@@ -2549,6 +2688,7 @@ impl Simulator {
                 line,
                 start: c.span.start as usize,
                 kind: c.kind,
+                text: expression_text(&self.module, src, c.span),
                 true_count: count(c.true_counter),
                 false_count: if c.false_includes_true {
                     count(c.false_counter).saturating_sub(count(c.true_counter))
@@ -2565,6 +2705,7 @@ impl Simulator {
                 line,
                 start: e.span.start as usize,
                 kind: e.kind,
+                text: expression_text(&self.module, src, e.span),
                 true_count: count(e.true_counter),
                 false_count: count(e.false_counter),
             });
@@ -2697,6 +2838,13 @@ impl Simulator {
                 json_escape(&s.unit),
                 s.kind
             ));
+            if let Some((file, line)) = &s.decl {
+                json.push_str(&format!(
+                    "        \"file\": \"{}\", \"line\": {},\n",
+                    json_escape(file),
+                    line
+                ));
+            }
             reports[i].json(kinds, "        ", &mut json);
             json.push_str(if j + 1 < order.len() {
                 "      },\n"
