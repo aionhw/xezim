@@ -4536,9 +4536,21 @@ impl Simulator {
                 // the settle's fast dispatcher (two-state plan) first; the
                 // four-state full evaluator only when it declines
                 let handled = match &entries[e].item {
-                    CombItem::CompiledContAssign { compiled, .. }
-                    | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                    CombItem::CompiledContAssign { compiled, .. } => {
                         self.dispatch_comb_plan(e, compiled)
+                    }
+                    // §16.4.2: an always block runs as its own process, as
+                    // in the settle loop.
+                    CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                        let saved_pid = entries[e]
+                            .cold
+                            .always_pid
+                            .map(|p| std::mem::replace(&mut self.current_pid, p));
+                        let done = self.dispatch_comb_plan(e, compiled);
+                        if let Some(p) = saved_pid {
+                            self.current_pid = p;
+                        }
+                        done
                     }
                     _ => false,
                 };
