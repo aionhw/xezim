@@ -110,7 +110,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §40.5.3: assertion masks now override the enclosing scope in either direction.
 // §23.8: process bytecode stores the scope of hierarchical function calls.
 // 0x5d adds the sparse INTERCONNECT rise delays.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5d";
+// §31: TcCold::site, shared by the checks of an instance.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5e";
 
 #[derive(Default)]
 struct Session {

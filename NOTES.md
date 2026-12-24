@@ -502,6 +502,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   own instance's variables or call a child instance's function. Calls
   across instances use the callee's scope and timescale (§13.4, §20.3,
   §23.8).
+- Share the module paths and timing checks of a cell between its instances,
+  and make their conditions when they are first evaluated. The simulator kept
+  a copy for each instance: for 5,000 cells with eight conditional paths and
+  eight checks each, they took 159 MB and now take 134 MB (§30.4, §31).
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).
