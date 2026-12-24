@@ -1020,7 +1020,8 @@ impl Simulator {
                                 &fitted
                             }
                             None => {
-                                fitted = self.fit_coll_store_elem(&base_name, val.clone());
+                                let stored = self.fit_coll_store_elem(&base_name, val.clone());
+                                fitted = self.fit_block_local_array_elem(&base_name, &name, stored);
                                 &fitted
                             }
                         };
@@ -1406,7 +1407,7 @@ impl Simulator {
                             if self.name_is_two_state(&name) && fitted.has_xz() {
                                 fitted = fitted.to_two_state();
                             }
-                            fitted
+                            self.fit_block_local_array_elem(&name, &elem_name, fitted)
                         }
                     };
                     let changed = self.sig_get(&elem_name).is_none_or(|p| *p != fitted);

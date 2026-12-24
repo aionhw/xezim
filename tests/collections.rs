@@ -329,6 +329,8 @@ mod reduction_with_struct_field;
 
 #[path = "collections/compiled_queue_last_index.rs"]
 mod compiled_queue_last_index;
+#[path = "collections/local_multidim_element_width.rs"]
+mod local_multidim_element_width;
 #[path = "collections/unpacked_2d_element_width.rs"]
 mod unpacked_2d_element_width;
 #[path = "collections/assoc_pattern_ident_key.rs"]
