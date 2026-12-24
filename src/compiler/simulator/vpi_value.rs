@@ -744,9 +744,13 @@ pub unsafe extern "C" fn vpi_put_value(
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
             let target = PutTarget::new(h);
-            // Capture aliases before lifting any force. A slice can release
-            // the last forced bit, in which case all names need their drivers.
-            let names = sim.forced_net_names(sig_id);
+            // Whole-net restoration overwrites deposits on unrelated bits.
+            // A selected release handles its peers in c_release_bits.
+            let names = if target.slice.is_some() {
+                Rc::from([])
+            } else {
+                sim.forced_net_names(sig_id)
+            };
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
                 let peers = vpi_api::port_net_peers(sim, sig_id);

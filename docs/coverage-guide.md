@@ -767,12 +767,11 @@ are not listed: their toggles are the testbench's.
   in the same scope spell out, and `(S, constant)` for an arm of
   `if (state == S)`. A `default` arm declares no transition, so a value it
   assigns counts as a state entry only.
-- Counting is dynamic and needs no state shadow: before each assignment to the
-  state variable, the variable's current value is the transition's source and
-  the assigned value its destination; both are looked up in the declared states,
-  and a value that is not one (x or z during reset, a value only `default`
-  assigns) counts nothing. The state's count is the number of entries into it;
-  both counts are exact.
+- The counter reads the current state and the proposed destination before
+  the assignment. Unknown and undeclared values receive no credit. The
+  collector skips assignments whose right-hand side might have side effects,
+  including function calls and increments. This keeps coverage from changing
+  simulation results. Use a separate next-state variable to count those updates.
 - The declared set is the source's, not the run's: a state or transition the run
   never reaches is reported with count 0.
 

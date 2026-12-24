@@ -7,6 +7,10 @@ use std::{
 };
 
 fn run(tag: &str, sv: &str, upf: &str) -> String {
+    run_top(tag, sv, upf, "top")
+}
+
+fn run_top(tag: &str, sv: &str, upf: &str, top: &str) -> String {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -17,7 +21,7 @@ fn run(tag: &str, sv: &str, upf: &str) -> String {
     fs::write(dir.join("case.upf"), upf).expect("write UPF");
     let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
-        .args(["--no-cache", "-s", "top", "--upf", "case.upf", "case.sv"])
+        .args(["--no-cache", "-s", top, "--upf", "case.upf", "case.sv"])
         .output()
         .expect("run simulator");
     fs::remove_dir_all(dir).expect("remove test directory");
@@ -139,4 +143,47 @@ set_isolation veto_lane -domain PD -elements {dut/data[0]} -no_isolation
 "#,
     );
     assert!(text.contains("T|lane0=11 lane1=00"), "{text}");
+}
+
+/// IEEE 1801 Annex A.12. Exercise generated property reads and iteration
+/// through the simulator, with a root different from the default example.
+#[test]
+fn upf_information_queries_follow_the_elaborated_root() {
+    let text = run_top(
+        "upf_info",
+        r#"
+module leaf; wire unused; endmodule
+module bench;
+  leaf a();
+  longint obj, it, first, second, last;
+  initial begin
+    UPF::supply_on("VA", 1.0);
+    #2 obj = 1000; // First domain in the generated information model.
+    $display("T|path=%s", UPF::upf_query_object_pathname(obj));
+    $display("T|state=%s", UPF::upf_get_value_str(
+        UPF::upf_query_object_properties(obj, UPF::UPF_CURRENT_VALUE)));
+    it = UPF::upf_query_object_properties(obj, UPF::UPF_POWER_STATES);
+    first = UPF::upf_iter_get_next(it);
+    second = UPF::upf_iter_get_next(it);
+    last = UPF::upf_iter_get_next(it);
+    $display("T|iterator=%b", first != 0 && second != 0 && first != second && last == 0);
+    $finish;
+  end
+endmodule
+"#,
+        r#"
+set_design_top bench
+upf_version 4.0
+create_power_domain PDA -elements {a}
+create_supply_net VA
+create_supply_set SSA -function {power VA}
+associate_supply_set SSA -handle {PDA.primary}
+add_power_state PDA.primary -state {ACTIVE -supply_expr {power == FULL_ON}} -state {INACTIVE -supply_expr {power == OFF}}
+add_power_state PDA -state {ON -logic_expr {PDA.primary == ACTIVE}} -state {OFF -logic_expr {PDA.primary == INACTIVE}}
+"#,
+        "bench",
+    );
+    for line in ["T|path=/bench/PDA", "T|state=ON", "T|iterator=1"] {
+        assert!(text.contains(line), "{line} missing in {text}");
+    }
 }
