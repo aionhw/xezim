@@ -178,43 +178,12 @@ impl Simulator {
         let sig_w = self.signal_widths[id];
         let w = if width == 0 { sig_w } else { width };
         let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-        // Unchanged-elision, mirroring the interpreter's NbaAssign arm: a
-        // value already equal to the signal is not queued — UNLESS an entry
-        // for this id is already pending, where §10.4.2 last-write-wins
-        // requires superseding it, or a force holds the signal, whose table
-        // value is the forced one (§23.3.3, see `note_port_store`).
-        if w == sig_w && (self.forced_signals.is_empty() || !self.forced_signals.contains_key(&id))
-        {
-            if let Some([ov, ox]) = self.signal_inline_bits.get(id) {
-                if *ov == val_bits & mask
-                    && *ox == xz_bits & mask
-                    && self.nba_fast_index.get(id).is_none()
-                    && self.nba_queue.is_empty()
-                {
-                    return;
-                }
-            } else if let Some((ov, ox)) = self.signal_table[id].inline_planes() {
-                if ov == val_bits & mask
-                    && ox == xz_bits & mask
-                    && self.nba_fast_index.get(id).is_none()
-                    && self.nba_queue.is_empty()
-                {
-                    return;
-                }
-            }
-        }
         let mut val = Value::from_inline(val_bits & mask, xz_bits & mask, w);
         if w != sig_w {
             val = val.resize(sig_w);
         }
         val.is_signed = self.signal_signed[id];
-        self.nba_fast_index.insert(id, self.nba_fast.len());
-        self.nba_fast.push(NbaFast {
-            block_index: 0,
-            signal_id: id,
-            value: val,
-         mask: None,
-});
+        self.jit_queue_nba_whole(id, val);
     }
 
     pub(crate) fn jit_schedule_nba(&mut self, id: usize, val_bits: u64, width: u32) {
@@ -235,13 +204,7 @@ impl Simulator {
             val = val.resize(sig_w);
         }
         val.is_signed = self.signal_signed[id];
-        self.nba_fast_index.insert(id, self.nba_fast.len());
-        self.nba_fast.push(NbaFast {
-            block_index: 0,
-            signal_id: id,
-            value: val,
-         mask: None,
-});
+        self.jit_queue_nba_whole(id, val);
     }
 
     /// JIT Stage 4 Tier A: leaner NBA scheduling.  Caller (JIT codegen)
@@ -260,13 +223,29 @@ impl Simulator {
         let sig_w = self.signal_widths[id];
         let mut val = Value::from_u64(val_bits, sig_w);
         val.is_signed = self.signal_signed[id];
-        self.nba_fast_index.insert(id, self.nba_fast.len());
-        self.nba_fast.push(NbaFast {
-            block_index: 0,
-            signal_id: id,
-            value: val,
-         mask: None,
-});
+        self.jit_queue_nba_whole(id, val);
+    }
+
+    /// Queue a whole-value nonblocking write as the VM's `NbaAssign` arm
+    /// queues it (§10.4.2): an entry already queued for the signal is
+    /// superseded in place (last write wins), otherwise a new entry is
+    /// pushed. Nothing is elided against the current value: a blocking write
+    /// later in the same region must not survive the NBA, and a no-op is
+    /// dropped at commit (`apply_nba_entry`) anyway.
+    #[inline]
+    fn jit_queue_nba_whole(&mut self, id: usize, val: Value) {
+        if let Some(i) = self.nba_slot(id) {
+            self.nba_fast[i].value = val;
+            self.nba_fast[i].mask = None;
+        } else {
+            self.nba_fast_index.insert(id, self.nba_fast.len());
+            self.nba_fast.push(NbaFast {
+                block_index: 0,
+                signal_id: id,
+                value: val,
+                mask: None,
+            });
+        }
     }
 
     /// JIT bridge: mirror `Insn::NbaAssignRange` / `Insn::NbaAssignRangeDyn`
@@ -2696,18 +2675,7 @@ impl Simulator {
     /// already queued for the signal (last write wins).
     pub(crate) fn jit_nba_value(&mut self, sig_id: usize, value: Value, width: u32) {
         let val = value.resize_for_assign(width);
-        if let Some(i) = self.nba_fast_index.get(sig_id) {
-            self.nba_fast[i].value = val;
-            self.nba_fast[i].mask = None;
-        } else {
-            self.nba_fast_index.insert(sig_id, self.nba_fast.len());
-            self.nba_fast.push(NbaFast {
-                block_index: 0,
-                signal_id: sig_id,
-                value: val,
-                mask: None,
-            });
-        }
+        self.jit_queue_nba_whole(sig_id, val);
     }
 
     /// JIT bridge (`xezim_jit_time_read`): the VM's `Insn::TimeRead` arm
