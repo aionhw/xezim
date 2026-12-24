@@ -1422,6 +1422,14 @@ impl TimingWheel {
         }
     }
 
+    /// The pid of the event at the head of `time`'s wheel slot, if any: the
+    /// one `pop_front(time)` returns unless that slot is empty and the
+    /// event waits in the overflow map.
+    #[inline]
+    pub(super) fn front_pid(&self, time: u64) -> Option<usize> {
+        self.wheel[Self::slot(time)].front().map(|e| e.0)
+    }
+
     /// Remove and return the next FIFO event at `time`, leaving the remaining
     /// same-time events in the wheel. This avoids repeatedly draining and
     /// reinserting a large active-region batch for every process activation.
@@ -1730,6 +1738,21 @@ pub(super) enum FsmWait {
     Delay(u64),
     /// Index into the frame's `waits` table.
     Edge(u32),
+}
+
+/// What `quiet_resume_tick` did with a slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum QuietResume {
+    /// Nothing: the slot is not one it takes.
+    No,
+    /// It ran the Pre-Active stages and the first process; the Active loop
+    /// carries on.
+    Started,
+    /// It ran the Pre-Active stages and fired the due clock generators; the
+    /// Active loop carries on.
+    StartedClocks,
+    /// It ran the whole slot.
+    Done,
 }
 
 /// How much of a process FSM activation's first pass has run when

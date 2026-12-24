@@ -3238,8 +3238,8 @@ pub struct Simulator {
     /// event loop starts.
     edge_small_pass_cfg: bool,
     /// `XEZIM_LEAN_RESUME` (default on): a process FSM the timing wheel
-    /// wakes may take `try_resume_proc_fsm_lean`. Set when the event loop
-    /// starts.
+    /// wakes may take `try_resume_proc_fsm_lean`, and a slot may take
+    /// `quiet_resume_tick`. Set when the event loop starts.
     lean_resume_cfg: bool,
     /// Pids `try_resume_proc_fsm_lean` never takes: not a process FSM, or
     /// one with no scope-free two-state form or with a native body.

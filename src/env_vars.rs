@@ -639,7 +639,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_LEAN_RESUME",
-        "Scheduling: 0 resumes every process FSM the timing wheel wakes through the general process path instead of the lean one (default 1)",
+        "Scheduling: 0 resumes every process FSM the timing wheel wakes through the general process path, and runs every stage of a slot whose only work is such a resume or a clock generator toggle that wakes nothing (default 1)",
     ),
     (
         "XEZIM_LOOP_LIMIT",

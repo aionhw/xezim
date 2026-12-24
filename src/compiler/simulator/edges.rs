@@ -2612,6 +2612,116 @@ impl Simulator {
         self.run_edge_pass_conts(triggered_conts, false);
     }
 
+    /// §9.4.2: the slot's edge pass when the static fanout of every written
+    /// edge signal and toggled clock holds no block for the edge it made
+    /// (`check_edges_pass` over `changed_edge_pos` and
+    /// `toggled_clock_positions`, which would then wake nothing): a signal
+    /// that changed takes its new baseline, both sets empty, the phase is
+    /// counted and the triggered-event list clears. Only for the
+    /// lean pass with no event waiter or covergroup (the caller checks) and
+    /// narrow signals; false, with nothing changed, when anything would wake
+    /// or the pass is not that one.
+    pub(super) fn quiet_edge_pass(&mut self) -> bool {
+        if self.edge_pass_depth >= EDGE_PASS_DEPTH_LIMIT {
+            return false;
+        }
+        // The toggled clocks join the changed set as `check_edges_pass`
+        // merges them.
+        let mut subset = std::mem::take(&mut self.changed_edge_pos);
+        let base = subset.len();
+        for &cp in &self.toggled_clock_positions {
+            if cp < self.edge_pos_seen.len()
+                && !self.edge_pos_seen[cp]
+                && !subset[base..].contains(&cp)
+            {
+                subset.push(cp);
+            }
+        }
+        let ok = subset.len() <= EDGE_SMALL_PASS_MAX
+            && self.small_edge_pass_ok(&subset)
+            && self.edge_subset_wakes_nothing(&subset);
+        if ok {
+            if self.event_measure {
+                self.event_phase += 1;
+            }
+            for &pos in &subset {
+                if let Some(e) = self.edge_blocks_by_sig.get(pos)
+                    && (!e.posedge.is_empty()
+                        || !e.negedge.is_empty()
+                        || !e.anyedge.is_empty()
+                        || !e.lsbedge.is_empty())
+                    && let Some(&sid) = self.edge_signal_ids.get(pos)
+                {
+                    let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
+                    if cur_v != self.prev_val[sid] || cur_x != self.prev_xz[sid] {
+                        self.prev_val[sid] = cur_v;
+                        self.prev_xz[sid] = cur_x;
+                    }
+                }
+                if pos < self.edge_pos_seen.len() {
+                    self.edge_pos_seen[pos] = false;
+                }
+            }
+            self.event_waiters.toggled_events.clear();
+            self.toggled_clock_positions.clear();
+            subset.clear();
+        } else {
+            subset.truncate(base);
+        }
+        self.changed_edge_pos = subset;
+        ok
+    }
+
+    /// Whether `check_edges_small` over `subset` would trigger no block:
+    /// each position whose signal moved has an empty fanout for every edge
+    /// kind the move makes (posedge, negedge, any change, `edge`).
+    fn edge_subset_wakes_nothing(&self, subset: &[usize]) -> bool {
+        for &pos in subset {
+            let fanout = match self.edge_blocks_by_sig.get(pos) {
+                Some(e)
+                    if !e.posedge.is_empty()
+                        || !e.negedge.is_empty()
+                        || !e.anyedge.is_empty()
+                        || !e.lsbedge.is_empty() =>
+                {
+                    e
+                }
+                _ => continue,
+            };
+            let Some(&sid) = self.edge_signal_ids.get(pos) else {
+                continue;
+            };
+            if self.signal_widths[sid] > 64 {
+                return false;
+            }
+            let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
+            let prev_v = self.prev_val[sid];
+            let prev_x = self.prev_xz[sid];
+            let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {
+                let changed = (cur_v ^ prev_v) & 1 != 0;
+                (changed && cur_v & 1 != 0, changed && cur_v & 1 == 0)
+            } else {
+                let cb_one = (cur_v & 1) == 1 && (cur_x & 1) == 0;
+                let cb_zero = (cur_v & 1) == 0 && (cur_x & 1) == 0;
+                let pb_one = (prev_v & 1) == 1 && (prev_x & 1) == 0;
+                let pb_zero = (prev_v & 1) == 0 && (prev_x & 1) == 0;
+                (
+                    (pb_zero && !cb_zero) || (!pb_one && cb_one),
+                    (pb_one && !cb_one) || (!pb_zero && cb_zero),
+                )
+            };
+            let fires_any = cur_v != prev_v || cur_x != prev_x;
+            if (fires_pos && !fanout.posedge.is_empty())
+                || (fires_neg && !fanout.negedge.is_empty())
+                || (fires_any && !fanout.anyedge.is_empty())
+                || ((fires_pos || fires_neg) && !fanout.lsbedge.is_empty())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
     /// The armed flop gate of `check_edges_full` (`armed_edge`, no shadow
     /// check): a gateable block runs only when an input was written since
     /// it last ran, or when the self-heal streak forces a run.

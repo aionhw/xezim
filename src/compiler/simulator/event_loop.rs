@@ -1963,6 +1963,230 @@ impl Simulator {
             && ((self.event_skip && self.time >= self.event_after) || !self.event_measure)
     }
 
+    /// Whether every stage of `run_one_tick` but the Active region's
+    /// processes and clock generators would be idle unless those give it
+    /// work: no NBA, delayed or VPI update, `#0` continuation, waiter,
+    /// pending edge, dirty signal, or Observed, Reactive or Postponed work
+    /// (§4.4.2), and the slot's first delta (`stall_iters`).
+    /// `quiet_resume_tick` then runs the Active work and checks again.
+    fn quiet_resume_tick_ok(&self, trace_loop: bool) -> bool {
+        !self.dirty_any
+            && self.changed_edge_pos.is_empty()
+            && self.nba_fast.is_empty()
+            && self.nba_queue.is_empty()
+            && self.packed_nba.is_empty()
+            && self.packed_wide_nba.is_empty()
+            && self.pending_nba_triggers.is_empty()
+            && self.pending_nba_instance_triggers.is_empty()
+            && !self.delayed_nba_due()
+            && self.time > 0
+            && !self.finished
+            && self.t0_starts_remaining == 0
+            && !self.profile_timing
+            && !trace_loop
+            && self.trace_sched.is_none()
+            && !self.zero_delay_defer_pending
+            && self.vpi_cb_mask == 0
+            && self.vpi_puts.is_empty()
+            && self.timing_timers.is_empty()
+            && self.delayed_updates.is_empty()
+            && self.clocking_meta.is_empty()
+            && self.sva_sites.is_empty()
+            && !self.proc_sampled
+            && self.sva_clock_watch.is_empty()
+            && self.condition_waiters.is_empty()
+            && self.ready_condition_waiters.is_empty()
+            && self.event_waiters.is_empty()
+            && self.event_waiters.early_woken.is_empty()
+            && self.cg_event_waiters.is_empty()
+            && self.inactive_queue.is_empty()
+            && self.comb_time0_held.is_empty()
+            && self.toggled_clock_positions.is_empty()
+            && self.edge_exec_wrote.is_empty()
+            && self.dirty_edge
+            && !self.dirty_edge_shadow
+            && self.edge_pass_depth == 0
+            && !self.in_edge_block
+            && !self.in_edge_rescan
+            && self.edge_small_pass_cfg
+            && !(self.stall_limit > 0 && self.stall_iters > 0)
+            && self.sampled_watches.is_empty()
+            && self.edge_forced_fire.is_empty()
+            && self.edge_t0_pending.is_empty()
+            && ((self.event_skip && self.time >= self.event_after) || !self.event_measure)
+            && self.pending_observed.is_empty()
+            && !self.seq_monitor_wake
+            && !self.clocking_edge_drive_dirty
+            && !self.clocking_mirror_dirty
+            && self.deferred_asserts.is_empty()
+            && self.pending_unique_violations.is_empty()
+            && self.deferred_clocking_guarded.is_empty()
+            && self.deferred_clocking_conts.is_empty()
+            && self.reactive_conts.is_empty()
+            && self.pending_reactive.is_empty()
+            && self.nba_region_waiters.is_empty()
+            && (self.monitor_paused || self.monitor.is_none())
+            && self.pending_strobes.is_empty()
+            && (!self.vcd_enabled || self.vcd_writer.is_none() || self.vcd_limit_hit)
+            && self.xtrace_writer.is_none()
+            && self.fst_writer.is_none()
+            && self.code_cov.is_none()
+            && !self.dump_dirty_active
+            && !self.warn_x
+    }
+
+    /// §4.4.2, §9.4.1: the start of a slot whose Active region holds
+    /// processes and nothing else (`quiet_resume_tick_ok`). Its Pre-Active
+    /// stages reduce to the edge snapshot and the slot-start mark, so they
+    /// run as that, and the first process runs as the Active loop would run
+    /// it. If it was a process FSM's delay resume that left the slot no
+    /// other work (no same-time process, NBA, `#0`, dirty signal or waiter,
+    /// and no edge-sensitive block in the static fanout of the edges its
+    /// writes made), the rest of the slot reduces to an edge pass that wakes
+    /// nothing and the slot is done; otherwise `run_one_tick` carries on
+    /// with the Active loop.
+    #[inline]
+    fn quiet_resume_tick(&mut self, iters: u64, trace_loop: bool) -> QuietResume {
+        if !self.lean_resume_cfg {
+            return QuietResume::No;
+        }
+        let procs = self.event_queue.next_time() == Some(self.time);
+        if procs {
+            // Clock generators interleave with same-time processes by rank,
+            // and a first process the lean resume never takes leaves the
+            // slot to the general path.
+            if !self.clock_generators.is_empty()
+                || self
+                    .event_queue
+                    .front_pid(self.time)
+                    .is_some_and(|pid| self.lean_ineligible.contains(&pid))
+            {
+                return QuietResume::No;
+            }
+        } else if self.clock_generators.is_empty() {
+            return QuietResume::No;
+        }
+        self.quiet_resume_tick_slow(iters, trace_loop, procs)
+    }
+
+    /// `quiet_resume_tick` past its first checks.
+    #[inline(never)]
+    fn quiet_resume_tick_slow(
+        &mut self,
+        iters: u64,
+        trace_loop: bool,
+        procs: bool,
+    ) -> QuietResume {
+        if !self.quiet_resume_tick_ok(trace_loop) {
+            return QuietResume::No;
+        }
+        if !procs && !self
+            .clock_generators
+            .iter()
+            .any(|c| c.next_toggle_time == self.time)
+        {
+            return QuietResume::No;
+        }
+        if iters > 1 {
+            self.snapshot_edge_signals();
+        }
+        if self.vpi_slot_started != self.time {
+            self.vpi_mark_slot_started();
+        }
+        if !procs {
+            return self.quiet_clock_tick();
+        }
+        let Some((pid, stmts)) = self.event_queue.pop_front(self.time) else {
+            return QuietResume::Started;
+        };
+        let lean = match self.try_resume_proc_fsm_lean(pid, &stmts) {
+            Some(true) => true,
+            Some(false) => {
+                if !self.is_pid_suspended(pid) {
+                    self.child_finished(pid);
+                }
+                false
+            }
+            None => {
+                self.run_scheduled_process(pid, &stmts);
+                if !self.is_pid_suspended(pid) {
+                    self.child_finished(pid);
+                }
+                false
+            }
+        };
+        if lean
+            && !self.finished
+            && !self.zero_delay_defer_pending
+            && self.event_queue.next_time() != Some(self.time)
+            && !self.dirty_any
+            && self.edge_exec_wrote.is_empty()
+            && self.nba_fast.is_empty()
+            && self.nba_queue.is_empty()
+            && self.packed_nba.is_empty()
+            && self.packed_wide_nba.is_empty()
+            && self.pending_nba_triggers.is_empty()
+            && self.pending_nba_instance_triggers.is_empty()
+            && !self.delayed_nba_due()
+            && self.inactive_queue.is_empty()
+            && self.delayed_updates.is_empty()
+            && self.event_waiters.is_empty()
+            && self.event_waiters.early_woken.is_empty()
+        {
+            // The slot's edge pass (`check_edges_pass`): with nothing to
+            // detect it only counts the phase; a written edge signal whose
+            // fanout holds no block for its edge takes its new baseline.
+            if self.changed_edge_pos.is_empty() {
+                if self.event_measure {
+                    self.event_phase += 1;
+                }
+                self.event_waiters.toggled_events.clear();
+                return QuietResume::Done;
+            }
+            if self.quiet_edge_pass() {
+                return QuietResume::Done;
+            }
+        }
+        QuietResume::Started
+    }
+
+    /// §4.4.2: `quiet_resume_tick` for a slot whose Active work is clock
+    /// generator toggles alone (`always #p clk = ~clk`). They fire as the
+    /// Active loop fires them with no process due. If their writes reach no
+    /// combinational reader and no edge-sensitive block in the static fanout
+    /// of the edges they made, and nothing else became due, the slot ends
+    /// with its settle and an edge pass that wakes nothing; otherwise
+    /// `run_one_tick` carries on after the firing.
+    fn quiet_clock_tick(&mut self) -> QuietResume {
+        self.fire_due_clocks(false);
+        if !self.finished
+            && !self.zero_delay_defer_pending
+            && self.event_queue.next_time() != Some(self.time)
+            && (!self.dirty_any || self.settle_is_trivial())
+            && self.edge_exec_wrote.is_empty()
+            && self.nba_fast.is_empty()
+            && self.nba_queue.is_empty()
+            && self.packed_nba.is_empty()
+            && self.packed_wide_nba.is_empty()
+            && self.pending_nba_triggers.is_empty()
+            && self.pending_nba_instance_triggers.is_empty()
+            && !self.delayed_nba_due()
+            && self.inactive_queue.is_empty()
+            && self.delayed_updates.is_empty()
+            && self.event_waiters.is_empty()
+            && self.event_waiters.early_woken.is_empty()
+            && self.quiet_edge_pass()
+        {
+            // The settle the dirty clock leads to runs before the edge pass;
+            // it only consumes the dirty marks, so the order is immaterial.
+            if self.dirty_any {
+                self.settle_trivially();
+            }
+            return QuietResume::Done;
+        }
+        QuietResume::StartedClocks
+    }
+
     // Kept out of line: inlined into the event loop, it pushed the loop's
     // other callees out of line, which cost instructions on designs without
     // assertions.
@@ -2002,67 +2226,79 @@ impl Simulator {
             }
             self.event_waiters.toggled_events.clear();
         } else {
-            let _t = profile_timing.then(std::time::Instant::now);
-            if iters > 1 {
-                self.snapshot_edge_signals();
+            let quiet = self.quiet_resume_tick(iters, trace_loop);
+            if quiet == QuietResume::Done {
+                self.loop_iters += 1;
+                return;
             }
-            if let Some(t) = _t {
-                accum.t_snap += t.elapsed().as_nanos() as u64;
-            }
-            // §14.4: #1step samples precede every callback/active-region write
-            // at this time, and remain fixed across this slot's later deltas.
-            let _t_cb = profile_timing.then(std::time::Instant::now);
-            self.refresh_clocking_preponed();
-            if let Some(t) = _t_cb {
-                accum.t_clocking += t.elapsed().as_nanos() as u64;
-            }
-            // LRM §16.5.1: the same holds for the Preponed samples of every
-            // SVA-referenced signal: taken before the slot's Pre-Active VPI
-            // callbacks (cbAtStartOfSimTime, cbAfterDelay; §4.4.3.2) and its
-            // active/NBA regions, and kept by the slot's later deltas, so a
-            // clocked assertion firing later in the slot (a clock written from
-            // cbReadWriteSynch, or one a later delta raises) samples pre-edge
-            // values rather than values written earlier in the slot.
-            self.refresh_sva_preponed();
-            if !self.sva_clock_watch.is_empty() {
-                self.refresh_sva_clock_slot();
-            }
-            // §38.36 cbAfterDelay (cocotb's `Timer`) fires HERE: after this slot's
-            // edge snapshot and before `check_edges`, so a clock the callback
-            // drives registers as a real transition. Firing it before the snapshot
-            // meant the snapshot captured the value the callback had just written,
-            // so `always @(posedge clk)` compared 1 against 1 and saw no edge — a
-            // cocotb-driven DUT sat at x forever while level-sensitive
-            // `always @(clk)` blocks worked fine.
-            //
-            // The slot's start callbacks (cbNextSimTime, cbAtStartOfSimTime) come
-            // first, in the first delta of the time, at the same point for the
-            // same reason.
-            if self.vpi_slot_started != self.time {
-                if self.vpi_cb_mask & vpi_cb::MASK_SLOT_START != 0 && self.vpi_slot_start() {
+            // The Pre-Active stages and the first process (or the clock
+            // generators) ran already.
+            let started = matches!(quiet, QuietResume::Started | QuietResume::StartedClocks);
+            if !started {
+                let _t = profile_timing.then(std::time::Instant::now);
+                if iters > 1 {
+                    self.snapshot_edge_signals();
+                }
+                if let Some(t) = _t {
+                    accum.t_snap += t.elapsed().as_nanos() as u64;
+                }
+                // §14.4: #1step samples precede every callback/active-region write
+                // at this time, and remain fixed across this slot's later deltas.
+                let _t_cb = profile_timing.then(std::time::Instant::now);
+                self.refresh_clocking_preponed();
+                if let Some(t) = _t_cb {
+                    accum.t_clocking += t.elapsed().as_nanos() as u64;
+                }
+                // LRM §16.5.1: the same holds for the Preponed samples of every
+                // SVA-referenced signal: taken before the slot's Pre-Active VPI
+                // callbacks (cbAtStartOfSimTime, cbAfterDelay; §4.4.3.2) and its
+                // active/NBA regions, and kept by the slot's later deltas, so a
+                // clocked assertion firing later in the slot (a clock written from
+                // cbReadWriteSynch, or one a later delta raises) samples pre-edge
+                // values rather than values written earlier in the slot.
+                self.refresh_sva_preponed();
+                if !self.sva_clock_watch.is_empty() {
+                    self.refresh_sva_clock_slot();
+                }
+                // §38.36 cbAfterDelay (cocotb's `Timer`) fires HERE: after this slot's
+                // edge snapshot and before `check_edges`, so a clock the callback
+                // drives registers as a real transition. Firing it before the snapshot
+                // meant the snapshot captured the value the callback had just written,
+                // so `always @(posedge clk)` compared 1 against 1 and saw no edge — a
+                // cocotb-driven DUT sat at x forever while level-sensitive
+                // `always @(clk)` blocks worked fine.
+                //
+                // The slot's start callbacks (cbNextSimTime, cbAtStartOfSimTime) come
+                // first, in the first delta of the time, at the same point for the
+                // same reason.
+                if self.vpi_slot_started != self.time {
+                    if self.vpi_cb_mask & vpi_cb::MASK_SLOT_START != 0 && self.vpi_slot_start() {
+                        self.dirty_any = true;
+                    }
+                    self.vpi_mark_slot_started();
+                }
+                if self.fire_due_after_delay_cbs() {
                     self.dirty_any = true;
                 }
-                self.vpi_mark_slot_started();
-            }
-            if self.fire_due_after_delay_cbs() {
-                self.dirty_any = true;
-            }
-            self.fire_timing_timers();
+                self.fire_timing_timers();
 
-            if self.sched_trace_on() {
-                eprintln!("[sched] t={} +--- tick ---", self.time);
-            }
+                if self.sched_trace_on() {
+                    eprintln!("[sched] t={} +--- tick ---", self.time);
+                }
 
-            let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
-            if self.apply_delayed_updates() || vpi_applied {
-                self.settle_combinatorial();
-                non_clock_change = true;
+                let vpi_applied = !self.vpi_puts.is_empty() && self.apply_due_vpi_puts();
+                if self.apply_delayed_updates() || vpi_applied {
+                    self.settle_combinatorial();
+                    non_clock_change = true;
+                }
             }
 
             // Clock generators fire at their FIFO rank inside the first wheel
             // drain below — see the interleave note at the call site.
-            let mut clocks_fired = false;
-            self.toggled_clock_positions.clear();
+            let mut clocks_fired = quiet == QuietResume::StartedClocks;
+            if !started {
+                self.toggled_clock_positions.clear();
+            }
             let mut clocks_held = self
                 .clock_generators
                 .iter()
@@ -2076,7 +2312,7 @@ impl Simulator {
             if let Some(t) = _t {
                 accum.t_sched += t.elapsed().as_nanos() as u64;
             }
-            if has_active {
+            if has_active || quiet == QuietResume::Started {
                 non_clock_change = true;
             }
             let _t = profile_timing.then(std::time::Instant::now);
