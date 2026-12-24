@@ -813,6 +813,8 @@ pub(super) struct VpiModel {
     /// Objects made on demand (typespecs, ranges), keyed by what they
     /// describe, so asking twice yields the same object.
     memo: HashMap<(u8, u32, u32), u32>,
+    /// The specify blocks of each scope whose objects are not made yet.
+    unfilled_specify: HashMap<u32, Vec<std::rc::Rc<SpecifyDef>>>,
 }
 
 thread_local! {
@@ -1471,6 +1473,8 @@ struct Builder<'a> {
     /// Expressions of the parsed definitions, by address: the text outlives
     /// the builder, so an address names one expression.
     shared_exprs: HashMap<AstKey, std::rc::Rc<Expression>>,
+    /// The specify blocks met so far, by address.
+    specify_defs: HashMap<AstKey, std::rc::Rc<SpecifyDef>>,
     sim: &'a Simulator,
     m: VpiModel,
     defs: HashMap<&'a str, (DefRef<'a>, u32)>,
@@ -1577,8 +1581,10 @@ impl<'a> Builder<'a> {
                 placeholders: HashSet::default(),
                 genvars: HashMap::default(),
                 memo: HashMap::default(),
+                unfilled_specify: HashMap::default(),
             },
             shared_exprs: HashMap::default(),
+            specify_defs: HashMap::default(),
             defs: HashMap::default(),
             packages: Vec::new(),
             binds: Vec::new(),
@@ -3286,6 +3292,11 @@ impl<'a> Builder<'a> {
 
     // --- expressions ---------------------------------------------------
 
+    /// A copy of `e` with its position in `file`.
+    fn placed(&mut self, e: &Expression, file: u32) -> PlacedExpr {
+        (std::rc::Rc::new(e.clone()), self.loc(e.span, file))
+    }
+
     fn expr_obj(&mut self, e: &Expression, scope: u32, file: u32) -> u32 {
         self.shared_expr_obj(std::rc::Rc::new(e.clone()), scope, file)
     }
@@ -3307,31 +3318,8 @@ impl<'a> Builder<'a> {
         scope: u32,
         file: u32,
     ) -> u32 {
-        let (f, line) = self.loc(e.span, file);
-        let ty = match &e.kind {
-            ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
-            ExprKind::Ident(_) => c::REF_OBJ,
-            ExprKind::Index { .. } => c::BIT_SELECT,
-            ExprKind::RangeSelect(_bx_range_select) => { c::PART_SELECT },
-            _ => c::OPERATION,
-        };
-        self.m.add_obj(
-            MObj {
-                type_code: ty,
-                name: String::new(),
-                full: String::new(),
-                scope,
-                parent: NONE,
-                file: f,
-                line,
-                d: OData::Expr(ExprData {
-                    scope,
-                    expr: e,
-                }),
-            },
-            false,
-            false,
-        )
+        let at = self.loc(e.span, file);
+        self.m.add_expr(&(e, at), scope)
     }
 
     /// An expression object that stands for variable `o` itself.
@@ -4627,66 +4615,39 @@ impl<'a> Builder<'a> {
 
     // --- specify -------------------------------------------------------
 
+    /// Note the specify block for `VpiModel::fill_specify`.
     fn specify(&mut self, sb: &'a SpecifyBlock, ctx: &Ctx) {
-        for p in &sb.paths {
-            let (file, line) = self.loc(p.span, ctx.file);
-            let cond = match &p.cond {
-                Some(e) => self.source_expr_obj(e, ctx.scope, ctx.file),
-                None => NONE,
-            };
-            let mp = self.m.add_obj(
-                MObj {
-                    type_code: c::MOD_PATH,
-                    name: String::new(),
-                    full: String::new(),
-                    scope: ctx.scope,
-                    parent: NONE,
-                    file,
-                    line,
-                    d: OData::ModPath {
-                        ins: Box::default(),
-                        outs: Box::default(),
-                        cond,
-                        ifnone: p.ifnone,
-                    },
-                },
-                false,
-                true,
-            );
-            let mut ins = Vec::new();
-            let mut outs = Vec::new();
-            for (list, dir, out) in [
-                (&p.srcs, c::INPUT, &mut ins),
-                (&p.dsts, c::OUTPUT, &mut outs),
-            ] {
-                for id in list.iter() {
-                    let e = ident_expr(&id.name);
-                    let expr = self.expr_obj(&e, ctx.scope, ctx.file);
-                    let (f, l) = self.loc(id.span, ctx.file);
-                    out.push(self.m.add_obj(
-                        MObj {
-                            type_code: c::PATH_TERM,
-                            name: String::new(),
-                            full: String::new(),
-                            scope: ctx.scope,
-                            parent: mp,
-                            file: f,
-                            line: l,
-                            d: OData::PathTerm { dir, expr },
-                        },
-                        false,
-                        false,
-                    ));
-                }
+        let key = AstKey(std::ptr::from_ref(sb) as usize);
+        let def = match self.specify_defs.get(&key) {
+            Some(def) => std::rc::Rc::clone(def),
+            None => {
+                let def = std::rc::Rc::new(self.specify_def(sb, ctx.file));
+                self.specify_defs.insert(key, std::rc::Rc::clone(&def));
+                def
             }
-            if let OData::ModPath {
-                ins: i, outs: o, ..
-            } = &mut self.m.objs[mp as usize].d
-            {
-                *i = ins.into();
-                *o = outs.into();
-            }
-        }
+        };
+        self.m.unfilled_specify.entry(ctx.scope).or_default().push(def);
+    }
+
+    fn specify_def(&mut self, sb: &SpecifyBlock, file: u32) -> SpecifyDef {
+        let paths = sb
+            .paths
+            .iter()
+            .map(|p| SpecifyPath {
+                at: self.loc(p.span, file),
+                cond: p.cond.as_ref().map(|e| self.placed(e, file)),
+                ifnone: p.ifnone,
+                terms: [(&p.srcs, c::INPUT), (&p.dsts, c::OUTPUT)]
+                    .into_iter()
+                    .flat_map(|(list, dir)| list.iter().map(move |id| (id, dir)))
+                    .map(|(id, dir)| {
+                        let at = self.loc(id.span, file);
+                        (dir, at, self.placed(&ident_expr(&id.name), file))
+                    })
+                    .collect(),
+            })
+            .collect();
+        let mut checks = Vec::new();
         for tc in &sb.timing_checks {
             let (tchk_type, ref_i, data_i, notif_i) = match tc.name.as_str() {
                 "$setup" => (c::SETUP, Some(1), Some(0), Some(3)),
@@ -4703,71 +4664,181 @@ impl<'a> Builder<'a> {
                 "$nochange" => (c::NO_CHANGE, Some(0), Some(1), Some(4)),
                 _ => continue,
             };
-            let (file, line) = self.loc(tc.span, ctx.file);
-            let t = self.m.add_obj(
-                MObj {
-                    type_code: c::TCHK,
-                    name: tc.name.clone(),
-                    full: String::new(),
-                    scope: ctx.scope,
-                    parent: NONE,
-                    file,
-                    line,
-                    d: OData::Tchk {
-                        tchk_type,
-                        ref_term: NONE,
-                        data_term: NONE,
-                        notifier: NONE,
-                    },
-                },
-                false,
-                true,
-            );
-            let term = |b: &mut Self, i: Option<usize>, is_notifier: bool| -> u32 {
-                let Some(Some(a)) = i.and_then(|i| tc.args.get(i)) else {
-                    return NONE;
-                };
-                if is_notifier {
-                    return b.source_expr_obj(&a.expr, ctx.scope, ctx.file);
-                }
-                let expr = b.source_expr_obj(&a.expr, ctx.scope, ctx.file);
-                let cond = match &a.cond {
-                    Some(e) => b.source_expr_obj(e, ctx.scope, ctx.file),
-                    None => NONE,
-                };
-                let edge = match a.edges {
-                    None => 0,
-                    Some(mask) => edge_code(mask),
-                };
-                b.m.add_obj(
-                    MObj {
-                        type_code: c::TCHK_TERM,
-                        name: String::new(),
-                        full: String::new(),
-                        scope: ctx.scope,
-                        parent: t,
-                        file,
-                        line,
-                        d: OData::TchkTerm { edge, expr, cond },
-                    },
-                    false,
-                    false,
-                )
+            let arg = |i: Option<usize>| i.and_then(|i| tc.args.get(i)?.as_ref());
+            let mut term = |i: Option<usize>| {
+                arg(i).map(|a| {
+                    let cond = a.cond.as_ref().map(|e| self.placed(e, file));
+                    (a.edges.map_or(0, edge_code), self.placed(&a.expr, file), cond)
+                })
             };
-            let r = term(self, ref_i, false);
-            let d = term(self, data_i, false);
-            let n = term(self, notif_i, true);
-            if let OData::Tchk {
+            let (ref_term, data_term) = (term(ref_i), term(data_i));
+            checks.push(SpecifyCheck {
+                name: tc.name.clone(),
+                tchk_type,
+                at: self.loc(tc.span, file),
                 ref_term,
                 data_term,
-                notifier,
-                ..
-            } = &mut self.m.objs[t as usize].d
-            {
-                *ref_term = r;
-                *data_term = d;
-                *notifier = n;
+                notifier: arg(notif_i).map(|a| self.placed(&a.expr, file)),
+            });
+        }
+        SpecifyDef { paths, checks }
+    }
+}
+
+/// An expression and its source position: file and line.
+type PlacedExpr = (std::rc::Rc<Expression>, (u32, u32));
+
+/// A specify block as its definition declares it, with the source position
+/// of each construct.
+struct SpecifyDef {
+    paths: Vec<SpecifyPath>,
+    checks: Vec<SpecifyCheck>,
+}
+
+struct SpecifyPath {
+    at: (u32, u32),
+    cond: Option<PlacedExpr>,
+    ifnone: bool,
+    /// Direction, position and name of each terminal, inputs first.
+    terms: Vec<(c_int, (u32, u32), PlacedExpr)>,
+}
+
+/// `vpiEdge` flags, expression and condition of a timing check terminal.
+type SpecifyTerm = (c_int, PlacedExpr, Option<PlacedExpr>);
+
+struct SpecifyCheck {
+    name: String,
+    tchk_type: c_int,
+    at: (u32, u32),
+    ref_term: Option<SpecifyTerm>,
+    data_term: Option<SpecifyTerm>,
+    notifier: Option<PlacedExpr>,
+}
+
+impl VpiModel {
+    /// An object for expression `e`, whose names resolve in `scope`.
+    fn add_expr(&mut self, e: &PlacedExpr, scope: u32) -> u32 {
+        let (expr, (file, line)) = e;
+        let type_code = match &expr.kind {
+            ExprKind::Number(_) | ExprKind::StringLiteral(_) => c::CONSTANT,
+            ExprKind::Ident(_) => c::REF_OBJ,
+            ExprKind::Index { .. } => c::BIT_SELECT,
+            ExprKind::RangeSelect(_) => c::PART_SELECT,
+            _ => c::OPERATION,
+        };
+        let object = MObj {
+            type_code,
+            name: String::new(),
+            full: String::new(),
+            scope,
+            parent: NONE,
+            file: *file,
+            line: *line,
+            d: OData::Expr(ExprData {
+                scope,
+                expr: expr.clone(),
+            }),
+        };
+        self.add_obj(object, false, false)
+    }
+
+    /// Make the module paths and timing checks of scope `s`. They have no
+    /// names, so only an iteration over the scope reaches them, and a
+    /// gate-level design has dozens for each of its cells.
+    fn fill_specify(&mut self, s: u32) {
+        for def in self.unfilled_specify.remove(&s).unwrap_or_default() {
+            for p in &def.paths {
+                self.add_specify_path(s, p);
             }
+            for check in &def.checks {
+                self.add_specify_check(s, check);
+            }
+        }
+    }
+
+    fn add_specify_path(&mut self, scope: u32, p: &SpecifyPath) {
+        let cond = match &p.cond {
+            Some(e) => self.add_expr(e, scope),
+            None => NONE,
+        };
+        let unnamed = |type_code, parent, (file, line), d| MObj {
+            type_code,
+            name: String::new(),
+            full: String::new(),
+            scope,
+            parent,
+            file,
+            line,
+            d,
+        };
+        let path = OData::ModPath {
+            ins: Box::default(),
+            outs: Box::default(),
+            cond,
+            ifnone: p.ifnone,
+        };
+        let mp = self.add_obj(unnamed(c::MOD_PATH, NONE, p.at, path), false, true);
+        let mut terms = [Vec::new(), Vec::new()];
+        for (dir, at, name) in &p.terms {
+            let expr = self.add_expr(name, scope);
+            let term = unnamed(c::PATH_TERM, mp, *at, OData::PathTerm { dir: *dir, expr });
+            terms[usize::from(*dir != c::INPUT)].push(self.add_obj(term, false, false));
+        }
+        if let OData::ModPath { ins, outs, .. } = &mut self.objs[mp as usize].d {
+            let [i, o] = terms;
+            *ins = i.into();
+            *outs = o.into();
+        }
+    }
+
+    fn add_specify_check(&mut self, scope: u32, check: &SpecifyCheck) {
+        let object = |type_code, name, parent, d| MObj {
+            type_code,
+            name,
+            full: String::new(),
+            scope,
+            parent,
+            file: check.at.0,
+            line: check.at.1,
+            d,
+        };
+        let d = OData::Tchk {
+            tchk_type: check.tchk_type,
+            ref_term: NONE,
+            data_term: NONE,
+            notifier: NONE,
+        };
+        let t = self.add_obj(object(c::TCHK, check.name.clone(), NONE, d), false, true);
+        let mut terms = [NONE; 2];
+        for (slot, term) in terms.iter_mut().zip([&check.ref_term, &check.data_term]) {
+            let Some((edge, expr, cond)) = term else {
+                continue;
+            };
+            let expr = self.add_expr(expr, scope);
+            let cond = match cond {
+                Some(e) => self.add_expr(e, scope),
+                None => NONE,
+            };
+            let d = OData::TchkTerm {
+                edge: *edge,
+                expr,
+                cond,
+            };
+            *slot = self.add_obj(object(c::TCHK_TERM, String::new(), t, d), false, false);
+        }
+        let n = match &check.notifier {
+            Some(e) => self.add_expr(e, scope),
+            None => NONE,
+        };
+        if let OData::Tchk {
+            ref_term,
+            data_term,
+            notifier,
+            ..
+        } = &mut self.objs[t as usize].d
+        {
+            [*ref_term, *data_term] = terms;
+            *notifier = n;
         }
     }
 }
@@ -6067,6 +6138,9 @@ pub(super) fn iterate(
 }
 
 fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Option<Vec<VpiHandle>> {
+    if matches!(rel, c::MOD_PATH | c::TCHK) {
+        m.fill_specify(s);
+    }
     let children: Vec<u32> = m.scopes[s as usize].children.clone();
     let members: Vec<u32> = m.scopes[s as usize].members.clone();
     let kids = |m: &VpiModel, k: &[SKind]| -> Vec<VpiHandle> {
