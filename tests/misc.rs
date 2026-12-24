@@ -600,6 +600,8 @@ mod two_state_delayed_nba;
 mod two_state_island_coverage;
 #[path = "misc/two_state_lowering_shapes.rs"]
 mod two_state_lowering_shapes;
+#[path = "misc/two_state_nba_x_select.rs"]
+mod two_state_nba_x_select;
 #[path = "misc/two_state_wide_reduction.rs"]
 mod two_state_wide_reduction;
 #[path = "misc/udn_resolver_compiled.rs"]
