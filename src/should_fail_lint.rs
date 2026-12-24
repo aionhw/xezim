@@ -130,6 +130,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 check_stream_widths(&m.items, scope, &mut errs);
+                check_stream_legality(&m.name.name, &m.items, elab, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
@@ -1634,6 +1635,284 @@ fn check_stream_widths(items: &[ModuleItem], scope: ConstScope, errs: &mut Vec<S
             }
             ModuleItem::InitialConstruct(i) => {
                 for_each_stmt(&i.stmt, &mut |s| check_stmt_stream(s, &vw, scope, errs));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §11.4.14 legality of streaming concatenations rejected by the runtime:
+///  - a `with [ range ]` select inside a stream requires a one-dimensional
+///    unpacked base (scalars and >=2-dim arrays are illegal); a real index or
+///    a negative start on a dynamic-array base is also illegal;
+///  - a stream cannot unpack into a real target;
+///  - a streaming concatenation cannot be a direct operand of an arithmetic
+///    binary operator without an intervening cast.
+///
+/// Note: the parser folds `with [i+:w]` into a `RangeSelect` wrapping the
+/// operand inside the StreamOp's `exprs`.
+fn check_stream_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    // name -> number of unpacked dimensions (for the base of a with-select).
+    let mut unpacked_dims: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    // name -> true when the variable's LAST unpacked dimension is dynamic
+    // (Unsized) or a queue, i.e. a dynamic array.
+    let mut dynamic_base: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut real_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    fn collect_decls(
+        dt: &DataType,
+        declarators: &[VarDeclarator],
+        unpacked_dims: &mut std::collections::HashMap<String, usize>,
+        dynamic_base: &mut std::collections::HashSet<String>,
+        real_names: &mut std::collections::HashSet<String>,
+    ) {
+        for decl in declarators {
+            if matches!(dt, DataType::Real { .. }) {
+                real_names.insert(decl.name.name.clone());
+            }
+            let n = decl.dimensions.len();
+            unpacked_dims.insert(decl.name.name.clone(), n);
+            if n > 0 {
+                if let Some(last) = decl.dimensions.last() {
+                    if matches!(
+                        last,
+                        UnpackedDimension::Unsized(_) | UnpackedDimension::Queue { .. }
+                    ) {
+                        dynamic_base.insert(decl.name.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            collect_decls(
+                &d.data_type,
+                &d.declarators,
+                &mut unpacked_dims,
+                &mut dynamic_base,
+                &mut real_names,
+            );
+        }
+    }
+    // Pre-pass collecting block-scoped variable/param declarations so that
+    // `with[real_index]` and dynamic-array bases declared inside a block are
+    // known when the streams are checked.
+    for it in items {
+        let stmts: &[Statement] = match it {
+            ModuleItem::AlwaysConstruct(a) => std::slice::from_ref(&a.stmt),
+            ModuleItem::InitialConstruct(i) => std::slice::from_ref(&i.stmt),
+            _ => continue,
+        };
+        for s in stmts {
+            for_each_stmt(s, &mut |x| {
+                if let StatementKind::VarDecl {
+                    data_type,
+                    declarators,
+                    ..
+                }
+                | StatementKind::ParamDecl {
+                    data_type,
+                    declarators,
+                    ..
+                } = &x.kind
+                {
+                    collect_decls(
+                        data_type,
+                        declarators,
+                        &mut unpacked_dims,
+                        &mut dynamic_base,
+                        &mut real_names,
+                    );
+                }
+            });
+        }
+    }
+    fn walk_stmt(
+        s: &Statement,
+        owner: &str,
+        elab: &ElaboratedModule,
+        unpacked_dims: &std::collections::HashMap<String, usize>,
+        dynamic_base: &std::collections::HashSet<String>,
+        real_names: &std::collections::HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        if let StatementKind::BlockingAssign { lvalue, rvalue }
+        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &s.kind
+        {
+            // stream into a real target
+            if matches!(rvalue.kind, ExprKind::StreamOp(_)) {
+                if let ExprKind::Ident(h) = &lvalue.kind {
+                    if real_names.contains(&h.path[0].name.name) {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            lvalue.span,
+                            owner,
+                            "a streaming concatenation cannot unpack into a real target \
+                             (LRM 1800-2023 §11.4.14.3)",
+                        ));
+                    }
+                }
+            }
+            check_stream_expr(lvalue, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
+            check_stream_expr(rvalue, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
+        }
+        if let StatementKind::Expr(e) = &s.kind {
+            check_stream_expr(e, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
+        }
+        for_each_child_stmt(s, &mut |c| {
+            walk_stmt(
+                c,
+                owner,
+                elab,
+                unpacked_dims,
+                dynamic_base,
+                real_names,
+                errs,
+            )
+        });
+    }
+    fn check_stream_expr(
+        e: &Expression,
+        owner: &str,
+        elab: &ElaboratedModule,
+        unpacked_dims: &std::collections::HashMap<String, usize>,
+        dynamic_base: &std::collections::HashSet<String>,
+        real_names: &std::collections::HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        fn peel(e: &Expression) -> &Expression {
+            match &e.kind {
+                ExprKind::Paren(x) => peel(x),
+                _ => e,
+            }
+        }
+        match &e.kind {
+            // a stream directly as an arithmetic-binary operand (no cast)
+            ExprKind::Binary { left, right, .. } => {
+                let ls = matches!(peel(left).kind, ExprKind::StreamOp(_));
+                let rs = matches!(peel(right).kind, ExprKind::StreamOp(_));
+                if ls || rs {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        e.span,
+                        owner,
+                        "a streaming concatenation cannot be an operand of an arithmetic \
+                         operator without a cast (LRM 1800-2023 §11.4.14)",
+                    ));
+                }
+            }
+            // inspect a stream's elements for `with[range]` legality
+            ExprKind::StreamOp(so) => {
+                for opnd in &so.exprs {
+                    let ExprKind::RangeSelect(rs) = &opnd.kind else {
+                        continue;
+                    };
+                    let base_name = match &rs.expr.kind {
+                        ExprKind::Ident(h) => &h.path[0].name.name,
+                        _ => "",
+                    };
+                    if base_name.is_empty() {
+                        continue;
+                    }
+                    let dims = unpacked_dims.get(base_name).copied();
+                    match dims {
+                        Some(0) | None => {
+                            // scalar base or unknown -> illegal with-select
+                            let msg = format!(
+                                "the 'with' range of a streaming concatenation requires a \
+                                 one-dimensional unpacked base, but '{base_name}' is not an \
+                                 unpacked array (LRM 1800-2023 §11.4.14.4)"
+                            );
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                opnd.span,
+                                owner,
+                                &msg,
+                            ));
+                        }
+                        Some(d) if d > 1 => {
+                            let msg = format!(
+                                "the 'with' range of a streaming concatenation applies to only \
+                                 one unpacked dimension, but '{base_name}' has {d} (LRM \
+                                 1800-2023 §11.4.14.4)"
+                            );
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                opnd.span,
+                                owner,
+                                &msg,
+                            ));
+                        }
+                        _ => {
+                            // one-dimensional base: check real / negative start.
+                            for idx in [&rs.left, &rs.right] {
+                                for_each_expr(idx, &mut |x| {
+                                    if let ExprKind::Ident(h) = &x.kind {
+                                        if real_names.contains(&h.path[0].name.name) {
+                                            errs.push(xezim_core::elaborate::span_error_of(
+                                                elab,
+                                                idx.span,
+                                                owner,
+                                                "the index of a 'with' range in a streaming \
+                                                 concatenation must be integral, not real \
+                                                 (LRM 1800-2023 §11.4.14.4)",
+                                            ));
+                                        }
+                                    }
+                                });
+                            }
+                            if dynamic_base.contains(base_name) {
+                                if let Some(v) = xezim_core::elaborate::const_eval_i64_with_params(
+                                    &rs.left,
+                                    Some(&elab.parameters),
+                                ) && v < 0
+                                {
+                                    errs.push(xezim_core::elaborate::span_error_of(
+                                        elab,
+                                        rs.left.span,
+                                        owner,
+                                        "the start of a 'with' range on a dynamic array cannot be \
+                                         negative (LRM 1800-2023 §11.4.14.4)",
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => {
+                walk_stmt(
+                    &a.stmt,
+                    owner,
+                    elab,
+                    &unpacked_dims,
+                    &dynamic_base,
+                    &real_names,
+                    errs,
+                );
+            }
+            ModuleItem::InitialConstruct(i) => {
+                walk_stmt(
+                    &i.stmt,
+                    owner,
+                    elab,
+                    &unpacked_dims,
+                    &dynamic_base,
+                    &real_names,
+                    errs,
+                );
             }
             _ => {}
         }
