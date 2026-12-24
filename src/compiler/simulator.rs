@@ -1077,6 +1077,10 @@ pub struct Simulator {
     /// Nets released while a settle pass was running (the entry table is
     /// taken out then); re-driven when the pass ends.
     pending_release_ids: Vec<usize>,
+    /// Signals a release of part of them left with a part force, in a
+    /// settle or a clocked block; refreshed when the pass ends, if the part
+    /// force is still there.
+    pending_repin_ids: Vec<usize>,
     /// Scratch boolean arrays reused across `refresh_active_forces` /
     /// `refresh_proc_assigns` so a pass that runs on every settle (any entry
     /// with an unresolved read defeats the epoch fast-exit) does not allocate

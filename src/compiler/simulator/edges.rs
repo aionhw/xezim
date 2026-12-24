@@ -3863,6 +3863,10 @@ impl Simulator {
         self.edge_pass_depth -= 1;
         // A nested pass must not clear the flag out from under its caller.
         self.in_edge_block = !outermost_pass;
+        // Part releases made in the pass are refreshed by the next settle.
+        if outermost_pass && !self.pending_repin_ids.is_empty() {
+            self.dirty_any = true;
+        }
 
         // Run the triggered waiter continuations IMMEDIATELY (active
         // region of current time-step, before apply_nba commits) so

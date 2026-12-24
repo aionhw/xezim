@@ -216,8 +216,14 @@ mod vpi_deferred_rw_writes;
 #[path = "strings/class_collection_row_format.rs"]
 mod class_collection_row_format;
 
+#[path = "strings/c_force_of_a_select.rs"]
+mod c_force_of_a_select;
+
 #[path = "strings/vpi_force_readers.rs"]
 mod vpi_force_readers;
+
+#[path = "strings/vpi_select_forces.rs"]
+mod vpi_select_forces;
 
 #[path = "strings/vpi_shortreal_force.rs"]
 mod vpi_shortreal_force;

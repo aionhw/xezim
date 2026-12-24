@@ -100,12 +100,34 @@ impl Simulator {
         // A `release` executed inside the pass (by a level-sensitive block
         // evaluated as a comb entry) could not re-drive its net because the
         // entry table was taken out: do it now and settle again until quiet.
+        // In a clocked block (a settle an event starts there) a part release
+        // waits for the first settle after the edge pass: a refresh there
+        // does not run the drivers.
         let mut rounds = 0;
-        while !self.pending_release_ids.is_empty() && rounds < 8 {
+        let edge = self.in_edge_block;
+        while rounds < 8
+            && !(self.pending_release_ids.is_empty() && (edge || self.pending_repin_ids.is_empty()))
+        {
             rounds += 1;
             let ids = std::mem::take(&mut self.pending_release_ids);
-            for id in ids {
-                self.mark_release_sources_dirty(id);
+            let repin = if edge {
+                Vec::new()
+            } else {
+                std::mem::take(&mut self.pending_repin_ids)
+            };
+            let marked = ids.into_iter().map(|id| (id, true));
+            for (id, redrive) in marked.chain(repin.into_iter().map(|id| (id, false))) {
+                // A part force left on the signal pins its bits over what its
+                // own drivers give now (a variable's continuous ones,
+                // §10.6.2), stored under the signal's own name; a signal
+                // released whole is re-driven. A part release that a whole
+                // force or a later release has replaced needs nothing.
+                let part = self.partial_forces.contains_key(&id);
+                match if part { self.rooted_base(id) } else { None } {
+                    Some(base) => self.refresh_partial_force_at(id, &base, false, Some(None)),
+                    None if redrive || part => self.mark_release_sources_dirty(id),
+                    None => {}
+                }
             }
             if self.dirty_any {
                 self.settle_dispatch();
@@ -171,7 +193,10 @@ impl Simulator {
         self.packed_array_copy_values
             .retain(|&(dst, _), _| dst != id);
         if self.settling || self.comb_entries.is_empty() {
-            self.pending_release_ids.push(id);
+            // Once, when the C release and its part release both queue it.
+            if !self.pending_release_ids.contains(&id) {
+                self.pending_release_ids.push(id);
+            }
             self.dirty_any = true;
             return;
         }
@@ -193,23 +218,28 @@ impl Simulator {
             .as_ref()
             .is_none_or(|(len, _)| *len != n)
         {
-            let mut index: HashMap<usize, Vec<u32>> = HashMap::default();
-            for (eidx, entry) in self.comb_entries.iter().enumerate() {
-                for &w in &entry.cold.write_signal_ids {
-                    let writers = index.entry(w as usize).or_default();
-                    // An entry that lists a signal twice is one writer.
-                    if writers.last() != Some(&(eidx as u32)) {
-                        writers.push(eidx as u32);
-                    }
-                }
-            }
-            self.comb_writer_index = Some((n, index));
+            self.comb_writer_index = Some((n, Self::comb_writer_index_of(&self.comb_entries)));
         }
         self.comb_writer_index
             .as_ref()
             .and_then(|(_, index)| index.get(&id))
             .map(|writers| writers.iter().map(|&e| e as usize).collect())
             .unwrap_or_default()
+    }
+
+    /// The comb entries of `entries` that write each signal, in order.
+    pub(super) fn comb_writer_index_of(entries: &[CombEntry]) -> HashMap<usize, Vec<u32>> {
+        let mut index: HashMap<usize, Vec<u32>> = HashMap::default();
+        for (eidx, entry) in entries.iter().enumerate() {
+            for &w in &entry.cold.write_signal_ids {
+                let writers = index.entry(w as usize).or_default();
+                // An entry that lists a signal twice is one writer.
+                if writers.last() != Some(&(eidx as u32)) {
+                    writers.push(eidx as u32);
+                }
+            }
+        }
+        index
     }
 
     pub(super) fn exec_bulk_array_copy(&mut self, runs: &[super::comb_network::BulkCopyRun]) {
