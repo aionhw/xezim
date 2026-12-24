@@ -128,7 +128,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_unpacked_pattern_counts(&m.items, &mut errs);
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &mut errs);
+                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 if unit.elaborated {
@@ -177,7 +177,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &mut errs);
+                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 check_monitor_automatic(&m.items, &mut errs);
@@ -229,7 +229,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 );
                 check_stream_widths(&m.items, scope, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
-                check_continuous_assign_ops(&m.items, &mut errs);
+                check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
                 check_contextless_tagged(&m.items, &mut errs);
                 check_program_items(&m.items, &mut errs);
@@ -328,7 +328,7 @@ fn check_unit<'a>(
     errs: &mut Vec<String>,
 ) {
     let is_top = ConstScope::of(elab, u.name).top;
-    check_param_value_refs(u.params, u.items, is_top, pkg_names, elab, errs);
+    check_param_value_refs(u.params, u.items, is_top, pkg_names, elab, u.name, errs);
     check_pattern_counts(unit_typedefs, u.items, elab, is_top, errs);
     if xezim_core::sv_parser::strict_checks() {
         check_struct_pattern_coverage(unit_typedefs, u.items, elab, errs);
@@ -368,9 +368,9 @@ fn check_unit<'a>(
         }
     }
     check_foreach_dims(u.name, u.items, elab, errs);
-    check_select_depth(u.items, errs);
+    check_select_depth(u.items, u.name, elab, errs);
     if u.elaborated {
-        check_port_actuals(modules_by_name, u.items, errs);
+        check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
     }
     check_generate_block_names(u.items, errs);
     check_proc_block_name_collisions(u.items, errs);
@@ -408,7 +408,7 @@ fn check_items_in_scopes<'a>(
     let views = if scope.top { &[][..] } else { views.of(name) };
     if views.is_empty() {
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, errs);
+            check_module_item(it, scope, local_types, classes, true, name, errs);
         }
         return;
     }
@@ -417,7 +417,7 @@ fn check_items_in_scopes<'a>(
     for view in views {
         let scope = ConstScope::instance(scope.elab, view, scoped);
         for it in items {
-            check_module_item(it, scope, local_types, classes, true, &mut found);
+            check_module_item(it, scope, local_types, classes, true, name, &mut found);
         }
         for e in found.drain(..) {
             if seen.insert(e.clone()) {
@@ -438,6 +438,7 @@ fn check_module_item<'a>(
     local_types: &std::collections::HashSet<String>,
     classes: &HashMap<&'a str, &'a ClassDeclaration>,
     live: bool,
+    owner: &str,
     errs: &mut Vec<String>,
 ) {
     match item {
@@ -479,20 +480,20 @@ fn check_module_item<'a>(
         }
         ModuleItem::AlwaysConstruct(a) => {
             if live {
-                for_each_stmt_expr(&a.stmt, &mut |e| check_zero_slice(e, scope, errs));
+                for_each_stmt_expr(&a.stmt, &mut |e| check_zero_slice(e, scope, owner, errs));
             }
             check_always_has_timing_control(a, scope.elab, errs);
         }
         ModuleItem::InitialConstruct(i) => {
             if live {
-                for_each_stmt_expr(&i.stmt, &mut |e| check_zero_slice(e, scope, errs));
+                for_each_stmt_expr(&i.stmt, &mut |e| check_zero_slice(e, scope, owner, errs));
             }
         }
         ModuleItem::ContinuousAssign(ca) => {
             if live {
                 for (l, r) in &ca.assignments {
-                    for_each_expr(l, &mut |e| check_zero_slice(e, scope, errs));
-                    for_each_expr(r, &mut |e| check_zero_slice(e, scope, errs));
+                    for_each_expr(l, &mut |e| check_zero_slice(e, scope, owner, errs));
+                    for_each_expr(r, &mut |e| check_zero_slice(e, scope, owner, errs));
                 }
             }
         }
@@ -503,7 +504,7 @@ fn check_module_item<'a>(
         // the library resolver's).
         ModuleItem::GenerateRegion(gr) => {
             for it in &gr.items {
-                check_module_item(it, scope, local_types, classes, live, errs);
+                check_module_item(it, scope, local_types, classes, live, owner, errs);
             }
         }
         ModuleItem::GenerateIf(gi) => {
@@ -525,19 +526,19 @@ fn check_module_item<'a>(
                 };
                 taken |= this_live;
                 for it in items {
-                    check_module_item(it, scope, local_types, classes, this_live, errs);
+                    check_module_item(it, scope, local_types, classes, this_live, owner, errs);
                 }
             }
         }
         ModuleItem::GenerateFor(gf) => {
             for it in &gf.items {
-                check_module_item(it, scope, local_types, classes, live, errs);
+                check_module_item(it, scope, local_types, classes, live, owner, errs);
             }
         }
         ModuleItem::GenerateCase(gc) => {
             for arm in &gc.arms {
                 for it in &arm.items {
-                    check_module_item(it, scope, local_types, classes, false, errs);
+                    check_module_item(it, scope, local_types, classes, false, owner, errs);
                 }
             }
         }
@@ -1394,14 +1395,19 @@ fn width_is_confident(e: &Expression, scope: ConstScope) -> bool {
     }
 }
 
-fn check_zero_slice(e: &Expression, scope: ConstScope, errs: &mut Vec<String>) {
+fn check_zero_slice(e: &Expression, scope: ConstScope, owner: &str, errs: &mut Vec<String>) {
     if let ExprKind::RangeSelect(bx_range_select1) = &e.kind {let (kind, right) = (&bx_range_select1.kind, &bx_range_select1.right);
         if matches!(kind, RangeKind::IndexedUp | RangeKind::IndexedDown) {
             if !width_is_confident(right, scope) {
                 return;
             }
             if let Some(0) = scope.value(right) {
-                errs.push("indexed part-select has zero width (LRM 1800-2017 §11.5.1)".to_string());
+                errs.push(xezim_core::elaborate::span_error_of(
+                    scope.elab,
+                    e.span,
+                    owner,
+                    "indexed part-select has zero width (LRM 1800-2017 §11.5.1)",
+                ));
             }
         }
     }
@@ -2798,6 +2804,34 @@ fn collect_idents(e: &Expression, out: &mut Vec<String>) {
     }
 }
 
+/// As `collect_idents`, but also records the span of each bare single-segment
+/// identifier, so a caller can render a `file:line:` location for a reference
+/// that points at an undeclared name.
+fn collect_idents_spanned(e: &Expression, out: &mut Vec<(String, xezim_core::ast::Span)>) {
+    match &e.kind {
+        ExprKind::Ident(h) if h.path.len() == 1 => {
+            let nm = &h.path[0].name;
+            out.push((nm.name.clone(), nm.span));
+        }
+        ExprKind::Unary { operand, .. } => collect_idents_spanned(operand, out),
+        ExprKind::Binary { left, right, .. } => {
+            collect_idents_spanned(left, out);
+            collect_idents_spanned(right, out);
+        }
+        ExprKind::Paren(x) => collect_idents_spanned(x, out),
+        ExprKind::Conditional {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            collect_idents_spanned(condition, out);
+            collect_idents_spanned(then_expr, out);
+            collect_idents_spanned(else_expr, out);
+        }
+        _ => {}
+    }
+}
+
 fn is_builtin_type(n: &str) -> bool {
     matches!(
         n,
@@ -2887,25 +2921,34 @@ fn expr_is_real(e: &Expression, real_names: &std::collections::HashSet<String>) 
 /// "Illegal assignment expression in continuous assignment." Covers the
 /// `assign` statement (`ContinuousAssign`) and net-declaration initializers.
 /// Procedural bodies are legal and are NOT scanned here.
-fn check_continuous_assign_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
-    let scan = |e: &Expression, errs: &mut Vec<String>| {
+fn check_continuous_assign_ops(
+    items: &[ModuleItem],
+    owner: &str,
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let scan = |e: &Expression, owner: &str, elab: &ElaboratedModule, errs: &mut Vec<String>| {
         for_each_expr(e, &mut |x| match &x.kind {
-            ExprKind::AssignExpr { .. } => errs.push(
-                "assignment expression (=, +=, ...) is illegal in a continuous \
-                 assignment or net declaration assignment (LRM 1800-2023 §11.3.6)"
-                    .to_string(),
-            ),
+            ExprKind::AssignExpr { .. } => errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                x.span,
+                owner,
+                "assignment expression (=, +=, ...) is illegal in a continuous assignment \
+                 or net declaration assignment (LRM 1800-2023 §11.3.6)",
+            )),
             ExprKind::Unary { op, .. }
                 if matches!(
                     op,
                     UnaryOp::PreIncr | UnaryOp::PreDecr | UnaryOp::PostIncr | UnaryOp::PostDecr
                 ) =>
             {
-                errs.push(
+                errs.push(xezim_core::elaborate::span_error_of(
+                    elab,
+                    x.span,
+                    owner,
                     "increment/decrement operator (++ / --) is illegal in a continuous \
-                     assignment or net declaration assignment (LRM 1800-2023 §11.4.2)"
-                        .to_string(),
-                )
+                     assignment or net declaration assignment (LRM 1800-2023 §11.4.2)",
+                ))
             }
             _ => {}
         });
@@ -2914,14 +2957,14 @@ fn check_continuous_assign_ops(items: &[ModuleItem], errs: &mut Vec<String>) {
         match it {
             ModuleItem::ContinuousAssign(ca) => {
                 for (l, r) in &ca.assignments {
-                    scan(l, errs);
-                    scan(r, errs);
+                    scan(l, owner, elab, errs);
+                    scan(r, owner, elab, errs);
                 }
             }
             ModuleItem::NetDeclaration(d) => {
                 for decl in &d.declarators {
                     if let Some(init) = &decl.init {
-                        scan(init, errs);
+                        scan(init, owner, elab, errs);
                     }
                 }
             }
@@ -4365,12 +4408,13 @@ fn check_param_value_refs(
     is_top: bool,
     pkg_names: &HashSet<String>,
     elab: &ElaboratedModule,
+    owner: &str,
     errs: &mut Vec<String>,
 ) {
     use xezim_core::ast::decl::ParameterKind;
-    // (name, names its value reads) of every parameter; type parameters
-    // read nothing here.
-    let mut deps: Vec<(&str, Vec<String>)> = Vec::new();
+    // (name, (name its value reads, where)) of every parameter; type
+    // parameters read nothing here.
+    let mut deps: Vec<(&str, Vec<(String, xezim_core::ast::Span)>)> = Vec::new();
     let body = items.iter().filter_map(|it| match it {
         ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => Some(p),
         _ => None,
@@ -4381,7 +4425,7 @@ fn check_param_value_refs(
                 for a in assignments {
                     let mut ids = Vec::new();
                     if let Some(init) = &a.init {
-                        collect_idents(init, &mut ids);
+                        collect_idents_spanned(init, &mut ids);
                     }
                     deps.push((a.name.name.as_str(), ids));
                 }
@@ -4401,8 +4445,8 @@ fn check_param_value_refs(
         let mut seen = vec![false; deps.len()];
         let mut stack: Vec<usize> = ids
             .iter()
-            .filter(|id| !pkg_names.contains(*id))
-            .filter_map(|id| index.get(id.as_str()).copied())
+            .filter(|(id, _)| !pkg_names.contains(id))
+            .filter_map(|(id, _)| index.get(id.as_str()).copied())
             .collect();
         let mut cyclic = false;
         while let Some(k) = stack.pop() {
@@ -4417,8 +4461,8 @@ fn check_param_value_refs(
                 deps[k]
                     .1
                     .iter()
-                    .filter(|id| !pkg_names.contains(*id))
-                    .filter_map(|id| index.get(id.as_str()).copied()),
+                    .filter(|(id, _)| !pkg_names.contains(id))
+                    .filter_map(|(id, _)| index.get(id.as_str()).copied()),
             );
         }
         if cyclic {
@@ -4427,14 +4471,19 @@ fn check_param_value_refs(
             ));
         }
         if is_top {
-            for id in ids {
+            for (id, span) in ids {
                 if !index.contains_key(id.as_str())
                     && !pkg_names.contains(id)
                     && !top_declares(id, elab)
                 {
-                    errs.push(format!(
-                        "parameter '{name}' refers to undeclared identifier '{id}' \
-                         (LRM 1800-2017 §6.20.2)"
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        *span,
+                        owner,
+                        &format!(
+                            "parameter '{name}' refers to undeclared identifier '{id}' \
+                             (LRM 1800-2017 §6.20.2)"
+                        ),
                     ));
                 }
             }
@@ -5453,7 +5502,12 @@ fn check_foreach_dims(owner: &str, items: &[ModuleItem], elab: &ElaboratedModule
 /// only as the last select. More selects than that — `reg [15:0] m[3:0];
 /// m[0][0][3:0]`, a bit-select of a scalar — are errors. Module-level
 /// declarations only, and not where another declaration may shadow the name.
-fn check_select_depth(items: &[ModuleItem], errs: &mut Vec<String>) {
+fn check_select_depth(
+    items: &[ModuleItem],
+    owner: &str,
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
     // name -> number of selectable dimensions
     let mut dims: HashMap<&str, usize> = HashMap::new();
     let mut shadowed: HashSet<&str> = HashSet::new();
@@ -5572,9 +5626,14 @@ fn check_select_depth(items: &[ModuleItem], errs: &mut Vec<String>) {
         if let Some(&have) = dims.get(name)
             && n > have
         {
-            errs.push(format!(
-                "'{name}' is selected {n} time(s), but it has {have} dimension(s) \
-                 (LRM 1800-2017 §7.4.6, §11.5.1)"
+            errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                e.span,
+                owner,
+                &format!(
+                    "'{name}' is selected {n} time(s), but it has {have} dimension(s) \
+                     (LRM 1800-2017 §7.4.6, §11.5.1)"
+                ),
             ));
         }
     };
@@ -5634,6 +5693,8 @@ fn port_directions<'a>(
 /// not a literal or an operator expression — and an inout port to a net,
 /// never a variable.
 fn check_port_actuals<'a>(
+    els: &ElaboratedModule,
+    owner: &str,
     modules_by_name: &HashMap<&str, &'a ModuleDeclaration>,
     items: &[ModuleItem],
     errs: &mut Vec<String>,
@@ -5691,7 +5752,7 @@ fn check_port_actuals<'a>(
             .or_insert_with(|| port_directions(&m.ports, &m.items));
         for inst in &mi.instances {
             for (i, c) in inst.connections.iter().enumerate() {
-                let (dir, bad, port) = match c {
+                let (dir, bad, port, conn_span) = match c {
                     PortConnection::Ordered(Some(e)) => {
                         let dir = by_pos.get(i).copied().flatten();
                         let bad = match dir {
@@ -5702,7 +5763,7 @@ fn check_port_actuals<'a>(
                             }
                             _ => false,
                         };
-                        (dir, bad, format!("#{}", i + 1))
+                        (dir, bad, format!("#{}", i + 1), e.span)
                     }
                     PortConnection::Named {
                         name,
@@ -5718,28 +5779,33 @@ fn check_port_actuals<'a>(
                             }
                             _ => false,
                         };
-                        (dir, bad, name.name.clone())
+                        (dir, bad, name.name.clone(), e.span)
                     }
                     PortConnection::NamedIdent { name, actual, .. } => {
                         let dir = by_name.get(name.name.as_str()).copied();
                         let bad = matches!(dir, Some(PortDirection::Inout))
                             && vars.contains(actual.name.as_str())
                             && !ports.contains(actual.name.as_str());
-                        (dir, bad, name.name.clone())
+                        (dir, bad, name.name.clone(), actual.span)
                     }
                     _ => continue,
                 };
                 if bad {
-                    errs.push(format!(
-                        "port {port} of instance '{}' ({}) is an {} and cannot be connected \
-                         to this expression (LRM 1800-2017 §23.3.3)",
-                        inst.name.name,
-                        mi.module_name.name,
-                        if dir == Some(PortDirection::Output) {
-                            "output"
-                        } else {
-                            "inout, which needs a net"
-                        }
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        els,
+                        conn_span,
+                        owner,
+                        &format!(
+                            "port {port} of instance '{}' ({}) is an {} and cannot be connected \
+                             to this expression (LRM 1800-2017 §23.3.3)",
+                            inst.name.name,
+                            mi.module_name.name,
+                            if dir == Some(PortDirection::Output) {
+                                "output"
+                            } else {
+                                "inout, which needs a net"
+                            }
+                        ),
                     ));
                 }
             }
