@@ -1901,36 +1901,15 @@ fn check_stream_legality(
                 }
             }
             ExprKind::Concatenation(xs) => {
-                for x in xs {
-                    let px = peel(x);
-                    if let ExprKind::Number(n) = &px.kind {
-                        if matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. }) {
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                px.span,
-                                owner,
-                                "unsized constant number is not allowed in a concatenation \
-                                 (LRM 1800-2023 §11.4.12)",
-                            ));
-                        }
-                    }
-                }
+                // Unhandled here: unsized constants in concatenations are a
+                // target-dependent rule (see the assignment-aware check in
+                // `check_stmt_stream`); applying it generically rejects legal
+                // array/queue literals such as `q = {1,2,3,4,5}`.
+                let _ = xs;
             }
             ExprKind::Replication(rep) => {
-                for x in &rep.exprs {
-                    let px = peel(x);
-                    if let ExprKind::Number(n) = &px.kind {
-                        if matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. }) {
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                px.span,
-                                owner,
-                                "unsized constant number is not allowed in a concatenation \
-                                 (LRM 1800-2023 §11.4.12)",
-                            ));
-                        }
-                    }
-                }
+                // Same target-dependent rule as concatenations.
+                let _ = rep;
             }
             // inspect a stream's slice size and elements
             ExprKind::StreamOp(so) => {
@@ -2123,6 +2102,56 @@ fn check_stmt_stream(
         }
         StatementKind::BlockingAssign { lvalue, rvalue }
         | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
+            // §11.4.12: an unsized constant number is illegal as a
+            // concatenation operand when the concatenation must form a pinned
+            // width (a packed/scalar target). Assignment patterns to
+            // unpacked arrays/queues (`q = {1,2,3,4,5}`) are unaffected, so
+            // only scan the RHS when the LHS names a fixed-width packed var.
+            if let ExprKind::Ident(h) = &lvalue.kind {
+                if h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && vw.contains_key(&h.path[0].name.name)
+                {
+                    for_each_expr(rvalue, &mut |node| match &node.kind {
+                        ExprKind::Concatenation(xs) => {
+                            for x in xs {
+                                let px = x;
+                                if let ExprKind::Number(n) = &px.kind
+                                    && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
+                                {
+                                    errs.push(xezim_core::elaborate::span_error_of(
+                                        elab,
+                                        px.span,
+                                        owner,
+                                        "unsized constant number is not allowed in a \
+                                         concatenation when the target has a fixed width \
+                                         (LRM 1800-2023 §11.4.12)",
+                                    ));
+                                }
+                            }
+                        }
+                        ExprKind::Replication(rep) => {
+                            for x in &rep.exprs {
+                                let px = x;
+                                if let ExprKind::Number(n) = &px.kind
+                                    && matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. })
+                                {
+                                    errs.push(xezim_core::elaborate::span_error_of(
+                                        elab,
+                                        px.span,
+                                        owner,
+                                        "unsized constant number is not allowed in a \
+                                         concatenation when the target has a fixed width \
+                                         (LRM 1800-2023 §11.4.12)",
+                                    ));
+                                }
+                            }
+                        }
+                        _ => {}
+                    });
+                }
+            }
             if let ExprKind::StreamOp(so) = &rvalue.kind {
                 if let ExprKind::Ident(h) = &lvalue.kind {
                     if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
@@ -3697,6 +3726,45 @@ fn check_part_select_legality(
             _ => false,
         }
     }
+    // §5.7.1: a sized signed literal (`3'sb111`) evaluates to its signed
+    // value (-1), not the raw bits (7). `const_eval_i64_with_params` yields
+    // the raw bits, so sign-fold sized signed literals here before comparing
+    // part-select bounds against a declared vector range.
+    let lit_signed = |e: &Expression| -> Option<i64> {
+        match &e.kind {
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::Integer {
+                    signed: true,
+                    size,
+                    base,
+                    value,
+                    ..
+                } => {
+                    let s = value.replace('_', "");
+                    let digits = match base {
+                        NumberBase::Binary => 2,
+                        NumberBase::Octal => 8,
+                        NumberBase::Decimal => 10,
+                        NumberBase::Hex => 16,
+                    };
+                    let mut v = i64::from_str_radix(&s, digits).ok()?;
+                    if let Some(w) = size {
+                        let w = *w;
+                        // Sign-extend from the declared width.
+                        if w > 0 && w < 63 {
+                            let sign = 1i64 << (w - 1);
+                            if v & sign != 0 {
+                                v = (v & ((1i64 << w) - 1)) - (1i64 << w);
+                            }
+                        }
+                    }
+                    Some(v)
+                }
+                _ => xezim_core::elaborate::const_eval_i64_with_params(e, p),
+            },
+            _ => xezim_core::elaborate::const_eval_i64_with_params(e, p),
+        }
+    };
     let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
         if let ExprKind::RangeSelect(rd) = &e.kind {
             if rd.kind == RangeKind::Constant {
@@ -3723,8 +3791,8 @@ fn check_part_select_legality(
                 )
                 && !unpacked_vars.contains(base_ident_name(&rd.expr))
                 && let (Some(l), Some(r)) = (
-                    xezim_core::elaborate::const_eval_i64_with_params(&rd.left, p),
-                    xezim_core::elaborate::const_eval_i64_with_params(&rd.right, p),
+                    lit_signed(&rd.left),
+                    lit_signed(&rd.right),
                 )
                 {
                     // More significant is larger when the decl descends (dl>dr),
