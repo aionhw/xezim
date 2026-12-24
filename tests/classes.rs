@@ -582,6 +582,8 @@ mod enum_string_valued_scope;
 mod scope_randomize_dist_and_foreach;
 #[path = "classes/shadowed_property_storage.rs"]
 mod shadowed_property_storage;
+#[path = "classes/shadowed_collection_storage.rs"]
+mod shadowed_collection_storage;
 #[path = "classes/spec_key_class_spelling_542.rs"]
 mod spec_key_class_spelling;
 #[path = "classes/same_named_class_typedef_spec.rs"]
