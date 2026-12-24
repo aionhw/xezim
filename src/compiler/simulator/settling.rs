@@ -1183,7 +1183,7 @@ impl Simulator {
                 // None would inherit the last scheduled process's timescale.
                 let saved_ts = self.timescale_scope_override.take();
                 self.timescale_scope_override = Some(scope_hint.clone().unwrap_or_default());
-                if !self.deferred_asserts.is_empty() {
+                if !self.deferred_asserts.is_empty() || !self.pending_unique_violations.is_empty() {
                     if let Some(pid) = always_pid {
                         self.flush_deferred_reports(pid);
                     }
@@ -1389,7 +1389,10 @@ impl Simulator {
                 } else {
                     None
                 };
-                if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                if compiled.has_fallback
+                    && (!self.deferred_asserts.is_empty()
+                        || !self.pending_unique_violations.is_empty())
+                {
                     if let Some(pid) = entry.cold.always_pid {
                         self.flush_deferred_reports(pid);
                     }
@@ -2942,6 +2945,18 @@ impl Simulator {
 
                 n_evals += 1;
                 net_snap.clear();
+                // An always/comb block re-running within a time step flushes
+                // the unique/priority violation it may have queued on the
+                // previous evaluation of the same slot (IEEE 1800-2023
+                // §12.5.3.1 / §12.4.2.1): a transient overlap/miss that a
+                // later input change in the same slot removes must not
+                // mature. The plan/fast-path evaluation below does not flush
+                // otherwise, so this is the one spot that covers every path.
+                if !self.pending_unique_violations.is_empty()
+                    && let Some(pid) = entries[eidx].cold.always_pid
+                {
+                    self.flush_deferred_reports(pid);
+                }
                 if _iteration > 0 {
                     n_repass += 1;
                     if matches!(
@@ -3436,7 +3451,10 @@ impl Simulator {
                             {
                                 continue;
                             }
-                            if compiled.has_fallback && !self.deferred_asserts.is_empty() {
+                            if compiled.has_fallback
+                                && (!self.deferred_asserts.is_empty()
+                                    || !self.pending_unique_violations.is_empty())
+                            {
                                 if let Some(pid) = entries[eidx].cold.always_pid {
                                     self.flush_deferred_reports(pid);
                                 }

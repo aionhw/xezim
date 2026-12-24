@@ -1078,6 +1078,8 @@ impl Simulator {
                         }
                     }
                     TsInsn::Fallback(..)
+                    | TsInsn::QualViolation(..)
+                    | TsInsn::QualCheck(..)
                     | TsInsn::WaitEdge { .. }
                     | TsInsn::WaitDelayRaw { .. }
                     | TsInsn::WRedOr { .. }

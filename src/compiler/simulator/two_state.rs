@@ -2920,6 +2920,13 @@ impl Simulator {
                         return true;
                     }
                 }
+                TsInsn::QualViolation(d) => {
+                    self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                }
+                TsInsn::QualCheck(d) => {
+                    let count = d.regs.iter().filter(|&&r| regs[r as usize] != 0).count();
+                    self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
+                }
                 TsInsn::SaveSig { sig } => {
                     let (v, x) = self.signal_table[*sig as usize].raw_bits();
                     self.ts_save_list.push((*sig, v, x));
@@ -4022,6 +4029,13 @@ impl Simulator {
                         if self.finished {
                             return true;
                         }
+                    }
+                    TsInsn::QualViolation(d) => {
+                        self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                    }
+                    TsInsn::QualCheck(d) => {
+                        let count = d.regs.iter().filter(|&&rr| r!(rr) != 0).count();
+                        self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
                     }
                     TsInsn::SaveSig { sig } => {
                         let (v, x) = self.signal_table[*sig as usize].raw_bits();
@@ -5743,6 +5757,13 @@ impl Simulator {
                         if self.finished {
                             return true;
                         }
+                    }
+                    TsInsn::QualViolation(d) => {
+                        self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                    }
+                    TsInsn::QualCheck(d) => {
+                        let count = d.regs.iter().filter(|&&r| *rp.add(r as usize) != 0).count();
+                        self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
                     }
                     TsInsn::SaveSig { sig } => {
                         let (v, x) = self.signal_table[*sig as usize].raw_bits();
@@ -8092,6 +8113,8 @@ impl Simulator {
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
                             | super::bytecode::Insn::AssertImm(..)
+                            | super::bytecode::Insn::QualViolation(..)
+                            | super::bytecode::Insn::QualCheck(..)
                     )
                 })
             });
@@ -8155,6 +8178,8 @@ impl Simulator {
                         | BcInsn::WaitDelayReg(..)
                         | BcInsn::WaitEdge(..)
                         | BcInsn::AssertImm(..)
+                        | BcInsn::QualViolation(..)
+                        | BcInsn::QualCheck(..)
                         | BcInsn::BlockingAssign(..)
                         | BcInsn::BlockingAssignRange(..)
                         | BcInsn::BlockingAssignRangeDyn(..)

@@ -1977,7 +1977,6 @@ impl Simulator {
                         self.module
                             .packed_full_dims
                             .get(&*name)
-                            .filter(|d| d.len() >= 2)
                             .and_then(|d| d.first())
                     })
                 {
@@ -1988,6 +1987,10 @@ impl Simulator {
                     // property of that shape, or a packed array of
                     // packed structs (`cand_t [0:2] c`, §7.4.1), too:
                     // it has no module-scope dimension record (#928).
+                    // A LONE packed dimension (`logic [4:7] vec`) walks
+                    // its declared bit labels 4..7 rather than 0..width-1
+                    // (§10.3.3 — the width fallback below would size a
+                    // `[4:7]`/`[7:4]` vector with the wrong index set).
                     let n = (l - r).abs() + 1;
                     let step: i64 = if l >= r { -1 } else { 1 };
                     let mut idx = l;

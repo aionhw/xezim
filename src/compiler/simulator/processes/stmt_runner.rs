@@ -1724,16 +1724,32 @@ impl Simulator {
             // into the branch via run_process_stmts so repeat/while/@event
             // inside the branch can properly suspend the process.
             if let StatementKind::If {
+                unique_priority,
                 condition,
                 then_stmt,
                 else_stmt,
                 ..
             } = &stmt.kind
             {
-                // `if (e matches p)` binds pattern variables, which only
-                // `exec_statement` does; evaluating it here would produce the
-                // match result without the bindings. Leave it alone.
-                if !matches!(condition.kind, ExprKind::Matches { .. }) {
+                // IEEE 1800-2023 §12.4.2/.2.1: the unique/unique0/priority
+                // violation check must fire even though the runner selects the
+                // branch directly below (it does not re-enter `exec_statement`).
+                if sv_parser::is_sv2023()
+                    && unique_priority.is_some()
+                    && !Self::cond_uses_pattern_match(condition)
+                    && self.unique_check_enabled(unique_priority.as_ref())
+                {
+                    self.report_unique_priority_if(
+                        unique_priority.as_ref(),
+                        condition,
+                        else_stmt.as_deref(),
+                        stmt.span,
+                    );
+                }
+                // `if (e matches p)` / `if (... &&& ...)` binds pattern variables,
+                // which only `exec_statement` does; evaluating it here would
+                // produce the match result without the bindings. Leave it alone.
+                if !Self::cond_uses_pattern_match(condition) {
                     // The condition is evaluated EXACTLY ONCE. Deciding whether
                     // the chosen branch blocks used to evaluate it here and then
                     // fall through to `exec_statement`, which evaluated it again

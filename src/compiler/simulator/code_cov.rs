@@ -894,7 +894,7 @@ impl Instr<'_> {
         label: &'static str,
     ) -> Statement {
         let match_entry = if self.kinds & KIND_CONDITION != 0
-            && matches!(condition.kind, ExprKind::Matches { .. })
+            && super::Simulator::cond_uses_pattern_match(&condition)
         {
             // §12.6: keep a match in the if condition so the interpreter
             // installs its bindings inside the then branch.

@@ -2792,7 +2792,12 @@ impl Simulator {
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
                                         .and_then(|i| i.type_bindings().get(&tn.name.name).cloned())
-                                        .or_else(|| self.resolve_type_param_binding(&tn.name.name))
+                                        .or_else(|| {
+                                            self.resolve_type_param_with(
+                                                &tn.name.name,
+                                                &self.current_spec,
+                                            )
+                                        })
                                         .unwrap_or_else(|| tn.name.name.clone());
                                     self.module
                                         .typedef_types
@@ -2853,7 +2858,9 @@ impl Simulator {
                                         .get(handle)
                                         .and_then(|o| o.as_ref())
                                         .and_then(|i| i.type_bindings().get(tn).cloned())
-                                        .or_else(|| self.resolve_type_param_binding(tn))
+                                        .or_else(|| {
+                                            self.resolve_type_param_with(tn, &self.current_spec)
+                                        })
                                         .unwrap_or_else(|| tn.clone());
                                     // CLASS-LOCAL typedef (`typedef int
                                     // q_t[$];` inside the class): the dims
@@ -3156,13 +3163,24 @@ impl Simulator {
                             if pw != val.width {
                                 val = val.resize_for_assign(pw);
                             }
-                        } else if self.type_is_signed_concrete(&port.data_type) {
+                        } else {
                             // A TYPE-PARAMETER formal (`T t` with `T`->`int`)
                             // isn't a resolvable integral typedef, so
                             // `scalar_formal_integral` falls through; still
-                            // stamp the resolved signedness so `%p`/`%0d` on a
-                            // `T=int` formal renders signed like the reference.
-                            val.is_signed = true;
+                            // stamp the resolved signedness in the CALLEE's
+                            // class/specialization context so a caller's
+                            // same-named `T` cannot override it via
+                            // `arg_scope_caller_spec`.
+                            let saved = self.seed_callee_spec_from_instance(handle, cname);
+                            self.this_stack.push(Some(handle));
+                            self.class_context_stack.push(Some(cname.clone()));
+                            let is_signed = self.type_is_signed_concrete(&port.data_type);
+                            self.class_context_stack.pop();
+                            self.this_stack.pop();
+                            self.restore_spec_pooled(saved);
+                            if is_signed {
+                                val.is_signed = true;
+                            }
                         }
                     } else if plan.ports[i].fixed_width.is_some() {
                         // A built-in integer formal (`int`, `byte`, ...) or a
@@ -3275,7 +3293,9 @@ impl Simulator {
                             .get(handle)
                             .and_then(|o| o.as_ref())
                             .and_then(|i| i.type_bindings().get(&type_name).cloned())
-                            .or_else(|| self.resolve_type_param_binding(&type_name))
+                            .or_else(|| {
+                                self.resolve_type_param_with(&type_name, &self.current_spec)
+                            })
                         {
                             // The receiver's own binding first: `current_spec`
                             // is not switched to the receiver until the body
@@ -3662,6 +3682,14 @@ impl Simulator {
                         self.initialize_pending_class_properties(handle, cname);
                     }
                 }
+                // Push the callee's lexical class context BEFORE resolving its
+                // return-type metadata (`tp_ret_fit`, `ret_conv`, `static_dyn_w`).
+                // All actual arguments have already been evaluated above, so the
+                // caller's scope is no longer active; leaving the caller's class
+                // on `class_context_stack` caused `arg_scope_caller_spec()` to
+                // resolve a callee return type `T` against a caller's same-named
+                // `T` (e.g. `bit [7:0]`), truncating returned handles to 8 bits.
+                self.class_context_stack.push(Some(cname.clone()));
                 // A function returning a bare type-parameter name: the
                 // width and signedness of the type bound on this object, for
                 // the return fit below (§6.20.2).
@@ -3701,14 +3729,10 @@ impl Simulator {
                 // sizes it, there being no instance to read it from.
                 let static_dyn_w: Option<u32> = match &dyn_ret_type {
                     Some(rt) if self.heap.get(handle).and_then(|o| o.as_ref()).is_none() => {
-                        self.class_context_stack.push(Some(cname.clone()));
-                        let w = self.class_param_sized_width(rt);
-                        self.class_context_stack.pop();
-                        w
+                        self.class_param_sized_width(rt)
                     }
                     _ => None,
                 };
-                self.class_context_stack.push(Some(cname.clone()));
                 self.local_iface_aliases.push(vif_frame);
                 // §13.4: a FUNCTION method may return a collection (queue /
                 // unsized dynamic array) via a LITERAL (`return '{}` /

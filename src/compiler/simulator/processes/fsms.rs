@@ -399,7 +399,12 @@ impl Simulator {
                     1 => {
                         let v = Value::from_u64(out[2] & !out[3], 64);
                         let t = self.fsm_delay_ticks(&v, pd);
-                        if self.deferred_asserts.iter().any(|report| report.pid == pid) {
+                        if self.deferred_asserts.iter().any(|report| report.pid == pid)
+                            || self
+                                .pending_unique_violations
+                                .iter()
+                                .any(|(p, _, _, _)| *p == pid)
+                        {
                             self.delay_pids.insert(pid, t > 0);
                         }
                         if t == 0 {
@@ -490,7 +495,12 @@ impl Simulator {
                 f.pc = npc;
                 match kind {
                     FsmWait::Delay(t) => {
-                        if self.deferred_asserts.iter().any(|report| report.pid == pid) {
+                        if self.deferred_asserts.iter().any(|report| report.pid == pid)
+                            || self
+                                .pending_unique_violations
+                                .iter()
+                                .any(|(p, _, _, _)| *p == pid)
+                        {
                             self.delay_pids.insert(pid, t > 0);
                         }
                         if t == 0 {

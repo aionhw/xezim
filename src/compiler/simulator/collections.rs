@@ -4212,6 +4212,15 @@ impl Simulator {
     /// packed member, a scope-qualified twin a read would prefer): the
     /// caller then reads and writes the whole value by name.
     pub(super) fn whole_var_store(&self, name: &str) -> Option<VarStore> {
+        if self.ref_redirect_possible()
+            && self
+                .ref_alias_stack
+                .last()
+                .and_then(|m| m.get(name))
+                .is_some_and(|s| Self::ref_frame_parts(s).is_some())
+        {
+            return None;
+        }
         if self
             .local_stack
             .last()
@@ -4799,6 +4808,22 @@ impl Simulator {
     /// local frame, so slicing a member into it through `set_signal_value_by_name`
     /// wrote nothing and the whole struct read back as X.
     pub(super) fn set_local_or_signal(&mut self, name: &str, v: Value) {
+        if self.ref_redirect_possible()
+            && let Some(storage) = self
+                .ref_alias_stack
+                .last()
+                .and_then(|m| m.get(name))
+                .filter(|s| Self::ref_frame_parts(s).is_some())
+                .cloned()
+        {
+            if let Some(frame) = self.local_stack.last_mut()
+                && let Some(slot) = frame.make_mut().get_mut(name)
+            {
+                *slot = v.clone();
+            }
+            self.ref_alias_write(&storage, &v);
+            return;
+        }
         if let Some(frame) = self.local_stack.last_mut()
             && frame.contains_key(name)
         {
@@ -4850,6 +4875,13 @@ impl Simulator {
     }
 
     pub(super) fn get_local_or_signal(&self, name: &str) -> Option<Value> {
+        if self.ref_redirect_possible()
+            && let Some(storage) = self.ref_alias_stack.last().and_then(|m| m.get(name))
+            && Self::ref_frame_parts(storage).is_some()
+            && let Some(v) = self.ref_alias_peek(storage)
+        {
+            return Some(v);
+        }
         if let Some(m) = self.local_stack.last() {
             if let Some(v) = m.get(name) {
                 return Some(v.clone());

@@ -4888,6 +4888,8 @@ impl Simulator {
             Insn::WaitEdge(..) => "WaitEdge",
             Insn::CovHit(..) => "CovHit",
             Insn::AssertImm(..) => "AssertImm",
+            Insn::QualViolation(..) => "QualViolation",
+            Insn::QualCheck(..) => "QualCheck",
             Insn::CaseLut(..) => "CaseLut",
             Insn::CaseJump(..) => "CaseJump",
             Insn::CaseMaskJump(..) => "CaseMaskJump",

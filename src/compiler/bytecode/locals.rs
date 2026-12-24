@@ -1320,6 +1320,10 @@ impl NeverWritten<'_> {
                 }
                 _ => self.expr(operand),
             },
+            ExprKind::Binary {
+                op: BinaryOp::CondAnd,
+                ..
+            } => false,
             ExprKind::Binary { left, right, .. } => self.expr(left) && self.expr(right),
             ExprKind::Conditional {
                 condition,

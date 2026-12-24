@@ -53,6 +53,36 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A known 1 in the condition of `?:` selects the first arm when other bits
   of the condition are x or z. Compiled continuous assignments and clocked
   blocks merged the two arms (§11.4.11).
+- Parse and evaluate IEEE 1800-2023 §12.6.2/.3 `cond_predicate` chains —
+  pattern `matches` clauses and `&&&`-joined sequential-conjunction predicates —
+  in both `if` conditions and conditional `?:` predicates. Each successful clause
+  makes its `.name` pattern bindings visible to the remaining clauses and to the
+  then-branch / `?:` consequent (never into else), with short-circuiting on a
+  definite false clause and an ambiguous-X Boolean filter still exposing its
+  bindings. `a && &b` (whitespace-separated) is still parsed as logical-AND plus
+  an unary reduction, not as a `&&&` predicate.
+- Reject illegal IEEE 1800-2023 §12.8 jump statements: `break`/`continue`
+  outside a loop and inside a fork-join controlling an enclosing loop, and
+  `return` outside a task/function or inside a fork-join (matching
+  reference-simulator diagnostics); `randsequence`'s lowered `break` is exempt
+  and loops nested in a fork still accept their own break/continue.
+- Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
+  (overlapping conditions, and no-true-with-no-trailing-else) and fix the
+  §12.5.3 `priority case` false positive (overlapping case items are allowed;
+  only unique/unique0 flag multiple matches). The diagnostic pre-pass runs on
+  the interpreted path; a compiled method still compiles a qualified `if`/`case`
+  as an ordinary one (never AST-fallback the whole method), so the hot RISC-V
+  `unique casez` decoder keeps `fallbacks == 0`. Per §12.4.2.1/§12.5.3.1 the
+  reports are now deferred to the Observed region: they are queued per-process at
+  execution time and mature only once the Active region set settles, unless a
+  flush point (a process resume after an `@event`/`wait`, or an
+  `always_comb`/`always_latch` dependent-signal re-execution) clears the queue
+  first — making the checks immune to zero-delay glitches such as the transient
+  `a`/`not_a` overlap in the LRM example.
+- Admit the members of an anonymous enum used as a class parameter or
+  `localparam` type (`parameter enum {PA, PB} P = PA`) as class-scope constants so `Cls::PA`
+  and a bare `PA` in a method resolve instead of being rejected as "not a member
+  of the class" (§6.19, §8.25).
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
@@ -144,6 +174,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Forget a collected object's packed property shapes when a sweep frees its
   handle. An object that took the handle could read its packed properties
   with the old object's dimensions or signedness (§7.4.1, §8.4).
+- Run an interpreted `forever` to its natural end instead of stopping it
+  after a hard-coded 100,000 passes: a `forever` that counts past 100,000
+  to a real control `break` used to cut short (or, with a leaked `break`
+  flag, run nothing after the loop). It now shares the opt-in
+  `XEZIM_LOOP_LIMIT=<n>` guard with `for`/`while`/`do-while`: a loop still
+  running after `n` passes ends the simulation with an error naming it,
+  and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
+  guard (§12.7).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).

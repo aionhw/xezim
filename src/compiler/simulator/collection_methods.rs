@@ -1486,6 +1486,11 @@ impl Simulator {
         if !self.design_has_tagged_unions() {
             return None;
         }
+        if let Some(dt) = self.pattern_binding_types.get(name).cloned() {
+            if let Some(su) = self.resolve_tagged_su(&dt) {
+                return Some((dt, su));
+            }
+        }
         let bare = name.split('[').next().unwrap_or(name);
         if let Some(dt) = self
             .module

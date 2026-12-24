@@ -293,6 +293,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
     check_forward_typedefs(defs, elab, &mut errs);
     check_unspecialized_class_scopes(defs, &mut errs);
     check_process_restrictions(defs, &global, &mut errs);
+    check_jump_statements(defs, elab, &mut errs);
     if xezim_core::sv_parser::strict_checks() {
         errs.extend(crate::type_lint::check_with_selection(defs, elab, &gen_sel));
         // §23.8: a hierarchical name that does not resolve is an error.
@@ -366,7 +367,7 @@ fn check_unit<'a>(
             }
         }
     }
-    check_foreach_dims(u.items, errs);
+    check_foreach_dims(u.name, u.items, elab, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
         check_port_actuals(modules_by_name, u.items, errs);
@@ -5373,7 +5374,7 @@ fn check_struct_pattern_coverage(
 /// the array: its unpacked dimensions, then its packed ones (an integer atom
 /// such as `int` counts as one). `logic a[10]; foreach (a[i, j])` is an error.
 /// Arrays declared at module level only, and not where a local may shadow them.
-fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
+fn check_foreach_dims(owner: &str, items: &[ModuleItem], elab: &ElaboratedModule, errs: &mut Vec<String>) {
     let mut dims: HashMap<&str, usize> = HashMap::new();
     for it in items {
         let ModuleItem::DataDeclaration(d) = it else {
@@ -5405,7 +5406,7 @@ fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
             _ => {}
         }
     }
-    let mut loops: Vec<(String, usize)> = Vec::new();
+    let mut loops: Vec<(String, usize, xezim_core::ast::Span)> = Vec::new();
     for st in &stmts {
         for_each_stmt(st, &mut |s| match &s.kind {
             StatementKind::VarDecl { declarators, .. }
@@ -5417,20 +5418,25 @@ fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
                 {
-                    loops.push((h.path[0].name.name.clone(), vars.len()));
+                    loops.push((h.path[0].name.name.clone(), vars.len(), s.span));
                 }
             }
             _ => {}
         });
     }
-    for (name, n) in loops {
+    for (name, n, span) in loops {
         if let Some(&have) = dims.get(name.as_str())
             && n > have
             && !locals.contains(&name)
         {
-            errs.push(format!(
-                "foreach over '{name}' names {n} loop variables, but it has {have} \
-                 dimension(s) (LRM 1800-2017 §12.7.3)"
+            errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                span,
+                owner,
+                &format!(
+                    "foreach over '{name}' names {n} loop variables, but it has {have} \
+                     dimension(s) (LRM 1800-2017 §12.7.3)"
+                ),
             ));
         }
     }
@@ -11143,11 +11149,21 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
         }
 
         fn check_pattern_exprs_and_bind(&mut self, e: &'a Expression) {
-            if let ExprKind::Matches { expr, pattern } = &e.kind {
-                self.expr(expr);
-                self.bind_pattern(pattern);
-            } else {
-                self.expr(e);
+            match &e.kind {
+                ExprKind::Matches { expr, pattern } => {
+                    self.expr(expr);
+                    self.bind_pattern(pattern);
+                }
+                ExprKind::Paren(inner) => self.check_pattern_exprs_and_bind(inner),
+                ExprKind::Binary {
+                    op: xezim_core::ast::expr::BinaryOp::CondAnd,
+                    left,
+                    right,
+                } => {
+                    self.check_pattern_exprs_and_bind(left);
+                    self.check_pattern_exprs_and_bind(right);
+                }
+                _ => self.expr(e),
             }
         }
 
@@ -11206,8 +11222,10 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
                     then_expr,
                     else_expr,
                 } => {
-                    self.expr_in(condition, ctx);
+                    self.shadows.push(HashSet::new());
+                    self.check_pattern_exprs_and_bind(condition);
                     self.expr_in(then_expr, ctx);
+                    self.shadows.pop();
                     self.expr_in(else_expr, ctx);
                 }
                 ExprKind::Concatenation(xs) => {
@@ -12285,6 +12303,303 @@ fn check_process_restrictions(
                 ctx.pop_scope();
             }
             _ => {}
+        }
+    }
+}
+
+/// IEEE 1800-2023 §12.8: jump-statement legality checks.
+///
+/// - `break` and `continue` may only appear inside a loop (`for`, `foreach`,
+///   `while`, `do..while`, `repeat`, `forever`), and cannot be used inside a
+///   `fork..join*` block to control a loop outside that fork block.
+/// - `return` may only appear inside a subroutine (task or function), not in
+///   an `initial`, `always*`, or `final` block (nor directly in a `fork..join*`
+///   block per §9.3.2).
+fn check_jump_statements(
+    defs: &[&SourceDefinition],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::decl::{ClassItem, ClassMethodKind, PackageItem};
+
+    #[derive(Clone, Copy)]
+    struct JumpCtx {
+        in_loop: bool,
+        fork_broke_loop: bool,
+        in_subroutine: bool,
+        in_fork: bool,
+    }
+
+    fn report(
+        elab: &ElaboratedModule,
+        span: xezim_core::ast::Span,
+        owner: &str,
+        msg: &str,
+        errs: &mut Vec<String>,
+    ) {
+        let at = xezim_core::elaborate::span_location_of(elab, span, owner)
+            .map(|a| format!(" (at {a})"))
+            .unwrap_or_default();
+        errs.push(format!("{msg}{at}"));
+    }
+
+    fn walk_stmt(
+        stmt: &Statement,
+        ctx: JumpCtx,
+        owner: &str,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        match &stmt.kind {
+            StatementKind::Break => {
+                if !ctx.in_loop {
+                    let msg = if ctx.fork_broke_loop {
+                        "'break' cannot be used inside a fork-join block to control an enclosing loop (IEEE 1800-2023 §12.8)"
+                    } else {
+                        "'break' statement can only be used inside a loop (IEEE 1800-2023 §12.8)"
+                    };
+                    report(elab, stmt.span, owner, msg, errs);
+                }
+            }
+            StatementKind::Continue => {
+                if !ctx.in_loop {
+                    let msg = if ctx.fork_broke_loop {
+                        "'continue' cannot be used inside a fork-join block to control an enclosing loop (IEEE 1800-2023 §12.8)"
+                    } else {
+                        "'continue' statement can only be used inside a loop (IEEE 1800-2023 §12.8)"
+                    };
+                    report(elab, stmt.span, owner, msg, errs);
+                }
+            }
+            StatementKind::Return(_) => {
+                if !ctx.in_subroutine {
+                    report(
+                        elab,
+                        stmt.span,
+                        owner,
+                        "'return' statement can only be used inside a task or function (IEEE 1800-2023 §12.8)",
+                        errs,
+                    );
+                } else if ctx.in_fork {
+                    report(
+                        elab,
+                        stmt.span,
+                        owner,
+                        "'return' statement is illegal inside a fork-join block (IEEE 1800-2023 §9.3.2, §12.8)",
+                        errs,
+                    );
+                }
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::Foreach { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body } => {
+                let loop_ctx = JumpCtx {
+                    in_loop: true,
+                    fork_broke_loop: false,
+                    ..ctx
+                };
+                walk_stmt(body, loop_ctx, owner, elab, errs);
+            }
+            // §18.17.6: `randsequence` lowers its own `break` to `StatementKind::Break`
+            // inside `RsAction`; allow `break` there without flagging §12.8.
+            StatementKind::RsAction { body } => {
+                let rs_ctx = JumpCtx {
+                    in_loop: true,
+                    fork_broke_loop: false,
+                    ..ctx
+                };
+                walk_stmt(body, rs_ctx, owner, elab, errs);
+            }
+            StatementKind::ParBlock { stmts, .. } => {
+                let fork_ctx = JumpCtx {
+                    in_loop: false,
+                    fork_broke_loop: ctx.in_loop || ctx.fork_broke_loop,
+                    in_subroutine: ctx.in_subroutine,
+                    in_fork: true,
+                };
+                for s in stmts.iter() {
+                    walk_stmt(s, fork_ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::SeqBlock { stmts, .. } => {
+                for s in stmts.iter() {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                walk_stmt(then_stmt, ctx, owner, elab, errs);
+                if let Some(el) = else_stmt {
+                    walk_stmt(el, ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for item in items {
+                    walk_stmt(&item.stmt, ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::RandCase { items } => {
+                for (_, s) in items {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::TimingControl { stmt: s, .. } | StatementKind::Wait { stmt: s, .. } => {
+                walk_stmt(s, ctx, owner, elab, errs);
+            }
+            StatementKind::Assertion(a) => {
+                if let Some(s) = &a.action {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+                if let Some(s) = &a.else_action {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+            }
+            StatementKind::WaitOrder { pass, fail, .. } => {
+                if let Some(s) = pass {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+                if let Some(s) = fail {
+                    walk_stmt(s, ctx, owner, elab, errs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn walk_class(
+        c: &ClassDeclaration,
+        owner: &str,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        let sub_ctx = JumpCtx {
+            in_loop: false,
+            fork_broke_loop: false,
+            in_subroutine: true,
+            in_fork: false,
+        };
+        for item in &c.items {
+            if let ClassItem::Method(m) = item {
+                match &m.kind {
+                    ClassMethodKind::Function(f) => {
+                        for s in &f.items {
+                            walk_stmt(s, sub_ctx, owner, elab, errs);
+                        }
+                    }
+                    ClassMethodKind::Task(t) => {
+                        for s in &t.items {
+                            walk_stmt(s, sub_ctx, owner, elab, errs);
+                        }
+                    }
+                    ClassMethodKind::PureVirtual(_) | ClassMethodKind::Extern(_) => {}
+                }
+            }
+        }
+    }
+
+    fn walk_items(
+        items: &[ModuleItem],
+        owner: &str,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        let proc_ctx = JumpCtx {
+            in_loop: false,
+            fork_broke_loop: false,
+            in_subroutine: false,
+            in_fork: false,
+        };
+        let sub_ctx = JumpCtx {
+            in_loop: false,
+            fork_broke_loop: false,
+            in_subroutine: true,
+            in_fork: false,
+        };
+        for item in items {
+            match item {
+                ModuleItem::InitialConstruct(ic) => {
+                    walk_stmt(&ic.stmt, proc_ctx, owner, elab, errs);
+                }
+                ModuleItem::AlwaysConstruct(ac) => {
+                    walk_stmt(&ac.stmt, proc_ctx, owner, elab, errs);
+                }
+                ModuleItem::FinalConstruct(fc) => {
+                    walk_stmt(&fc.stmt, proc_ctx, owner, elab, errs);
+                }
+                ModuleItem::FunctionDeclaration(f) => {
+                    for s in &f.items {
+                        walk_stmt(s, sub_ctx, owner, elab, errs);
+                    }
+                }
+                ModuleItem::TaskDeclaration(t) => {
+                    for s in &t.items {
+                        walk_stmt(s, sub_ctx, owner, elab, errs);
+                    }
+                }
+                ModuleItem::ClassDeclaration(c) => walk_class(c, owner, elab, errs),
+                ModuleItem::AssertionItem(a) => {
+                    if let Some(s) = &a.action {
+                        walk_stmt(s, proc_ctx, owner, elab, errs);
+                    }
+                    if let Some(s) = &a.else_action {
+                        walk_stmt(s, proc_ctx, owner, elab, errs);
+                    }
+                }
+                ModuleItem::GenerateRegion(gr) => walk_items(&gr.items, owner, elab, errs),
+                ModuleItem::GenerateIf(gi) => {
+                    for (_, branch) in &gi.branches {
+                        walk_items(branch, owner, elab, errs);
+                    }
+                }
+                ModuleItem::GenerateFor(gf) => walk_items(&gf.items, owner, elab, errs),
+                ModuleItem::GenerateCase(gc) => {
+                    for arm in &gc.arms {
+                        walk_items(&arm.items, owner, elab, errs);
+                    }
+                }
+                ModuleItem::CheckerDeclaration(ck) => walk_items(&ck.items, owner, elab, errs),
+                _ => {}
+            }
+        }
+    }
+
+    for def in defs {
+        match def {
+            SourceDefinition::Module(m) => walk_items(&m.items, &m.name.name, elab, errs),
+            SourceDefinition::Interface(i) => walk_items(&i.items, &i.name.name, elab, errs),
+            SourceDefinition::Program(p) => walk_items(&p.items, &p.name.name, elab, errs),
+            SourceDefinition::Class(c) => walk_class(c, &c.name.name, elab, errs),
+            SourceDefinition::Package(p) => {
+                let sub_ctx = JumpCtx {
+                    in_loop: false,
+                    fork_broke_loop: false,
+                    in_subroutine: true,
+                    in_fork: false,
+                };
+                for it in &p.items {
+                    match it {
+                        PackageItem::Function(f) => {
+                            for s in &f.items {
+                                walk_stmt(s, sub_ctx, &p.name.name, elab, errs);
+                            }
+                        }
+                        PackageItem::Task(t) => {
+                            for s in &t.items {
+                                walk_stmt(s, sub_ctx, &p.name.name, elab, errs);
+                            }
+                        }
+                        PackageItem::Class(c) => walk_class(c, &p.name.name, elab, errs),
+                        _ => {}
+                    }
+                }
+            }
+            SourceDefinition::Typedef(_) | SourceDefinition::Udp(_) => {}
         }
     }
 }

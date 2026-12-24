@@ -271,15 +271,36 @@ impl Simulator {
                 }
             }
         }
-        // No object (a static method): the active specialization, else the
-        // one `ctx` binds its ancestor `decl` to (`class e extends
-        // sb #(byte)` calling `e::f()`).
-        self.resolve_type_param_binding(tn).or_else(|| {
-            (ctx != decl)
-                .then(|| self.static_receiver_spec(ctx, decl))
-                .flatten()
-                .and_then(|sp| self.resolve_type_param_with(tn, &Some(sp)))
-        })
+        // No object (a static method): resolve against the specialization
+        // belonging to `ctx`/`decl` — do NOT redirect via
+        // `arg_scope_caller_spec` to a caller's specialization when `ctx` is
+        // already the callee class (e.g. `formal_bound_typedef` or
+        // `method_formal_vif_kind` before the callee's lexical context is
+        // pushed). When `ctx` IS the caller class (via
+        // `local_type_param_concrete` during actual-argument evaluation),
+        // `current_spec` names the callee and does not relate to `ctx`/`decl`,
+        // so fall back to `arg_scope_caller_spec` only then; otherwise use
+        // `static_receiver_spec(ctx, decl)` (`class e extends sb #(byte)`).
+        if self.current_spec_relates_to(ctx) || self.current_spec_relates_to(decl) {
+            if let Some(b) = self.resolve_type_param_with(tn, &self.current_spec) {
+                return Some(b);
+            }
+        } else if let Some(caller) = self.arg_scope_caller_spec() {
+            let entry = self.spec_entry_cow(&caller.0, &caller.1);
+            if caller.0 == ctx
+                || caller.0 == decl
+                || self.class_is_a(&entry, ctx)
+                || self.class_is_a(&entry, decl)
+            {
+                if let Some(b) = self.resolve_type_param_with(tn, &Some(caller)) {
+                    return Some(b);
+                }
+            }
+        }
+        (ctx != decl)
+            .then(|| self.static_receiver_spec(ctx, decl))
+            .flatten()
+            .and_then(|sp| self.resolve_type_param_with(tn, &Some(sp)))
     }
 
     /// Follow a class-local typedef alias chain (`typedef bit [W-1:0] vec_t;

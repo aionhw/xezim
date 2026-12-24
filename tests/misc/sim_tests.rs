@@ -1165,7 +1165,7 @@ fn test_sv2023_unique0_case_multi_match_warns() {
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
         all.iter()
-            .any(|m| m.contains("§12.5.3") && m.contains("unique0")),
+            .any(|m| m.contains("unique0") && m.contains("violation") && m.contains("multiple")),
         "missing violation: {:?}",
         all
     );
@@ -1193,9 +1193,411 @@ fn test_sv2023_unique_case_no_match_warns() {
     );
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
-        all.iter().any(|m| m.contains("no item matched")),
+        all.iter().any(|m| m.contains("no item matches")),
         "missing violation: {:?}",
         all
+    );
+}
+
+#[test]
+fn test_sv2023_priority_case_overlap_is_not_a_violation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3: a priority-case acts on the first match only;
+    // overlapping case_items are allowed and must NOT report a violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] x;
+            initial begin
+                x = 4'b0011;
+                priority case (x)
+                    4'b0001, 4'b0011: $display("first");
+                    4'b0011: $display("second");
+                endcase
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter()
+            .any(|m| m.contains("§12.5.3") && m.contains("multiple")),
+        "priority-case overlap must not report a violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "first"),
+        "first match should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_priority_case_no_match_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3: a priority-case with no matching item and no
+    // default is a violation (like unique).
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] x;
+            initial begin
+                x = 4'b1111;
+                priority case (x)
+                    4'b0000: $display("a");
+                    4'b0001: $display("b");
+                endcase
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("priority") && m.contains("no item matches") }),
+        "missing priority no-match violation: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_overlap_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: unique-if with two true else-if conditions is a
+    // violation (overlap is not allowed for unique).
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b0011;
+                unique if (a == 4'b0011) $display("one");
+                else if (a > 4'b0001) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("unique") && m.contains("multiple") }),
+        "missing unique-if overlap violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "one"),
+        "first true branch should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_priority_if_overlap_not_a_violation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a priority-if may overlap; multiple true
+    // conditions are allowed and the first wins; no violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b0011;
+                priority if (a == 4'b0011) $display("one");
+                else if (a > 4'b0001) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter()
+            .any(|m| m.contains("§12.4.2") && m.contains("multiple")),
+        "priority-if overlap must not report a violation: {:?}",
+        all
+    );
+    assert!(
+        all.iter().any(|m| *m == "one"),
+        "first true branch should run: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_no_match_warns() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a unique-if with no true condition and no
+    // trailing else is a violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b1111;
+                unique if (a == 4'b0001) $display("one");
+                else if (a == 4'b0010) $display("two");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        all.iter().any(|m| { m.contains("unique") && m.contains("no condition matches") }),
+        "missing unique-if no-match violation: {:?}",
+        all
+    );
+}
+
+#[test]
+fn test_sv2023_unique_if_no_match_with_else_ok() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2: a trailing else covers the remaining values, so
+    // a unique-if whose final else runs must NOT report a no-match violation.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic [3:0] a;
+            initial begin
+                a = 4'b1111;
+                unique if (a == 4'b0001) $display("one");
+                else if (a == 4'b0010) $display("two");
+                else $display("other");
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2") && m.contains("no condition")),
+        "trailing else must cover the no-match case: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "other"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_if_always_comb_glitch_immunity() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1: unique-if violation reports are deferred to
+    // the Observed region and flushed when an always_comb re-executes on a
+    // dependent-signal transition in the same time step.
+    //
+    // At t=1, `a` transitions 0->1 while `not_a` is still 1 (updated via NBA
+    // in `always @(a)`). The `always_comb` block runs first with a=1, not_a=1
+    // (transient overlap), queuing a pending report; then `not_a <= !a` commits
+    // in the same time step and reschedules `always_comb`, flushing the pending
+    // report before Observed. The re-evaluation passes with a=1, not_a=0.
+    // (`pass()` keeps the `unique if` on the interpreted path without altering
+    // the bytecode compiler's perf-compat decision.)
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            always_comb begin : a1
+                unique if (pass(a))
+                    z = a | b;
+                else if (pass(not_a))
+                    z = a | c;
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2")),
+        "zero-delay glitch in always_comb must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=1"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_case_glitch_immunity() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.5.3.1: unique-case violation reports follow the same
+    // Observed-region deferral and flush-point rules as §12.4.2.1.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            always_comb begin : a1
+                unique case (1'b1)
+                    pass(a):     z = b;
+                    pass(not_a): z = c;
+                endcase
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.5.3")),
+        "zero-delay glitch in unique case must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=0"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_if_event_resume_flush() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1: a procedure suspended on an event control (@)
+    // that resumes in the same time step reaches a flush point and discards
+    // its pending violation reports.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, b, c, not_a, z;
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            initial forever begin : a1
+                @(a or not_a or b or c);
+                unique if (a)
+                    z = a | b;
+                else if (not_a)
+                    z = a | c;
+            end
+
+            initial begin
+                a = 0; b = 0; c = 1;
+                #1;
+                a = 1;
+                #1;
+                $display("t2 z=%0d", z);
+                a = 0;
+                #1;
+                $display("t3 z=%0d", z);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert!(
+        !all.iter().any(|m| m.contains("§12.4.2")),
+        "zero-delay glitch on @event resume must be flushed before Observed: {:?}",
+        all
+    );
+    assert!(all.iter().any(|m| *m == "t2 z=1"), "{:?}", all);
+    assert!(all.iter().any(|m| *m == "t3 z=1"), "{:?}", all);
+}
+
+#[test]
+fn test_sv2023_unique_if_persistent_violation_and_process_isolation() {
+    sv_parser::set_sv2023(true);
+    // IEEE 1800-2023 §12.4.2.1 / §12.4.2.2:
+    // 1. A genuine (non-glitch) overlap that persists into the Observed region
+    //    matures and is reported once (no spurious duplicates).
+    // 2. A flush point on an independent process `b2` in the same time step
+    //    does NOT discard process `b1`'s pending violation report.
+    let sim = sim_ok(
+        r#"
+        module test;
+            logic a, not_a, p, q, z1, z2;
+
+            function automatic logic pass(logic x);
+                if (0) $display("");
+                return x;
+            endfunction
+
+            always @(a) begin
+                not_a <= !a;
+            end
+
+            // b1: persistent overlap when p==1 && q==1 (at t=1).
+            always_comb begin : b1
+                unique if (pass(p))
+                    z1 = 1'b1;
+                else if (pass(q))
+                    z1 = 1'b0;
+            end
+
+            // b2: glitches at t=1 (a=1, not_a=1) then flushes on not_a<=0.
+            always_comb begin : b2
+                unique if (pass(a))
+                    z2 = 1'b1;
+                else if (pass(not_a))
+                    z2 = 1'b0;
+            end
+
+            initial begin
+                a = 0; p = 1; q = 0;
+                #1;
+                a = 1; p = 1; q = 1;
+                #1;
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let violations: Vec<&str> = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .filter(|m| m.contains("unique") && m.contains("violation"))
+        .collect();
+    assert_eq!(
+        violations.len(),
+        1,
+        "expected exactly 1 matured violation from b1 (b2 glitch flushed, b1 preserved): {:?}",
+        violations
+    );
+    assert!(
+        violations[0].contains("unique") && violations[0].contains("multiple"),
+        "unexpected violation text: {:?}",
+        violations
     );
 }
 
@@ -1380,4 +1782,275 @@ fn test_class_localparam_from_instance_method() {
     );
     let m = &sim.output[0].message;
     assert!(m.contains("IW=7"), "got: {}", m);
+}
+
+#[test]
+fn test_sv2023_cond_predicate_if_chained_matches() {
+    // IEEE 1800-2023 §12.6.2: `&&&`-chained `cond_predicate` in `if`,
+    // nested tagged-union + struct patterns, Boolean filters, short-circuit,
+    // outer-local shadowing, and `a && &b` disambiguation.
+    let sim = sim_ok(
+        r#"
+        module top;
+            typedef union tagged {
+                int JmpU;
+                struct packed {
+                    int cc;
+                    int addr;
+                } JmpC;
+            } jmp_t;
+
+            typedef union tagged {
+                void Invalid;
+                jmp_t Jmp;
+                int Rf;
+            } inst_t;
+
+            inst_t e1, e2;
+            int side_cnt;
+
+            function automatic int bump();
+                side_cnt = side_cnt + 1;
+                return 1;
+            endfunction
+
+            initial begin
+                int j = 99;
+                // 3-clause chain (LRM §12.6.2 Ex 2 + Boolean filter)
+                e1 = tagged Jmp (tagged JmpC '{cc: 3, addr: 42});
+                if (e1 matches (tagged Jmp .j) &&&
+                    j matches (tagged JmpC '{cc: .c, addr: .a}) &&&
+                    (a > 10)) begin
+                    $display("NESTED3 c=%0d a=%0d", c, a);
+                end else begin
+                    $display("NESTED3 FAIL");
+                end
+                // Outer `j` must be restored after pattern scope ends
+                $display("SHADOW_AFTER j=%0d", j);
+
+                // Two-subject chain: both bindings visible in then-arm
+                e1 = tagged Rf 11;
+                e2 = tagged Rf 22;
+                if (e1 matches (tagged Rf .x) &&& e2 matches (tagged Rf .y))
+                    $display("PAIR sum=%0d", x + y);
+
+                // Short-circuit: failing clause 1 skips clause 2
+                side_cnt = 0;
+                e1 = tagged Invalid;
+                if (e1 matches (tagged Rf .r) &&& bump())
+                    $display("SC FAIL");
+                else
+                    $display("SC cnt=%0d", side_cnt);
+
+                // Boolean filter false path
+                e1 = tagged Rf 5;
+                if (e1 matches (tagged Rf .r) &&& (r > 10))
+                    $display("FILT FAIL");
+                else
+                    $display("FILT_ELSE");
+
+                // Whitespace-separated `&& &` stays LogAnd + unary reduction BitAnd
+                begin
+                    logic [3:0] a = 4'b0001;
+                    logic [3:0] b = 4'b1111;
+                    $display("AND_RED %0d %0d", (a && &b), (a && &4'b1011));
+                end
+
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let lines: Vec<&str> = sim.output.iter().map(|l| l.message.as_str()).collect();
+    assert!(lines.contains(&"NESTED3 c=3 a=42"), "{lines:?}");
+    assert!(lines.contains(&"SHADOW_AFTER j=99"), "{lines:?}");
+    assert!(lines.contains(&"PAIR sum=33"), "{lines:?}");
+    assert!(lines.contains(&"SC cnt=0"), "{lines:?}");
+    assert!(lines.contains(&"FILT_ELSE"), "{lines:?}");
+    assert!(lines.contains(&"AND_RED 1 0"), "{lines:?}");
+}
+
+#[test]
+fn test_sv2023_cond_predicate_ternary_matches() {
+    // IEEE 1800-2023 §12.6.3 & §11.4.11: pattern matching and `&&&` chains
+    // in `?:`, including ambiguous-X Boolean clause per-bit merge.
+    let sim = sim_ok(
+        r#"
+        module top;
+            typedef union tagged {
+                void Invalid;
+                int Rf;
+            } inst_t;
+
+            inst_t e;
+            int r1, r2, r3, r4;
+            logic [3:0] mx;
+
+            initial begin
+                e = tagged Rf 9;
+                r1 = (e matches (tagged Rf .r)) ? r : -1;
+                r2 = e matches (tagged Rf .r) &&& (r > 5) ? (r + 10) : -2;
+                r3 = e matches (tagged Rf .r) &&& (r > 20) ? (r + 10) : -3;
+
+                e = tagged Invalid;
+                r4 = (e matches (tagged Rf .r)) ? r : -5;
+
+                // Ambiguous X boolean filter: merges consequent (with binding) and alternate
+                e = tagged Rf 4'b1010;
+                mx = (e matches (tagged Rf .v) &&& 1'bx) ? v[3:0] : 4'b1001;
+
+                $display("R=%0d,%0d,%0d,%0d MX=%b", r1, r2, r3, r4, mx);
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let m = &sim.output[0].message;
+    assert_eq!(m, "R=9,19,-3,-5 MX=10xx", "got: {m}");
+}
+
+#[test]
+fn test_sv2023_cond_predicate_else_scope_isolated() {
+    // IEEE 1800-2023 §12.6.2 / §12.6.3: pattern bindings extend only to
+    // subsequent clauses and the true-arm / consequent, never the else-arm.
+    let res_if = xezim::simulate(
+        r#"
+        module top;
+            typedef union tagged { void None; int Val; } opt_t;
+            opt_t o;
+            initial begin
+                o = tagged None;
+                if (o matches (tagged Val .v))
+                    $display("%0d", v);
+                else
+                    $display("%0d", v);
+                $finish;
+            end
+        endmodule
+    "#,
+        100_000,
+    );
+    assert!(res_if.is_err(), "expected undeclared identifier in else-arm");
+
+    let res_tern = xezim::simulate(
+        r#"
+        module top;
+            typedef union tagged { void None; int Val; } opt_t;
+            opt_t o;
+            int x;
+            initial begin
+                o = tagged None;
+                x = (o matches (tagged Val .v)) ? 1 : v;
+                $finish;
+            end
+        endmodule
+    "#,
+        100_000,
+    );
+    assert!(
+        res_tern.is_err(),
+        "expected undeclared identifier in ternary false-arm"
+    );
+}
+
+#[test]
+fn test_sv2023_jump_break_continue_outside_loop_rejected() {
+    // IEEE 1800-2023 §12.8: `break` and `continue` are only legal in a loop.
+    for (kw, src) in [
+        (
+            "break",
+            "module top; initial begin break; end endmodule",
+        ),
+        (
+            "continue",
+            "module top; initial begin continue; end endmodule",
+        ),
+        (
+            "break",
+            "module top; int x; initial begin case (x) 0: break; endcase end endmodule",
+        ),
+    ] {
+        let res = xezim::simulate(src, 100_000);
+        assert!(res.is_err(), "expected error for {kw} outside loop: {src}");
+        let msg = res.err().unwrap();
+        assert!(
+            msg.contains(kw) && msg.contains("loop"),
+            "unexpected diagnostic for {kw}: {msg}"
+        );
+    }
+}
+
+#[test]
+fn test_sv2023_jump_break_continue_in_fork_rejected() {
+    // IEEE 1800-2023 §12.8: `break`/`continue` cannot be used inside a
+    // `fork..join` block to control an enclosing loop.
+    for kw in ["break", "continue"] {
+        let src = format!(
+            "module top; initial begin for (int i = 0; i < 3; i++) begin fork {kw}; join end end endmodule"
+        );
+        let res = xezim::simulate(&src, 100_000);
+        assert!(res.is_err(), "expected error for {kw} inside fork");
+        let msg = res.err().unwrap();
+        assert!(
+            msg.contains(kw) && msg.contains("fork"),
+            "unexpected diagnostic for {kw} in fork: {msg}"
+        );
+    }
+}
+
+#[test]
+fn test_sv2023_jump_return_outside_subroutine_rejected() {
+    // IEEE 1800-2023 §12.8 & §9.3.2: `return` is only legal in a subroutine
+    // and illegal inside a `fork..join` block.
+    for src in [
+        "module top; initial begin return; end endmodule",
+        "module top; logic clk; always @(posedge clk) begin return; end endmodule",
+        "module top; task t(); fork return; join endtask initial begin t(); $finish; end endmodule",
+    ] {
+        let res = xezim::simulate(src, 100_000);
+        assert!(res.is_err(), "expected error for illegal return: {src}");
+        let msg = res.err().unwrap();
+        assert!(msg.contains("return"), "unexpected diagnostic: {msg}");
+    }
+}
+
+#[test]
+fn test_sv2023_jump_legal_loops_and_subroutines() {
+    // IEEE 1800-2023 §12.8: legal `continue`/`break` inside loops (including a
+    // loop nested inside `fork..join`) and `return` inside tasks/functions.
+    let sim = sim_ok(
+        r#"
+        module top;
+            task automatic t();
+                $display("TASK_RET");
+                return;
+                $display("UNREACHABLE");
+            endtask
+
+            function automatic int f(int x);
+                if (x > 0) return x * 2;
+                return -1;
+            endfunction
+
+            initial begin
+                int k = 0;
+                for (;;) begin
+                    k = k + 1;
+                    if (k < 3) continue;
+                    break;
+                end
+                fork
+                    for (int i = 0; i < 5; i++) begin
+                        if (i == 2) break;
+                    end
+                join
+                t();
+                $display("OK k=%0d f=%0d", k, f(4));
+                $finish;
+            end
+        endmodule
+    "#,
+    );
+    let lines: Vec<&str> = sim.output.iter().map(|l| l.message.as_str()).collect();
+    assert_eq!(lines, vec!["TASK_RET", "OK k=3 f=8"]);
 }

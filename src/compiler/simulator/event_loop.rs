@@ -3042,11 +3042,15 @@ impl Simulator {
             // there, and a block they re-run flushes the report it queued
             // on the old values (an `always_comb`'s time-0 run on x inputs).
             if next_time > self.time
-                && !self.deferred_asserts.is_empty()
+                && (!self.deferred_asserts.is_empty()
+                    || !self.pending_unique_violations.is_empty())
                 && self.vpi_cb_mask != 0
                 && self.vpi_slot_post_nba()
             {
                 continue;
+            }
+            if next_time > self.time && !self.pending_unique_violations.is_empty() {
+                self.drain_pending_unique_violations();
             }
             if next_time > self.time && !self.deferred_asserts.is_empty() {
                 // §16.4.1: Reactive actions can reopen the Active region.

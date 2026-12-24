@@ -176,8 +176,7 @@ impl Simulator {
             };
             match &entry.item {
                 CombItem::AlwaysBlock { .. } => self.eval_ast_comb_entry(&entry),
-                CombItem::CompiledAlwaysBlock { compiled, .. } => {
-                    if self.always_inactive_any
+                CombItem::CompiledAlwaysBlock { compiled, .. } => {                    if self.always_inactive_any
                         && entry
                             .cold
                             .always_pid
@@ -201,6 +200,13 @@ impl Simulator {
                     } else {
                         None
                     };
+                    if !self.deferred_asserts.is_empty()
+                        || !self.pending_unique_violations.is_empty()
+                    {
+                        if let Some(pid) = entry.cold.always_pid {
+                            self.flush_deferred_reports(pid);
+                        }
+                    }
                     let saved_pid = entry
                         .cold
                         .always_pid

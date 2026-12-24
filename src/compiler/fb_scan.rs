@@ -292,6 +292,7 @@ impl FbScan<'_> {
                     self.lvalue(left, 0);
                     self.expr(right);
                 }
+                BinaryOp::CondAnd => self.refuse("fb_matches"),
                 BinaryOp::OrMinusArrow
                 | BinaryOp::OrFatArrow
                 | BinaryOp::HashHash

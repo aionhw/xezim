@@ -635,7 +635,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_LOOP_LIMIT",
-        "Runtime guard, off by default: a `for`/`while`/`do-while` loop still running after this many passes ends the simulation with an error",
+        "Runtime guard, off by default: a `for`/`while`/`do-while`/`forever` loop still running after this many passes ends the simulation with an error. Unset, 0, or non-numeric leaves the guard off (no limit)",
     ),
     ("XEZIM_MAX_INST_DEPTH", "Elab: max instance recursion depth"),
     (

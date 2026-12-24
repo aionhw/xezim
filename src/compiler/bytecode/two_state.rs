@@ -565,6 +565,8 @@ pub enum TsInsn {
         s: u16,
         mj: Box<TsCaseMaskJmp>,
     },
+    QualViolation(Box<QualViolationData>),
+    QualCheck(Box<QualCheckData>),
     /// regs[d] = (regs[s] != 0) — §11.4.9 reduction OR on an X-free operand.
     RedOr {
         d: u16,
@@ -1094,6 +1096,8 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
     !matches!(
         i,
         TsInsn::Fallback(..)
+        | TsInsn::QualViolation(..)
+        | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
             | TsInsn::WRedOr { .. }
@@ -1150,6 +1154,8 @@ pub fn ts_insn_queues_nba(i: &TsInsn) -> bool {
             | TsInsn::WStoreNba { .. }
             | TsInsn::WRangeStoreNba { .. }
             | TsInsn::Fallback(..)
+            | TsInsn::QualViolation(..)
+            | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
     )
@@ -1327,6 +1333,8 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::NbaFromElem(..)
             | TsInsn::WNbaFromElem(..)
             | TsInsn::Fallback(..)
+            | TsInsn::QualViolation(..)
+            | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
             // A scheduled future write is not a set of signal bits.
@@ -5564,6 +5572,17 @@ pub fn lower_two_state(
                 // through the interpreter's signal paths.
                 side_effects = true;
                 out.push(TsInsn::Fallback(payload.0.clone()));
+            }
+            Insn::QualViolation(d) => {
+                side_effects = true;
+                out.push(TsInsn::QualViolation(d.clone()));
+            }
+            Insn::QualCheck(d) => {
+                for &r in &d.regs {
+                    narrow_reg!(rw, r, "wide qual check reg");
+                }
+                side_effects = true;
+                out.push(TsInsn::QualCheck(d.clone()));
             }
             // The executors note each count on the save list, so a bail takes
             // it back before the four-state re-run counts again.

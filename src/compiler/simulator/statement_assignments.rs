@@ -134,13 +134,14 @@ impl Simulator {
         val: &Value,
         dt: Option<&DataType>,
         pat: &Pattern,
-        binds: &mut Vec<(String, Value)>,
+        kind: Option<&crate::ast::stmt::CaseKind>,
+        binds: &mut Vec<(String, Value, Option<DataType>)>,
         storage_hint: Option<&str>,
     ) -> bool {
         match pat {
             Pattern::Wildcard => true,
             Pattern::Binding(id) => {
-                binds.push((id.name.clone(), val.clone()));
+                binds.push((id.name.clone(), val.clone(), dt.cloned()));
                 true
             }
             Pattern::Expr(e) => {
@@ -148,7 +149,15 @@ impl Simulator {
                 let tw = val.width.max(rhs.width).max(1);
                 let a = val.resize(tw);
                 let b = rhs.resize(tw);
-                a.case_eq(&b).is_true()
+                // §12.6.1: in a pattern-matching case, `casez` ignores z bits
+                // and `casex` ignores x and z bits during each bit comparison;
+                // an unqualified `case` compares them exactly.
+                let eq = match kind {
+                    Some(crate::ast::stmt::CaseKind::Casez) => a.casez_eq(&b),
+                    Some(crate::ast::stmt::CaseKind::Casex) => a.casex_eq(&b),
+                    _ => a.case_eq(&b),
+                };
+                eq.is_true()
             }
             Pattern::Tagged { tag, inner } => {
                 let Some(su) = dt.and_then(|d| self.resolve_tagged_su(d)) else {
@@ -166,7 +175,7 @@ impl Simulator {
                     None => true,
                     Some(ip) => {
                         let mv = self.extract_tagged_member_value(val, mw, &mdt, storage_hint);
-                        self.match_pattern_val(&mv, Some(&mdt), ip, binds, None)
+                        self.match_pattern_val(&mv, Some(&mdt), ip, kind, binds, None)
                     }
                 }
             }
@@ -212,7 +221,7 @@ impl Simulator {
                     };
                     fv.is_signed =
                         super::elaborate::is_type_signed_resolved(fdt, &self.module.typedef_types);
-                    if !self.match_pattern_val(&fv, Some(fdt), sub, binds, None) {
+                    if !self.match_pattern_val(&fv, Some(fdt), sub, kind, binds, None) {
                         return false;
                     }
                 }
@@ -221,22 +230,39 @@ impl Simulator {
         }
     }
 
-    /// Test a §12.6 pattern against `subject`, collecting `.v` bindings.
-    pub(super) fn match_pattern(
+    /// Test a §12.6 pattern against `subject`, collecting `.v` bindings along
+    /// with their static `DataType` when known (so chained `&&&` clauses can
+    /// match against a nested tagged union or struct bound by an earlier clause).
+    pub(super) fn match_pattern_typed(
         &mut self,
         subject: &Expression,
         pat: &Pattern,
-        binds: &mut Vec<(String, Value)>,
+        kind: Option<&crate::ast::stmt::CaseKind>,
+        binds: &mut Vec<(String, Value, Option<DataType>)>,
     ) -> bool {
         match pat {
             Pattern::Wildcard => true,
             Pattern::Binding(id) => {
+                let dt = self.pattern_subject_dt(subject);
                 let v = self.eval_expr(subject);
-                binds.push((id.name.clone(), v));
+                binds.push((id.name.clone(), v, dt));
                 true
             }
             Pattern::Tagged { tag, inner } => {
-                if let Some((hint, _, su)) = self.tagged_union_dt_of_expr(subject) {
+                // The subject is usually a named union value whose type is known
+                // statically, but it may also be a function call (e.g.
+                // `case (f(...)) matches tagged Num .n: ...`), whose return type
+                // resolves via call_return_datatype. Evaluate it once and decode
+                // the active tag.
+                let su_hint = self
+                    .tagged_union_dt_of_expr(subject)
+                    .map(|(hint, _, su)| (su, hint))
+                    .or_else(|| {
+                        let dt = self.call_return_datatype(subject)?;
+                        let su = self.resolve_tagged_su(&dt)?;
+                        Some((su, None))
+                    });
+                if let Some((su, hint)) = su_hint {
                     let v = if let Some(ref n) = hint {
                         self.get_local_or_signal(n)
                             .unwrap_or_else(|| self.eval_expr(subject))
@@ -256,13 +282,13 @@ impl Simulator {
                         Some(ip) => {
                             let mv =
                                 self.extract_tagged_member_value(&v, mw, &mdt, hint.as_deref());
-                            self.match_pattern_val(&mv, Some(&mdt), ip, binds, None)
+                            self.match_pattern_val(&mv, Some(&mdt), ip, kind, binds, None)
                         }
                     };
                 }
                 match self.subject_union_tag(subject) {
                     Some(cur) if cur == tag.name => match inner {
-                        Some(ip) => self.match_pattern(subject, ip, binds),
+                        Some(ip) => self.match_pattern_typed(subject, ip, kind, binds),
                         None => true,
                     },
                     _ => false,
@@ -272,11 +298,26 @@ impl Simulator {
                 let a = self.eval_expr(subject);
                 let b = self.eval_expr(e);
                 let tw = a.width.max(b.width).max(1);
-                a.resize(tw).case_eq(&b.resize(tw)).is_true()
+                let a = a.resize(tw);
+                let b = b.resize(tw);
+                // §12.6.1: casez ignores z bits, casex ignores x and z bits.
+                let eq = match kind {
+                    Some(crate::ast::stmt::CaseKind::Casez) => a.casez_eq(&b),
+                    Some(crate::ast::stmt::CaseKind::Casex) => a.casex_eq(&b),
+                    _ => a.case_eq(&b),
+                };
+                eq.is_true()
             }
             // §12.6 structure pattern `'{a: .x, b: 3}`: members bind by name
             // when named, positionally otherwise.
             Pattern::Struct(members) => {
+                if let Some(dt) = self.pattern_subject_dt(subject)
+                    && matches!(self.resolve_dt(&dt), DataType::Struct(_))
+                    && self.struct_members_ordered(subject).is_none()
+                {
+                    let val = self.eval_expr(subject);
+                    return self.match_pattern_val(&val, Some(&dt), pat, kind, binds, None);
+                }
                 let Some(ordered) = self.struct_members_ordered(subject) else {
                     return false;
                 };
@@ -289,7 +330,7 @@ impl Simulator {
                         None => ordered.get(i).map(|(_, e)| e.clone()),
                     };
                     let Some(t) = target else { return false };
-                    if !self.match_pattern(&t, sub, binds) {
+                    if !self.match_pattern_typed(&t, sub, kind, binds) {
                         return false;
                     }
                 }
@@ -298,7 +339,43 @@ impl Simulator {
         }
     }
 
+    fn pattern_subject_dt(&mut self, subject: &Expression) -> Option<DataType> {
+        let s = Self::unparen(subject);
+        if let ExprKind::Ident(h) = &s.kind
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+        {
+            let name = &h.path[0].name.name;
+            if let Some(dt) = self.pattern_binding_types.get(name) {
+                return Some(dt.clone());
+            }
+            if let Some(dt) = self.module.var_decl_types.get(name) {
+                return Some(dt.clone());
+            }
+        }
+        None
+    }
+
+    /// Test a §12.6 pattern against `subject`, collecting `.v` bindings.
+    #[allow(dead_code)]
+    pub(super) fn match_pattern(
+        &mut self,
+        subject: &Expression,
+        pat: &Pattern,
+        binds: &mut Vec<(String, Value)>,
+    ) -> bool {
+        let mut typed = Vec::new();
+        let ok = self.match_pattern_typed(subject, pat, None, &mut typed);
+        if ok {
+            for (n, v, _) in typed {
+                binds.push((n, v));
+            }
+        }
+        ok
+    }
+
     /// Make pattern bindings visible as locals; returns state to undo them.
+    #[allow(dead_code)]
     pub(super) fn push_pattern_bindings(
         &mut self,
         binds: &[(String, Value)],
@@ -319,6 +396,7 @@ impl Simulator {
         (pushed, saved)
     }
 
+    #[allow(dead_code)]
     pub(super) fn pop_pattern_bindings(&mut self, st: (bool, Vec<(String, Option<Value>)>)) {
         let (pushed, saved) = st;
         if let Some(f) = self.local_stack.last_mut() {
@@ -339,34 +417,291 @@ impl Simulator {
         }
     }
 
+    /// Push typed §12.6 pattern bindings (values + optional static `DataType`)
+    /// into scope; returns undo state for `pop_pattern_bindings_typed`.
+    pub(super) fn push_pattern_bindings_typed(
+        &mut self,
+        binds: &[(String, Value, Option<DataType>)],
+    ) -> (
+        bool,
+        Vec<(String, Option<Value>)>,
+        Vec<(String, Option<DataType>)>,
+    ) {
+        let pushed = if self.local_stack.is_empty() {
+            self.push_local_frame(HashMap::default());
+            true
+        } else {
+            false
+        };
+        let mut saved = Vec::with_capacity(binds.len());
+        let mut saved_types = Vec::new();
+        if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
+            for (n, v, dt) in binds {
+                saved.push((n.clone(), f.insert(n.clone(), v.clone())));
+                let prev_dt = match dt {
+                    Some(d) => self.pattern_binding_types.insert(n.clone(), d.clone()),
+                    None => self.pattern_binding_types.remove(n),
+                };
+                saved_types.push((n.clone(), prev_dt));
+            }
+        }
+        (pushed, saved, saved_types)
+    }
+
+    pub(super) fn pop_pattern_bindings_typed(
+        &mut self,
+        st: (
+            bool,
+            Vec<(String, Option<Value>)>,
+            Vec<(String, Option<DataType>)>,
+        ),
+    ) {
+        let (pushed, saved, saved_types) = st;
+        for (n, prev) in saved_types.into_iter().rev() {
+            match prev {
+                Some(dt) => {
+                    self.pattern_binding_types.insert(n, dt);
+                }
+                None => {
+                    self.pattern_binding_types.remove(&n);
+                }
+            }
+        }
+        if let Some(f) = self.local_stack.last_mut() {
+            let f = f.make_mut();
+            for (n, prev) in saved.into_iter().rev() {
+                match prev {
+                    Some(v) => {
+                        f.insert(n, v);
+                    }
+                    None => {
+                        f.remove(&n);
+                    }
+                }
+            }
+        }
+        if pushed {
+            self.pop_local_frame();
+        }
+    }
+
+    pub(super) fn pop_pattern_binding_frames(
+        &mut self,
+        frames: Vec<(
+            bool,
+            Vec<(String, Option<Value>)>,
+            Vec<(String, Option<DataType>)>,
+        )>,
+    ) {
+        for frame in frames.into_iter().rev() {
+            self.pop_pattern_bindings_typed(frame);
+        }
+    }
+
+    /// True if `expr` is a §12.6.2 / §12.6.3 `cond_predicate` (`matches` or
+    /// `&&&`-chained clauses, possibly wrapped in parentheses).
+    pub(crate) fn cond_uses_pattern_match(expr: &Expression) -> bool {
+        match &expr.kind {
+            ExprKind::Matches { .. } => true,
+            ExprKind::Paren(inner) => Self::cond_uses_pattern_match(inner),
+            ExprKind::Binary {
+                op: BinaryOp::CondAnd,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+
+    fn flatten_cond_predicate<'a>(expr: &'a Expression, out: &mut Vec<&'a Expression>) {
+        let e = Self::unparen(expr);
+        if let ExprKind::Binary {
+            op: BinaryOp::CondAnd,
+            left,
+            right,
+        } = &e.kind
+        {
+            Self::flatten_cond_predicate(left, out);
+            Self::flatten_cond_predicate(right, out);
+        } else {
+            out.push(e);
+        }
+    }
+
+    /// IEEE 1800-2023 §12.6.2 / §12.6.3: evaluate a `cond_predicate`
+    /// left-to-right with short-circuit conjunction. Each `matches` clause
+    /// pushes its `.name` bindings immediately so subsequent clauses AND the
+    /// enclosing `if` true-arm / `?:` consequent see them. On a definite false
+    /// clause, remaining clauses are skipped, all pushed frames are popped,
+    /// and `(1'b0, [])` is returned. On true or ambiguous (X/Z from a Boolean
+    /// filter clause), returns `(1'b1 | 1'bx, frames)` with bindings STILL
+    /// active; the caller MUST pop `frames` via `pop_pattern_binding_frames`.
+    #[allow(clippy::type_complexity)]
+    pub(super) fn eval_cond_predicate(
+        &mut self,
+        expr: &Expression,
+    ) -> (
+        Value,
+        Vec<(
+            bool,
+            Vec<(String, Option<Value>)>,
+            Vec<(String, Option<DataType>)>,
+        )>,
+    ) {
+        let mut clauses: Vec<&Expression> = Vec::new();
+        Self::flatten_cond_predicate(expr, &mut clauses);
+        let mut frames = Vec::new();
+        let mut saw_x = false;
+        for clause in clauses {
+            if let ExprKind::Matches {
+                expr: subj,
+                pattern,
+            } = &clause.kind
+            {
+                let mut binds = Vec::new();
+                if !self.match_pattern_typed(subj, pattern, None, &mut binds) {
+                    self.pop_pattern_binding_frames(frames);
+                    return (Value::zero(1), Vec::new());
+                }
+                if !binds.is_empty() {
+                    frames.push(self.push_pattern_bindings_typed(&binds));
+                }
+            } else {
+                let v = self.eval_expr(clause);
+                match v.is_nonzero() {
+                    Some(false) => {
+                        self.pop_pattern_binding_frames(frames);
+                        return (Value::zero(1), Vec::new());
+                    }
+                    Some(true) => {}
+                    None => {
+                        saw_x = true;
+                    }
+                }
+            }
+        }
+        if saw_x {
+            (Value::new(1), frames)
+        } else {
+            (Value::ones(1), frames)
+        }
+    }
+
     /// §12.6.1: run the first item whose pattern matches (and whose `&&&`
     /// guard holds), with its `.v` bindings in scope; else the `default` item.
-    pub(super) fn exec_case_matches(&mut self, subject: &Expression, items: &[CaseItem]) {
+    pub(super) fn exec_case_matches(
+        &mut self,
+        subject: &Expression,
+        items: &[CaseItem],
+        kind: &crate::ast::stmt::CaseKind,
+        unique_priority: Option<&crate::ast::stmt::UniquePriority>,
+        span: crate::ast::Span,
+    ) {
+        use crate::ast::stmt::UniquePriority;
+        // The case expression in a "matches" case is evaluated exactly once.
+        // A named/member subject is a cheap read (no re-evaluation), but a
+        // function-call subject would be re-invoked per item unless we hoist
+        // its evaluation here.
+        let hoisted: Option<(Value, Option<DataType>)> =
+            if matches!(&Self::unparen(subject).kind, ExprKind::Call(_)) {
+                let dt = self.call_return_datatype(subject);
+                Some((self.eval_expr(subject), dt))
+            } else {
+                None
+            };
+        // First pass: evaluate every item's pattern + guard exactly once,
+        // recording the passing verdicts (index + bindings) so the overlap /
+        // no-match report sees the true counts - the original loop returned on
+        // the first match and never reached the report block for an overlap.
         let mut default_idx: Option<usize> = None;
+        let mut match_count = 0usize;
+        let mut scan = unique_priority.is_some();
+        struct ItemVerdict {
+            idx: usize,
+            binds: Vec<(String, Value, Option<DataType>)>,
+        }
+        let mut verdicts: Vec<ItemVerdict> = Vec::with_capacity(items.len());
         for (i, item) in items.iter().enumerate() {
             if item.is_default {
-                default_idx = Some(i);
+                if default_idx.is_none() {
+                    default_idx = Some(i);
+                }
                 continue;
             }
             let Some(pat) = &item.pattern else { continue };
-            let mut binds: Vec<(String, Value)> = Vec::new();
-            if !self.match_pattern(subject, pat, &mut binds) {
+            let mut binds: Vec<(String, Value, Option<DataType>)> = Vec::new();
+            let matched = match &hoisted {
+                Some((v, dt)) => {
+                    self.match_pattern_val(v, dt.as_ref(), pat, Some(kind), &mut binds, None)
+                }
+                None => self.match_pattern_typed(subject, pat, Some(kind), &mut binds),
+            };
+            if !matched {
                 continue;
             }
             // Bindings are visible to both the guard and the body.
-            let st = self.push_pattern_bindings(&binds);
+            let st = self.push_pattern_bindings_typed(&binds);
             let pass = match &item.guard {
                 Some(g) => self.eval_expr(g).is_true(),
                 None => true,
             };
-            if pass {
-                self.exec_statement(&item.stmt);
-                self.pop_pattern_bindings(st);
-                return;
+            self.pop_pattern_bindings_typed(st);
+            if pass && scan {
+                match_count += 1;
+                if matches!(unique_priority, Some(UniquePriority::Priority)) {
+                    scan = false;
+                }
             }
-            self.pop_pattern_bindings(st);
+            if pass {
+                verdicts.push(ItemVerdict { idx: i, binds });
+            }
         }
-        if let Some(i) = default_idx {
+        // Report BEFORE executing the matched arm so an overlapped case still
+        // emits its violation report.
+        if sv_parser::is_sv2023()
+            && unique_priority.is_some()
+            && self.unique_check_enabled(unique_priority)
+        {
+            let qual = match unique_priority {
+                Some(UniquePriority::Unique) => "unique",
+                Some(UniquePriority::Unique0) => "unique0",
+                Some(UniquePriority::Priority) => "priority",
+                None => "",
+            };
+            let atype = match unique_priority {
+                Some(UniquePriority::Unique) => 32,
+                Some(UniquePriority::Unique0) => 64,
+                Some(UniquePriority::Priority) => 128,
+                None => 0,
+            };
+            if match_count > 1
+                && !matches!(unique_priority, Some(UniquePriority::Priority))
+            {
+                self.queue_unique_violation(span, format!(
+                    "Warning: {qual} case statement: multiple items match ({qual} \
+                     violation)",
+                    qual = qual
+                ), atype);
+            } else if match_count == 0
+                && default_idx.is_none()
+                && matches!(
+                    unique_priority,
+                    Some(UniquePriority::Unique) | Some(UniquePriority::Priority)
+                )
+            {
+                self.queue_unique_violation(span, format!(
+                    "Warning: {qual} case statement: no item matches ({qual} violation)",
+                    qual = qual
+                ), atype);
+            }
+        }
+        // Execute the first passing item (reproducing its bindings), else the
+        // default item.
+        if let Some(ItemVerdict { idx, binds }) = verdicts.into_iter().next() {
+            let st = self.push_pattern_bindings_typed(&binds);
+            self.exec_statement(&items[idx].stmt);
+            self.pop_pattern_bindings_typed(st);
+        } else if let Some(i) = default_idx {
             self.exec_statement(&items[i].stmt);
         }
     }

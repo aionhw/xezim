@@ -217,6 +217,34 @@ impl Simulator {
             }
             return changed;
         }
+        if let Some((fname, storage)) = self.ref_frame_selected_formal(lhs) {
+            // §13.5.2: a selected write to a `ref` formal bound to a caller's
+            // automatic/frame slot cannot redirect to the raw `__xz_ref_frame:`
+            // storage key. Refresh the formal's frame copy from the live caller
+            // slot, run the selected write against the formal's declared
+            // geometry without re-entering this arm, and write the updated
+            // whole value back through `ref_alias_write`.
+            let before = self.ref_alias_read(&storage);
+            if let Some(live) = before.as_ref()
+                && let Some(slot) = self
+                    .local_stack
+                    .last_mut()
+                    .and_then(|f| f.make_mut().get_mut(&fname))
+            {
+                *slot = live.clone();
+            }
+            let mut changed = self.assign_value_after_ref(lhs, val);
+            if let Some(updated) = self.local_stack.last().and_then(|f| f.get(&fname)).cloned()
+                && Some(&updated) != before.as_ref()
+            {
+                changed |= self.ref_alias_write(&storage, &updated);
+            }
+            return changed;
+        }
+        self.assign_value_after_ref(lhs, val)
+    }
+
+    fn assign_value_after_ref(&mut self, lhs: &Expression, val: &Value) -> bool {
         if let ExprKind::Ident(h) = &lhs.kind {
             if h.path.len() == 3 && h.path[1].name.name == "type_option" {
                 if let Some((cg, field)) = self.cg_type_option_path(h) {

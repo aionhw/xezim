@@ -1327,9 +1327,13 @@ impl Simulator {
         Vec::new()
     }
 
-    /// §16.4.2: the resuming process owns the entire pending queue.
+    /// §16.4.2 & §12.4.2.1 / §12.5.3.1: the resuming process owns its pending
+    /// deferred assertion and unique/priority violation queues.
     pub(super) fn flush_deferred_reports(&mut self, pid: usize) {
         self.deferred_asserts.retain(|report| report.pid != pid);
+        if !self.pending_unique_violations.is_empty() {
+            self.pending_unique_violations.retain(|(p, _, _, _)| *p != pid);
+        }
     }
 
     /// §16.4.4: disabling a labeled assertion cancels its pending reports.
@@ -1374,11 +1378,11 @@ impl Simulator {
         true
     }
 
-    /// §16.4.2 flush point: process `pid` resumed, dropping its pending
-    /// deferred reports.
+    /// §16.4.2 & §12.4.2.1 / §12.5.3.1 flush point: process `pid` resumed,
+    /// dropping its pending deferred reports and unique/priority violations.
     #[inline]
     pub(super) fn flush_deferred_asserts(&mut self, pid: usize) {
-        if !self.deferred_asserts.is_empty() {
+        if !self.deferred_asserts.is_empty() || !self.pending_unique_violations.is_empty() {
             self.flush_deferred_reports(pid);
         }
         // §16.14.6.2: a flush point drops the process's pending procedural
@@ -1435,8 +1439,7 @@ impl Simulator {
 
     /// Enter Observed only after pending work in the Active region set.
     pub(super) fn mature_deferred_observed_if_ready(&mut self) {
-        if !self.deferred_asserts.is_empty()
-            && !self.dirty_any
+        let ready = !self.dirty_any
             && !self.vpi_synch_due()
             && !self.vpi_put_due()
             && self.event_queue.next_time() != Some(self.time)
@@ -1444,9 +1447,14 @@ impl Simulator {
             && self.nba_queue.is_empty()
             && self.packed_nba.is_empty()
             && self.packed_wide_nba.is_empty()
-            && self.inactive_queue.is_empty()
-            && self.mature_deferred_observed()
-        {
+            && self.inactive_queue.is_empty();
+        if !ready {
+            return;
+        }
+        if !self.pending_unique_violations.is_empty() {
+            self.drain_pending_unique_violations();
+        }
+        if !self.deferred_asserts.is_empty() && self.mature_deferred_observed() {
             self.late_resume_epoch += 1;
         }
     }
@@ -1513,7 +1521,121 @@ impl Simulator {
         }
     }
 
+    /// IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: queue a unique/unique0/priority
+    /// violation report on the currently executing process's pending queue.
+    /// It matures in the Observed region of the current time step unless a
+    /// flush point on `self.current_pid` clears it first. `span` is the source
+    /// span of the offending if/case statement, which the report names.
+    pub(super) fn queue_unique_violation(
+        &mut self,
+        span: crate::ast::Span,
+        message: String,
+        atype: u8,
+    ) {
+        self.pending_unique_violations
+            .push((self.current_pid, span, message, atype));
+    }
+
+    /// §12.4.2 / §12.5.3: queue a deferred unique/unique0/priority violation
+    /// from compiled bytecode without incrementing `prof_fallback_insns`.
+    pub(super) fn report_qual_violation(
+        &mut self,
+        qual: super::bytecode::QualKind,
+        is_case: bool,
+        overlap: bool,
+        span: crate::ast::Span,
+    ) {
+        use super::bytecode::QualKind;
+        use crate::ast::stmt::UniquePriority;
+        if !sv_parser::is_sv2023() {
+            return;
+        }
+        let up = match qual {
+            QualKind::Unique => UniquePriority::Unique,
+            QualKind::Unique0 => UniquePriority::Unique0,
+            QualKind::Priority => UniquePriority::Priority,
+        };
+        if !self.unique_check_enabled(Some(&up)) {
+            return;
+        }
+        let (qstr, atype) = match qual {
+            QualKind::Unique => ("unique", 32u8),
+            QualKind::Unique0 => ("unique0", 64u8),
+            QualKind::Priority => ("priority", 128u8),
+        };
+        let msg = match (is_case, overlap) {
+            (true, true) => format!(
+                "Warning: {qstr} case statement: multiple items match ({qstr} violation)"
+            ),
+            (true, false) => format!(
+                "Warning: {qstr} case statement: no item matches ({qstr} violation)"
+            ),
+            (false, true) => format!(
+                "Warning: {qstr} if statement: multiple conditions are true ({qstr} violation)"
+            ),
+            (false, false) => format!(
+                "Warning: {qstr} if statement: no condition matches ({qstr} violation)"
+            ),
+        };
+        self.queue_unique_violation(span, msg, atype);
+    }
+
+    pub(super) fn check_qual_violation(
+        &mut self,
+        count: usize,
+        has_default: bool,
+        is_case: bool,
+        qual: super::bytecode::QualKind,
+        span: crate::ast::Span,
+    ) {
+        use super::bytecode::QualKind;
+        if count > 1 && qual != QualKind::Priority {
+            self.report_qual_violation(qual, is_case, true, span);
+        } else if count == 0
+            && !has_default
+            && matches!(qual, QualKind::Unique | QualKind::Priority)
+        {
+            self.report_qual_violation(qual, is_case, false, span);
+        }
+    }
+
+    /// IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: mature all pending
+    /// unique/unique0/priority violation reports in the Observed region,
+    /// emitting each to stderr (like the reference simulator's vsim-8315 /
+    /// vsim-8360 warnings) and clearing the queue. Once matured, a report can
+    /// no longer be flushed.
+    pub(super) fn drain_pending_unique_violations(&mut self) {
+        if self.pending_unique_violations.is_empty() {
+            return;
+        }
+        let pending = std::mem::take(&mut self.pending_unique_violations);
+        for (_pid, span, msg, _atype) in pending {
+            let loc = self
+                .span_file_line_in(span, None)
+                .map(|l| format!("{l}: "))
+                .unwrap_or_default();
+            self.record_output(format!("{loc}{msg}"));
+            eprintln!("{loc}{msg}");
+        }
+    }
+
     pub(super) fn drain_observed_region(&mut self) {
+        // IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: mature pending unique/priority
+        // violation reports once the Active region set for this time step has
+        // settled.
+        if !self.pending_unique_violations.is_empty()
+            && !self.dirty_any
+            && !self.vpi_synch_due()
+            && !self.vpi_put_due()
+            && self.event_queue.next_time() != Some(self.time)
+            && self.nba_fast.is_empty()
+            && self.nba_queue.is_empty()
+            && self.packed_nba.is_empty()
+            && self.packed_wide_nba.is_empty()
+            && self.inactive_queue.is_empty()
+        {
+            self.drain_pending_unique_violations();
+        }
         if self.pending_observed.is_empty() {
             return;
         }

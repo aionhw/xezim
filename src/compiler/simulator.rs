@@ -337,6 +337,7 @@ thread_local! {}
 // arrays, takes the element's declared width and range.
 // §8.14: a collection a derived class redeclares, or redeclares as another kind, stays interpreted.
 // 31e6: preserve 64-bit unpacked labels (§7.6) and check method result ranges (§13.4.1).
+// §12.6.2, §12.6.3: decline bytecode for `&&&`-chained cond_predicate and parenthesized matches.
 const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31e6;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
@@ -1627,6 +1628,11 @@ pub struct Simulator {
     pending_observed: Vec<ObservedProbe>,
     /// §16.4 deferred immediate assertion reports awaiting maturity.
     deferred_asserts: Vec<DeferredReport>,
+    /// §12.4.2.1 / §12.5.3.1: pending unique/unique0/priority `if`/`case`
+    /// violation reports awaiting maturity in the Observed region. Each entry
+    /// is `(pid, message)` so a flush point on `pid` discards only that
+    /// process's pending reports.
+    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8)>,
     /// §20.12: an assertion control is in force (the control log is not
     /// empty); every assertion path tests only this until then.
     assert_ctl_on: bool,
@@ -1957,6 +1963,10 @@ pub struct Simulator {
     monitor_m_active: bool,
     /// Active tag for a tagged union variable: signal name → tag name.
     pub active_union_tag: HashMap<String, String>,
+    /// Static `DataType` of active §12.6 pattern-match bindings (`.name`) so
+    /// chained `&&&` clauses can decode a nested tagged union or struct bound
+    /// by an earlier clause.
+    pub pattern_binding_types: HashMap<String, DataType>,
     /// String payload for a tagged union whose active member is a `string`.
     pub tagged_union_strings: HashMap<String, String>,
     pub max_time: u64,

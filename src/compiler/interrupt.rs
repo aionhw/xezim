@@ -63,13 +63,18 @@ extern "C" fn handle_interrupt(sig: libc::c_int) {
 }
 
 /// SIGALRM after an unanswered interrupt: end the process by the original
-/// signal's default action.
+/// signal's default action. We exit with `128 + sig` directly (async-signal-
+/// safe) instead of re-raising the signal: `raise`/`tgkill` delivers to the
+/// current thread, and the joining/main thread keeps SIGINT/SIGTERM blocked
+/// across a simulation-worker fork (`main.rs` ``#2380``), so a default-action
+/// re-raise on it would stay pending forever when the simulation thread is
+/// stuck (e.g. a blocked DPI call) and never terminate the run. `128 + sig`
+/// is the exit status the run reports anyway (see `interrupted_exit_status`).
 extern "C" fn handle_interrupt_alarm(_sig: libc::c_int) {
     let sig = INTERRUPT_SIGNAL.load(Ordering::Relaxed);
     if sig != 0 {
         unsafe {
-            libc::signal(sig, libc::SIG_DFL);
-            libc::raise(sig);
+            libc::_exit(128 + sig);
         }
     }
 }

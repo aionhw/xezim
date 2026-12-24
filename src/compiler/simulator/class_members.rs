@@ -68,7 +68,28 @@ impl Simulator {
         has_shape: impl Fn(&Self, &str) -> bool,
     ) -> Option<std::borrow::Cow<'a, str>> {
         match &base.kind {
-            ExprKind::Ident(hier) => Some(self.multidim_array_store(hier, base, has_shape)),
+            ExprKind::Ident(hier) => {
+                if hier.path.iter().any(|seg| !seg.selects.is_empty()) {
+                    // §7.2, §7.4.2, §23.6: fold segment selects into segment
+                    // names so `resolve_hier_name` cannot drop `[k]` and alias
+                    // `aa[5].mm` onto a template/bare `aa.mm` or `mm` shape.
+                    let mut folded = (**hier).clone();
+                    for seg in &mut folded.path {
+                        for sel in std::mem::take(&mut seg.selects) {
+                            let i = self.eval_scalar_self(&sel)?;
+                            seg.name.name = format!("{}[{}]", seg.name.name, i);
+                        }
+                    }
+                    folded.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                    folded.cached_resolved_name = crate::ast::cache::NameCache::new();
+                    let name = self.multidim_array_store(&folded, base, &has_shape);
+                    if !name.contains('[') {
+                        return None;
+                    }
+                    return has_shape(self, &name).then(|| name.into_owned().into());
+                }
+                Some(self.multidim_array_store(hier, base, has_shape))
+            }
             ExprKind::MemberAccess(ma) => {
                 if !self.no_class_objects()
                     && self.coll_member_possible(&ma.member.name)
@@ -76,6 +97,11 @@ impl Simulator {
                 {
                     return Some(name.into());
                 }
+                // §7.4.2 (§8.23 instance arrays, §23.6 generate blocks): a
+                // dotted select chain is built with the index expressions kept
+                // on each segment's `.selects` so the `unselected` check below
+                // can tell a receiver's element (`aa[5].mm`, `q[0].m`) from a
+                // module-level array of the same name.
                 let ident = Self::member_chain_as_hier_ident(base)?;
                 let ExprKind::Ident(hier) = &ident.kind else {
                     return None;

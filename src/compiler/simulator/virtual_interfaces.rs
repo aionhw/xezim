@@ -735,8 +735,8 @@ impl Simulator {
                 let tn = name.name.name.clone();
                 let cur_owned = cur.clone();
                 let bound = if handle == 0 {
-                    self.resolve_type_param_binding(&tn)
-                        .or_else(|| self.type_param_concrete_in(&cur_owned, cname))
+                    self.type_param_concrete_in(&cur_owned, cname)
+                        .or_else(|| self.resolve_type_param_with(&tn, &self.current_spec))
                 } else {
                     self.this_stack.push(Some(handle));
                     let saved_spec = self.current_spec.take();

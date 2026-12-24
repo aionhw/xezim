@@ -1904,20 +1904,28 @@ impl Simulator {
     /// are unsized decimal literals. The flag says whether the answer may be
     /// kept on the node (`frame_var_width_static`).
     pub(super) fn frame_select_width(&self, expr: &Expression) -> Option<(u32, bool)> {
-        let lit = |e: &Expression| {
-            let ExprKind::Number(number) = &e.kind else {
-                return None;
-            };
-            // Sized and based literals need the general width evaluator.
-            let NumberLiteral::Integer {
-                size: None,
-                base: NumberBase::Decimal,
-                value,
-                ..
-            } = &**number else {
-                return None;
-            };
-            value.replace('_', "").parse::<i64>().ok()
+        // §5.7.1: an integer bound may be sized (`3'd15`) or unsized (`15`);
+        // a sized bound is truncated to its width before indexing (§6.24.1,
+        // `sized_bound`), and any other literal form falls back to dynamic
+        // sizing rather than panicking.
+        let lit = |e: &Expression| match &e.kind {
+            ExprKind::Number(bx_number2) => {
+                let NumberLiteral::Integer {
+                    size,
+                    base: NumberBase::Decimal,
+                    value,
+                    ..
+                } = &**bx_number2
+                else {
+                    return None;
+                };
+                let parsed = value.replace('_', "").parse::<i128>().ok()?;
+                match size {
+                    Some(bits) if *bits < 128 => Some((parsed & ((1i128 << bits) - 1)) as i64),
+                    _ => i64::try_from(parsed).ok(),
+                }
+            }
+            _ => None,
         };
         let (base, w) = match &expr.kind {
             ExprKind::Index { expr: base, .. } => (base, 1),

@@ -787,6 +787,16 @@ pub struct BytecodeCompiler<'a> {
     array_nd_first_id: Option<&'a HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>>,
     widths: &'a dyn SignalWidthLookup,
     pub bail_reason: Option<&'static str>,
+    /// True when the compiler is lowering the body of an `always_comb` /
+    /// `always_latch` / `always @*` block for the settling path (a comb item).
+    /// In that context a qualified case/if's §12.4.2/.5.3 violation report
+    /// (which only the AST interpreter emits) must fire, so the statement
+    /// bails to a per-statement `StmtFallback` — safe because comb-block
+    /// fallbacks do not count against the edge path's `fallbacks=` shape
+    /// guard (see comb_compilation). In a clocked/edge method, the same
+    /// statement stays compiled so the perf shape guard holds, per the
+    /// original §68b220316 design.
+    pub comb_block: bool,
     /// When true, unsupported statements emit `StmtFallback` instead of
     /// failing compilation. Safe for edge blocks where the AST interpreter's
     /// statement path is the same one used by the non-compiled fallback.
@@ -1458,6 +1468,7 @@ impl<'a> BytecodeCompiler<'a> {
             array_nd_first_id: None,
             widths,
             bail_reason: None,
+            comb_block: false,
             allow_ast_fallback: false,
             require_read_only_calls: false,
             m_labels: Vec::new(),
@@ -1892,6 +1903,13 @@ impl<'a> BytecodeCompiler<'a> {
         self.allow_ast_fallback = allow;
     }
 
+    /// Mark this compiler as lowering an `always_comb`-family block for the
+    /// settling path (see the `comb_block` field for why a qualified statement
+    /// bails only in that context).
+    pub fn set_comb_block(&mut self, v: bool) {
+        self.comb_block = v;
+    }
+
     pub fn require_read_only_calls(&mut self) {
         self.require_read_only_calls = true;
     }
@@ -2174,6 +2192,8 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::StmtFallback(..)
                     | Insn::StoreDynElem(..)
                     | Insn::AssertImm(..)
+                    | Insn::QualViolation(..)
+                    | Insn::QualCheck(..)
                     | Insn::TimeRead(..)
                     | Insn::NbaAssignDelayedReg(..)
             )
