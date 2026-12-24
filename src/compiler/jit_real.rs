@@ -63,6 +63,18 @@ impl RealTyping {
     }
 }
 
+/// The array an array instruction reads or writes.
+fn array_operand(insn: &Insn) -> Option<&super::bytecode::ArrayOperand> {
+    match insn {
+        Insn::LoadArrayElem(d) => Some(d.array.as_ref()),
+        Insn::BlockingAssignArray(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArray(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArrayRange(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArrayRead(d) => Some(d.array.as_ref()),
+        _ => None,
+    }
+}
+
 fn is_real_sig(sig_real: &[bool], id: usize) -> bool {
     sig_real.get(id).copied().unwrap_or(false)
 }
@@ -164,6 +176,22 @@ pub fn analyze(insns: &[Insn], num_regs: u32, sig_real: &[bool]) -> Result<RealT
         Insn::TimeRead(..) | Insn::RealMath(..) | Insn::NbaAssignDelayedReg(..) => true,
         _ => false,
     });
+    // An array access gives no static type for its element: the typing
+    // would take a real element (a `real` array, or an interconnect array
+    // whose elements adopt a real port type, §6.6.8) for an integer and
+    // convert its bit pattern. Such a block stays on the VM, as does any
+    // array access in a block with real values whose elements cannot be
+    // checked here (a named array).
+    if let Some(i) = insns.iter().position(|insn| match array_operand(insn) {
+        Some(super::bytecode::ArrayOperand::Dense { first_id, lo, hi, .. }) => {
+            let len = (*hi - *lo).unsigned_abs() as usize + 1;
+            (*first_id..first_id.saturating_add(len)).any(|id| is_real_sig(sig_real, id))
+        }
+        Some(super::bytecode::ArrayOperand::Named(_)) => mentions_real,
+        None => false,
+    }) {
+        return Err(format!("pc {i} {}: an array access with real elements", name(i)));
+    }
     if !mentions_real || n == 0 {
         return Ok(RealTyping {
             entry: BTreeMap::new(),
