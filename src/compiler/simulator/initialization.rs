@@ -6107,6 +6107,8 @@ impl Simulator {
             lean_resume_cfg: false,
             lean_ineligible: PidBitSet::default(),
             lean_shape_ok: PidBitSet::default(),
+            quiet_miss: PidBitSet::default(),
+            quiet_miss_skips: 0,
             edge_triggered_list: Vec::new(),
             edge_fired_snap: Vec::new(),
             edge_fired_wide: Vec::new(),

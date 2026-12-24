@@ -2675,7 +2675,7 @@ impl Simulator {
     /// Whether `check_edges_small` over `subset` would trigger no block:
     /// each position whose signal moved has an empty fanout for every edge
     /// kind the move makes (posedge, negedge, any change, `edge`).
-    fn edge_subset_wakes_nothing(&self, subset: &[usize]) -> bool {
+    pub(super) fn edge_subset_wakes_nothing(&self, subset: &[usize]) -> bool {
         for &pos in subset {
             let fanout = match self.edge_blocks_by_sig.get(pos) {
                 Some(e)

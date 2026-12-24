@@ -5798,6 +5798,15 @@ pub struct Simulator {
     sva_clock_slot_time: Option<u64>,
     /// True while `register_sampled_watches` pre-registers the sites.
     sampled_registering: bool,
+    /// Pids the lean resume does not take whose last slot at the head of
+    /// the queue `quiet_resume_tick` could not end early (a real-valued
+    /// loop driving a net with readers): such a slot goes straight to the
+    /// general path, as before, until `quiet_miss_skips` reaches its limit
+    /// and the set is cleared to look again. Scheduling never depends on
+    /// it, only which of two equivalent paths runs a slot. Declared last
+    /// so the fields before it keep their offsets.
+    quiet_miss: PidBitSet,
+    quiet_miss_skips: u64,
 }
 
 impl Drop for Simulator {

@@ -4,6 +4,11 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Slots `quiet_resume_tick` leaves to the general path because their
+/// first process is in `quiet_miss`, before the set is cleared and those
+/// processes are tried again.
+const QUIET_MISS_RETRY: u64 = 1024;
+
 impl Simulator {
     pub(super) fn eval_waiter_condition(&mut self, waiter_pid: usize, cond: &Expression) -> bool {
         let saved_hint = self.name_resolve_hint.borrow().clone();
@@ -1979,7 +1984,22 @@ impl Simulator {
             && self.pending_nba_triggers.is_empty()
             && self.pending_nba_instance_triggers.is_empty()
             && !self.delayed_nba_due()
-            && self.time > 0
+            && self.inactive_queue.is_empty()
+            && self.event_waiters.is_empty()
+            && self.event_waiters.early_woken.is_empty()
+            && self.edge_exec_wrote.is_empty()
+            && self.quiet_rest_idle(trace_loop)
+    }
+
+    /// `quiet_resume_tick_ok` past the Active and NBA work a process can
+    /// leave (dirty signals, written edge signals, NBAs, `#0`, event
+    /// waiters, edge-block writes): every other stage of the slot is idle.
+    /// Asked again after a process the lean resume does not take, which
+    /// could have queued work for any of them (a `$strobe`, a `wait`, a
+    /// deferred report, a `-> ev` with a covergroup on it).
+    #[inline(always)]
+    fn quiet_rest_idle(&self, trace_loop: bool) -> bool {
+        self.time > 0
             && !self.finished
             && self.t0_starts_remaining == 0
             && !self.profile_timing
@@ -1996,13 +2016,9 @@ impl Simulator {
             && self.sva_clock_watch.is_empty()
             && self.condition_waiters.is_empty()
             && self.ready_condition_waiters.is_empty()
-            && self.event_waiters.is_empty()
-            && self.event_waiters.early_woken.is_empty()
             && self.cg_event_waiters.is_empty()
-            && self.inactive_queue.is_empty()
             && self.comb_time0_held.is_empty()
             && self.toggled_clock_positions.is_empty()
-            && self.edge_exec_wrote.is_empty()
             && self.dirty_edge
             && !self.dirty_edge_shadow
             && self.edge_pass_depth == 0
@@ -2039,12 +2055,15 @@ impl Simulator {
     /// processes and nothing else (`quiet_resume_tick_ok`). Its Pre-Active
     /// stages reduce to the edge snapshot and the slot-start mark, so they
     /// run as that, and the first process runs as the Active loop would run
-    /// it. If it was a process FSM's delay resume that left the slot no
-    /// other work (no same-time process, NBA, `#0`, dirty signal or waiter,
-    /// and no edge-sensitive block in the static fanout of the edges its
-    /// writes made), the rest of the slot reduces to an edge pass that wakes
-    /// nothing and the slot is done; otherwise `run_one_tick` carries on
-    /// with the Active loop.
+    /// it. If it left the slot no other work (no same-time process, NBA,
+    /// `#0`, dirty signal or waiter, and no edge-sensitive block in the
+    /// static fanout of the edges its writes made), the rest of the slot
+    /// reduces to an edge pass that wakes nothing and the slot is done;
+    /// otherwise `run_one_tick` carries on with the Active loop. A process
+    /// the lean resume does not take (a VM-run body, an AST process) can
+    /// queue work for any later stage, so for it the slot ends only if
+    /// those stages are still idle after it ran (`quiet_rest_idle`) and the
+    /// process is suspended again.
     #[inline]
     fn quiet_resume_tick(&mut self, iters: u64, trace_loop: bool) -> QuietResume {
         if !self.lean_resume_cfg {
@@ -2052,15 +2071,22 @@ impl Simulator {
         }
         let procs = self.event_queue.next_time() == Some(self.time);
         if procs {
-            // Clock generators interleave with same-time processes by rank,
-            // and a first process the lean resume never takes leaves the
-            // slot to the general path.
-            if !self.clock_generators.is_empty()
-                || self
-                    .event_queue
-                    .front_pid(self.time)
-                    .is_some_and(|pid| self.lean_ineligible.contains(&pid))
+            // Clock generators interleave with same-time processes by rank.
+            if !self.clock_generators.is_empty() {
+                return QuietResume::No;
+            }
+            // A process whose last quiet attempt failed takes the general
+            // path; the set is cleared now and then to look again.
+            if self
+                .event_queue
+                .front_pid(self.time)
+                .is_some_and(|pid| self.quiet_miss.contains(&pid))
             {
+                self.quiet_miss_skips += 1;
+                if self.quiet_miss_skips >= QUIET_MISS_RETRY {
+                    self.quiet_miss_skips = 0;
+                    self.quiet_miss = PidBitSet::default();
+                }
                 return QuietResume::No;
             }
         } else if self.clock_generators.is_empty() {
@@ -2099,23 +2125,27 @@ impl Simulator {
         let Some((pid, stmts)) = self.event_queue.pop_front(self.time) else {
             return QuietResume::Started;
         };
-        let lean = match self.try_resume_proc_fsm_lean(pid, &stmts) {
-            Some(true) => true,
+        // `lean`: the lean resume suspended it in the timing wheel. `parked`:
+        // another path ran it and it is suspended again.
+        let (lean, parked) = match self.try_resume_proc_fsm_lean(pid, &stmts) {
+            Some(true) => (true, true),
             Some(false) => {
-                if !self.is_pid_suspended(pid) {
+                let parked = self.is_pid_suspended(pid);
+                if !parked {
                     self.child_finished(pid);
                 }
-                false
+                (false, parked)
             }
             None => {
                 self.run_scheduled_process(pid, &stmts);
-                if !self.is_pid_suspended(pid) {
+                let parked = self.is_pid_suspended(pid);
+                if !parked {
                     self.child_finished(pid);
                 }
-                false
+                (false, parked)
             }
         };
-        if lean
+        let done = parked
             && !self.finished
             && !self.zero_delay_defer_pending
             && self.event_queue.next_time() != Some(self.time)
@@ -2132,7 +2162,13 @@ impl Simulator {
             && self.delayed_updates.is_empty()
             && self.event_waiters.is_empty()
             && self.event_waiters.early_woken.is_empty()
-        {
+            // A written edge signal with a block for its edge: the edge
+            // pass wakes it (asked before the costlier checks below).
+            && (self.changed_edge_pos.is_empty()
+                || !self.toggled_clock_positions.is_empty()
+                || self.edge_subset_wakes_nothing(&self.changed_edge_pos))
+            && (lean || (self.clock_generators.is_empty() && self.quiet_rest_idle(trace_loop)));
+        if done {
             // The slot's edge pass (`check_edges_pass`): with nothing to
             // detect it only counts the phase; a written edge signal whose
             // fanout holds no block for its edge takes its new baseline.
@@ -2146,6 +2182,11 @@ impl Simulator {
             if self.quiet_edge_pass() {
                 return QuietResume::Done;
             }
+        }
+        // An intra-assignment NBA's pseudo-pid (near `usize::MAX`) never
+        // goes in the bit set.
+        if !lean && !is_intra_nba_pid(pid) {
+            self.quiet_miss.insert(pid);
         }
         QuietResume::Started
     }
