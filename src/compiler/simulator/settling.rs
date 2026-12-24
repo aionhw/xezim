@@ -93,6 +93,9 @@ impl Simulator {
         if !self.proc_assign_exprs.is_empty() {
             self.refresh_proc_assigns();
         }
+        // §9.4.2: a continuous assignment is no process's own write, so the
+        // blocks waiting on its target must wake, whichever ran last.
+        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         // §29: sequential UDPs mutate per-instance state during evaluation,
         // which the parallel/BSP isolated eval (`&self`, view-based) cannot do.
         // Force the serial fixpoint path whenever the design contains any UDP.
@@ -134,6 +137,7 @@ impl Simulator {
                 self.settle_dispatch();
             }
         }
+        self.edge_exec_no_writer = was_no_writer;
         if !self.active_force_exprs.is_empty() {
             self.refresh_active_forces();
         }
