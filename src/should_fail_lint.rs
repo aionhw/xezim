@@ -388,6 +388,7 @@ fn check_unit<'a>(
     check_wildcard_import_conflicts(u.name, u.ports, u.params, u.items, pkg_decls, errs);
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
     let classes = visible_classes(global, u.items);
+    check_tagged_legality(u.name, u.items, unit_typedefs, &classes, elab, errs);
     check_inherited_local_access(&classes, u.items, errs);
     check_udp_instance_delays(udp_names, u.items, errs);
     check_member_access_roots(u.items, errs);
@@ -4031,6 +4032,770 @@ fn check_contextless_tagged(items: &[ModuleItem], errs: &mut Vec<String>) {
             ModuleItem::AlwaysConstruct(a) => for_each_stmt_expr(&a.stmt, &mut |e| check_node(e, errs)),
             ModuleItem::InitialConstruct(i) => for_each_stmt_expr(&i.stmt, &mut |e| check_node(e, errs)),
             ModuleItem::FinalConstruct(fc) => for_each_stmt_expr(&fc.stmt, &mut |e| check_node(e, errs)),
+            _ => {}
+        }
+    }
+}
+
+/// §11.9: tagged union expression legality:
+/// 1. A `tagged` expression as a direct (or conditional-arm) argument to a
+///    system call has no context type and is illegal.
+/// 2. In a typed context (assignment, declaration initializer, or `T'(...)`
+///    cast), the tag name must be a member of that tagged union type, void
+///    members must not take a value, non-void members must take a value, and
+///    the value expression's type must be compatible with the member's type.
+fn check_tagged_legality<'a>(
+    owner: &str,
+    items: &'a [ModuleItem],
+    unit_typedefs: &HashMap<&'a str, &'a DataType>,
+    classes: &HashMap<&'a str, &'a ClassDeclaration>,
+    elab: &'a ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    use xezim_core::ast::expr::TaggedData;
+    use xezim_core::ast::types::{StructUnionKind, StructUnionType};
+
+    #[derive(Clone, Copy)]
+    struct Ctx<'b, 'e> {
+        owner: &'b str,
+        unit_tds: &'b HashMap<&'b str, &'b DataType>,
+        classes: &'b HashMap<&'b str, &'b ClassDeclaration>,
+        elab: &'e ElaboratedModule,
+    }
+
+    #[derive(Clone, Copy)]
+    enum TaggedValCat<'b> {
+        Void,
+        Integral,
+        Real,
+        String,
+        Chandle,
+        Event,
+        Null,
+        Class(&'b str),
+        UnpackedAggregate,
+        Other,
+    }
+
+    fn peel_parens(mut e: &Expression) -> &Expression {
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        e
+    }
+
+    fn resolve_typedef<'b>(
+        mut dt: &'b DataType,
+        local_tds: &HashMap<&str, &'b DataType>,
+        ctx: Ctx<'b, 'b>,
+    ) -> &'b DataType {
+        for _ in 0..16 {
+            let DataType::TypeReference {
+                name, dimensions, ..
+            } = dt
+            else {
+                break;
+            };
+            if !dimensions.is_empty() {
+                break;
+            }
+            let next = if name.scopes.is_empty() {
+                local_tds
+                    .get(name.name.name.as_str())
+                    .copied()
+                    .or_else(|| ctx.unit_tds.get(name.name.name.as_str()).copied())
+                    .or_else(|| ctx.elab.typedef_types.get(&name.name.name))
+            } else {
+                ctx.elab.typedef_types.get(&name.qualified())
+            };
+            match next {
+                Some(t) => dt = t,
+                None => break,
+            }
+        }
+        dt
+    }
+
+    fn resolve_tagged_union<'b>(
+        dt: &'b DataType,
+        local_tds: &HashMap<&str, &'b DataType>,
+        ctx: Ctx<'b, 'b>,
+    ) -> Option<&'b StructUnionType> {
+        let resolved = resolve_typedef(dt, local_tds, ctx);
+        match resolved {
+            DataType::Struct(su)
+                if matches!(su.kind, StructUnionKind::Union)
+                    && su.tagged
+                    && su.dimensions.is_empty() =>
+            {
+                Some(su)
+            }
+            _ => None,
+        }
+    }
+
+    fn type_category<'b>(
+        dt: &'b DataType,
+        local_tds: &HashMap<&str, &'b DataType>,
+        ctx: Ctx<'b, 'b>,
+    ) -> TaggedValCat<'b> {
+        let resolved = resolve_typedef(dt, local_tds, ctx);
+        match resolved {
+            DataType::Void(_) => TaggedValCat::Void,
+            DataType::IntegerVector { .. }
+            | DataType::IntegerAtom { .. }
+            | DataType::Implicit { .. }
+            | DataType::Enum(_) => TaggedValCat::Integral,
+            DataType::Real { .. } => TaggedValCat::Real,
+            DataType::Simple { kind, .. } => match kind {
+                SimpleType::String => TaggedValCat::String,
+                SimpleType::Chandle => TaggedValCat::Chandle,
+                SimpleType::Event => TaggedValCat::Event,
+            },
+            DataType::Struct(su) => {
+                if su.packed {
+                    TaggedValCat::Integral
+                } else {
+                    TaggedValCat::UnpackedAggregate
+                }
+            }
+            DataType::TypeReference {
+                name, dimensions, ..
+            } if dimensions.is_empty() && name.scopes.is_empty() => {
+                let cname = name.name.name.as_str();
+                if ctx.classes.contains_key(cname) {
+                    TaggedValCat::Class(cname)
+                } else {
+                    TaggedValCat::Other
+                }
+            }
+            _ => TaggedValCat::Other,
+        }
+    }
+
+    fn expr_category<'b>(
+        e: &'b Expression,
+        local_tds: &HashMap<&str, &'b DataType>,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+    ) -> Option<TaggedValCat<'b>> {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Number(_) => Some(TaggedValCat::Integral),
+            ExprKind::StringLiteral(_) => Some(TaggedValCat::String),
+            ExprKind::Null => Some(TaggedValCat::Null),
+            ExprKind::TypedPattern { ty, .. } => Some(type_category(ty, local_tds, ctx)),
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                let seg = &h.path[0];
+                let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
+                if seg.selects.len() == dims {
+                    Some(type_category(dt, local_tds, ctx))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    fn is_subclass(
+        sub: &str,
+        base: &str,
+        classes: &HashMap<&str, &ClassDeclaration>,
+    ) -> bool {
+        let mut cur = Some(sub);
+        for _ in 0..32 {
+            let Some(name) = cur else {
+                return false;
+            };
+            if name == base {
+                return true;
+            }
+            cur = classes
+                .get(name)
+                .and_then(|c| c.extends.as_ref())
+                .map(|ext| ext.name.name.as_str());
+        }
+        false
+    }
+
+    fn is_tagged_val_compatible(
+        member_cat: TaggedValCat<'_>,
+        val_cat: TaggedValCat<'_>,
+        classes: &HashMap<&str, &ClassDeclaration>,
+    ) -> bool {
+        match (member_cat, val_cat) {
+            (TaggedValCat::Other, _) | (_, TaggedValCat::Other) => true,
+            (TaggedValCat::Class(_) | TaggedValCat::Chandle | TaggedValCat::Event, TaggedValCat::Null) => true,
+            (_, TaggedValCat::Null) => false,
+            (TaggedValCat::Class(m), TaggedValCat::Class(v)) => is_subclass(v, m, classes),
+            (TaggedValCat::Class(_), _) | (_, TaggedValCat::Class(_)) => false,
+            (TaggedValCat::Chandle, TaggedValCat::Chandle)
+            | (TaggedValCat::Event, TaggedValCat::Event) => true,
+            (TaggedValCat::Chandle, _)
+            | (_, TaggedValCat::Chandle)
+            | (TaggedValCat::Event, _)
+            | (_, TaggedValCat::Event) => false,
+            (TaggedValCat::UnpackedAggregate, TaggedValCat::UnpackedAggregate) => true,
+            (TaggedValCat::UnpackedAggregate, _) | (_, TaggedValCat::UnpackedAggregate) => false,
+            (TaggedValCat::String, TaggedValCat::String | TaggedValCat::Integral)
+            | (TaggedValCat::Integral, TaggedValCat::String) => true,
+            (
+                TaggedValCat::Integral | TaggedValCat::Real,
+                TaggedValCat::Integral | TaggedValCat::Real,
+            ) => true,
+            _ => true,
+        }
+    }
+
+    fn lvalue_type<'b>(
+        lval: &Expression,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+    ) -> Option<&'b DataType> {
+        let e = peel_parens(lval);
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.len() != 1 {
+            return None;
+        }
+        let seg = &h.path[0];
+        let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
+        (seg.selects.len() == dims).then_some(dt)
+    }
+
+    fn check_tagged_against_union<'b>(
+        tagged_span: xezim_core::ast::Span,
+        td: &'b TaggedData,
+        su: &'b StructUnionType,
+        local_tds: &HashMap<&str, &'b DataType>,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        // `tagged '{member: val}` pattern literals parse with an empty `tag.name`.
+        if td.tag.name.is_empty() {
+            return;
+        }
+        let mut found: Option<(&DataType, usize)> = None;
+        for m in &su.members {
+            for d in &m.declarators {
+                if d.name.name == td.tag.name {
+                    found = Some((&m.data_type, d.dimensions.len()));
+                    break;
+                }
+            }
+            if found.is_some() {
+                break;
+            }
+        }
+        let Some((member_dt, decl_dims)) = found else {
+            errs.push(xezim_core::elaborate::span_error_of(
+                ctx.elab,
+                tagged_span,
+                ctx.owner,
+                &format!("'{}' is not a member of tagged union", td.tag.name),
+            ));
+            return;
+        };
+        let resolved_member = resolve_typedef(member_dt, local_tds, ctx);
+        if decl_dims == 0 && matches!(resolved_member, DataType::Void(_)) {
+            if td.inner.is_some() {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    ctx.elab,
+                    tagged_span,
+                    ctx.owner,
+                    &format!(
+                        "void tagged union member '{}' cannot have a value expression",
+                        td.tag.name
+                    ),
+                ));
+            }
+            return;
+        }
+        let Some(inner) = &td.inner else {
+            errs.push(xezim_core::elaborate::span_error_of(
+                ctx.elab,
+                tagged_span,
+                ctx.owner,
+                &format!(
+                    "non-void tagged union member '{}' requires a value expression",
+                    td.tag.name
+                ),
+            ));
+            return;
+        };
+        if decl_dims == 0 {
+            if let Some(val_cat) = expr_category(inner, local_tds, var_types, ctx) {
+                let member_cat = type_category(resolved_member, local_tds, ctx);
+                if !is_tagged_val_compatible(member_cat, val_cat, ctx.classes) {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        ctx.elab,
+                        tagged_span,
+                        ctx.owner,
+                        &format!(
+                            "incompatible value type for tagged union member '{}'",
+                            td.tag.name
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+
+    fn check_contextless_arg(
+        e: &Expression,
+        ctx: Ctx<'_, '_>,
+        errs: &mut Vec<String>,
+    ) {
+        let e = peel_parens(e);
+        match &e.kind {
+            ExprKind::Tagged(_) => {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    ctx.elab,
+                    e.span,
+                    ctx.owner,
+                    "The type of a tagged union expression must be determined from context.",
+                ));
+            }
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                check_contextless_arg(then_expr, ctx, errs);
+                check_contextless_arg(else_expr, ctx, errs);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_expr_with_context<'b>(
+        e: &'b Expression,
+        ctx_ty: &'b DataType,
+        local_tds: &HashMap<&str, &'b DataType>,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        let peeled = peel_parens(e);
+        match &peeled.kind {
+            ExprKind::Tagged(td) => {
+                if let Some(su) = resolve_tagged_union(ctx_ty, local_tds, ctx) {
+                    check_tagged_against_union(peeled.span, td, su, local_tds, var_types, ctx, errs);
+                }
+                if let Some(inner) = &td.inner {
+                    scan_expr_untyped(inner, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
+                check_expr_with_context(then_expr, ctx_ty, local_tds, var_types, ctx, errs);
+                check_expr_with_context(else_expr, ctx_ty, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::TypedPattern { ty, pattern } => {
+                check_expr_with_context(pattern, ty, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::SystemCall(sc) if sc.name == "$__xz_named_cast" && sc.args.len() == 2 => {
+                if let Some(ty) = named_cast_type(&sc.args[0], local_tds, ctx) {
+                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
+                if let ExprKind::TypeLiteral(ty) = &sc.args[0].kind {
+                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
+                }
+            }
+            _ => scan_expr_untyped(peeled, local_tds, var_types, ctx, errs),
+        }
+    }
+
+    fn named_cast_type<'b>(
+        type_expr: &Expression,
+        local_tds: &HashMap<&str, &'b DataType>,
+        ctx: Ctx<'b, 'b>,
+    ) -> Option<&'b DataType> {
+        match &type_expr.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = h.path[0].name.name.as_str();
+                local_tds
+                    .get(name)
+                    .copied()
+                    .or_else(|| ctx.unit_tds.get(name).copied())
+                    .or_else(|| ctx.elab.typedef_types.get(name))
+            }
+            ExprKind::MemberAccess(_) => {
+                let mut parts = Vec::new();
+                let mut cur = type_expr;
+                while let ExprKind::MemberAccess(ma) = &cur.kind {
+                    parts.push(ma.member.name.as_str());
+                    cur = &ma.expr;
+                }
+                let ExprKind::Ident(h) = &cur.kind else {
+                    return None;
+                };
+                if h.root.is_some() || h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                    return None;
+                }
+                parts.push(h.path[0].name.name.as_str());
+                parts.reverse();
+                let q = parts.join("::");
+                ctx.elab.typedef_types.get(&q)
+            }
+            _ => None,
+        }
+    }
+
+    fn scan_expr_untyped<'b>(
+        e: &'b Expression,
+        local_tds: &HashMap<&str, &'b DataType>,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        match &e.kind {
+            ExprKind::SystemCall(sc) if sc.name == "$__xz_named_cast" && sc.args.len() == 2 => {
+                if let Some(ty) = named_cast_type(&sc.args[0], local_tds, ctx) {
+                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
+                if let ExprKind::TypeLiteral(ty) = &sc.args[0].kind {
+                    check_expr_with_context(&sc.args[1], ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::SystemCall(sc) if sc.name == "$__xz_size_cast" && sc.args.len() == 2 => {
+                scan_expr_untyped(&sc.args[0], local_tds, var_types, ctx, errs);
+                scan_expr_untyped(&sc.args[1], local_tds, var_types, ctx, errs);
+            }
+            ExprKind::SystemCall(sc)
+                if sc.name == "$__xz_type_op" || sc.name == xezim_core::ast::expr::TOLERANCE_BOUND_FN =>
+            {
+                for arg in &sc.args {
+                    scan_expr_untyped(arg, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::SystemCall(sc) => {
+                for arg in &sc.args {
+                    check_contextless_arg(arg, ctx, errs);
+                    scan_expr_untyped(arg, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::TypedPattern { ty, pattern } => {
+                check_expr_with_context(pattern, ty, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::AssignExpr { lvalue, rvalue } => {
+                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
+                if let Some(ty) = lvalue_type(lvalue, var_types) {
+                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Tagged(td) => {
+                if let Some(inner) = &td.inner {
+                    scan_expr_untyped(inner, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Unary { operand, .. } | ExprKind::Paren(operand) => {
+                scan_expr_untyped(operand, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::Binary { left, right, .. } | ExprKind::Range(left, right) => {
+                scan_expr_untyped(left, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(right, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(then_expr, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(else_expr, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::Concatenation(xs) => {
+                for x in xs {
+                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Replication(rep) => {
+                scan_expr_untyped(&rep.count, local_tds, var_types, ctx, errs);
+                for x in &rep.exprs {
+                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Call(call) => {
+                scan_expr_untyped(&call.func, local_tds, var_types, ctx, errs);
+                for x in &call.args {
+                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::Inside(ins) => {
+                scan_expr_untyped(&ins.expr, local_tds, var_types, ctx, errs);
+                for x in &ins.ranges {
+                    scan_expr_untyped(x, local_tds, var_types, ctx, errs);
+                }
+            }
+            ExprKind::MemberAccess(ma) => {
+                scan_expr_untyped(&ma.expr, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::Index { expr, index } => {
+                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(index, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::RangeSelect(rs) => {
+                scan_expr_untyped(&rs.expr, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(&rs.left, local_tds, var_types, ctx, errs);
+                scan_expr_untyped(&rs.right, local_tds, var_types, ctx, errs);
+            }
+            ExprKind::AssignmentPattern(items) => {
+                for it in items {
+                    match it {
+                        AssignmentPatternItem::Ordered(x)
+                        | AssignmentPatternItem::Named(_, x)
+                        | AssignmentPatternItem::Typed(_, x)
+                        | AssignmentPatternItem::Default(x) => {
+                            scan_expr_untyped(x, local_tds, var_types, ctx, errs);
+                        }
+                        AssignmentPatternItem::Keyed(key, value) => {
+                            scan_expr_untyped(key, local_tds, var_types, ctx, errs);
+                            scan_expr_untyped(value, local_tds, var_types, ctx, errs);
+                        }
+                    }
+                }
+            }
+            ExprKind::Matches { expr, .. } => {
+                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
+            }
+            _ => {}
+        }
+    }
+
+    fn check_stmt_list<'b>(
+        stmts: &'b [Statement],
+        local_tds: &mut HashMap<&'b str, &'b DataType>,
+        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StatementKind::Typedef(t) => {
+                    local_tds.insert(t.name.name.as_str(), &t.data_type);
+                }
+                StatementKind::VarDecl {
+                    data_type,
+                    declarators,
+                    ..
+                } => {
+                    for v in declarators {
+                        if let Some(init) = &v.init {
+                            if v.dimensions.is_empty() {
+                                check_expr_with_context(init, data_type, local_tds, var_types, ctx, errs);
+                            } else {
+                                scan_expr_untyped(init, local_tds, var_types, ctx, errs);
+                            }
+                        }
+                        var_types.insert(v.name.name.as_str(), (data_type, v.dimensions.len()));
+                    }
+                }
+                _ => check_stmt(s, local_tds, var_types, ctx, errs),
+            }
+        }
+    }
+
+    fn check_stmt<'b>(
+        stmt: &'b Statement,
+        local_tds: &HashMap<&'b str, &'b DataType>,
+        var_types: &HashMap<&'b str, (&'b DataType, usize)>,
+        ctx: Ctx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        match &stmt.kind {
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                let mut blk_tds = local_tds.clone();
+                let mut blk_vars = var_types.clone();
+                check_stmt_list(stmts, &mut blk_tds, &mut blk_vars, ctx, errs);
+            }
+            StatementKind::BlockingAssign { lvalue, rvalue } => {
+                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
+                if let Some(ty) = lvalue_type(lvalue, var_types) {
+                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::NonblockingAssign {
+                lvalue,
+                rvalue,
+                delay,
+            } => {
+                scan_expr_untyped(lvalue, local_tds, var_types, ctx, errs);
+                if let Some(ty) = lvalue_type(lvalue, var_types) {
+                    check_expr_with_context(rvalue, ty, local_tds, var_types, ctx, errs);
+                } else {
+                    scan_expr_untyped(rvalue, local_tds, var_types, ctx, errs);
+                }
+                if let Some(d) = delay {
+                    scan_expr_untyped(d, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::Expr(e) => {
+                scan_expr_untyped(e, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
+                check_stmt(then_stmt, local_tds, var_types, ctx, errs);
+                if let Some(e) = else_stmt {
+                    check_stmt(e, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::Case { expr, items, .. } => {
+                scan_expr_untyped(expr, local_tds, var_types, ctx, errs);
+                for it in items {
+                    check_stmt(&it.stmt, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::For {
+                condition,
+                step,
+                body,
+                ..
+            } => {
+                if let Some(c) = condition {
+                    scan_expr_untyped(c, local_tds, var_types, ctx, errs);
+                }
+                for s in step {
+                    scan_expr_untyped(s, local_tds, var_types, ctx, errs);
+                }
+                check_stmt(body, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::While { condition, body }
+            | StatementKind::DoWhile { body, condition } => {
+                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Repeat { count, body } => {
+                scan_expr_untyped(count, local_tds, var_types, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Forever { body } => {
+                check_stmt(body, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Foreach { array, body, .. } => {
+                scan_expr_untyped(array, local_tds, var_types, ctx, errs);
+                check_stmt(body, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::TimingControl { stmt, .. } => {
+                check_stmt(stmt, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Wait { condition, stmt } => {
+                scan_expr_untyped(condition, local_tds, var_types, ctx, errs);
+                check_stmt(stmt, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Return(Some(e)) => {
+                scan_expr_untyped(e, local_tds, var_types, ctx, errs);
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = Ctx {
+        owner,
+        unit_tds: unit_typedefs,
+        classes,
+        elab,
+    };
+    let mut local_tds: HashMap<&str, &DataType> = HashMap::default();
+    let mut var_types: HashMap<&str, (&DataType, usize)> = HashMap::default();
+    for item in items {
+        match item {
+            ModuleItem::TypedefDeclaration(t) => {
+                local_tds.entry(t.name.name.as_str()).or_insert(&t.data_type);
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for v in &d.declarators {
+                    var_types
+                        .entry(v.name.name.as_str())
+                        .or_insert((&d.data_type, v.dimensions.len()));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    for item in items {
+        match item {
+            ModuleItem::DataDeclaration(d) => {
+                for v in &d.declarators {
+                    if let Some(init) = &v.init {
+                        if v.dimensions.is_empty() {
+                            check_expr_with_context(
+                                init,
+                                &d.data_type,
+                                &local_tds,
+                                &var_types,
+                                ctx,
+                                errs,
+                            );
+                        } else {
+                            scan_expr_untyped(init, &local_tds, &var_types, ctx, errs);
+                        }
+                    }
+                }
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    scan_expr_untyped(l, &local_tds, &var_types, ctx, errs);
+                    if let Some(ty) = lvalue_type(l, &var_types) {
+                        check_expr_with_context(r, ty, &local_tds, &var_types, ctx, errs);
+                    } else {
+                        scan_expr_untyped(r, &local_tds, &var_types, ctx, errs);
+                    }
+                }
+            }
+            ModuleItem::InitialConstruct(i) => {
+                check_stmt(&i.stmt, &local_tds, &var_types, ctx, errs);
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                check_stmt(&a.stmt, &local_tds, &var_types, ctx, errs);
+            }
+            ModuleItem::FinalConstruct(fc) => {
+                check_stmt(&fc.stmt, &local_tds, &var_types, ctx, errs);
+            }
+            ModuleItem::FunctionDeclaration(func) => {
+                let mut fn_tds = local_tds.clone();
+                let mut fn_vars = var_types.clone();
+                for p in &func.ports {
+                    fn_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
+                }
+                check_stmt_list(&func.items, &mut fn_tds, &mut fn_vars, ctx, errs);
+            }
+            ModuleItem::TaskDeclaration(task) => {
+                let mut t_tds = local_tds.clone();
+                let mut t_vars = var_types.clone();
+                for p in &task.ports {
+                    t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
+                }
+                check_stmt_list(&task.items, &mut t_tds, &mut t_vars, ctx, errs);
+            }
             _ => {}
         }
     }
