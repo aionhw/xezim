@@ -598,7 +598,14 @@ impl Simulator {
         self.proc_fsm.insert(pid, f);
         // The comb entries this process's writes trigger run in this settle;
         // the write set stays visible to `note_comb_ran_in_process` until then.
-        self.settle_combinatorial();
+        // A settle with nothing to evaluate only counts its phase and
+        // consumes the dirty marks (`settle_is_trivial`), as the lean
+        // resume's epilogue takes it.
+        if self.lean_resume_cfg && self.settle_is_trivial() {
+            self.settle_trivially();
+        } else {
+            self.settle_combinatorial();
+        }
         self.cur_fsm_writes = None;
     }
 
