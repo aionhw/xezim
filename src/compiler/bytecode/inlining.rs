@@ -1313,6 +1313,9 @@ impl<'a> BytecodeCompiler<'a> {
                     }
                     regs.push(slot);
                 }
+                if let Some(&first) = regs.first() {
+                    self.local_array_types.insert(first, p.data_type.clone());
+                }
                 array_binds.push((
                     p.name.name.clone(),
                     LocalArrayBind {
@@ -2069,6 +2072,9 @@ impl<'a> BytecodeCompiler<'a> {
                 let LocalKind::Int { signed, .. } = element else {
                     unreachable!()
                 };
+                if let Some(&first) = regs.first() {
+                    self.local_array_types.insert(first, p.data_type.clone());
+                }
                 array_binds.push((
                     p.name.name.clone(),
                     LocalArrayBind {
@@ -2135,6 +2141,9 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                     regs.push(slot);
+                }
+                if let Some(&first) = regs.first() {
+                    self.local_array_types.insert(first, p.data_type.clone());
                 }
                 array_binds.push((
                     p.name.name.clone(),
@@ -2786,6 +2795,7 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("VarDecl_array");
                 return false;
             };
+            self.local_array_types.insert(base, data_type.clone());
             self.local_array_regs.insert(
                 decl.name.name.clone(),
                 LocalArrayBank {

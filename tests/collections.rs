@@ -20,6 +20,8 @@ mod struct_copy_selector;
 
 #[path = "collections/array_element_collection.rs"]
 mod array_element_collection;
+#[path = "collections/array_element_selects.rs"]
+mod array_element_selects;
 #[path = "collections/array_locator_and_reduction.rs"]
 mod array_locator_and_reduction;
 #[path = "collections/array_locator_index.rs"]

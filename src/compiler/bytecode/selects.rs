@@ -419,10 +419,14 @@ impl<'a> BytecodeCompiler<'a> {
         index: &Expression,
     ) -> Option<(usize, ElemPackedDims)> {
         let (hier, idxs) = self.flatten_index_chain_exprs(base, index)?;
+        let n = idxs.len();
+        if self.local_array_elem(hier).is_some() {
+            let (dims, labelled) = self.local_array_elem_dims(hier)?;
+            return (n > 1 && n - 1 <= dims.len()).then_some((1, (dims, labelled)));
+        }
         if self.is_assoc_target(hier) {
             return None;
         }
-        let n = idxs.len();
         let (depth, elem_w) = if let Some((_, shape)) = self.arrays_2d_entry(hier) {
             (2, Some(shape.2))
         } else if self.is_multi_dim_array(hier) {
@@ -442,6 +446,83 @@ impl<'a> BytecodeCompiler<'a> {
         let (dims, labelled) = self.elem_packed_dims(hier, elem_w)?;
         (dims.len() >= 2 && n > depth && n - depth <= dims.len())
             .then_some((depth, (dims, labelled)))
+    }
+
+    /// The first register and the element width of the local unpacked array
+    /// `h`: one the compiled body declares, or an array formal. It hides a
+    /// design array of its name.
+    fn local_array_elem(&self, h: &HierarchicalIdentifier) -> Option<(RegId, u32)> {
+        if h.root.is_some() || h.module_scoped {
+            return None;
+        }
+        let [seg] = h.path.as_slice() else {
+            return None;
+        };
+        if !seg.selects.is_empty() {
+            return None;
+        }
+        let name = seg.name.name.as_str();
+        if let Some(a) = self.local_var_array.get(name) {
+            return Some((*a.regs.first()?, a.elem_w));
+        }
+        self.local_array_regs.get(name).map(|b| (b.base, b.width))
+    }
+
+    /// §7.4.1: the packed dimensions of an element of the local unpacked
+    /// array `h` that a select into it must place, as `elem_packed_dims`
+    /// gives them for a design array. None for an element whose selects are
+    /// plain bit positions: a `[n-1:0]` vector, a packed struct, an enum.
+    /// The labels of a single range (`logic [0:7] q [2]`) are not known here.
+    fn local_array_elem_dims(&self, h: &HierarchicalIdentifier) -> Option<ElemPackedDims> {
+        let (first, width) = self.local_array_elem(h)?;
+        let dt = self.local_array_types.get(&first)?;
+        if let Some(dims) = crate::compiler::elaborate::packed_full_dims_chained(
+            dt,
+            self.params?,
+            self.typedef_types?,
+        ) && dims
+            .iter()
+            .try_fold(1u64, |n, (l, r)| n.checked_mul(l.abs_diff(*r) + 1))
+            == Some(u64::from(width))
+        {
+            // §7.4.1: the interpreter reads the sign of a named signed type.
+            let signed = signed_named_packed_elem_depth(dt, self.typedef_types?);
+            return Some((dims, signed.is_none()));
+        }
+        if self.decl_elem_width(dt).is_none_or(|ew| ew <= 1) && self.decl_has_offset_range(dt) {
+            return Some((vec![(i64::from(width) - 1, 0)], false));
+        }
+        // An array of packed structs or enums: the widths, not the labels.
+        let ew = self.decl_elem_width(dt).filter(|&ew| ew > 1 && ew < width)?;
+        width
+            .is_multiple_of(ew)
+            .then(|| (vec![(i64::from(width / ew) - 1, 0), (i64::from(ew) - 1, 0)], false))
+    }
+
+    /// §7.4.5, §11.6.1: the width of an element of a local unpacked array of
+    /// an integral type.
+    pub(super) fn local_array_elem_width(&self, h: &HierarchicalIdentifier) -> Option<u32> {
+        let (first, width) = self.local_array_elem(h)?;
+        let dt = self.local_array_types.get(&first)?;
+        (width > 0 && !self.decl_is_real(dt, None) && !self.decl_is_string(dt, None))
+            .then_some(width)
+    }
+
+    /// §7.4.1, §11.6.1: the width of the packed element that `base[index]`
+    /// selects inside an element of an unpacked array (`d[0][1]` on
+    /// `logic [1:0][8:0] d [2]` is 9 bits).
+    pub(super) fn unpacked_elem_select_width(
+        &self,
+        base: &Expression,
+        index: &Expression,
+    ) -> Option<u32> {
+        let (depth, (dims, _)) = self.unpacked_elem_select_depth(base, index)?;
+        let (_, idxs) = self.flatten_index_chain_exprs(base, index)?;
+        let bits: i64 = dims[idxs.len() - depth..]
+            .iter()
+            .map(|(l, r)| (l - r).abs() + 1)
+            .product();
+        u32::try_from(bits).ok()
     }
 
     /// §7.4.1: the packed dimensions of an element of the unpacked array
@@ -1014,6 +1095,14 @@ impl<'a> BytecodeCompiler<'a> {
         if self.names_inlined_local(h) {
             return false;
         }
+        let needs = |d: &(i64, i64)| d.0 < d.1 || d.0.min(d.1) != 0;
+        if self.local_array_elem(h).is_some() {
+            return self
+                .local_array_elem_dims(h)
+                .is_some_and(|(dims, labelled)| {
+                    !labelled || dims.get(layers - 1).is_some_and(needs)
+                });
+        }
         let raw = Self::hier_raw_name(h);
         let leaf = h.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
         let Some(dims) = self
@@ -1029,7 +1118,6 @@ impl<'a> BytecodeCompiler<'a> {
                 || self.queue_vars.is_some_and(|s| s.contains(n))
                 || self.assoc_arrays.is_some_and(|m| m.contains_key(n))
         };
-        let needs = |d: &(i64, i64)| d.0 < d.1 || d.0.min(d.1) != 0;
         if is_coll(raw.as_str()) || is_coll(leaf) {
             // The exact unpacked depth is not knowable here — be
             // conservative: any mapping dim forces the AST path.
@@ -1064,6 +1152,10 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &cur.kind else {
             return None;
         };
+        if self.local_array_elem(h).is_some() {
+            let (dims, labelled) = self.local_array_elem_dims(h)?;
+            return dims.get(layers.checked_sub(1)?).filter(|_| labelled).copied();
+        }
         let dims = self.packed_full_dims_of(h)?;
         if layers == 0 {
             return dims.first().copied();
@@ -1157,15 +1249,19 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &cur.kind else {
             return None;
         };
-        if self.formal_struct_member(cur).is_some()
-            || self.frame_bound_target(base)
-            || self.is_assoc_target(h)
-            || self.collection_store_denied(h)
+        let local = self.local_array_elem(h).map(|(_, w)| w);
+        if local.is_none()
+            && (self.formal_struct_member(cur).is_some()
+                || self.frame_bound_target(base)
+                || self.is_assoc_target(h)
+                || self.collection_store_denied(h))
         {
             return None;
         }
         // Unpacked indices come first and select a whole stored element.
-        let (depth, total) = if let Some((_, shape)) = self.arrays_2d_entry(h) {
+        let (depth, total) = if let Some(w) = local {
+            (1, w)
+        } else if let Some((_, shape)) = self.arrays_2d_entry(h) {
             (2, shape.2)
         } else if self.is_multi_dim_array(h) {
             return None;
@@ -1188,7 +1284,11 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return None;
         }
-        let (dims, labelled) = self.elem_packed_dims(h, Some(total))?;
+        let (dims, labelled) = if local.is_some() {
+            self.local_array_elem_dims(h)?
+        } else {
+            self.elem_packed_dims(h, Some(total))?
+        };
         // Without the declared labels only the widths are known, which is
         // enough for the outermost dimension of a variable — its select
         // arms assume `[N-1:0]` already — but not to place a deeper slice.

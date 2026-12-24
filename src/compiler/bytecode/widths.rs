@@ -1159,7 +1159,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Index { expr: base, .. } if self.local_select_elem_width(base).is_some() => {
                 self.local_select_elem_width(base).unwrap_or(1)
             }
-            ExprKind::Index { expr: base, .. } => match &base.kind {
+            ExprKind::Index { expr: base, index } => match &base.kind {
                 // An index select is ONE BIT only when the base is a plain
                 // vector. A packed-array element has its element width — and
                 // so does an UNPACKED-array element, which this arm used to
@@ -1169,14 +1169,19 @@ impl<'a> BytecodeCompiler<'a> {
                 // once its enclosing block compiled. The sibling of the
                 // `expr_max_width returned 1 for every index select` bug fixed
                 // in the simulator earlier — same disease, other table.
+                // A local array held in registers is in none of the design's
+                // tables: `(q[0] + q[1]) >> 7` was added at one bit.
                 ExprKind::Ident(hier) => self
-                    .local_coll_elem_of(hier)
-                    .map(|(w, _)| w)
-                    .or_else(|| self.packed_elem_width_of(hier))
+                    .local_array_elem_width(hier)
+                    .or_else(|| self.local_coll_elem_of(hier).map(|(w, _)| w))
+                    // Before the packed element width, which is that of one
+                    // packed element inside it (`d[0]` on
+                    // `logic [1:0][8:0] d [2]` is 18 bits, not 9).
                     .or_else(|| {
                         self.lookup_array_name(hier)
                             .and_then(|n| self.arrays.get(&n).map(|&(_, _, w)| w))
                     })
+                    .or_else(|| self.packed_elem_width_of(hier))
                     .or_else(|| {
                         self.lookup_array_name(hier)
                             .and_then(|n| self.assoc_elem_widths.and_then(|m| m.get(&n).copied()))
@@ -1207,9 +1212,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // the element type's width. Sized as 1 bit, a compare
                 // with a narrower operand (`mv[0][0] == -1`) extended that
                 // operand only to 32 bits (§11.6.1, §11.8.2) and was false.
+                // Past the unpacked dimensions an index takes a packed
+                // element (`d[0][1]` on `logic [1:0][8:0] d [2]`).
                 ExprKind::Index { expr: root, .. } => self
                     .member_coll_elem_index_width(root)
                     .or_else(|| self.multi_dim_unpacked_elem_width(expr).filter(|&w| w > 0))
+                    .or_else(|| self.unpacked_elem_select_width(base, index))
                     .unwrap_or(1),
                 // `this.base[i]`: the same width sources as the bare
                 // spelling, in the same order — multi-dim packed dims

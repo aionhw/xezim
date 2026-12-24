@@ -1217,6 +1217,9 @@ pub struct BytecodeCompiler<'a> {
     /// that `local_kinds` does not type (`bit [3:0][7:0]`, a packed struct
     /// of `bit` members); `emit_local_fit` drops their x and z.
     two_state_packed_locals: HashSet<RegId>,
+    /// The declared element type of each local unpacked array held in
+    /// registers, by its first register.
+    local_array_types: HashMap<RegId, crate::ast::types::DataType>,
     /// Loop variables bound to COMPILE-TIME constants by the unroller. Read
     /// before every other name source, so `state[col*4]` folds to a constant
     /// index while `col` is unrolled.
@@ -1555,6 +1558,7 @@ impl<'a> BytecodeCompiler<'a> {
             local_var_struct_elems: HashMap::default(),
             local_packed_types: HashMap::default(),
             two_state_packed_locals: HashSet::default(),
+            local_array_types: HashMap::default(),
             cast_widths: None,
             dotted_ident_sign: HashMap::default(),
             named_elem_depth: HashMap::default(),
@@ -2013,6 +2017,9 @@ impl<'a> BytecodeCompiler<'a> {
         }
         if !self.local_packed_types.is_empty() {
             self.local_packed_types.remove(&r);
+        }
+        if !self.local_array_types.is_empty() {
+            self.local_array_types.remove(&r);
         }
         if !self.method_shadowing_regs.is_empty() {
             self.method_shadowing_regs.remove(&r);

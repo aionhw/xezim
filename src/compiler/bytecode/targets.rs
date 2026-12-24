@@ -1381,7 +1381,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // labels count ELEMENTS of the next dimension; the arms below
                 // place bit ranges. The packed path scales them, else the
                 // interpreter's store does.
-                if !matches!(expr.kind, ExprKind::Ident(_)) && self.part_select_elem(expr).is_some()
+                if !matches!(expr.kind, ExprKind::Ident(_))
+                    && !self.frame_bound_target(expr)
+                    && self.part_select_elem(expr).is_some()
                 {
                     if self.try_packed_path_nba(lhs, val_reg) {
                         return true;
@@ -3231,7 +3233,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // place bit ranges (`assign a[0][5:0] = b` on
                 // `logic [3:0][5:0][7:0] a` wrote bits 5..0 of `a[0]`). The
                 // packed path scales them, else the interpreter's store does.
-                if !matches!(expr.kind, ExprKind::Ident(_)) && self.part_select_elem(expr).is_some()
+                if !matches!(expr.kind, ExprKind::Ident(_))
+                    && !self.frame_bound_target(expr)
+                    && self.part_select_elem(expr).is_some()
                 {
                     if self.try_packed_path_blocking(lhs, val_reg) {
                         return true;

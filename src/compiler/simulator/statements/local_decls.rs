@@ -1195,6 +1195,16 @@ impl Simulator {
                         );
                         class_metadata!(self.array_local_packed_dims, insert(d.name.name.clone()));
                     }
+                    // §7.4.1: a single range other than `[n-1:0]` labels the
+                    // element's bits (`q[0][0]` is the top bit of an element
+                    // of `logic [0:7] q [2]`).
+                    _ if let Some(range) = self.lone_offset_range(data_type) => {
+                        class_metadata!(
+                            self.module.packed_full_dims,
+                            insert(d.name.name.clone(), vec![range])
+                        );
+                        class_metadata!(self.array_local_packed_dims, insert(d.name.name.clone()));
+                    }
                     // Only a name this arm registered can hold a stale
                     // geometry: the common array local pays no lookup.
                     _ if !self.array_local_packed_dims.is_empty()

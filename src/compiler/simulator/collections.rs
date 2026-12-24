@@ -5901,7 +5901,7 @@ impl Simulator {
             .module
             .packed_full_dims
             .get(bare)
-            .filter(|d| d.len() > 1)
+            .filter(|d| d.len() > 1 || self.array_local_packed_dims.contains(bare))
             .cloned()
         {
             class_metadata!(

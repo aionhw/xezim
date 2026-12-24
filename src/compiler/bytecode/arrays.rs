@@ -167,6 +167,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
             regs.push(r);
         }
+        self.local_array_types.insert(regs[0], data_type.clone());
         self.local_var_array.insert(
             name.to_string(),
             LocalArrayBind {
