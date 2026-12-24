@@ -134,3 +134,21 @@ fn module_top_blocking_wait_task_is_the_reference() {
         msgs
     );
 }
+
+/// IEEE 1800 §24.3. Nested program initials sample after module NBA updates.
+#[test]
+fn nested_program_sees_module_nba() {
+    let src = r#"
+module top;
+  bit flag;
+  initial flag <= 1;
+  program automatic p;
+    initial $display("REACTIVE %0d", flag);
+  endprogram
+  initial #1 $finish;
+endmodule
+"#;
+    let sim = simulate(src, 10).expect("simulate nested program");
+    let lines = messages(&sim);
+    assert!(lines.iter().any(|m| m == "REACTIVE 1"), "{lines:?}");
+}
