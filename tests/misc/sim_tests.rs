@@ -1165,7 +1165,7 @@ fn test_sv2023_unique0_case_multi_match_warns() {
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
         all.iter()
-            .any(|m| m.contains("§12.5.3") && m.contains("unique0")),
+            .any(|m| m.contains("unique0") && m.contains("violation") && m.contains("multiple")),
         "missing violation: {:?}",
         all
     );
@@ -1193,7 +1193,7 @@ fn test_sv2023_unique_case_no_match_warns() {
     );
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
-        all.iter().any(|m| m.contains("no item matched")),
+        all.iter().any(|m| m.contains("no item matches")),
         "missing violation: {:?}",
         all
     );
@@ -1255,7 +1255,7 @@ fn test_sv2023_priority_case_no_match_warns() {
     );
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
-        all.iter().any(|m| { m.contains("§12.5.3") && m.contains("priority") && m.contains("no item") }),
+        all.iter().any(|m| { m.contains("priority") && m.contains("no item matches") }),
         "missing priority no-match violation: {:?}",
         all
     );
@@ -1281,7 +1281,7 @@ fn test_sv2023_unique_if_overlap_warns() {
     );
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
-        all.iter().any(|m| { m.contains("§12.4.2") && m.contains("unique") && m.contains("multiple") }),
+        all.iter().any(|m| { m.contains("unique") && m.contains("multiple") }),
         "missing unique-if overlap violation: {:?}",
         all
     );
@@ -1344,7 +1344,7 @@ fn test_sv2023_unique_if_no_match_warns() {
     );
     let all: Vec<&str> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert!(
-        all.iter().any(|m| { m.contains("§12.4.2") && m.contains("unique") && m.contains("no condition") }),
+        all.iter().any(|m| { m.contains("unique") && m.contains("no condition matches") }),
         "missing unique-if no-match violation: {:?}",
         all
     );
@@ -1586,7 +1586,7 @@ fn test_sv2023_unique_if_persistent_violation_and_process_isolation() {
         .output
         .iter()
         .map(|o| o.message.as_str())
-        .filter(|m| m.contains("§12.4.2"))
+        .filter(|m| m.contains("unique") && m.contains("violation"))
         .collect();
     assert_eq!(
         violations.len(),

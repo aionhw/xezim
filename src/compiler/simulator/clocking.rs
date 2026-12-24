@@ -1332,7 +1332,7 @@ impl Simulator {
     pub(super) fn flush_deferred_reports(&mut self, pid: usize) {
         self.deferred_asserts.retain(|report| report.pid != pid);
         if !self.pending_unique_violations.is_empty() {
-            self.pending_unique_violations.retain(|(p, _)| *p != pid);
+            self.pending_unique_violations.retain(|(p, _, _, _)| *p != pid);
         }
     }
 
@@ -1524,23 +1524,35 @@ impl Simulator {
     /// IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: queue a unique/unique0/priority
     /// violation report on the currently executing process's pending queue.
     /// It matures in the Observed region of the current time step unless a
-    /// flush point on `self.current_pid` clears it first.
-    pub(super) fn queue_unique_violation(&mut self, message: String) {
+    /// flush point on `self.current_pid` clears it first. `span` is the source
+    /// span of the offending if/case statement, which the report names.
+    pub(super) fn queue_unique_violation(
+        &mut self,
+        span: crate::ast::Span,
+        message: String,
+        atype: u8,
+    ) {
         self.pending_unique_violations
-            .push((self.current_pid, message));
+            .push((self.current_pid, span, message, atype));
     }
 
     /// IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: mature all pending
     /// unique/unique0/priority violation reports in the Observed region,
-    /// emitting each via `record_output` and clearing the queue. Once matured,
-    /// a report can no longer be flushed.
+    /// emitting each to stderr (like the reference simulator's vsim-8315 /
+    /// vsim-8360 warnings) and clearing the queue. Once matured, a report can
+    /// no longer be flushed.
     pub(super) fn drain_pending_unique_violations(&mut self) {
         if self.pending_unique_violations.is_empty() {
             return;
         }
         let pending = std::mem::take(&mut self.pending_unique_violations);
-        for (_pid, msg) in pending {
-            self.record_output(msg);
+        for (_pid, span, msg, _atype) in pending {
+            let loc = self
+                .span_file_line_in(span, None)
+                .map(|l| format!("{l}: "))
+                .unwrap_or_default();
+            self.record_output(format!("{loc}{msg}"));
+            eprintln!("{loc}{msg}");
         }
     }
 

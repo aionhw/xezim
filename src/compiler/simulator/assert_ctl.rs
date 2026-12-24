@@ -564,6 +564,19 @@ impl Simulator {
             }
         }
         self.deferred_asserts = kept;
+        // §20.12/§12.4.2.1: Kill also discards pending unique/unique0/
+        // priority violation reports of the selected assertion types that
+        // have not yet matured (they are still in the process queue).
+        if !self.pending_unique_violations.is_empty() {
+            let id = CtlIdent {
+                scope: self.instance_relative_scope(&self.m_path()),
+                label: None,
+                atype: e.atype,
+                dtype: DT_ASSERT,
+            };
+            self.pending_unique_violations
+                .retain(|(_, _, _, at)| !c.selects(e, &id) || *at != e.atype);
+        }
         for i in killed {
             // Each attempt discarded is a cbAssertionKill (Clause 39.4.2).
             self.vpi_assert_kill_site(i, None);

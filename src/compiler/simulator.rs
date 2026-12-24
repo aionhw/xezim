@@ -1632,7 +1632,7 @@ pub struct Simulator {
     /// violation reports awaiting maturity in the Observed region. Each entry
     /// is `(pid, message)` so a flush point on `pid` discards only that
     /// process's pending reports.
-    pending_unique_violations: Vec<(usize, String)>,
+    pending_unique_violations: Vec<(usize, crate::ast::Span, String, u8)>,
     /// §20.12: an assertion control is in force (the control log is not
     /// empty); every assertion path tests only this until then.
     assert_ctl_on: bool,

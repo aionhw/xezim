@@ -1222,14 +1222,19 @@ impl<'a> BytecodeCompiler<'a> {
                 ..
             } => {
                 // §12.5.3 (by way of §12.4.2): a unique/unique0/priority-if's
-                // violation check (overlap / no-true-with-no-else) is reported
-                // via the simulator pre-pass on the interpreted path (see
-                // `report_unique_priority_if`). The qualifier is not lowered
-                // here, but a hot `unique if` in a flop-driven compiled method
-                // must not drag the whole method (or itself) to the AST
-                // interpreter — the perf shape guard requires `fallbacks == 0`.
-                // So compile it as an ordinary conditional; the pre-pass fires
-                // only when the method runs interpreted.
+                // violation check (overlap / no-true-with-no-else) is emitted
+                // only by the AST interpreter's pre-pass. In an
+                // `always_comb`-family block (settling path) the statement must
+                // run interpreted so the report fires, so it bails to a
+                // per-statement StmtFallback — safe, because comb-block
+                // fallbacks do not count against the edge path's `fallbacks=`
+                // shape guard. In a clocked/edge or function method the
+                // qualifier is not lowered here and the statement stays
+                // compiled (hot `unique case`/`unique if` decoders must keep
+                // the perf shape green at zero fallbacks).
+                if unique_priority.is_some() && self.comb_block {
+                    return false;
+                }
                 let _ = unique_priority;
                 // §12.6 `if (e matches p)` / `if (... &&& ...)` binds the
                 // pattern's `.name`s for the then-branch. That needs the AST
@@ -1272,13 +1277,17 @@ impl<'a> BytecodeCompiler<'a> {
                 ..
             } => {
                 // §12.5.3: the unique/unique0/priority violation checks for a
-                // `case` live in the interpreter, running only when the
-                // statement is interpreted. As with the qualified-if arm, the
-                // qualifier is not lowered by the compiler and the statement
-                // must not fall back as a whole — the perf shape guard (a hot
-                // `unique casez` decoder) requires `fallbacks == 0`. Compile it
-                // as an ordinary case; the pre-pass reports overlaps and
-                // no-match only on the interpreted path.
+                // `case` live in the interpreter. In an `always_comb`-family
+                // body (settling path) the statement must run interpreted so
+                // the §12.5.3 report fires, so it bails to a per-statement
+                // StmtFallback (safe: comb-block fallbacks do not count against
+                // the edge path's `fallbacks=` shape guard). In a clocked/edge
+                // or function method the qualifier is not lowered and the
+                // statement stays compiled (the hot `unique casez` decoder in
+                // the riscv perf shape must compile at zero fallbacks).
+                if unique_priority.is_some() && self.comb_block {
+                    return false;
+                }
                 let _ = unique_priority;
                 // §12.5.4: `case inside` matches each item with the `inside`
                 // operator: a range by `>=`/`<=`, a value by `==?` (the

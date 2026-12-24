@@ -176,8 +176,7 @@ impl Simulator {
             };
             match &entry.item {
                 CombItem::AlwaysBlock { .. } => self.eval_ast_comb_entry(&entry),
-                CombItem::CompiledAlwaysBlock { compiled, .. } => {
-                    if self.always_inactive_any
+                CombItem::CompiledAlwaysBlock { compiled, .. } => {                    if self.always_inactive_any
                         && entry
                             .cold
                             .always_pid

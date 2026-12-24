@@ -54,7 +54,7 @@ use xezim_core::ast::expr::{
     BinaryOp, ExprKind, Expression, NumberBase, NumberLiteral, RangeKind, UnaryOp,
 };
 use xezim_core::ast::module::PortList;
-use xezim_core::ast::stmt::{ForInit, ProceduralContinuous, Statement, StatementKind};
+use xezim_core::ast::stmt::{ForInit, Pattern, ProceduralContinuous, Statement, StatementKind, UniquePriority};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, IntegerVectorType, Lifetime, PackedDimension,
     PortDirection, RealType, Signing, SimpleType, StructUnionKind, StructUnionType, TypeName,
@@ -544,6 +544,11 @@ struct Ck<'a> {
     /// Packages a check actually read (`self.env.packages`), so Phase 1 can skip
     /// re-running packages that never depend on other packages.
     read_packages: std::cell::Cell<bool>,
+    /// Pattern identifiers bound by an earlier clause of an enclosing
+    /// `&&&` cond_predicate chain (§12.6.2). A bound pattern variable shadows
+    /// an outer symbol of the same name in later clauses, so its subject type
+    /// is the bound pattern's, not the outer symbol's.
+    cond_binds: HashSet<String>,
     errs: Vec<String>,
 }
 
@@ -574,6 +579,7 @@ impl<'a> Ck<'a> {
             with_head: None,
             call_func: None,
             read_packages: std::cell::Cell::new(false),
+            cond_binds: HashSet::default(),
             errs: Vec::new(),
         }
     }
@@ -3397,6 +3403,14 @@ impl<'a> Ck<'a> {
                 }
                 _ => None,
             },
+            // IEEE 1800-2017 §6.16: a string is not an integral or real value
+            // and cannot be assigned to one without a cast (e.g. a `return
+            // string_var;` from a function returning int).
+            Ty::Int { .. } | Ty::Real { .. } if matches!(rt, Ty::Str) => Some(
+                "a string cannot be assigned to an integral or real variable without a cast \
+                 (IEEE 1800-2017 §6.16)"
+                    .into(),
+            ),
             _ => None,
         }
     }
@@ -3413,6 +3427,289 @@ impl<'a> Ck<'a> {
             return;
         }
         self.check_value(&lt, rv, || format!("'{}'", expr_name(lv)));
+    }
+
+    /// IEEE 1800-2023 §12.6 static legality of a `matches` pattern against a
+    /// subject of static type `st`. Reports a tagged-union pattern whose tag is
+    /// not a member of `st` (or that is used against a non-tagged-union
+    /// subject), a constant-expression pattern of real type (§12.6 requires
+    /// constant patterns to be of an integral type), and an identifier bound in
+    /// two positions of one pattern (§12.6.1).
+    fn check_pattern_against(&mut self, subject: &Expression, pat: &Pattern, span: Span) {
+        // §12.6.1: within one pattern an identifier may not be bound twice.
+        let mut binds: Vec<String> = Vec::new();
+        self.collect_pattern_binds(pat, &mut binds);
+        let mut seen: HashMap<&str, ()> = HashMap::default();
+        for b in &binds {
+            if seen.insert(b.as_str(), ()).is_some() {
+                self.report(
+                    span,
+                    format!(
+                        "pattern identifier '{b}' is bound in more than one position of a \
+                         single pattern (IEEE 1800-2023 §12.6.1)"
+                    ),
+                );
+                break;
+            }
+        }
+        let subject_ty = self.ty_of(subject);
+        let st = subject_ty.flat();
+        // §12.6.2: a bare identifier subject that a preceding `&&&` clause
+        // bound as a pattern variable is that bound value, not the outer symbol
+        // of the same name — its static type is the bound pattern's, which this
+        // pass cannot resolve, so the tag/subject agreement is left lenient.
+        let cond_shadowed = match &peel_parens(subject).kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+                self.cond_binds.contains(&h.path[0].name.name)
+            }
+            _ => false,
+        };
+        self.check_pattern_arm(&st, pat, span, cond_shadowed);
+    }
+
+    fn collect_pattern_binds(&self, pat: &Pattern, out: &mut Vec<String>) {
+        match pat {
+            Pattern::Binding(id) => out.push(id.name.clone()),
+            Pattern::Tagged { inner: Some(ip), .. } => self.collect_pattern_binds(ip, out),
+            Pattern::Struct(members) => {
+                for (_, sub) in members {
+                    self.collect_pattern_binds(sub, out);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Walk a clause (or nested `&&&` chain) of a cond_predicate, returning the
+    /// set of pattern identifiers it binds as visible to subsequent clauses.
+    fn walk_cond_clause(&mut self, e: &Expression) -> HashSet<String> {
+        match &e.kind {
+            ExprKind::Binary { op: BinaryOp::CondAnd, left, right } => {
+                let lb = self.walk_cond_clause(left);
+                let saved = self.cond_binds.clone();
+                self.cond_binds.extend(lb.iter().cloned());
+                self.walk_value(right, true);
+                let rb = self.binds_in(right);
+                self.cond_binds = saved;
+                lb.union(&rb).cloned().collect()
+            }
+            _ => {
+                self.walk_value(e, true);
+                self.binds_in(e)
+            }
+        }
+    }
+
+    /// The set of pattern identifiers bound by any `matches` clause inside
+    /// `e` (the cond_predicate operands themselves are `e matches p`).
+    fn binds_in(&self, e: &Expression) -> HashSet<String> {
+        let mut out = HashSet::default();
+        visit_expr(e, &mut |x| {
+            if let ExprKind::Matches { pattern, .. } = &x.kind {
+                let mut vb = Vec::new();
+                self.collect_pattern_binds(pattern, &mut vb);
+                for b in vb {
+                    out.insert(b);
+                }
+            }
+        });
+        out
+    }
+
+    /// The root identifier name of `array` (e.g. `arr` in `arr[i]`), used to
+    /// enforce §12.7.3's ban on a foreach loop variable sharing the array's
+    /// identifier.
+    fn array_root_name(&self, e: &Expression) -> Option<String> {
+        let mut cur = peel_parens(e);
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => cur = peel_parens(expr),
+                ExprKind::RangeSelect(bx_range_select) => {
+                    cur = peel_parens(&bx_range_select.expr);
+                }
+                ExprKind::MemberAccess(bx_member_access) => cur = peel_parens(&bx_member_access.expr),
+                ExprKind::Ident(h) => return h.path.last().map(|s| s.name.name.clone()),
+                _ => return None,
+            }
+        }
+    }
+
+    /// Scan a foreach body for a write (blocking/nonblocking assignment,
+    /// increment/decrement, operator-assign expression) to one of the
+    /// loop-index variables, which §12.7.3 makes read-only.
+    fn check_foreach_index_writes(&mut self, st: &Statement, idx: &[String]) {
+        match &st.kind {
+            StatementKind::BlockingAssign { lvalue, .. }
+            | StatementKind::NonblockingAssign { lvalue, .. } => {
+                if self.expr_writes_index(lvalue, idx) {
+                    self.report(
+                        lvalue.span,
+                        "the foreach loop index is read-only and cannot be assigned in the \
+                         body (IEEE 1800-2023 §12.7.3)"
+                            .into(),
+                    );
+                }
+            }
+            StatementKind::Expr(e) => self.expr_scan_writes_index(e, idx),
+            StatementKind::If { then_stmt, else_stmt, .. } => {
+                self.check_foreach_index_writes(then_stmt, idx);
+                if let Some(e) = else_stmt {
+                    self.check_foreach_index_writes(e, idx);
+                }
+            }
+            StatementKind::Case { items, .. } => {
+                for it in items {
+                    self.check_foreach_index_writes(&it.stmt, idx);
+                }
+            }
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                for s in stmts {
+                    self.check_foreach_index_writes(s, idx);
+                }
+            }
+            StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::TimingControl { stmt: body, .. }
+            | StatementKind::Wait { stmt: body, .. } => {
+                self.check_foreach_index_writes(body, idx);
+            }
+            StatementKind::For { body, .. } => self.check_foreach_index_writes(body, idx),
+            StatementKind::Foreach { body, .. } => self.check_foreach_index_writes(body, idx),
+            _ => {}
+        }
+    }
+
+    /// Expression-level scan for an assignment/increment of a loop index.
+    fn expr_scan_writes_index(&mut self, e: &Expression, idx: &[String]) {
+        let idx: Vec<String> = idx.iter().map(|s| s.to_string()).collect();
+        let sm = self;
+        visit_expr(e, &mut |x| match &x.kind {
+            ExprKind::AssignExpr { lvalue, .. } => {
+                if sm.expr_writes_index(lvalue, &idx) {
+                    sm.report(
+                        lvalue.span,
+                        "the foreach loop index is read-only and cannot be assigned in the \
+                         body (IEEE 1800-2023 §12.7.3)"
+                            .into(),
+                    );
+                }
+            }
+            ExprKind::Unary {
+                op:
+                    UnaryOp::PreIncr
+                    | UnaryOp::PreDecr
+                    | UnaryOp::PostIncr
+                    | UnaryOp::PostDecr,
+                operand,
+            } => {
+                if sm.expr_writes_index(operand, &idx) {
+                    sm.report(
+                        operand.span,
+                        "the foreach loop index is read-only and cannot be assigned in the \
+                         body (IEEE 1800-2023 §12.7.3)"
+                            .into(),
+                    );
+                }
+            }
+            _ => {}
+        });
+    }
+
+    /// Whether an lvalue chain is rooted at one of the loop-index variables.
+    /// Whether the lvalue is exactly one of the loop-index variables. Only a
+    /// bare write of the index itself is illegal (§12.7.3); a member write
+    /// through a handle-keyed loop var (`succ.m_state = …`) or an element
+    /// write (`arr[i] = …`) touches the object/element, not the index, so it
+    /// stays legal.
+    fn expr_writes_index(&self, e: &Expression, idx: &[String]) -> bool {
+        matches!(
+            peel_parens(e).kind,
+            ExprKind::Ident(ref h)
+                if !h.path.is_empty()
+                    && h.path[0].selects.is_empty()
+                    && idx.iter().any(|n| n == &h.path[0].name.name)
+        )
+    }
+
+    fn check_pattern_arm(&mut self, st: &Ty, pat: &Pattern, span: Span, cond_shadowed: bool) {
+        match pat {
+            Pattern::Wildcard | Pattern::Binding(_) => {}
+            Pattern::Expr(e) => {
+                // §12.6: a constant expression used as a pattern shall be of
+                // an integral type.
+                if matches!(self.ty_of(e), Ty::Real { .. }) {
+                    self.report(
+                        span,
+                        "a constant expression pattern shall be of an integral type \
+                         (IEEE 1800-2023 §12.6)"
+                            .into(),
+                    );
+                }
+            }
+            Pattern::Tagged { tag, inner } => {
+                let member_ty = if let Ty::Struct(s) = st
+                    && s.tagged
+                {
+                    s.members
+                        .iter()
+                        .find(|(n, _)| *n == tag.name)
+                        .map(|(_, t)| t.clone())
+                } else {
+                    None
+                };
+                match member_ty {
+                    Some(mt) => {
+                        if let Some(ip) = inner {
+                            self.check_pattern_arm(&mt, ip, span, false);
+                        }
+                    }
+                    None => {
+                        // Only object when the subject type is statically known
+                        // to be a tagged union that lacks the member, or is a
+                        // known non-tagged union. An unresolvable type (e.g. a
+                        // nested typedef) is left to the runtime — lenient. A
+                        // subject shadowed as a pattern variable by an earlier
+                        // `&&&` clause (§12.6.2) also has an unknowable static
+                        // type here (the bound pattern's), so it is lenient too.
+                        if !(matches!(st, Ty::Unknown)) && !cond_shadowed {
+                            let subject = match st {
+                                Ty::Struct(_) => format!(
+                                    "type {} (member '{}' absent)",
+                                    st.describe(),
+                                    tag.name
+                                ),
+                                _ => format!("non-tagged-union {}", st.describe()),
+                            };
+                            self.report(
+                                span,
+                                format!(
+                                    "cannot match 'tagged {}' against {subject}: the pattern \
+                                     and subject types do not agree (IEEE 1800-2023 §12.6)",
+                                    tag.name
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            Pattern::Struct(members) => {
+                // Resolve each listed member's type when the subject is a
+                // struct we can name; otherwise skip (lenient) so positive
+                // cases never report.
+                if let Ty::Struct(s) = st {
+                    for (name, sub) in members {
+                        let mt = name
+                            .as_ref()
+                            .and_then(|id| s.members.iter().find(|(n, _)| *n == id.name))
+                            .map(|(_, t)| t.clone())
+                            .unwrap_or_else(|| st.clone());
+                        self.check_pattern_arm(&mt, sub, span, false);
+                    }
+                }
+            }
+        }
     }
 
     /// §13.5: argument binding — too many or unbound arguments, and an input
@@ -3671,6 +3968,20 @@ impl<'a> Ck<'a> {
                 }
                 self.walk_value(operand, true);
             }
+            ExprKind::Binary { op: BinaryOp::CondAnd, left, right } => {
+                // §12.6.2: sequential-conjunction `&&&`: each clause may bind
+                // pattern variables visible to the clauses after it. Walk the
+                // chain left-to-right, threading those bindings so a later
+                // `e matches p` with an identifier subject named by a bound
+                // variable types it as the bound pattern (lenient) rather than
+                // as the outer symbol.
+                let saved = self.cond_binds.clone();
+                let left_binds = self.walk_cond_clause(left);
+                let merged: HashSet<String> = saved.union(&left_binds).cloned().collect();
+                self.cond_binds = merged;
+                self.walk_value(right, true);
+                self.cond_binds = saved;
+            }
             ExprKind::Binary { left, right, .. } => {
                 self.walk_value(left, true);
                 self.walk_value(right, true);
@@ -3716,6 +4027,10 @@ impl<'a> Ck<'a> {
                 self.with_head = saved_wh;
                 self.walk_value(filter, true);
                 self.check_wildcard_with_clause(expr, filter, e.span);
+            }
+            ExprKind::Matches { expr, pattern } => {
+                self.walk_value(expr, true);
+                self.check_pattern_against(expr, pattern, e.span);
             }
             ExprKind::SystemCall(bx_system_call1) => { let args = &bx_system_call1.args; args.iter().for_each(|x| self.walk_value(x, true)) },
             _ => {}
@@ -5544,13 +5859,50 @@ impl<'a> Ck<'a> {
             } => {
                 self.walk_expr(condition);
                 self.walk_stmt(then_stmt);
-                if let Some(e) = else_stmt {
-                    self.walk_stmt(e);
+                if let Some(es) = else_stmt {
+                    // §12.4.2: a unique/unique0/priority qualifier applies to
+                    // the whole if-else-if chain and may not appear after any
+                    // else of that chain.
+                    if let StatementKind::If {
+                        unique_priority: Some(up),
+                        ..
+                    } = &es.kind
+                    {
+                        let name = match up {
+                            UniquePriority::Unique => "unique",
+                            UniquePriority::Unique0 => "unique0",
+                            UniquePriority::Priority => "priority",
+                        };
+                        self.report(
+                            es.span,
+                            format!(
+                                "'{name}' cannot qualify an if that follows an else of an \
+                                 if-else-if chain (IEEE 1800-2023 §12.4.2)"
+                            ),
+                        );
+                    }
+                    self.walk_stmt(es);
                 }
             }
             StatementKind::Case { expr, items, .. } => {
                 self.walk_expr(expr);
+                let mut seen_default = false;
                 for it in items {
+                    // IEEE 1800-2023 §12.5: more than one default item in a
+                    // case is illegal (applies to the ordinary, `inside`, and
+                    // `matches` case-item forms alike).
+                    if it.is_default && seen_default {
+                        self.report(
+                            it.span,
+                            "only one default item is allowed in a case statement \
+                             (IEEE 1800-2023 §12.5)"
+                                .into(),
+                        );
+                    }
+                    seen_default = seen_default || it.is_default;
+                    if let Some(p) = &it.pattern {
+                        self.check_pattern_against(expr, p, it.span);
+                    }
                     self.walk_stmt(&it.stmt);
                 }
             }
@@ -5561,6 +5913,20 @@ impl<'a> Ck<'a> {
                 body,
             } => {
                 self.push();
+                // §12.7.1: in a for-loop initialization, either all of the
+                // control variables or none of them shall be declared in the
+                // loop; mixing an assignment to an existing variable with a
+                // loop-local declaration is illegal.
+                if init.iter().any(|i| matches!(i, ForInit::VarDecl { .. }))
+                    && init.iter().any(|i| matches!(i, ForInit::Assign { .. }))
+                {
+                    self.report(
+                        s.span,
+                        "a for-loop initialization may not mix a declaration with an \
+                         assignment to an existing variable (IEEE 1800-2023 §12.7.1)"
+                            .into(),
+                    );
+                }
                 for i in init {
                     match i {
                         ForInit::VarDecl {
@@ -5578,8 +5944,13 @@ impl<'a> Ck<'a> {
                 if let Some(c) = condition {
                     self.walk_expr(c);
                 }
+                // §12.7.1: a for-loop step may be an operator assignment, an
+                // increment/decrement expression, or a function call, including
+                // one to a void function. Walk each step as a statement-shaped
+                // expression (value=false) so a void call is not rejected, while
+                // assignments still check their RHS.
                 for e in step {
-                    self.walk_expr(e);
+                    self.walk_value(e, false);
                 }
                 self.walk_stmt(body);
                 self.pop();
@@ -5602,9 +5973,35 @@ impl<'a> Ck<'a> {
                     }
                 }
                 self.push();
+                let var_names: Vec<(&str, Span)> = vars
+                    .iter()
+                    .flatten()
+                    .map(|v| (v.name.as_str(), v.span))
+                    .collect();
                 for v in vars.iter().flatten() {
                     self.declare_value(&v.name, Ty::Unknown);
                     self.mark_auto(&v.name);
+                }
+                // §12.7.3: a loop variable must not share the identifier of
+                // the array it iterates over.
+                if let Some(arr_name) = self.array_root_name(array) {
+                    for (vn, vspan) in &var_names {
+                        if *vn == arr_name {
+                            self.report(
+                                *vspan,
+                                format!(
+                                    "foreach loop variable '{arr_name}' is the same identifier \
+                                     as the array it iterates over (IEEE 1800-2023 §12.7.3)"
+                                ),
+                            );
+                        }
+                    }
+                }
+                // §12.7.3: the implicitly-declared loop index is read-only;
+                // writing it in the body is illegal.
+                if !var_names.is_empty() {
+                    let idx: Vec<String> = var_names.iter().map(|(n, _)| (*n).to_string()).collect();
+                    self.check_foreach_index_writes(body, &idx);
                 }
                 self.walk_stmt(body);
                 self.pop();
@@ -5671,6 +6068,24 @@ impl<'a> Ck<'a> {
             }
             StatementKind::Typedef(td) => self.declare_typedef(td),
             StatementKind::ProceduralContinuous(pc) => self.check_proc_continuous(pc),
+            StatementKind::Return(None) => {
+                // IEEE 1800-2023 §12.8: a `return` in a function that returns
+                // a value shall have an expression; a bare `return` is legal
+                // only in a void function (or as `return;` leaves a
+                // non-returning branch of a value function — still illegal).
+                if let Some(rt) = self.ret.clone()
+                    && rt != Ty::Void
+                    && rt != Ty::Unknown
+                {
+                    self.report(
+                        s.span,
+                        format!(
+                            "return without a value in a function returning {} (IEEE 1800-2023 §12.8)",
+                            rt.describe()
+                        ),
+                    );
+                }
+            }
             StatementKind::Return(Some(e)) => {
                 let rt = self.ret.clone().unwrap_or(Ty::Unknown);
                 self.walk_rhs(&rt, e);
@@ -5720,10 +6135,13 @@ impl<'a> Ck<'a> {
         let saved_scoped = std::mem::replace(&mut self.scoped_body, !f.name.scopes.is_empty());
         self.push();
         self.check_const_dims(&f.name.name.name, &f.return_type, &[]);
+        // §8.7: a constructor does not return a value, so a bare `return;`
+        // (IEEE 1800-2023 §12.8) is legal in its body.
+        let is_ctor = f.name.name.name == "new";
         let rt = self.resolve(&f.return_type);
         self.walk_ports(&f.ports);
         // §13.4.1: the function name is a variable of the return type.
-        if rt != Ty::Void {
+        if !is_ctor && rt != Ty::Void {
             self.declare_value(&f.name.name.name, rt.clone());
             if self.auto_ctx {
                 self.mark_auto(&f.name.name.name);
@@ -5731,7 +6149,7 @@ impl<'a> Ck<'a> {
         }
         let saved = self
             .ret
-            .replace(if rt == Ty::Void { Ty::Unknown } else { rt });
+            .replace(if rt == Ty::Void || is_ctor { Ty::Unknown } else { rt });
         for s in &f.items {
             self.walk_stmt(s);
         }

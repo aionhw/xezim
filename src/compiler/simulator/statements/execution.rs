@@ -422,6 +422,7 @@ impl Simulator {
                         unique_priority.as_ref(),
                         condition,
                         else_stmt.as_deref(),
+                        stmt.span,
                     );
                 }
                 if self.eval_expr(condition).is_true() {
@@ -440,36 +441,63 @@ impl Simulator {
                 //   case (expr) matches <pattern> [&&& guard] : stmt ... endcase
                 // Distinguished by items carrying a `pattern`.
                 if items.iter().any(|i| i.pattern.is_some()) {
-                    self.exec_case_matches(expr, items);
+                    self.exec_case_matches(expr, items, &kind, unique_priority.as_ref(), stmt.span);
                     return;
                 }
                 let comparison = self.case_comparison(kind, expr, items);
                 // SV-2023: under unique/unique0/priority, pre-pass the items
                 // and emit a violation message if multiple match or (for
                 // unique/priority) none match without a default.
+                let mut matched_states: Option<Vec<bool>> = None;
+                // IEEE 1800-2023 §12.4.2/.2.1: under unique/unique0/priority,
+                // evaluate the items once (counting matches for the report) and
+                // reuse that evaluation for the value selection below, so each
+                // item formula is evaluated at most once (a `case inside` that
+                // calls functions must not call them twice — §12.5.4). A
+                // priority case acts on the first match, so once one is found
+                // the item scan stops (no overlap is reported for it; §12.5.3).
                 if sv_parser::is_sv2023()
                     && unique_priority.is_some()
                     && self.unique_check_enabled(unique_priority.as_ref())
                 {
+                    let mut matched = Vec::with_capacity(items.len());
                     let mut match_count = 0usize;
                     let mut has_default = false;
+                    let mut scan = true;
                     for item in items.iter() {
                         if item.is_default {
                             has_default = true;
+                            matched.push(false);
                             continue;
                         }
-                        for pat in &item.patterns {
-                            if self.case_item_matches(kind, &comparison, pat) {
+                        let mut any = false;
+                        if scan {
+                            for pat in &item.patterns {
+                                if self.case_item_matches(kind, &comparison, pat) {
+                                    any = true;
+                                    break;
+                                }
+                            }
+                            if any {
                                 match_count += 1;
-                                break;
+                                if matches!(unique_priority, Some(UniquePriority::Priority)) {
+                                    scan = false;
+                                }
                             }
                         }
+                        matched.push(any);
                     }
                     let qual = match unique_priority {
                         Some(UniquePriority::Unique) => "unique",
                         Some(UniquePriority::Unique0) => "unique0",
                         Some(UniquePriority::Priority) => "priority",
                         None => "",
+                    };
+                    let atype = match unique_priority {
+                        Some(UniquePriority::Unique) => 32,
+                        Some(UniquePriority::Unique0) => 64,
+                        Some(UniquePriority::Priority) => 128,
+                        None => 0,
                     };
                     // IEEE 1800-2023 §12.5.3: only unique/unique0 flag
                     // overlapping case_items; a priority-case acts on the first
@@ -478,10 +506,11 @@ impl Simulator {
                     if match_count > 1
                         && !matches!(unique_priority, Some(UniquePriority::Priority))
                     {
-                        self.queue_unique_violation(format!(
-                            "[SV-2023 §12.5.3] {} case: multiple items matched ({})",
-                            qual, match_count
-                        ));
+                        self.queue_unique_violation(stmt.span, format!(
+                            "Warning: {qual} case statement: multiple items match ({qual} \
+                             violation)",
+                            qual = qual
+                        ), atype);
                     } else if match_count == 0
                         && !has_default
                         && matches!(
@@ -489,25 +518,35 @@ impl Simulator {
                             Some(UniquePriority::Unique) | Some(UniquePriority::Priority)
                         )
                     {
-                        self.queue_unique_violation(format!(
-                            "[SV-2023 §12.5.3] {} case: no item matched and no default",
-                            qual
-                        ));
+                        self.queue_unique_violation(stmt.span, format!(
+                            "Warning: {qual} case statement: no item matches ({qual} \
+                             violation)",
+                            qual = qual
+                        ), atype);
                     }
+                    matched_states = Some(matched);
                 }
                 let mut matched = false;
-                for item in items.iter() {
+                for (i, item) in items.iter().enumerate() {
                     if item.is_default {
                         continue;
                     }
-                    for pat in &item.patterns {
-                        if self.case_item_matches(kind, &comparison, pat) {
-                            self.exec_statement(&item.stmt);
-                            matched = true;
-                            break;
+                    let hit = match &matched_states {
+                        Some(states) => states[i],
+                        None => {
+                            let mut any = false;
+                            for pat in &item.patterns {
+                                if self.case_item_matches(kind, &comparison, pat) {
+                                    any = true;
+                                    break;
+                                }
+                            }
+                            any
                         }
-                    }
-                    if matched {
+                    };
+                    if hit {
+                        self.exec_statement(&item.stmt);
+                        matched = true;
                         break;
                     }
                 }
@@ -3518,6 +3557,7 @@ impl Simulator {
         unique_priority: Option<&UniquePriority>,
         condition: &Expression,
         else_stmt: Option<&Statement>,
+        span: crate::ast::Span,
     ) {
         let mut true_count = 0usize;
         let mut has_final_else = false;
@@ -3564,10 +3604,17 @@ impl Simulator {
                 Some(UniquePriority::Priority) => "priority",
                 None => "",
             };
-            self.queue_unique_violation(format!(
-                "[SV-2023 §12.4.2] {} if: multiple conditions true ({})",
-                qual, true_count
-            ));
+            let atype = match unique_priority {
+                Some(UniquePriority::Unique) => 32,
+                Some(UniquePriority::Unique0) => 64,
+                Some(UniquePriority::Priority) => 128,
+                None => 0,
+            };
+            self.queue_unique_violation(span, format!(
+                "Warning: {qual} if statement: multiple conditions are true ({qual} \
+                 violation)",
+                qual = qual
+            ), atype);
         } else if true_count == 0
             && !has_final_else
             && matches!(
@@ -3581,10 +3628,16 @@ impl Simulator {
                 Some(UniquePriority::Priority) => "priority",
                 None => "",
             };
-            self.queue_unique_violation(format!(
-                "[SV-2023 §12.4.2] {} if: no condition matched and no else",
-                qual
-            ));
+            let atype = match unique_priority {
+                Some(UniquePriority::Unique) => 32,
+                Some(UniquePriority::Unique0) => 64,
+                Some(UniquePriority::Priority) => 128,
+                None => 0,
+            };
+            self.queue_unique_violation(span, format!(
+                "Warning: {qual} if statement: no condition matches ({qual} violation)",
+                qual = qual
+            ), atype);
         }
     }
 }

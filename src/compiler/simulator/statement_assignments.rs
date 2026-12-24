@@ -134,6 +134,7 @@ impl Simulator {
         val: &Value,
         dt: Option<&DataType>,
         pat: &Pattern,
+        kind: Option<&crate::ast::stmt::CaseKind>,
         binds: &mut Vec<(String, Value, Option<DataType>)>,
         storage_hint: Option<&str>,
     ) -> bool {
@@ -148,7 +149,15 @@ impl Simulator {
                 let tw = val.width.max(rhs.width).max(1);
                 let a = val.resize(tw);
                 let b = rhs.resize(tw);
-                a.case_eq(&b).is_true()
+                // §12.6.1: in a pattern-matching case, `casez` ignores z bits
+                // and `casex` ignores x and z bits during each bit comparison;
+                // an unqualified `case` compares them exactly.
+                let eq = match kind {
+                    Some(crate::ast::stmt::CaseKind::Casez) => a.casez_eq(&b),
+                    Some(crate::ast::stmt::CaseKind::Casex) => a.casex_eq(&b),
+                    _ => a.case_eq(&b),
+                };
+                eq.is_true()
             }
             Pattern::Tagged { tag, inner } => {
                 let Some(su) = dt.and_then(|d| self.resolve_tagged_su(d)) else {
@@ -166,7 +175,7 @@ impl Simulator {
                     None => true,
                     Some(ip) => {
                         let mv = self.extract_tagged_member_value(val, mw, &mdt, storage_hint);
-                        self.match_pattern_val(&mv, Some(&mdt), ip, binds, None)
+                        self.match_pattern_val(&mv, Some(&mdt), ip, kind, binds, None)
                     }
                 }
             }
@@ -212,7 +221,7 @@ impl Simulator {
                     };
                     fv.is_signed =
                         super::elaborate::is_type_signed_resolved(fdt, &self.module.typedef_types);
-                    if !self.match_pattern_val(&fv, Some(fdt), sub, binds, None) {
+                    if !self.match_pattern_val(&fv, Some(fdt), sub, kind, binds, None) {
                         return false;
                     }
                 }
@@ -228,6 +237,7 @@ impl Simulator {
         &mut self,
         subject: &Expression,
         pat: &Pattern,
+        kind: Option<&crate::ast::stmt::CaseKind>,
         binds: &mut Vec<(String, Value, Option<DataType>)>,
     ) -> bool {
         match pat {
@@ -239,7 +249,20 @@ impl Simulator {
                 true
             }
             Pattern::Tagged { tag, inner } => {
-                if let Some((hint, _, su)) = self.tagged_union_dt_of_expr(subject) {
+                // The subject is usually a named union value whose type is known
+                // statically, but it may also be a function call (e.g.
+                // `case (f(...)) matches tagged Num .n: ...`), whose return type
+                // resolves via call_return_datatype. Evaluate it once and decode
+                // the active tag.
+                let su_hint = self
+                    .tagged_union_dt_of_expr(subject)
+                    .map(|(hint, _, su)| (su, hint))
+                    .or_else(|| {
+                        let dt = self.call_return_datatype(subject)?;
+                        let su = self.resolve_tagged_su(&dt)?;
+                        Some((su, None))
+                    });
+                if let Some((su, hint)) = su_hint {
                     let v = if let Some(ref n) = hint {
                         self.get_local_or_signal(n)
                             .unwrap_or_else(|| self.eval_expr(subject))
@@ -259,13 +282,13 @@ impl Simulator {
                         Some(ip) => {
                             let mv =
                                 self.extract_tagged_member_value(&v, mw, &mdt, hint.as_deref());
-                            self.match_pattern_val(&mv, Some(&mdt), ip, binds, None)
+                            self.match_pattern_val(&mv, Some(&mdt), ip, kind, binds, None)
                         }
                     };
                 }
                 match self.subject_union_tag(subject) {
                     Some(cur) if cur == tag.name => match inner {
-                        Some(ip) => self.match_pattern_typed(subject, ip, binds),
+                        Some(ip) => self.match_pattern_typed(subject, ip, kind, binds),
                         None => true,
                     },
                     _ => false,
@@ -275,7 +298,15 @@ impl Simulator {
                 let a = self.eval_expr(subject);
                 let b = self.eval_expr(e);
                 let tw = a.width.max(b.width).max(1);
-                a.resize(tw).case_eq(&b.resize(tw)).is_true()
+                let a = a.resize(tw);
+                let b = b.resize(tw);
+                // §12.6.1: casez ignores z bits, casex ignores x and z bits.
+                let eq = match kind {
+                    Some(crate::ast::stmt::CaseKind::Casez) => a.casez_eq(&b),
+                    Some(crate::ast::stmt::CaseKind::Casex) => a.casex_eq(&b),
+                    _ => a.case_eq(&b),
+                };
+                eq.is_true()
             }
             // §12.6 structure pattern `'{a: .x, b: 3}`: members bind by name
             // when named, positionally otherwise.
@@ -285,7 +316,7 @@ impl Simulator {
                     && self.struct_members_ordered(subject).is_none()
                 {
                     let val = self.eval_expr(subject);
-                    return self.match_pattern_val(&val, Some(&dt), pat, binds, None);
+                    return self.match_pattern_val(&val, Some(&dt), pat, kind, binds, None);
                 }
                 let Some(ordered) = self.struct_members_ordered(subject) else {
                     return false;
@@ -299,7 +330,7 @@ impl Simulator {
                         None => ordered.get(i).map(|(_, e)| e.clone()),
                     };
                     let Some(t) = target else { return false };
-                    if !self.match_pattern_typed(&t, sub, binds) {
+                    if !self.match_pattern_typed(&t, sub, kind, binds) {
                         return false;
                     }
                 }
@@ -334,7 +365,7 @@ impl Simulator {
         binds: &mut Vec<(String, Value)>,
     ) -> bool {
         let mut typed = Vec::new();
-        let ok = self.match_pattern_typed(subject, pat, &mut typed);
+        let ok = self.match_pattern_typed(subject, pat, None, &mut typed);
         if ok {
             for (n, v, _) in typed {
                 binds.push((n, v));
@@ -528,7 +559,7 @@ impl Simulator {
             } = &clause.kind
             {
                 let mut binds = Vec::new();
-                if !self.match_pattern_typed(subj, pattern, &mut binds) {
+                if !self.match_pattern_typed(subj, pattern, None, &mut binds) {
                     self.pop_pattern_binding_frames(frames);
                     return (Value::zero(1), Vec::new());
                 }
@@ -558,16 +589,54 @@ impl Simulator {
 
     /// §12.6.1: run the first item whose pattern matches (and whose `&&&`
     /// guard holds), with its `.v` bindings in scope; else the `default` item.
-    pub(super) fn exec_case_matches(&mut self, subject: &Expression, items: &[CaseItem]) {
+    pub(super) fn exec_case_matches(
+        &mut self,
+        subject: &Expression,
+        items: &[CaseItem],
+        kind: &crate::ast::stmt::CaseKind,
+        unique_priority: Option<&crate::ast::stmt::UniquePriority>,
+        span: crate::ast::Span,
+    ) {
+        use crate::ast::stmt::UniquePriority;
+        // The case expression in a "matches" case is evaluated exactly once.
+        // A named/member subject is a cheap read (no re-evaluation), but a
+        // function-call subject would be re-invoked per item unless we hoist
+        // its evaluation here.
+        let hoisted: Option<(Value, Option<DataType>)> =
+            if matches!(&Self::unparen(subject).kind, ExprKind::Call(_)) {
+                let dt = self.call_return_datatype(subject);
+                Some((self.eval_expr(subject), dt))
+            } else {
+                None
+            };
+        // First pass: evaluate every item's pattern + guard exactly once,
+        // recording the passing verdicts (index + bindings) so the overlap /
+        // no-match report sees the true counts - the original loop returned on
+        // the first match and never reached the report block for an overlap.
         let mut default_idx: Option<usize> = None;
+        let mut match_count = 0usize;
+        let mut scan = unique_priority.is_some();
+        struct ItemVerdict {
+            idx: usize,
+            binds: Vec<(String, Value, Option<DataType>)>,
+        }
+        let mut verdicts: Vec<ItemVerdict> = Vec::with_capacity(items.len());
         for (i, item) in items.iter().enumerate() {
             if item.is_default {
-                default_idx = Some(i);
+                if default_idx.is_none() {
+                    default_idx = Some(i);
+                }
                 continue;
             }
             let Some(pat) = &item.pattern else { continue };
             let mut binds: Vec<(String, Value, Option<DataType>)> = Vec::new();
-            if !self.match_pattern_typed(subject, pat, &mut binds) {
+            let matched = match &hoisted {
+                Some((v, dt)) => {
+                    self.match_pattern_val(v, dt.as_ref(), pat, Some(kind), &mut binds, None)
+                }
+                None => self.match_pattern_typed(subject, pat, Some(kind), &mut binds),
+            };
+            if !matched {
                 continue;
             }
             // Bindings are visible to both the guard and the body.
@@ -576,14 +645,63 @@ impl Simulator {
                 Some(g) => self.eval_expr(g).is_true(),
                 None => true,
             };
-            if pass {
-                self.exec_statement(&item.stmt);
-                self.pop_pattern_bindings_typed(st);
-                return;
-            }
             self.pop_pattern_bindings_typed(st);
+            if pass && scan {
+                match_count += 1;
+                if matches!(unique_priority, Some(UniquePriority::Priority)) {
+                    scan = false;
+                }
+            }
+            if pass {
+                verdicts.push(ItemVerdict { idx: i, binds });
+            }
         }
-        if let Some(i) = default_idx {
+        // Report BEFORE executing the matched arm so an overlapped case still
+        // emits its violation report.
+        if sv_parser::is_sv2023()
+            && unique_priority.is_some()
+            && self.unique_check_enabled(unique_priority)
+        {
+            let qual = match unique_priority {
+                Some(UniquePriority::Unique) => "unique",
+                Some(UniquePriority::Unique0) => "unique0",
+                Some(UniquePriority::Priority) => "priority",
+                None => "",
+            };
+            let atype = match unique_priority {
+                Some(UniquePriority::Unique) => 32,
+                Some(UniquePriority::Unique0) => 64,
+                Some(UniquePriority::Priority) => 128,
+                None => 0,
+            };
+            if match_count > 1
+                && !matches!(unique_priority, Some(UniquePriority::Priority))
+            {
+                self.queue_unique_violation(span, format!(
+                    "Warning: {qual} case statement: multiple items match ({qual} \
+                     violation)",
+                    qual = qual
+                ), atype);
+            } else if match_count == 0
+                && default_idx.is_none()
+                && matches!(
+                    unique_priority,
+                    Some(UniquePriority::Unique) | Some(UniquePriority::Priority)
+                )
+            {
+                self.queue_unique_violation(span, format!(
+                    "Warning: {qual} case statement: no item matches ({qual} violation)",
+                    qual = qual
+                ), atype);
+            }
+        }
+        // Execute the first passing item (reproducing its bindings), else the
+        // default item.
+        if let Some(ItemVerdict { idx, binds }) = verdicts.into_iter().next() {
+            let st = self.push_pattern_bindings_typed(&binds);
+            self.exec_statement(&items[idx].stmt);
+            self.pop_pattern_bindings_typed(st);
+        } else if let Some(i) = default_idx {
             self.exec_statement(&items[i].stmt);
         }
     }

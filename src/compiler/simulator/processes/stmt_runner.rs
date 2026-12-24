@@ -1743,6 +1743,7 @@ impl Simulator {
                         unique_priority.as_ref(),
                         condition,
                         else_stmt.as_deref(),
+                        stmt.span,
                     );
                 }
                 // `if (e matches p)` / `if (... &&& ...)` binds pattern variables,
