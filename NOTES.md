@@ -157,6 +157,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `cbReadWriteSynch` (cocotb's default writes). Such a write was taken for
   the block's own write, so `always_ff @(posedge clk or negedge rst_n)`
   driven over VPI stayed X (§9.4.2, §38.34, #2265; regression in 0.11.8).
+- Wake an `always @(*)` block when a VPI write reaches it through a
+  continuous assignment. The assignment's write was taken for the block's
+  own if that block had run last, so logic behind an `assign` ignored a
+  cocotb write (§9.4.2, §10.3; regression in 0.11.8).
 - Honor `showcancelled`, `noshowcancelled`, `pulsestyle_onevent` and
   `pulsestyle_ondetect`: a pulse whose trailing edge would reach a path
   output before its leading edge shows as x. They were ignored (§30.7.4).
