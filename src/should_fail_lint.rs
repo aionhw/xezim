@@ -129,8 +129,8 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                 check_monitor_automatic(&m.items, &mut errs);
                 check_this_in_module(&m.name.name, &m.items, &mut errs);
                 check_unpacked_pattern_counts(&m.items, &mut errs);
-                check_stream_widths(&m.items, scope, &mut errs);
-                check_stream_legality(&m.name.name, &m.items, elab, &mut errs);
+                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
+                check_stream_legality(&m.name.name, &m.items, &classes, elab, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
@@ -179,7 +179,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     &classes,
                     &mut errs,
                 );
-                check_stream_widths(&m.items, scope, &mut errs);
+                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
@@ -231,7 +231,7 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                     &classes,
                     &mut errs,
                 );
-                check_stream_widths(&m.items, scope, &mut errs);
+                check_stream_widths(&m.name.name, &m.items, scope, elab, &mut errs);
                 check_wildcard_cmp(&m.items, elab, &mut errs);
                 check_continuous_assign_ops(&m.items, &m.name.name, elab, &mut errs);
                 check_illegal_real_ops(&m.items, &mut errs);
@@ -1610,7 +1610,13 @@ pub(crate) fn for_each_child_stmt<'a>(stmt: &'a Statement, f: &mut dyn FnMut(&'a
 ///    queues resize, so they are never an error and are skipped);
 ///  - the source width is taken ONLY when every operand is a plain in-scope
 ///    identifier of known fixed width — any unresolved operand bails the check.
-fn check_stream_widths(items: &[ModuleItem], scope: ConstScope, errs: &mut Vec<String>) {
+fn check_stream_widths(
+    owner: &str,
+    items: &[ModuleItem],
+    scope: ConstScope,
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
     // Raw-AST width scan: suppress clamp warnings (elaboration re-resolves
     // every kept declaration and warns there; dead ones get elided instead).
     let vw =
@@ -1631,10 +1637,10 @@ fn check_stream_widths(items: &[ModuleItem], scope: ConstScope, errs: &mut Vec<S
                 }
             }
             ModuleItem::AlwaysConstruct(a) => {
-                for_each_stmt(&a.stmt, &mut |s| check_stmt_stream(s, &vw, scope, errs));
+                for_each_stmt(&a.stmt, &mut |s| check_stmt_stream(owner, s, &vw, scope, elab, errs));
             }
             ModuleItem::InitialConstruct(i) => {
-                for_each_stmt(&i.stmt, &mut |s| check_stmt_stream(s, &vw, scope, errs));
+                for_each_stmt(&i.stmt, &mut |s| check_stmt_stream(owner, s, &vw, scope, elab, errs));
             }
             _ => {}
         }
@@ -1654,6 +1660,7 @@ fn check_stream_widths(items: &[ModuleItem], scope: ConstScope, errs: &mut Vec<S
 fn check_stream_legality(
     owner: &str,
     items: &[ModuleItem],
+    classes: &HashMap<&str, &ClassDeclaration>,
     elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
@@ -1664,19 +1671,39 @@ fn check_stream_legality(
     // (Unsized) or a queue, i.e. a dynamic array.
     let mut dynamic_base: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut real_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut class_vars: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
 
     fn collect_decls(
         dt: &DataType,
         declarators: &[VarDeclarator],
+        classes: &HashMap<&str, &ClassDeclaration>,
         unpacked_dims: &mut std::collections::HashMap<String, usize>,
         dynamic_base: &mut std::collections::HashSet<String>,
         real_names: &mut std::collections::HashSet<String>,
+        class_vars: &mut std::collections::HashMap<String, String>,
     ) {
+        let cls_name = match dt {
+            DataType::TypeReference {
+                name, dimensions, ..
+            } if dimensions.is_empty()
+                && name.scopes.is_empty()
+                && classes.contains_key(name.name.name.as_str()) =>
+            {
+                Some(name.name.name.as_str())
+            }
+            _ => None,
+        };
         for decl in declarators {
             if matches!(dt, DataType::Real { .. }) {
                 real_names.insert(decl.name.name.clone());
             }
             let n = decl.dimensions.len();
+            if n == 0 {
+                if let Some(cname) = cls_name {
+                    class_vars.insert(decl.name.name.clone(), cname.to_string());
+                }
+            }
             unpacked_dims.insert(decl.name.name.clone(), n);
             if n > 0 {
                 if let Some(last) = decl.dimensions.last() {
@@ -1695,9 +1722,11 @@ fn check_stream_legality(
             collect_decls(
                 &d.data_type,
                 &d.declarators,
+                classes,
                 &mut unpacked_dims,
                 &mut dynamic_base,
                 &mut real_names,
+                &mut class_vars,
             );
         }
     }
@@ -1726,21 +1755,50 @@ fn check_stream_legality(
                     collect_decls(
                         data_type,
                         declarators,
+                        classes,
                         &mut unpacked_dims,
                         &mut dynamic_base,
                         &mut real_names,
+                        &mut class_vars,
                     );
                 }
             });
         }
     }
+    fn class_has_inaccessible_member(
+        cname: &str,
+        classes: &HashMap<&str, &ClassDeclaration>,
+    ) -> bool {
+        let mut cur = Some(cname);
+        for _ in 0..32 {
+            let Some(name) = cur else {
+                return false;
+            };
+            let Some(cls) = classes.get(name) else {
+                return false;
+            };
+            for item in &cls.items {
+                if let ClassItem::Property(p) = item {
+                    if p.qualifiers.contains(&ClassQualifier::Local)
+                        || p.qualifiers.contains(&ClassQualifier::Protected)
+                    {
+                        return true;
+                    }
+                }
+            }
+            cur = cls.extends.as_ref().map(|ext| ext.name.name.as_str());
+        }
+        false
+    }
     fn walk_stmt(
         s: &Statement,
         owner: &str,
+        classes: &HashMap<&str, &ClassDeclaration>,
         elab: &ElaboratedModule,
         unpacked_dims: &std::collections::HashMap<String, usize>,
         dynamic_base: &std::collections::HashSet<String>,
         real_names: &std::collections::HashSet<String>,
+        class_vars: &std::collections::HashMap<String, String>,
         errs: &mut Vec<String>,
     ) {
         if let StatementKind::BlockingAssign { lvalue, rvalue }
@@ -1760,20 +1818,52 @@ fn check_stream_legality(
                     }
                 }
             }
-            check_stream_expr(lvalue, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
-            check_stream_expr(rvalue, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
+            check_stream_expr(
+                lvalue,
+                owner,
+                classes,
+                elab,
+                unpacked_dims,
+                dynamic_base,
+                real_names,
+                class_vars,
+                errs,
+            );
+            check_stream_expr(
+                rvalue,
+                owner,
+                classes,
+                elab,
+                unpacked_dims,
+                dynamic_base,
+                real_names,
+                class_vars,
+                errs,
+            );
         }
         if let StatementKind::Expr(e) = &s.kind {
-            check_stream_expr(e, owner, elab, unpacked_dims, dynamic_base, real_names, errs);
+            check_stream_expr(
+                e,
+                owner,
+                classes,
+                elab,
+                unpacked_dims,
+                dynamic_base,
+                real_names,
+                class_vars,
+                errs,
+            );
         }
         for_each_child_stmt(s, &mut |c| {
             walk_stmt(
                 c,
                 owner,
+                classes,
                 elab,
                 unpacked_dims,
                 dynamic_base,
                 real_names,
+                class_vars,
                 errs,
             )
         });
@@ -1781,10 +1871,12 @@ fn check_stream_legality(
     fn check_stream_expr(
         e: &Expression,
         owner: &str,
+        classes: &HashMap<&str, &ClassDeclaration>,
         elab: &ElaboratedModule,
         unpacked_dims: &std::collections::HashMap<String, usize>,
         dynamic_base: &std::collections::HashSet<String>,
         real_names: &std::collections::HashSet<String>,
+        class_vars: &std::collections::HashMap<String, String>,
         errs: &mut Vec<String>,
     ) {
         fn peel(e: &Expression) -> &Expression {
@@ -1793,7 +1885,7 @@ fn check_stream_legality(
                 _ => e,
             }
         }
-        match &e.kind {
+        for_each_expr(e, &mut |node| match &node.kind {
             // a stream directly as an arithmetic-binary operand (no cast)
             ExprKind::Binary { left, right, .. } => {
                 let ls = matches!(peel(left).kind, ExprKind::StreamOp(_));
@@ -1801,16 +1893,92 @@ fn check_stream_legality(
                 if ls || rs {
                     errs.push(xezim_core::elaborate::span_error_of(
                         elab,
-                        e.span,
+                        node.span,
                         owner,
                         "a streaming concatenation cannot be an operand of an arithmetic \
                          operator without a cast (LRM 1800-2023 §11.4.14)",
                     ));
                 }
             }
-            // inspect a stream's elements for `with[range]` legality
+            ExprKind::Concatenation(xs) => {
+                for x in xs {
+                    let px = peel(x);
+                    if let ExprKind::Number(n) = &px.kind {
+                        if matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. }) {
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                px.span,
+                                owner,
+                                "unsized constant number is not allowed in a concatenation \
+                                 (LRM 1800-2023 §11.4.12)",
+                            ));
+                        }
+                    }
+                }
+            }
+            ExprKind::Replication(rep) => {
+                for x in &rep.exprs {
+                    let px = peel(x);
+                    if let ExprKind::Number(n) = &px.kind {
+                        if matches!(n.as_ref(), NumberLiteral::Integer { size: None, .. }) {
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                px.span,
+                                owner,
+                                "unsized constant number is not allowed in a concatenation \
+                                 (LRM 1800-2023 §11.4.12)",
+                            ));
+                        }
+                    }
+                }
+            }
+            // inspect a stream's slice size and elements
             ExprKind::StreamOp(so) => {
+                if let Some(slice_expr) = &so.slice_size {
+                    if let Some(v) = xezim_core::elaborate::const_eval_i64_with_params(
+                        slice_expr,
+                        Some(&elab.parameters),
+                    ) {
+                        if v <= 0 {
+                            let msg = format!(
+                                "streaming concatenation slice size must be positive, got {v} \
+                                 (LRM 1800-2023 §11.4.14.2)"
+                            );
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                slice_expr.span,
+                                owner,
+                                &msg,
+                            ));
+                        }
+                    }
+                }
                 for opnd in &so.exprs {
+                    let p_opnd = peel(opnd);
+                    if let ExprKind::Ident(h) = &p_opnd.kind {
+                        if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
+                            let vname = &h.path[0].name.name;
+                            if real_names.contains(vname) {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    opnd.span,
+                                    owner,
+                                    "real variable cannot be an item of a streaming concatenation \
+                                     (LRM 1800-2023 §11.4.14.1)",
+                                ));
+                            } else if let Some(cname) = class_vars.get(vname) {
+                                if class_has_inaccessible_member(cname, classes) {
+                                    errs.push(xezim_core::elaborate::span_error_of(
+                                        elab,
+                                        opnd.span,
+                                        owner,
+                                        "cannot stream class handle with inaccessible local or \
+                                         protected members (LRM 1800-2023 §11.4.14.1)",
+                                    ));
+                                }
+                            }
+                        }
+                    }
                     let ExprKind::RangeSelect(rs) = &opnd.kind else {
                         continue;
                     };
@@ -1888,7 +2056,7 @@ fn check_stream_legality(
                 }
             }
             _ => {}
-        }
+        });
     }
     for it in items {
         match it {
@@ -1896,10 +2064,12 @@ fn check_stream_legality(
                 walk_stmt(
                     &a.stmt,
                     owner,
+                    classes,
                     elab,
                     &unpacked_dims,
                     &dynamic_base,
                     &real_names,
+                    &class_vars,
                     errs,
                 );
             }
@@ -1907,10 +2077,12 @@ fn check_stream_legality(
                 walk_stmt(
                     &i.stmt,
                     owner,
+                    classes,
                     elab,
                     &unpacked_dims,
                     &dynamic_base,
                     &real_names,
+                    &class_vars,
                     errs,
                 );
             }
@@ -1920,33 +2092,85 @@ fn check_stream_legality(
 }
 
 fn check_stmt_stream(
+    owner: &str,
     s: &Statement,
     vw: &std::collections::HashMap<String, u32>,
     scope: ConstScope,
+    elab: &ElaboratedModule,
     errs: &mut Vec<String>,
 ) {
-    if let StatementKind::VarDecl {
-        data_type,
-        declarators,
-        ..
-    }
-    | StatementKind::ParamDecl {
-        data_type,
-        declarators,
-        ..
-    } = &s.kind
-    {
-        for decl in declarators {
-            check_stream_decl(
-                data_type,
-                decl.dimensions.is_empty(),
-                decl.init.as_deref(),
-                &decl.name.name,
-                vw,
-                scope,
-                errs,
-            );
+    match &s.kind {
+        StatementKind::VarDecl {
+            data_type,
+            declarators,
+            ..
         }
+        | StatementKind::ParamDecl {
+            data_type,
+            declarators,
+            ..
+        } => {
+            for decl in declarators {
+                check_stream_decl(
+                    data_type,
+                    decl.dimensions.is_empty(),
+                    decl.init.as_deref(),
+                    &decl.name.name,
+                    vw,
+                    scope,
+                    errs,
+                );
+            }
+        }
+        StatementKind::BlockingAssign { lvalue, rvalue }
+        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
+            if let ExprKind::StreamOp(so) = &rvalue.kind {
+                if let ExprKind::Ident(h) = &lvalue.kind {
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
+                        if let (Some(&target_w), Some(stream_w)) = (
+                            vw.get(&h.path[0].name.name),
+                            stream_width(&so.exprs, vw),
+                        ) {
+                            if stream_w > target_w {
+                                let msg = format!(
+                                    "stream source width {stream_w} exceeds fixed-size target \
+                                     width {target_w} (LRM 1800-2023 §11.4.14)"
+                                );
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    rvalue.span,
+                                    owner,
+                                    &msg,
+                                ));
+                            }
+                        }
+                    }
+                }
+            } else if let ExprKind::StreamOp(so) = &lvalue.kind {
+                if let ExprKind::Ident(h) = &rvalue.kind {
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() {
+                        if let (Some(&src_w), Some(need_w)) = (
+                            vw.get(&h.path[0].name.name),
+                            stream_width(&so.exprs, vw),
+                        ) {
+                            if src_w < need_w {
+                                let msg = format!(
+                                    "unpack source width {src_w} is too short for streaming \
+                                     target needing {need_w} bits (LRM 1800-2023 §11.4.14.3)"
+                                );
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    lvalue.span,
+                                    owner,
+                                    &msg,
+                                ));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
     }
 }
 
