@@ -1,6 +1,7 @@
-//! Code coverage: statement, branch, toggle and condition counts, collected
-//! when the run asks for them (`--code-coverage`, `+cover`) and written to the
-//! results file beside the functional coverage.
+//! Code coverage: statement, branch, toggle, condition, expression and FSM
+//! counts, collected when the run asks for them (`--code-coverage`, `+cover`)
+//! and written to the results file beside the functional coverage. The FSM
+//! extraction and its runtime live in `fsm_cov`.
 //!
 //! Statements and branches are instrumented at compile time, on the
 //! elaborated design, before any block is lowered: a counted statement gets a
@@ -13,6 +14,7 @@
 //! compare each tracked signal with its value at the end of the previous
 //! time slot, off the dirty set the waveform writers share; a slot sampled
 //! more than once (once per tick and at its end) counts only its net change.
+use super::fsm_cov::FsmSite;
 use super::*;
 use crate::ast::Span;
 use crate::compiler::elaborate::InitialBlock;
@@ -22,8 +24,18 @@ pub const KIND_BRANCH: u8 = 2;
 pub const KIND_TOGGLE: u8 = 4;
 pub const KIND_CONDITION: u8 = 8;
 pub const KIND_EXPRESSION: u8 = 16;
+pub const KIND_FSM_STATE: u8 = 32;
+pub const KIND_FSM_TRANSITION: u8 = 64;
 /// Result names of the kinds, bit `i` of a kind mask naming entry `i`.
-const KIND_NAMES: [&str; 5] = ["statement", "branch", "toggle", "condition", "expression"];
+const KIND_NAMES: [&str; 7] = [
+    "statement",
+    "branch",
+    "toggle",
+    "condition",
+    "expression",
+    "fsm_state",
+    "fsm_transition",
+];
 type Tallies = [Tally; KIND_NAMES.len()];
 
 /// `$__xz_cov(<n>)`: counts counter `n` (a statement or a branch arm).
@@ -31,6 +43,9 @@ pub(crate) const HIT_TASK: &str = "$__xz_cov";
 /// `$__xz_covc(<n>, cond)`: yields `cond`, counting counter `n` when it is
 /// true and `n + 1` when it is false (a `?:` condition).
 pub(crate) const COND_FN: &str = "$__xz_covc";
+/// `$__xz_fsm(<fsm>, <value>)`: counts the state `value` denotes and the arc
+/// from the state variable's current value to it (see `fsm_cov`).
+pub(crate) const FSM_TASK: &str = "$__xz_fsm";
 
 /// Library packages left out unless `--code-coverage-scope` names them.
 const LIBRARY_PACKAGES: [&str; 2] = ["std", "uvm_pkg"];
@@ -74,8 +89,9 @@ pub(crate) fn code_coverage() -> Option<CodeCoverage> {
 }
 
 /// The kinds a `--code-coverage` list names: `stmt` (or `statement`, `s`),
-/// `branch` (`b`), `toggle` (`t`), `condition` (`c`) or `expression` (`e`),
-/// separated by commas.
+/// `branch` (`b`), `toggle` (`t`), `condition` (`c`), `expression` (`e`) or
+/// `fsm` (`f`; `fsm_state` and `fsm_transition` narrow it), separated by
+/// commas.
 pub fn parse_kinds(spec: &str) -> Result<u8, String> {
     let mut kinds = 0u8;
     for k in spec.split(',').map(str::trim).filter(|k| !k.is_empty()) {
@@ -85,12 +101,21 @@ pub fn parse_kinds(spec: &str) -> Result<u8, String> {
             "toggle" | "t" => KIND_TOGGLE,
             "condition" | "cond" | "c" => KIND_CONDITION,
             "expression" | "expr" | "e" => KIND_EXPRESSION,
+            "fsm" | "f" => KIND_FSM_STATE | KIND_FSM_TRANSITION,
+            "fsm_state" | "fs" => KIND_FSM_STATE,
+            "fsm_transition" | "ft" => KIND_FSM_TRANSITION,
             "all" => {
-                KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION
+                KIND_STATEMENT
+                    | KIND_BRANCH
+                    | KIND_TOGGLE
+                    | KIND_CONDITION
+                    | KIND_EXPRESSION
+                    | KIND_FSM_STATE
+                    | KIND_FSM_TRANSITION
             }
             _ => {
                 return Err(format!(
-                    "unknown code coverage kind '{}' (want stmt, branch, toggle, condition, expression or all)",
+                    "unknown code coverage kind '{}' (want stmt, branch, toggle, condition, expression, fsm, fsm_state, fsm_transition or all)",
                     k
                 ));
             }
@@ -100,6 +125,11 @@ pub fn parse_kinds(spec: &str) -> Result<u8, String> {
         return Err("--code-coverage needs at least one kind".to_string());
     }
     Ok(kinds)
+}
+
+/// Whether FSM state or transition coverage is collected.
+fn kinds_fsm(kinds: u8) -> bool {
+    kinds & (KIND_FSM_STATE | KIND_FSM_TRANSITION) != 0
 }
 
 /// The counter a coverage marker's first argument carries.
@@ -129,6 +159,28 @@ fn hit(counter: u32, span: Span) -> Statement {
             ExprKind::SystemCall(Box::new(SystemCallData {
                 name: HIT_TASK.to_string(),
                 args: vec![number(counter, span)],
+            })),
+            span,
+        )),
+        span,
+    )
+}
+
+/// The single-segment identifier an lvalue names, if it names one.
+fn simple_state_name(e: &Expression) -> Option<&str> {
+    match &e.kind {
+        ExprKind::Ident(h) if h.path.len() == 1 => Some(h.path[0].name.name.as_str()),
+        _ => None,
+    }
+}
+
+/// `$__xz_fsm(<fsm>, <value>)`: the FSM transition hook (`fsm_cov`).
+fn fsm_hit(fsm: u32, value: &Expression, span: Span) -> Statement {
+    Statement::new(
+        StatementKind::Expr(Expression::new(
+            ExprKind::SystemCall(Box::new(SystemCallData {
+                name: FSM_TASK.to_string(),
+                args: vec![number(fsm, span), value.clone()],
             })),
             span,
         )),
@@ -348,7 +400,7 @@ impl Toggle {
 
 #[derive(serde::Serialize)]
 pub(crate) struct CodeCov {
-    kinds: u8,
+    pub(super) kinds: u8,
     limit: Vec<String>,
     scopes: Vec<Scope>,
     scope_index: HashMap<String, u32>,
@@ -356,6 +408,12 @@ pub(crate) struct CodeCov {
     branches: Vec<BranchSite>,
     conditions: Vec<ConditionSite>,
     expressions: Vec<ExpressionSite>,
+    /// Extracted state machines (`fsm_cov`), and the state variable each one
+    /// was found on, so an assignment can find its hook by (scope, name).
+    #[serde(skip)]
+    pub(super) fsms: Vec<FsmSite>,
+    #[serde(skip)]
+    pub(super) fsm_index: HashMap<(u32, String), u32>,
     counters: u32,
     /// Continuous assignment (origin span start, end, scope) -> its counter.
     ca_counter: HashMap<(usize, usize, String), u32>,
@@ -369,13 +427,45 @@ struct Instr<'a> {
     cov: &'a mut CodeCov,
     kinds: u8,
     scope: u32,
+    /// Whether assignments to an extracted state machine's variable get the
+    /// `$__xz_fsm` hook: only a clocked block that writes it is a transition.
+    fsm: bool,
+}
+
+impl CodeCov {
+    /// The next free counter id; every site owns one.
+    pub(super) fn next_counter(&mut self) -> u32 {
+        let c = self.counters;
+        self.counters += 1;
+        c
+    }
 }
 
 impl Instr<'_> {
     fn counter(&mut self) -> u32 {
-        let c = self.cov.counters;
-        self.cov.counters += 1;
-        c
+        self.cov.next_counter()
+    }
+
+    /// Count the transition an assignment to an extracted state machine's
+    /// variable makes, before the assignment lands: the hook reads the
+    /// variable's current value as the arc's source.
+    fn fsm_hook(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+        span: Span,
+        out: &mut Vec<Statement>,
+    ) {
+        if !self.fsm || !kinds_fsm(self.cov.kinds) {
+            return;
+        }
+        let Some(name) = simple_state_name(lvalue) else {
+            return;
+        };
+        let Some(&fsm) = self.cov.fsm_index.get(&(self.scope, name.to_string())) else {
+            return;
+        };
+        out.push(fsm_hit(fsm, rvalue, span));
     }
 
     fn count(&mut self, span: Span, kind: &'static str, out: &mut Vec<Statement>) {
@@ -604,6 +694,7 @@ impl Instr<'_> {
                 self.count(span, "statement", out);
                 self.expr(&mut rvalue);
                 self.expression(&mut rvalue, "assign");
+                self.fsm_hook(&lvalue, &rvalue, span, out);
                 out.push(rebuilt(StatementKind::BlockingAssign { lvalue, rvalue }));
             }
             StatementKind::NonblockingAssign {
@@ -614,6 +705,7 @@ impl Instr<'_> {
                 self.count(span, "statement", out);
                 self.expr(&mut rvalue);
                 self.expression(&mut rvalue, "assign");
+                self.fsm_hook(&lvalue, &rvalue, span, out);
                 out.push(rebuilt(StatementKind::NonblockingAssign {
                     lvalue,
                     delay,
@@ -1199,6 +1291,16 @@ struct ExpressionRow {
     false_count: u64,
 }
 
+/// One extracted state machine as reported: its states in value order, each
+/// with its hit count, and the declared transitions by state index.
+#[derive(Clone)]
+struct FsmRow {
+    var: String,
+    width: u32,
+    states: Vec<(String, u64, u64)>,
+    arcs: Vec<(usize, usize, u64)>,
+}
+
 #[derive(Clone)]
 struct ToggleRow {
     name: String,
@@ -1214,6 +1316,7 @@ struct Report {
     branches: Vec<BranchRow>,
     conditions: Vec<ConditionRow>,
     expressions: Vec<ExpressionRow>,
+    fsms: Vec<FsmRow>,
     toggles: Vec<ToggleRow>,
 }
 
@@ -1280,6 +1383,16 @@ impl Report {
         for e in &self.expressions {
             t[4].total += 2;
             t[4].covered += (e.true_count > 0) as u64 + (e.false_count > 0) as u64;
+        }
+        for f in &self.fsms {
+            for s in &f.states {
+                t[5].total += 1;
+                t[5].covered += (s.2 > 0) as u64;
+            }
+            for a in &f.arcs {
+                t[6].total += 1;
+                t[6].covered += (a.2 > 0) as u64;
+            }
         }
         t
     }
@@ -1348,6 +1461,7 @@ impl Report {
             }
         }
         self.expressions = merged;
+        self.fsms.sort_by(|a, b| a.var.cmp(&b.var));
         self.toggles.sort_by(|a, b| a.name.cmp(&b.name));
     }
 
@@ -1358,6 +1472,19 @@ impl Report {
         self.branches.extend(o.branches.iter().cloned());
         self.conditions.extend(o.conditions.iter().cloned());
         self.expressions.extend(o.expressions.iter().cloned());
+        for f in &o.fsms {
+            match self.fsms.iter_mut().find(|s| s.var == f.var && s.states.len() == f.states.len()) {
+                Some(s) => {
+                    for (a, b) in s.states.iter_mut().zip(&f.states) {
+                        a.2 += b.2;
+                    }
+                    for (a, b) in s.arcs.iter_mut().zip(&f.arcs) {
+                        a.2 += b.2;
+                    }
+                }
+                None => self.fsms.push(f.clone()),
+            }
+        }
         let mut by_name: HashMap<String, usize> = self
             .toggles
             .iter()
@@ -1466,6 +1593,45 @@ impl Report {
             }
             out.push_str("],\n");
         }
+        if kinds & (KIND_FSM_STATE | KIND_FSM_TRANSITION) != 0 {
+            out.push_str(&format!("{}\"fsms\": [", indent));
+            for (i, f) in self.fsms.iter().enumerate() {
+                out.push_str(&format!(
+                    "{}{{\"fsm\": \"{}\", \"width\": {}",
+                    if i == 0 { "" } else { ", " },
+                    json_escape(&f.var),
+                    f.width
+                ));
+                if kinds & KIND_FSM_STATE != 0 {
+                    out.push_str(", \"states\": [");
+                    for (j, (name, value, count)) in f.states.iter().enumerate() {
+                        out.push_str(&format!(
+                            "{}{{\"state\": \"{}\", \"value\": {}, \"count\": {}}}",
+                            if j == 0 { "" } else { ", " },
+                            json_escape(name),
+                            value,
+                            count
+                        ));
+                    }
+                    out.push(']');
+                }
+                if kinds & KIND_FSM_TRANSITION != 0 {
+                    out.push_str(", \"transitions\": [");
+                    for (j, (from, to, count)) in f.arcs.iter().enumerate() {
+                        out.push_str(&format!(
+                            "{}{{\"from\": \"{}\", \"to\": \"{}\", \"count\": {}}}",
+                            if j == 0 { "" } else { ", " },
+                            json_escape(&f.states[*from].0),
+                            json_escape(&f.states[*to].0),
+                            count
+                        ));
+                    }
+                    out.push(']');
+                }
+                out.push('}');
+            }
+            out.push_str("],\n");
+        }
         if kinds & KIND_TOGGLE != 0 {
             out.push_str(&format!("{}\"toggles\": [", indent));
             let list32 = |v: &[u32]| {
@@ -1528,6 +1694,8 @@ impl Simulator {
             branches: Vec::new(),
             conditions: Vec::new(),
             expressions: Vec::new(),
+            fsms: Vec::new(),
+            fsm_index: HashMap::default(),
             counters: 0,
             ca_counter: HashMap::default(),
             inst_paths: inst_paths.clone(),
@@ -1537,9 +1705,23 @@ impl Simulator {
         // `compile` and `build_comb_entries` take them (`cov_initial`,
         // `cov_contassign`): most of them are still lazy here, and building
         // them early would change the order and the passes they go through.
-        if kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION | KIND_EXPRESSION) != 0 {
+        if kinds
+            & (KIND_STATEMENT
+                | KIND_BRANCH
+                | KIND_CONDITION
+                | KIND_EXPRESSION
+                | KIND_FSM_STATE
+                | KIND_FSM_TRANSITION)
+            != 0
+        {
+            // The FSM plan must exist before the always blocks are rewritten;
+            // it only looks at clocked blocks and allocates its own counters.
+            let mut always = std::mem::take(&mut self.module.always_blocks);
+            self.cov_plan_fsms(&mut cov, &inst_paths, &always);
+            let stmts = kinds & (KIND_STATEMENT | KIND_BRANCH | KIND_CONDITION | KIND_EXPRESSION)
+                != 0;
             let mut program = std::mem::take(&mut self.module.program_initial_blocks);
-            for ib in program.iter_mut() {
+            for ib in program.iter_mut().filter(|_| stmts) {
                 if let Some(sc) =
                     Self::cov_instance_scope(&self.module, &mut cov, &inst_paths, &ib.scope)
                 {
@@ -1550,13 +1732,14 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
+                        fsm: false,
                     }
                     .wrap(s);
                 }
             }
             self.module.program_initial_blocks = program;
             let mut fin = std::mem::take(&mut self.module.final_blocks);
-            for fb in fin.iter_mut() {
+            for fb in fin.iter_mut().filter(|_| stmts) {
                 if let Some(sc) =
                     Self::cov_instance_scope(&self.module, &mut cov, &inst_paths, &fb.scope)
                 {
@@ -1567,12 +1750,12 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
+                        fsm: false,
                     }
                     .wrap(s);
                 }
             }
             self.module.final_blocks = fin;
-            let mut always = std::mem::take(&mut self.module.always_blocks);
             for ab in always.iter_mut() {
                 if let Some(sc) =
                     Self::cov_instance_scope(&self.module, &mut cov, &inst_paths, &ab.scope)
@@ -1586,15 +1769,25 @@ impl Simulator {
                     let span = ab.stmt.span;
                     let s =
                         std::mem::replace(&mut ab.stmt, Statement::new(StatementKind::Null, span));
+                    let clocked = matches!(ab.kind, crate::ast::decl::AlwaysKind::AlwaysFf)
+                        || matches!(
+                            &s.kind,
+                            StatementKind::TimingControl {
+                                control: TimingControl::Event(EventControl::EventExpr(list)),
+                                ..
+                            } if list.iter().any(|e| e.edge.is_some())
+                        );
                     ab.stmt = Instr {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
+                        fsm: clocked,
                     }
                     .always(s, kind);
                 }
             }
             self.module.always_blocks = always;
+            if stmts {
             // Subroutines: a package's belong to the package, the others to
             // the instance their qualified name starts with.
             // A bare-named copy of an instance's subroutine (same source
@@ -1638,6 +1831,7 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
+                        fsm: false,
                     }
                     .stmts(items.into_vec()).into();
                 }
@@ -1654,12 +1848,14 @@ impl Simulator {
                         cov: &mut cov,
                         kinds,
                         scope: sc,
+                        fsm: false,
                     }
                     .stmts(items.into_vec()).into();
                 }
             }
             self.module.tasks = tasks;
             self.cov_instrument_classes(&mut cov);
+            }
         }
         if kinds & KIND_TOGGLE != 0 {
             let names = std::mem::take(&mut self.code_cov_toggle_names);
@@ -1699,6 +1895,7 @@ impl Simulator {
                     cov: &mut cov,
                     kinds,
                     scope: sc,
+                    fsm: false,
                 }
                 .wrap(s);
             }
@@ -1737,6 +1934,7 @@ impl Simulator {
             cov,
             kinds,
             scope: sc,
+            fsm: false,
         };
         ins.expr(&mut ca.rhs);
         ins.expression(&mut ca.rhs, "assign");
@@ -1783,7 +1981,7 @@ impl Simulator {
     /// The instance a block scope (`u0.u1.genblk2`) belongs to: its longest
     /// prefix that names an instance, else the top. `None` when the command
     /// line's scope limit leaves it out.
-    fn cov_instance_scope(
+    pub(super) fn cov_instance_scope(
         module: &ElaboratedModule,
         cov: &mut CodeCov,
         inst_paths: &HashSet<String>,
@@ -1953,6 +2151,7 @@ impl Simulator {
                     cov: &mut *cov,
                     kinds,
                     scope: sc,
+                    fsm: false,
                 }
                 .stmts(body.into_vec()).into();
             }
@@ -2338,6 +2537,29 @@ impl Simulator {
                 true_count: count(e.true_counter),
                 false_count: count(e.false_counter),
             });
+        }
+        if kinds_fsm(cov.kinds) {
+            for site in &cov.fsms {
+                let n = site.states.len();
+                let states = site
+                    .states
+                    .iter()
+                    .map(|s| (s.name.clone(), s.value, count(s.counter)))
+                    .collect();
+                let arcs = site
+                    .arc
+                    .iter()
+                    .enumerate()
+                    .filter(|&(_, c)| *c != u32::MAX)
+                    .map(|(cell, &c)| (cell / n, cell % n, count(c)))
+                    .collect();
+                reports[site.scope as usize].fsms.push(FsmRow {
+                    var: site.var.clone(),
+                    width: site.width,
+                    states,
+                    arcs,
+                });
+            }
         }
         if let Some(t) = &cov.toggle {
             let end_time = self.time;

@@ -101,10 +101,10 @@ See the [UVM guide](uvm-guide.md).
   pass/fail counts for `cover property` and the assertions. A run with any of
   them writes the results to `xezim_cov.json` (`XEZIM_COV_DB=<path>` to move
   it).
-* **Code coverage**, off by default — statement, branch, toggle, condition and
-  expression counts with `--code-coverage` (or `+cover`), per instance and per design
-  unit, in the same `xezim_cov.json`. Instrumented at compile time, so a run
-  without it pays nothing.
+* **Code coverage**, off by default — statement, branch, toggle, condition,
+  expression and FSM state/transition counts with `--code-coverage` (or `+cover`),
+  per instance and per design unit, in the same `xezim_cov.json`. Instrumented at
+  compile time, so a run without it pays nothing.
 
 See the [coverage guide](coverage-guide.md).
 

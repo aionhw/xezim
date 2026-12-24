@@ -365,6 +365,7 @@ impl Simulator {
         }
         match name {
             COV_HIT_TASK => self.cov_hit(args.first()),
+            COV_FSM_TASK => self.cov_fsm(args),
             // §21.3.5 $timeformat(units, precision, suffix, min_width). All
             // arguments are optional in xezim's callers; missing ones keep the
             // prior/default value.

@@ -75,9 +75,16 @@ impl CompatArgs {
 /// wins over `-coverage <types>` (see `coverage_types`).
 pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
     use xezim::compiler::simulator::{
-        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_FSM_STATE, KIND_FSM_TRANSITION,
+        KIND_STATEMENT, KIND_TOGGLE,
     };
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
+    let all = KIND_STATEMENT
+        | KIND_BRANCH
+        | KIND_TOGGLE
+        | KIND_CONDITION
+        | KIND_EXPRESSION
+        | KIND_FSM_STATE
+        | KIND_FSM_TRANSITION;
     let spec = match (cx.cover.as_deref(), &cx.coverage_types) {
         (None, Some((types, (kinds, unsupported)))) => {
             return Some((*kinds, unsupported.clone(), format!("-coverage {}", types)));
@@ -96,6 +103,7 @@ pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
             't' => kinds |= KIND_TOGGLE,
             'c' => kinds |= KIND_CONDITION,
             'e' => kinds |= KIND_EXPRESSION,
+            'f' => kinds |= KIND_FSM_STATE | KIND_FSM_TRANSITION,
             _ if !unsupported.contains(c) => unsupported.push(c),
             _ => {}
         }
@@ -112,14 +120,21 @@ pub(crate) fn cover_request(cx: &CompatArgs) -> Option<(u8, String, String)> {
 /// is not such a list: then `-coverage` takes no value.
 pub(crate) fn coverage_types(spec: &str) -> Option<(u8, String)> {
     use xezim::compiler::simulator::{
-        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_STATEMENT, KIND_TOGGLE,
+        KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_FSM_STATE, KIND_FSM_TRANSITION,
+        KIND_STATEMENT, KIND_TOGGLE,
     };
-    let all = KIND_STATEMENT | KIND_BRANCH | KIND_TOGGLE | KIND_CONDITION | KIND_EXPRESSION;
+    let all = KIND_STATEMENT
+        | KIND_BRANCH
+        | KIND_TOGGLE
+        | KIND_CONDITION
+        | KIND_EXPRESSION
+        | KIND_FSM_STATE
+        | KIND_FSM_TRANSITION;
     if spec.eq_ignore_ascii_case("all") {
         return Some((all, String::new()));
     }
     let mut kinds = 0u8;
-    let mut unsupported = String::new();
+    let unsupported = String::new();
     for t in spec.split(':') {
         match t.to_ascii_lowercase().as_str() {
             "a" => kinds |= all,
@@ -127,8 +142,7 @@ pub(crate) fn coverage_types(spec: &str) -> Option<(u8, String)> {
             "t" => kinds |= KIND_TOGGLE,
             "e" => kinds |= KIND_EXPRESSION,
             "u" => {}
-            l @ "f" if !unsupported.contains(l) => unsupported.push_str(l),
-            "f" => {}
+            "f" => kinds |= KIND_FSM_STATE | KIND_FSM_TRANSITION,
             _ => return None,
         }
     }

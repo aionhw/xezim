@@ -2943,7 +2943,8 @@ impl<'a> BytecodeCompiler<'a> {
         matches!(&s.kind, StatementKind::Expr(e)
             if matches!(&e.kind, ExprKind::SystemCall(__z)
                 if matches!(&**__z, SystemCallData { name, .. }
-                    if name == crate::compiler::simulator::COV_HIT_TASK)))
+                    if name == crate::compiler::simulator::COV_HIT_TASK
+                        || name == crate::compiler::simulator::COV_FSM_TASK)))
     }
 
     /// Compile an expression, returning the register holding the result.

@@ -301,10 +301,11 @@ impl Simulator {
         true
     }
 
-    /// A statement-coverage marker inserted by `--code-coverage`.
+    /// A coverage marker inserted by `--code-coverage`.
     fn is_cov_marker(s: &Statement) -> bool {
         matches!(&s.kind, StatementKind::Expr(e)
-            if matches!(&e.kind, ExprKind::SystemCall(__z) if matches!(&**__z, SystemCallData { name, .. } if name == super::COV_HIT_TASK)))
+            if matches!(&e.kind, ExprKind::SystemCall(__z) if matches!(&**__z, SystemCallData { name, .. }
+                if name == super::COV_HIT_TASK || name == super::COV_FSM_TASK)))
     }
 
     pub fn exec_statement(&mut self, stmt: &Statement) {

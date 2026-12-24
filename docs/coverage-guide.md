@@ -4,8 +4,8 @@ xezim collects **functional coverage** (covergroups, IEEE 1800 clause 19) and
 **assertion coverage** (`cover` statements, plus pass/fail counts of assertions,
 clause 16) in every simulation, and writes the results to a JSON file when the run
 ends. When asked (`--code-coverage`), it also collects **code coverage**:
-statement, branch, toggle, condition and expression counts, in the same file.
-There is no FSM coverage.
+statement, branch, toggle, condition, expression and FSM counts, in the same
+file.
 
 This guide covers what is supported, how to write coverage that xezim collects, and
 how to read the results. Code coverage has [its own section](#code-coverage).
@@ -24,7 +24,7 @@ how to read the results. Code coverage has [its own section](#code-coverage).
 | Options | `option.at_least`, `option.weight`, `option.auto_bin_max`, `type_option.merge_instances`, `type_option.weight` |
 | Queries | `get_inst_coverage()` and `get_coverage()` on a covergroup, a coverpoint or a cross, with or without `(covered, total)`; `cg_type::get_coverage()`; `$get_coverage()`; `start()` and `stop()` |
 | Assertion coverage | Counts for `cover property`, `cover sequence`, `assert property`, `assume property` and the immediate `cover`, `assert` and `assume` |
-| Code coverage | Statement, branch, toggle, condition and expression coverage with `--code-coverage` (or `+cover`). See [Code coverage](#code-coverage) |
+| Code coverage | Statement, branch, toggle, condition, expression and FSM state/transition coverage with `--code-coverage` (or `+cover`). See [Code coverage](#code-coverage) |
 | Results | The `xezim_cov.json` file, and `[COV]` summary lines with `--verbose` |
 
 ---
@@ -559,12 +559,12 @@ branch went and which bits of each signal toggled, and writes the counts to
 
 | Spelling | Collects |
 |---|---|
-| `--code-coverage` | Statement, branch, toggle, condition and expression coverage |
-| `--code-coverage=<kinds>` | The kinds listed, separated by commas: `stmt` (or `statement`), `branch`, `toggle`, `condition` (or `cond`, `c`), `expression` (or `expr`, `e`), `all` |
+| `--code-coverage` | Every kind: statement, branch, toggle, condition, expression and FSM |
+| `--code-coverage=<kinds>` | The kinds listed, separated by commas: `stmt` (or `statement`), `branch`, `toggle`, `condition` (or `cond`, `c`), `expression` (or `expr`, `e`), `fsm` (or `f`, both FSM kinds), `fsm_state` (or `fs`), `fsm_transition` (or `ft`), `all` |
 | `XEZIM_CODE_COVERAGE=<kinds>` | The same, for scripts that cannot add a flag. `--code-coverage` wins |
-| `+cover` | All five |
-| `+cover=<letters>` | `s` statement, `b` branch, `t` toggle, `c` condition, `e` expression. Other simulators' other letters (`f` FSM, `x` extended toggle) are ignored with one warning, for example `Warning: +cover=sbcf: xezim has no FSM (f) coverage; collecting statement, branch, condition coverage` |
-| `-coverage` | All five, unless a `+cover=<letters>` names fewer |
+| `+cover` | Every kind |
+| `+cover=<letters>` | `s` statement, `b` branch, `t` toggle, `c` condition, `e` expression, `f` FSM state and transition. Other simulators' other letters (`x` extended toggle) are ignored with one warning, for example `Warning: +cover=sx: xezim has no extended toggle (x) coverage; collecting statement coverage` |
+| `-coverage` | Every kind, unless a `+cover=<letters>` names fewer |
 
 `--code-coverage-scope=<path>[,<path>...]` (repeatable) limits every kind to the
 instances at or below the given paths (`tb.dut`, or `dut` for the instance of that
@@ -751,6 +751,31 @@ are not listed: their toggles are the testbench's.
   declared in tasks, functions and procedural blocks, and class properties.
 - Counts are exact: they do not stop at 1.
 
+#### FSM states and transitions
+
+- A state machine is recognised from the clocked block that writes its state
+  variable (`always_ff`, or an `always` whose event control has an edge): a
+  scalar integral variable of at most 64 bits that the block assigns from a
+  constant or from one variable — the two shapes real machines take,
+  `state <= RUN;` in the `case` itself (one process) and `next` computed in a
+  combinational block with `state <= next;` clocked (two processes).
+- Its states are the members of the variable's enum type, the labels the `case`
+  items compare it against, and the constants assigned to it or to its
+  next-state variable, all masked to its width. A machine with more than 64
+  states is not covered.
+- Its transitions are the `(label, constant)` pairs the arms of a `case (state)`
+  in the same scope spell out, and `(S, constant)` for an arm of
+  `if (state == S)`. A `default` arm declares no transition, so a value it
+  assigns counts as a state entry only.
+- Counting is dynamic and needs no state shadow: before each assignment to the
+  state variable, the variable's current value is the transition's source and
+  the assigned value its destination; both are looked up in the declared states,
+  and a value that is not one (x or z during reset, a value only `default`
+  assigns) counts nothing. The state's count is the number of entries into it;
+  both counts are exact.
+- The declared set is the source's, not the run's: a state or transition the run
+  never reaches is reported with count 0.
+
 #### Scopes
 
 Code in a module body (generate blocks included) belongs to its instance. The
@@ -794,19 +819,20 @@ The results file gains a `code_coverage` member:
 
 | Field | Meaning |
 |---|---|
-| `code_coverage.kinds` | The kinds collected: `statement`, `branch`, `toggle`, `condition`, `expression` |
-| `code_coverage.statement`, `.branch`, `.toggle`, `.condition`, `.expression` | Totals over the design: `covered`, `total` and `percent` (two decimals; `null` when `total` is 0). Toggle totals count bins, two per bit; condition and expression totals count the two outcomes of each site |
+| `code_coverage.kinds` | The kinds collected: `statement`, `branch`, `toggle`, `condition`, `expression`, `fsm_state`, `fsm_transition` |
+| `code_coverage.statement`, `.branch`, `.toggle`, `.condition`, `.expression`, `.fsm_state`, `.fsm_transition` | Totals over the design: `covered`, `total` and `percent` (two decimals; `null` when `total` is 0). Toggle totals count bins, two per bit; condition and expression totals count the two outcomes of each site; FSM totals count states and declared transitions |
 | `code_coverage.scopes[]` | One entry per scope that has code: the instances by path, then the packages, `$unit` and the modules that declare classes |
 | `scopes[].scope` | The instance path from the top (`tb.u_cnt`), or the package, `$unit` or module name |
 | `scopes[].design_unit` | The module or interface of the instance; the scope's own name otherwise |
 | `scopes[].kind` | `instance`, `package`, `unit` or `module` (see [Scopes](#scopes)) |
-| `scopes[].statement`, `.branch`, `.toggle`, `.condition`, `.expression` | The scope's totals, like the design totals |
+| `scopes[].statement`, `.branch`, `.toggle`, `.condition`, `.expression`, `.fsm_state`, `.fsm_transition` | The scope's totals, like the design totals |
 | `scopes[].statements[]` | Every counted statement, count 0 included, in source order: `file`, `line`, `kind` and `count`. `kind` is `statement`, `assign`, `always`, `always_comb`, `always_ff`, `always_latch`, `for`, `foreach`, `while`, `do`, `repeat`, `forever`, `delay`, `event` or `wait` |
 | `scopes[].branches[]` | Every branch: `file`, `line`, `kind` (`if`, `case`, `casez`, `casex`, `case inside`, `randcase` or `ternary`) and `arms[]`, each with `line`, `arm` (`if`, `else if`, `else`, `else (implicit)`, `item`, `default`, `default (implicit)`, `true` or `false`) and `count` |
 | `scopes[].conditions[]` | Every atomic condition: `file`, `line`, `start`, `kind` (`if`, `else if`, `while`, `do while`, `for` or `ternary`), `true` and `false` counts |
 | `scopes[].expressions[]` | Every expression site: `file`, `line`, `start`, `kind` (`assign`, `return` or `logical`), `true` and `false` counts |
 | `scopes[].toggles[]` | Every tracked signal: `signal` (its name within the scope), `width`, and `rise[]` and `fall[]` with one count per bit, bit 0 (the rightmost) first |
-| `code_coverage.design_units[]` | One entry per module, interface or package: `design_unit`, `instances`, the totals, and `statements`, `branches`, `conditions`, `expressions` and `toggles` with the counts of all its instances added up. A statement, arm, outcome or bin is covered when any instance covered it |
+| `scopes[].fsms[]` | Every state machine: `fsm` (the state variable), `width`, `states[]` (`state`, `value`, `count`, in value order) and `transitions[]` (`from`, `to`, `count`). The arrays are those the kinds asked for: `states[]` for `fsm_state`, `transitions[]` for `fsm_transition` |
+| `code_coverage.design_units[]` | One entry per module, interface or package: `design_unit`, `instances`, the totals, and `statements`, `branches`, `conditions`, `expressions`, `fsms` and `toggles` with the counts of all its instances added up. A statement, arm, outcome or bin is covered when any instance covered it |
 
 Only the kinds collected appear. Several statements on one line are separate
 entries with the same `line`.
@@ -881,8 +907,13 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
 
 ### Code coverage limits
 
-- No FSM coverage, and no exclusions: every statement, arm, condition,
-  expression site and tracked bit counts.
+- No exclusions: every statement, arm, condition, expression site, state,
+  transition and tracked bit counts.
+- FSM coverage finds a machine from the shape of the code that writes its state,
+  as described under [FSM states and transitions](#fsm-states-and-transitions):
+  a state variable held in a memory, an array or a struct member, one written
+  through a part-select, and a machine whose states are computed rather than
+  constants are not recognised.
 - Instrumented code leaves some of xezim's fast paths: the optional native code
   generators, gate fusion for instrumented continuous assignments, table
   lookups for `case` statements, skipping a flop's clock edge when its inputs
@@ -906,8 +937,9 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
 
 **Not supported at all:**
 
-- FSM coverage. Code coverage supports statement, branch, toggle, condition
-  and expression; see [Code coverage limits](#code-coverage-limits).
+- Coverage databases in other formats. Code coverage supports statement,
+  branch, toggle, condition, expression and FSM; see
+  [Code coverage limits](#code-coverage-limits).
 - Coverage databases in other formats (such as UCIS), text or HTML coverage
   reports, and merging results across runs (the files can be added up with
   `jq`: see [Several runs](#several-runs) and
@@ -954,8 +986,8 @@ it.
 | `--verbose`, `XEZIM_VERBOSE=1` | Print the `[COV]` summary lines on stderr, along with the other engine lines |
 | `+seed=<n>` | Seed the random generator, for reproducible random stimulus and coverage |
 | `--error-exit` | Exit nonzero after any `$error`, including one from an assertion's action block, and after an `illegal_bins` hit |
-| `--code-coverage[=<kinds>]`, `XEZIM_CODE_COVERAGE=<kinds>` | Collect code coverage: `stmt`, `branch`, `toggle`, `condition`, `expression` or `all` (the default). See [Code coverage](#code-coverage) |
+| `--code-coverage[=<kinds>]`, `XEZIM_CODE_COVERAGE=<kinds>` | Collect code coverage: `stmt`, `branch`, `toggle`, `condition`, `expression`, `fsm`, `fsm_state`, `fsm_transition` or `all` (the default). See [Code coverage](#code-coverage) |
 | `--code-coverage-scope=<path>[,<path>...]` | Only cover these instance subtrees and packages |
-| `+cover`, `+cover=<letters>`, `-coverage` | Other simulators' spellings of `--code-coverage`: `s`, `b`, `t`, `c` and `e` select the kinds; other letters are ignored with a warning |
+| `+cover`, `+cover=<letters>`, `-coverage` | Other simulators' spellings of `--code-coverage`: `s`, `b`, `t`, `c`, `e` and `f` select the kinds; other letters are ignored with a warning |
 | `+fcover` | Accepted for compatibility with other simulators; no effect |
 | `-do "coverage save ..."`, `-do "coverage report ..."` | Ignored with a warning |
