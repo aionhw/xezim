@@ -449,6 +449,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   instructions per cycle, the clock process alone 28% fewer, and an
   `always #5 clk = ~clk` generator alone 30% fewer (`XEZIM_LEAN_RESUME=0`
   turns the lean resume and the early end off for A/B checks).
+- Timed wakes: the timing wheel keeps each process's event count and event
+  locations in one record, hashed once when the process is scheduled and
+  once when it is popped (up to seven hash probes per delay-loop wake
+  before). A time step whose only work is a process the lean resume does not
+  take (a real-valued delay loop run on the bytecode VM, an AST process) also
+  ends early now when that process leaves every later region idle (§4.4.2),
+  and a process state machine's activation skips a settle with nothing to
+  evaluate. A real-valued `always begin #(d); ... end` loop runs 12% fewer
+  instructions per wake (17% with an empty body), a two-state delay loop 8%
+  fewer, and a clocked pipeline on a two-phase clock process 4% fewer per
+  cycle (`XEZIM_LEAN_RESUME=0` turns the early end and the settle shortcut
+  off for A/B checks).
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
