@@ -257,12 +257,12 @@ impl Simulator {
                     TsInsn::And { d, a, b } => set!(*d, and_p(v!(*a), x!(*a), v!(*b), x!(*b))),
                     TsInsn::Or { d, a, b } => set!(*d, or_p(v!(*a), x!(*a), v!(*b), x!(*b))),
                     TsInsn::Sel { d, c, a, b, m } => {
-                        let p = if x!(*c) != 0 {
-                            merge_p(v!(*a), x!(*a), v!(*b), x!(*b), *m)
-                        } else if v!(*c) != 0 {
-                            (v!(*a), x!(*a))
-                        } else {
-                            (v!(*b), x!(*b))
+                        // §11.4.11: a known 1 makes the condition true, whatever
+                        // its other bits hold.
+                        let p = match t3(v!(*c), x!(*c)) {
+                            Some(true) => (v!(*a), x!(*a)),
+                            Some(false) => (v!(*b), x!(*b)),
+                            None => merge_p(v!(*a), x!(*a), v!(*b), x!(*b), *m),
                         };
                         set!(*d, p);
                     }

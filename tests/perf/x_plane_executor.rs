@@ -170,3 +170,41 @@ endmodule
         "case equality on x operands:\n{text}"
     );
 }
+
+/// §11.4.11: a condition with a known 1 is true even when its other bits are
+/// x or z, as in `if (a)`. The arms were merged here, so `n` read 0000xx01.
+/// With only unknown bits and zeros the arms still merge.
+#[test]
+fn a_known_one_decides_a_partly_unknown_condition() {
+    let text = run(
+        "known_one",
+        r#"
+module tb;
+  logic clk = 0;
+  logic [3:0] a;
+  logic [7:0] q;
+  wire [7:0] n = a ? 8'd5 : 8'd9;
+  always @(posedge clk) q <= a ? 8'd5 : 8'd9;
+  task step(input logic [3:0] v);
+    a = v; #1 clk = 1; #1 clk = 0;
+    $display("COND %b %b %b", a, n, q);
+  endtask
+  initial begin
+    step(4'b0x01); step(4'bz010); step(4'b0x00); step(4'b0000); step(4'bxx1z);
+  end
+endmodule
+"#,
+    );
+    let got: Vec<&str> = text.lines().filter(|l| l.starts_with("COND ")).collect();
+    assert_eq!(
+        got,
+        [
+            "COND 0x01 00000101 00000101",
+            "COND z010 00000101 00000101",
+            "COND 0x00 0000xx01 0000xx01",
+            "COND 0000 00001001 00001001",
+            "COND xx1z 00000101 00000101",
+        ],
+        "{text}"
+    );
+}
