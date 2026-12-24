@@ -8,6 +8,9 @@ use crate::{log_eprintln as eprintln, log_println as println};
 /// `Simulator::check_edges_small`.
 const EDGE_SMALL_PASS_MAX: usize = 8;
 
+/// Nesting bound of the lean edge pass (`check_edges_small`).
+pub(super) const EDGE_PASS_DEPTH_LIMIT: u32 = 8;
+
 /// `XEZIM_WAITERS_FIRST=1`: resume parked edge waiters before the edge's
 /// always blocks (the legacy order).
 fn edge_waiters_first() -> bool {
@@ -2435,7 +2438,7 @@ impl Simulator {
     /// Whether `check_edges_small` does exactly what `check_edges_full`
     /// would for this pass: every per-pass feature it leaves out is idle.
     #[inline]
-    fn small_edge_pass_ok(&mut self, subset: &[usize]) -> bool {
+    pub(super) fn small_edge_pass_ok(&mut self, subset: &[usize]) -> bool {
         // Flop gating as `check_edges_full` applies it: the armed mode
         // (`edge_small_pass_cfg` checks it is the default one), or none.
         let gating_ok = (self.event_skip && self.time >= self.event_after) || !self.event_measure;
@@ -2470,7 +2473,6 @@ impl Simulator {
     /// terms, statistics, traces, shadow checks).
     #[inline(never)]
     fn check_edges_small(&mut self, subset: &[usize]) {
-        const EDGE_PASS_DEPTH_LIMIT: u32 = 8;
         if self.edge_pass_depth >= EDGE_PASS_DEPTH_LIMIT {
             return;
         }

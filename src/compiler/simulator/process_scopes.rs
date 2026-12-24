@@ -6959,6 +6959,24 @@ impl Simulator {
             return;
         }
         if self.dirty_edge && !self.dirty_edge_shadow {
+            // No edge signal was written and no clock toggled: the lean pass
+            // over an empty subset would detect and run nothing. With no
+            // event waiter or covergroup it would only count the edge phase
+            // and clear the triggered-event list, so do just that.
+            if self.changed_edge_pos.is_empty()
+                && self.toggled_clock_positions.is_empty()
+                && self.event_waiters.is_empty()
+                && self.event_waiters.early_woken.is_empty()
+                && self.cg_event_waiters.is_empty()
+                && self.small_edge_pass_ok(&[])
+            {
+                if self.edge_pass_depth < super::edges::EDGE_PASS_DEPTH_LIMIT && self.event_measure
+                {
+                    self.event_phase += 1;
+                }
+                self.event_waiters.toggled_events.clear();
+                return;
+            }
             // Dirty-driven detect: scan only edge positions that changed since
             // the last detect (written via write_sig!/after_signal_write hooks)
             // plus the clocks that toggled this iter. Merge the toggled clocks
