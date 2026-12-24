@@ -596,6 +596,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "JIT: run only JIT'd blocks (bail-audit mode)",
     ),
     (
+        "XEZIM_JIT_PLAIN_NATIVE",
+        "JIT: set to 0 to store plain reals through the bridge instead of in native code with deferred bookkeeping (differential A/B validation)",
+    ),
+    (
         "XEZIM_JIT_REAL",
         "JIT: set to 0 to keep edge blocks with real (f64) values, time reads, real math or delayed assignments off the cranelift JIT (differential A/B validation)",
     ),

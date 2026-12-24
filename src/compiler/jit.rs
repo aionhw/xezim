@@ -371,6 +371,31 @@ pub unsafe extern "C" fn xezim_jit_store_real_plain(sim: *mut u8, id: u64, bits:
     }
 }
 
+/// What native code reads to store a plain `real` without a bridge call
+/// (`Simulator::jit_plain_refresh` fills it before each native call).
+/// `table` is `signal_table`'s base address; `gate` is nonzero while a store
+/// may skip the general path and defer its bookkeeping
+/// (`Simulator::jit_plain_gate`). A boxed field of the simulator, so its
+/// address, baked into native code, stays put.
+#[repr(C)]
+#[derive(Default, Debug)]
+pub struct JitPlainCtx {
+    pub table: u64,
+    pub gate: u64,
+}
+
+/// The deferred bookkeeping of native plain-real stores whose value
+/// changed: `ids[..n]`, in the order each first changed
+/// (`Simulator::jit_flush_plain_real`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_jit_flush_plain_real(sim: *mut u8, ids: *const u32, n: u32) {
+    unsafe {
+        let sim = &mut *(sim as *mut crate::compiler::simulator::Simulator);
+        let ids = std::slice::from_raw_parts(ids, n as usize);
+        sim.jit_flush_plain_real(ids);
+    }
+}
+
 /// §11.4.3 `**` with a real operand: `Value::power`'s real arm.
 #[unsafe(no_mangle)]
 pub extern "C" fn xezim_jit_real_pow(a: f64, b: f64) -> f64 {
@@ -557,6 +582,10 @@ mod stub {
         pub fn set_signal_shortreal(&mut self, _shortreal: Vec<bool>) {}
         pub fn set_real_typing(&mut self, _on: bool) {}
         pub fn set_nba_side_queue(&mut self, _base_ptr: u64, _len_ptr: u64, _cap: u32) {}
+        pub fn set_plain_ctx(&mut self, _ptr: u64) {}
+        pub fn plain_native_used(&self) -> bool {
+            false
+        }
     }
 }
 
@@ -573,10 +602,11 @@ mod enabled {
         JitDelayedNba, REAL_MATH_BRIDGES, real_math_bridge, xezim_jit_nba_delayed,
         xezim_jit_nba_typed, xezim_jit_real_pow, xezim_jit_real_to_int,
         xezim_jit_store_real, xezim_jit_store_real_plain, xezim_jit_time_read,
+        xezim_jit_flush_plain_real,
     };
     use super::super::jit_real::{self, RealTyping};
     use cranelift::codegen::ir::{
-        BlockArg, BlockCall, FuncRef, JumpTableData, MemFlags,
+        BlockArg, BlockCall, FuncRef, JumpTableData, MemFlags, StackSlot,
     };
 
     /// The two leaner NBA emission paths below move only the VALUE plane, so
@@ -637,6 +667,13 @@ mod enabled {
         /// bumping the length counter at len_ptr.  drain_jit_nba_side_queue
         /// transfers entries into nba_fast at apply_nba time.
         nba_side_queue: Option<(u64, u64, u32)>,
+        /// Address of the simulator's `JitPlainCtx`: when set, a store to a
+        /// plain `real` in a block without fallback statements is done in
+        /// native code (`emit_plain_store`).
+        plain_ctx: Option<u64>,
+        /// Some compiled block stores a plain real natively, so the
+        /// simulator must refresh the context before native calls.
+        plain_native_used: bool,
     }
 
     impl JitModule {
@@ -729,6 +766,10 @@ mod enabled {
                 xezim_jit_store_real_plain as *const u8,
             );
             builder.symbol("xezim_jit_time_read", xezim_jit_time_read as *const u8);
+            builder.symbol(
+                "xezim_jit_flush_plain_real",
+                xezim_jit_flush_plain_real as *const u8,
+            );
             builder.symbol("xezim_jit_nba_delayed", xezim_jit_nba_delayed as *const u8);
             builder.symbol("xezim_jit_real_to_int", xezim_jit_real_to_int as *const u8);
             builder.symbol("xezim_jit_real_pow", xezim_jit_real_pow as *const u8);
@@ -749,6 +790,8 @@ mod enabled {
                 delayed_nbas: Vec::new(),
                 real_typing: false,
                 nba_side_queue: None,
+                plain_ctx: None,
+                plain_native_used: false,
             })
         }
 
@@ -784,6 +827,16 @@ mod enabled {
         /// Which signals are `shortreal`; see `signal_shortreal_snapshot`.
         pub fn set_signal_shortreal(&mut self, shortreal: Vec<bool>) {
             self.signal_shortreal_snapshot = shortreal;
+        }
+
+        /// The simulator's `JitPlainCtx` address; see `plain_ctx`.
+        pub fn set_plain_ctx(&mut self, ptr: u64) {
+            self.plain_ctx = Some(ptr);
+        }
+
+        /// Whether any compiled block reads the `JitPlainCtx`.
+        pub fn plain_native_used(&self) -> bool {
+            self.plain_native_used
         }
 
         /// Enable or disable the real-typed lowering for later compiles.
@@ -1253,6 +1306,52 @@ mod enabled {
                     .collect();
                 plain_real_targets.sort_unstable();
                 plain_real_targets.dedup();
+                // Native stores to those targets (`emit_plain_store`): only
+                // without fallback statements, which run arbitrary code that
+                // could start a force, a trace or a callback mid-block, and
+                // with every target in the inline-bits mirror.
+                let plain = match (self.plain_ctx, self.inline_bits_ptr) {
+                    (Some(ctx_ptr), Some((mirror_ptr, mirror_len)))
+                        if !plain_real_targets.is_empty()
+                            && plain_real_targets.len() <= 64
+                            && plain_real_targets.iter().all(|&id| id < mirror_len as usize)
+                            && !insns.iter().any(|i| matches!(i, Insn::StmtFallback(..)))
+                            && std::env::var("XEZIM_JIT_PLAIN_NATIVE").as_deref() != Ok("0") =>
+                    {
+                        let mut fl_sig = self.module.make_signature();
+                        fl_sig.params.push(AbiParam::new(pointer_type)); // sim
+                        fl_sig.params.push(AbiParam::new(pointer_type)); // ids
+                        fl_sig.params.push(AbiParam::new(types::I32)); // n
+                        let fl = self
+                            .module
+                            .declare_function("xezim_jit_flush_plain_real", Linkage::Import, &fl_sig)
+                            .map_err(|_| ())?;
+                        let headers = plain_real_targets
+                            .iter()
+                            .map(|&id| {
+                                plain_real_header(
+                                    self.signal_signed_snapshot.get(id).copied().unwrap_or(false),
+                                )
+                            })
+                            .collect();
+                        let pending = builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            (plain_real_targets.len() * 4) as u32,
+                            2,
+                        ));
+                        self.plain_native_used = true;
+                        Some(PlainNative {
+                            ctx_ptr,
+                            mirror_ptr,
+                            headers,
+                            flush: self.module.declare_func_in_func(fl, &mut builder.func),
+                            pending,
+                            mask: builder.declare_var(types::I64),
+                            count: builder.declare_var(types::I64),
+                        })
+                    }
+                    _ => None,
+                };
                 let tr = self
                     .module
                     .declare_function("xezim_jit_time_read", Linkage::Import, &tr_sig)
@@ -1296,6 +1395,7 @@ mod enabled {
                     store_real: self.module.declare_func_in_func(sr, &mut builder.func),
                     store_real_plain: self.module.declare_func_in_func(srp, &mut builder.func),
                     plain_real_targets,
+                    plain,
                     time_read: self.module.declare_func_in_func(tr, &mut builder.func),
                     nba_delayed: self.module.declare_func_in_func(nd, &mut builder.func),
                     real_to_int: self.module.declare_func_in_func(ri, &mut builder.func),
@@ -1406,6 +1506,11 @@ mod enabled {
             // Switch to the original entry block (= pc_to_block[0]).
             builder.switch_to_block(entry_block);
             let sim_ptr = builder.block_params(entry_block)[0];
+            if let Some(pn) = real_refs.as_ref().and_then(|r| r.plain.as_ref()) {
+                let zero = builder.ins().iconst(types::I64, 0);
+                builder.def_var(pn.mask, zero);
+                builder.def_var(pn.count, zero);
+            }
 
             // One Cranelift variable per plane of each VM register: the
             // frontend builds SSA form from them, so registers live in
@@ -1479,6 +1584,17 @@ mod enabled {
                     }
                 }
                 let rr: &[bool] = &rr_buf;
+                // Native plain-real stores defer their bookkeeping; run it
+                // before anything that could observe it or mark another
+                // signal (`plain_flush_needed`), so the order of the dirty
+                // list is the VM's.
+                if live
+                    && let Some(refs) = real_refs.as_ref()
+                    && refs.plain.is_some()
+                    && plain_flush_needed(insn, typing.insn[i], &refs.plain_real_targets)
+                {
+                    emit_plain_flush(&mut builder, refs, sim_ptr, pointer_type);
+                }
                 match insn {
                     // §9.4.5: the delayed nonblocking assignment, with the
                     // static type of both registers baked into a descriptor
@@ -2091,11 +2207,17 @@ mod enabled {
             }
             if let Some(ib) = intr_block {
                 builder.switch_to_block(ib);
+                if let Some(refs) = real_refs.as_ref() {
+                    emit_plain_flush(&mut builder, refs, sim_ptr, pointer_type);
+                }
                 builder.ins().call(intr_ref, &[sim_ptr]);
                 builder.ins().jump(exit_block, &[]);
             }
             // Emit return in exit_block.
             builder.switch_to_block(exit_block);
+            if let Some(refs) = real_refs.as_ref() {
+                emit_plain_flush(&mut builder, refs, sim_ptr, pointer_type);
+            }
             let zero = builder.ins().iconst(types::I32, 0);
             builder.ins().return_(&[zero]);
             builder.seal_all_blocks();
@@ -4119,12 +4241,241 @@ mod enabled {
         /// `plain_real_targets` (sorted).
         store_real_plain: FuncRef,
         plain_real_targets: Vec<usize>,
+        /// Native stores to `plain_real_targets`, when the block allows.
+        plain: Option<PlainNative>,
         time_read: FuncRef,
         nba_delayed: FuncRef,
         real_to_int: FuncRef,
         pow: FuncRef,
         nba_typed: FuncRef,
         math: Vec<(crate::compiler::bytecode::RealMathOp, FuncRef)>,
+    }
+
+    /// Native stores to the plain `real` targets of one block.
+    ///
+    /// A store compares and writes `signal_table[id]` in place, through the
+    /// table address in the simulator's `JitPlainCtx`, and writes the
+    /// inline-bits mirror. Its bookkeeping (dirty list, edge readers and
+    /// writers, waiters, VCD, the §9.2 re-scan record) is deferred: a
+    /// changed target is appended once to `pending`, in the order of its
+    /// first change, and `xezim_jit_flush_plain_real` does the bookkeeping
+    /// before the next instruction that could observe it and before the
+    /// block returns. That bookkeeping is idempotent for a signal within
+    /// one block, so doing it once per changed target leaves the state the
+    /// VM leaves; what is not idempotent (a force, a value trace,
+    /// value-change callbacks, force-expression epochs) closes the gate.
+    struct PlainNative {
+        ctx_ptr: u64,
+        mirror_ptr: u64,
+        /// The canonical header word of each target, in the order of
+        /// `RealRefs::plain_real_targets` (`plain_real_header`).
+        headers: Vec<u64>,
+        flush: FuncRef,
+        /// `u32` ids of the changed targets whose bookkeeping is pending.
+        pending: StackSlot,
+        /// Bit k: target k is in `pending`.
+        mask: Variable,
+        /// Entries in `pending`.
+        count: Variable,
+    }
+
+    /// The first eight bytes of the `Value` a store of a real gives a
+    /// `real` signal with the declared signedness `signed`: inline, real,
+    /// not a fill, 64 bits wide (`Value` is `repr(C)`; tag, flags, width).
+    fn plain_real_header(signed: bool) -> u64 {
+        let mut v = xezim_core::Value::from_f64(0.0);
+        v.is_signed = signed;
+        // SAFETY: `Value` is `repr(C)` with a fully initialized 8-byte
+        // header (tag, three flag bytes, a u32 width) at offset 0.
+        unsafe { std::ptr::read_unaligned(&v as *const xezim_core::Value as *const u64) }
+    }
+
+    /// Whether `insn` may observe or extend the bookkeeping a native
+    /// plain-real store defers, so the pending entries must be flushed
+    /// first. Register arithmetic, branches, signal loads (which read the
+    /// table and mirror, both already written), time reads and pure real
+    /// bridges do not; a native plain store does its own flushing.
+    fn plain_flush_needed(insn: &Insn, real_typed: bool, plain_targets: &[usize]) -> bool {
+        use Insn::*;
+        if let BlockingAssign(sig, ..) = insn {
+            return !(real_typed && plain_targets.binary_search(&(*sig as usize)).is_ok());
+        }
+        !matches!(
+            insn,
+            LoadConst(..)
+                | LoadSignal(..)
+                | LoadSignalSigned(..)
+                | LoadSignalBit(..)
+                | LoadSignalRange(..)
+                | Move(..)
+                | MoveResize(..)
+                | Add(..)
+                | Sub(..)
+                | Mul(..)
+                | Div(..)
+                | Pow(..)
+                | BitAnd(..)
+                | BitOr(..)
+                | BitXor(..)
+                | BitXnor(..)
+                | BitNot(..)
+                | LogAnd(..)
+                | LogOr(..)
+                | LogNot(..)
+                | Negate(..)
+                | Eq(..)
+                | Neq(..)
+                | CaseEq(..)
+                | Lt(..)
+                | Leq(..)
+                | Gt(..)
+                | Geq(..)
+                | Shl(..)
+                | Shr(..)
+                | AShr(..)
+                | ReduceOr(..)
+                | ReduceXor(..)
+                | ReduceAnd(..)
+                | SetSigned(..)
+                | ClearSigned(..)
+                | DropXz(..)
+                | Resize(..)
+                | BitSelect(..)
+                | BitSelectConst(..)
+                | RangeSelect(..)
+                | RangeSelectConst(..)
+                | Select(..)
+                | Concat(..)
+                | Replicate(..)
+                | CaseLut(..)
+                | BinOpConst(..)
+                | BranchIfFalse(..)
+                | BranchUnlessZero(..)
+                | CmpBranch(..)
+                | CmpBranchConst(..)
+                | CaseJump(..)
+                | Jump(..)
+                | Nop
+                | RealToInt(..)
+                | TimeRead(..)
+                | RealMath(..)
+        )
+    }
+
+    /// Run the deferred bookkeeping of the pending native plain stores, if
+    /// any (see `PlainNative`).
+    fn emit_plain_flush(
+        builder: &mut FunctionBuilder,
+        refs: &RealRefs,
+        sim_ptr: Value,
+        pointer_type: Type,
+    ) {
+        let Some(pn) = refs.plain.as_ref() else {
+            return;
+        };
+        let n = builder.use_var(pn.count);
+        let flush_b = builder.create_block();
+        let cont_b = builder.create_block();
+        builder.ins().brif(n, flush_b, &[], cont_b, &[]);
+        builder.switch_to_block(flush_b);
+        let ids = builder.ins().stack_addr(pointer_type, pn.pending, 0);
+        let n32 = builder.ins().ireduce(types::I32, n);
+        builder.ins().call(pn.flush, &[sim_ptr, ids, n32]);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.def_var(pn.count, zero);
+        builder.def_var(pn.mask, zero);
+        builder.ins().jump(cont_b, &[]);
+        builder.switch_to_block(cont_b);
+    }
+
+    /// §6.12, §10.4.1: `sig = bits` for plain real target number `k` of the
+    /// block, natively (see `PlainNative`). With the gate open and the
+    /// table slot holding the canonical real header, an equal value plane
+    /// (and a clear x/z plane) is no change, compared bit for bit, so -0.0
+    /// differs from 0.0 and a NaN equals only its own payload; otherwise
+    /// the value is written to the slot and the mirror and the target is
+    /// queued for bookkeeping. Anything else flushes and takes
+    /// `xezim_jit_store_real_plain`, as before.
+    fn emit_plain_store(
+        builder: &mut FunctionBuilder,
+        refs: &RealRefs,
+        pn: &PlainNative,
+        k: usize,
+        sig: u32,
+        bits: Value,
+        sim_ptr: Value,
+        pointer_type: Type,
+    ) {
+        let fast_b = builder.create_block();
+        let cmp_b = builder.create_block();
+        let changed_b = builder.create_block();
+        let queue_b = builder.create_block();
+        let slow_b = builder.create_block();
+        let done_b = builder.create_block();
+        let ctx = builder.ins().iconst(pointer_type, pn.ctx_ptr as i64);
+        let gate = builder.ins().load(
+            types::I64,
+            MemFlags::trusted(),
+            ctx,
+            std::mem::offset_of!(super::JitPlainCtx, gate) as i32,
+        );
+        builder.ins().brif(gate, fast_b, &[], slow_b, &[]);
+
+        builder.switch_to_block(fast_b);
+        let table = builder.ins().load(
+            pointer_type,
+            MemFlags::trusted(),
+            ctx,
+            std::mem::offset_of!(super::JitPlainCtx, table) as i32,
+        );
+        let slot_off = (sig as i64) * std::mem::size_of::<xezim_core::Value>() as i64;
+        let slot = builder.ins().iadd_imm(table, slot_off);
+        let hdr = builder.ins().load(types::I64, MemFlags::trusted(), slot, 0);
+        let canon = builder.ins().icmp_imm(IntCC::Equal, hdr, pn.headers[k] as i64);
+        builder.ins().brif(canon, cmp_b, &[], slow_b, &[]);
+
+        builder.switch_to_block(cmp_b);
+        let vo = xezim_core::Value::INLINE_VAL_OFFSET as i32;
+        let xo = xezim_core::Value::INLINE_XZ_OFFSET as i32;
+        let old_v = builder.ins().load(types::I64, MemFlags::trusted(), slot, vo);
+        let old_x = builder.ins().load(types::I64, MemFlags::trusted(), slot, xo);
+        let diff_v = builder.ins().bxor(old_v, bits);
+        let diff = builder.ins().bor(diff_v, old_x);
+        builder.ins().brif(diff, changed_b, &[], done_b, &[]);
+
+        builder.switch_to_block(changed_b);
+        let zero = builder.ins().iconst(types::I64, 0);
+        builder.ins().store(MemFlags::trusted(), bits, slot, vo);
+        builder.ins().store(MemFlags::trusted(), zero, slot, xo);
+        let m = builder
+            .ins()
+            .iconst(pointer_type, (pn.mirror_ptr + (sig as u64) * 16) as i64);
+        builder.ins().store(MemFlags::trusted(), bits, m, 0);
+        builder.ins().store(MemFlags::trusted(), zero, m, 8);
+        let mask = builder.use_var(pn.mask);
+        let queued = builder.ins().band_imm(mask, (1u64 << k) as i64);
+        builder.ins().brif(queued, done_b, &[], queue_b, &[]);
+
+        builder.switch_to_block(queue_b);
+        let n = builder.use_var(pn.count);
+        let ids = builder.ins().stack_addr(pointer_type, pn.pending, 0);
+        let off = builder.ins().ishl_imm(n, 2);
+        let at = builder.ins().iadd(ids, off);
+        let id32 = builder.ins().iconst(types::I32, sig as i64);
+        builder.ins().store(MemFlags::trusted(), id32, at, 0);
+        let n1 = builder.ins().iadd_imm(n, 1);
+        builder.def_var(pn.count, n1);
+        let mask1 = builder.ins().bor_imm(mask, (1u64 << k) as i64);
+        builder.def_var(pn.mask, mask1);
+        builder.ins().jump(done_b, &[]);
+
+        builder.switch_to_block(slow_b);
+        emit_plain_flush(builder, refs, sim_ptr, pointer_type);
+        let id = builder.ins().iconst(types::I64, sig as i64);
+        builder.ins().call(refs.store_real_plain, &[sim_ptr, id, bits]);
+        builder.ins().jump(done_b, &[]);
+
+        builder.switch_to_block(done_b);
     }
 
     /// Register `r` as an `f64`: a real register's value plane
@@ -4381,8 +4732,13 @@ mod enabled {
             BlockingAssign(sig, val, _) => {
                 let a = f(builder, *val)?;
                 let bits = builder.ins().bitcast(types::I64, MemFlags::new(), a);
+                let plain_k = refs.plain_real_targets.binary_search(&(*sig as usize)).ok();
+                if let (Some(k), Some(pn)) = (plain_k, refs.plain.as_ref()) {
+                    emit_plain_store(builder, refs, pn, k, *sig, bits, sim_ptr, pointer_type);
+                    return Ok(());
+                }
                 let id = builder.ins().iconst(types::I64, *sig as i64);
-                let bridge = if refs.plain_real_targets.binary_search(&(*sig as usize)).is_ok() {
+                let bridge = if plain_k.is_some() {
                     refs.store_real_plain
                 } else {
                     refs.store_real

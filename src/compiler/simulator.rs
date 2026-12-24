@@ -3308,6 +3308,13 @@ pub struct Simulator {
     #[cfg(feature = "jit")]
     #[serde(skip)]
     comb_jit_fns: Vec<Option<super::jit::JitFn>>,
+    /// The table address and store gate native plain-real stores read
+    /// (`jit::JitPlainCtx`), boxed so the address baked into native code is
+    /// stable. Refreshed before each native call while `jit_plain_used`.
+    #[serde(skip)]
+    jit_plain_ctx: Box<super::jit::JitPlainCtx>,
+    #[serde(skip)]
+    jit_plain_used: bool,
     /// Template-mode native comb fns: `(body, offset into comb_tpl_map_blob,
     /// map len)` per entry. The mapping arrays are HOST-owned (one flat blob)
     /// so the generated crate carries only the bodies — see

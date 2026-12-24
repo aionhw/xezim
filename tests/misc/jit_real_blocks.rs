@@ -34,6 +34,7 @@ fn run(src: &str, env: &[(&str, &str)]) -> (String, String) {
     for v in [
         "XEZIM_JIT",
         "XEZIM_JIT_REAL",
+        "XEZIM_JIT_PLAIN_NATIVE",
         "XEZIM_AOT",
         "XEZIM_JIT_VERBOSE",
     ] {
@@ -62,16 +63,19 @@ fn body(stdout: &str) -> String {
         .join("\n")
 }
 
-/// The VM run, the native run with real blocks kept off the JIT, and the
-/// native run must agree line for line; in a JIT build, every edge block
+/// The VM run, the native run with real blocks kept off the JIT, the native
+/// run with plain-real stores through their bridge, and the native run must
+/// agree line for line; in a JIT build, every edge block
 /// must have compiled.
 fn check(src: &str, blocks: usize) -> String {
     let (vm, _) = run(src, &[("XEZIM_JIT", "0")]);
     let (int_only, _) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_REAL", "0")]);
+    let (bridged, _) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_PLAIN_NATIVE", "0")]);
     let (native, log) = run(src, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_VERBOSE", "1")]);
     let vm = body(&vm);
     assert!(vm.lines().count() > 2, "no output:\n{vm}");
     assert_eq!(body(&int_only), vm, "XEZIM_JIT_REAL=0 differs from the VM");
+    assert_eq!(body(&bridged), vm, "XEZIM_JIT_PLAIN_NATIVE=0 differs from the VM");
     assert_eq!(body(&native), vm, "the native run differs from the VM");
     let want = format!("compiled {blocks}/{blocks} edge blocks");
     assert!(log.contains(&want), "expected `{want}`:\n{log}");
@@ -395,6 +399,65 @@ module top;
   end
 endmodule
 "#;
+
+/// Native stores to plain reals defer their bookkeeping to the next
+/// instruction that could observe it (§4.4, §9.2, §10.4.1). The order in
+/// which readers wake must stay the VM's: stores to reals interleaved with
+/// an `int` store, a store order that depends on a branch, a value changed
+/// and changed back in one activation, stores inside a loop, and readers of
+/// every kind: `always @` blocks that print when they wake, a continuous
+/// assignment, a `wait`, and an event control in a process.
+const PLAIN_ORDER: &str = r#"`timescale 1ns/1ps
+module top;
+  real ra = 0.0, rb = 0.0, rc = 0.0, rl = 0.0;
+  int go = 0, ib = 0, nw = 0, nl = 0;
+  real rsum;
+  assign rsum = ra + rb;
+  always @(go) begin
+    ra = go * 0.5;
+    ib = go;
+    rb = go * -0.25;
+    if (go & 1) begin
+      rc = rc + 1.0;
+      ra = ra + 0.125;
+    end else begin
+      ra = ra - 0.125;
+      rc = rc - 0.5;
+    end
+    rb = rb + 1.0;
+    rb = rb - 1.0;
+    for (int k = 0; k < 3; k++) rl = rl + k * 0.5;
+  end
+  always @(ra) $display("  wake ra=%h", $realtobits(ra));
+  always @(ib) $display("  wake ib=%0d", ib);
+  always @(rb) $display("  wake rb=%h", $realtobits(rb));
+  always @(rc) $display("  wake rc=%h", $realtobits(rc));
+  always @(rl) nl = nl + 1;
+  always @(rsum) $display("  wake rsum=%h", $realtobits(rsum));
+  initial forever begin
+    @(rc);
+    nw = nw + 1;
+  end
+  initial begin
+    wait (rl > 4.0);
+    $display("  rl passed 4.0 at %0t", $time);
+  end
+  initial begin
+    repeat (6) begin
+      #1 go = go + 1;
+      #1;
+      $display("go=%0d ra=%h rb=%h rc=%h rl=%h rsum=%h nw=%0d nl=%0d", go, $realtobits(ra),
+               $realtobits(rb), $realtobits(rc), $realtobits(rl), $realtobits(rsum), nw, nl);
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn plain_real_store_order_matches_the_vm() {
+    check(PLAIN_ORDER, 2);
+}
 
 #[test]
 fn exact_update_block_matches_the_vm() {

@@ -431,7 +431,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   integral type; a block that cannot be typed stays on the VM. Real `<=`,
   `**`, `==` against a real constant and real-to-integer moves compile
   too. Native registers live in machine registers, and a store to a plain
-  `real` takes a specialized bridge. An event-driven exact-update block
+  `real` is compared and written in native code, its bookkeeping batched
+  until the next instruction that could observe it. An event-driven exact-update block
   runs about 2.6x faster per wake than on the VM (§6.12, §20.3, §20.8.2,
   §9.4.5, §10.4.2).
 - Keep compilation-unit binds in one elaboration pass when their only

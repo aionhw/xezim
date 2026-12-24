@@ -140,6 +140,7 @@ impl Simulator {
         #[cfg(feature = "jit")]
         {
             if let Some(Some(f)) = self.comb_jit_fns.get(eidx).copied() {
+                self.jit_plain_refresh();
                 let sp: *mut u8 = self as *mut Self as *mut u8;
                 match unsafe { f(sp) } {
                     0 => {
@@ -8034,6 +8035,7 @@ impl Simulator {
                         if inline_len > 0 {
                             jm.set_inline_bits_storage(inline_ptr, inline_len);
                         }
+                        jm.set_plain_ctx(&*self.jit_plain_ctx as *const _ as u64);
                         // JIT Stage 4 Tier A: hand the JIT module a
                         // snapshot of signal widths so the NbaAssign
                         // codegen can pick between the slow / fast
@@ -8280,6 +8282,7 @@ impl Simulator {
                         // Comb entries run outside the edge activation
                         // context the real-typed bridges rely on.
                         jm.set_real_typing(false);
+                        self.jit_plain_used = jm.plain_native_used();
                         // Diagnostic only. It used to print unconditionally,
                         // which leaked into tests that compare whole-run
                         // output (`dump_merged_sv_top_pruning`) the moment the

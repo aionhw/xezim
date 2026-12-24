@@ -2620,6 +2620,20 @@ impl Simulator {
             Some(_) => {}
             None => return self.jit_store_real(id, bits),
         }
+        if id < self.signal_inline_bits.len() {
+            self.signal_inline_bits[id] = [bits, 0];
+        }
+        self.signal_table[id].set_inline_planes(bits, 0);
+        self.note_plain_real_change(id);
+    }
+
+    /// The bookkeeping `write_sig!` does after a changed store of a real
+    /// with no x/z bits to `signal_table[id]`, the value (and its mirror)
+    /// already written: the dirty list, edge readers (`edge_input_delta`
+    /// is all-ones, and `--warn-x` cannot fire), then `write_sig_done!`.
+    /// None of it reads the stored value.
+    #[inline]
+    fn note_plain_real_change(&mut self, id: usize) {
         if !self.dirty_signals[id] {
             self.dirty_signals[id] = true;
             self.dirty_list.push(id);
@@ -2628,13 +2642,52 @@ impl Simulator {
         if id < self.signal_has_xz.len() {
             self.signal_has_xz[id] = 0;
         }
-        if id < self.signal_inline_bits.len() {
-            self.signal_inline_bits[id] = [bits, 0];
-        }
         arm_edge_readers!(self, id, u64::MAX);
-        self.signal_table[id].set_inline_planes(bits, 0);
         write_sig_done!(self, id, true);
         self.table_modified = true;
+    }
+
+    /// JIT bridge (`xezim_jit_flush_plain_real`): the deferred bookkeeping
+    /// of native plain-real stores that changed `ids`, in the order each
+    /// first changed. Native code wrote the value and the mirror; within
+    /// one native call the bookkeeping is idempotent per signal while
+    /// `jit_plain_gate` holds, so one pass per changed signal leaves the
+    /// state the per-store bridge leaves.
+    pub(crate) fn jit_flush_plain_real(&mut self, ids: &[u32]) {
+        for &id in ids {
+            self.note_plain_real_change(id as usize);
+        }
+    }
+
+    /// Whether native code may store a plain real without the general
+    /// path and defer the bookkeeping (`jit::JitPlainCtx::gate`). Closed by
+    /// what `jit_store_real_plain` sends to the general path (a force, a
+    /// value trace) and by bookkeeping that reports or counts each change
+    /// as it happens: value-change callbacks and the generations of
+    /// expression-backed procedural assignments. The rest is sets or a
+    /// stamp of a phase that cannot advance within the call (the VCD mark,
+    /// the dirty-edge record, the event-measure stamp, edge readers and
+    /// writers, waiters, the §9.2 re-scan record), so deferring it within
+    /// the call changes nothing. Constant within a native call: the
+    /// blocks that read it have no fallback statements.
+    #[cfg(feature = "jit")]
+    #[inline]
+    fn jit_plain_gate(&self) -> u64 {
+        (self.forced_signals.is_empty()
+            && self.value_trace_ids.is_none()
+            && self.dpi_value_change_cbs.is_empty()
+            && self.active_force_exprs.is_empty()
+            && self.proc_assign_exprs.is_empty()) as u64
+    }
+
+    /// Fill the `JitPlainCtx` before a native call, if any block reads it.
+    #[cfg(feature = "jit")]
+    #[inline]
+    pub(super) fn jit_plain_refresh(&mut self) {
+        if self.jit_plain_used {
+            self.jit_plain_ctx.table = self.signal_table.as_mut_ptr() as u64;
+            self.jit_plain_ctx.gate = self.jit_plain_gate();
+        }
     }
 
     /// JIT bridge (`xezim_jit_nba_typed`): the VM's `Insn::NbaAssign` arm

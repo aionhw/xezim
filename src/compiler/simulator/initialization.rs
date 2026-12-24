@@ -6132,6 +6132,8 @@ impl Simulator {
             jit_fns: Vec::new(),
             #[cfg(feature = "jit")]
             comb_jit_fns: Vec::new(),
+            jit_plain_ctx: Box::default(),
+            jit_plain_used: false,
             #[cfg(feature = "jit")]
             comb_tpl_fns: Vec::new(),
             #[cfg(feature = "jit")]

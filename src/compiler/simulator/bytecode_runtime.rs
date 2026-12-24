@@ -1904,6 +1904,8 @@ impl Simulator {
         // directly. Zero-cost when the jit feature is off (jit_fns stays
         // empty; index returns None which short-circuits).
         if let Some(Some(jit_fn)) = self.jit_fns.get(block_idx).copied() {
+            #[cfg(feature = "jit")]
+            self.jit_plain_refresh();
             let self_ptr: *mut u8 = self as *mut Self as *mut u8;
             let rc = unsafe { jit_fn(self_ptr) };
             match rc {
