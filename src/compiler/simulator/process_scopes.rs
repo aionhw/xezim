@@ -5908,6 +5908,70 @@ impl Simulator {
             return;
         }
         let id = entry.signal_id;
+        // A whole-variable write of a narrow value already at the signal's
+        // width, with nothing forced, x-watched or value-traced: the common
+        // `q <= d` commit. It is exactly the path below for that case: the
+        // value moves into place with the signal's signedness (no fitting:
+        // not real, string, fill, or a two-state target taking x), an
+        // unchanged value is dropped, and a change does `write_sig!`'s
+        // bookkeeping in the same order, minus the branches that cannot
+        // apply (shortreal rounding, the force lookups, the `--warn-x` and
+        // value-trace checks, the second compare and the wide-value
+        // repack of the inline mirror).
+        if entry.mask.is_none()
+            && self.forced_signals.is_empty()
+            && !self.warn_x
+            && self.value_trace_ids.is_none()
+        {
+            let width = self.signal_widths[id];
+            let v = &entry.value;
+            if let Some((nv, nx)) = v.inline_planes()
+                && width != 0
+                && v.width == width
+                && !v.is_fill
+                && !v.is_real
+                && !self.signal_real[id]
+                && !self.signal_is_string.get(id).copied().unwrap_or(false)
+                && !(nx != 0 && self.signal_two_state.get(id).copied().unwrap_or(false))
+            {
+                let mut val = entry.value;
+                val.is_signed = self.signal_signed[id];
+                if self.signal_table[id] == val {
+                    return;
+                }
+                if !self.dirty_signals[id] {
+                    self.dirty_signals[id] = true;
+                    self.dirty_list.push(id);
+                }
+                self.dirty_any = true;
+                if id < self.signal_has_xz.len() {
+                    self.signal_has_xz[id] = u8::from(nx != 0);
+                }
+                if id < self.signal_inline_bits.len() {
+                    self.signal_inline_bits[id] = [nv, nx];
+                }
+                arm_edge_readers!(
+                    self,
+                    id,
+                    crate::compiler::simulator::Simulator::edge_input_delta(
+                        &self.signal_table[id],
+                        &val,
+                    )
+                );
+                self.signal_table[id] = val;
+                write_sig_done!(self, id, true);
+                self.table_modified = true;
+                if self
+                    .is_edge_signal_non_clock
+                    .get(id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    self.nba_touched_edge_non_clock = true;
+                }
+                return;
+            }
+        }
         let signed = self.signal_signed[id];
         // §10.7: fit the queued value to the destination type (real / 2-state /
         // width / signedness). A bare `resize` here dropped real conversions
