@@ -262,3 +262,5 @@ mod vpi_put_batch;
 
 #[path = "strings/ch6_strings.rs"]
 mod ch6_strings;
+#[path = "strings/vpi_rw_write_inactive.rs"]
+mod vpi_rw_write_inactive;

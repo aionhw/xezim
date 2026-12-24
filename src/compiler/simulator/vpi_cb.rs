@@ -928,6 +928,15 @@ impl Simulator {
             self.drain_nba_region_waiters();
         }
         self.snapshot_edge_signals();
+        // §4.4.2.3: a process this delta woke may have parked at a `#0`. The
+        // event loop does not look at the Inactive queue when it picks the
+        // next time, so queue the continuation at the current time, as the
+        // end of `run_one_tick` does. Left parked, it resumed only in the
+        // next slot, or never when nothing else was scheduled.
+        // `sva_post_nba` promotes its own.
+        if !self.sva_post_nba_busy {
+            self.promote_inactive_to_active();
+        }
         self.vpi_same_time_work()
     }
 
