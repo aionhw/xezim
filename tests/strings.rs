@@ -255,6 +255,8 @@ mod display_null_argument;
 
 #[path = "strings/percent_p_string_property.rs"]
 mod percent_p_string_property;
+#[path = "strings/vpi_put_through_assign.rs"]
+mod vpi_put_through_assign;
 #[path = "strings/vpi_put_batch.rs"]
 mod vpi_put_batch;
 
