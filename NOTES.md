@@ -17,6 +17,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`for (i = 0; i < n; i++)`) steps the property when the module has a
   variable of the same name. Once compiled, the loop stepped the module's
   variable and never ended (§8.10, §12.7.1).
+- A class function whose return type is a type parameter (`function T get();`)
+  returns the type bound to `T` (§8.25, §13.4.1). A value wider than 32 bits
+  was cut once the method was compiled, after 32 calls, and in every mode when
+  the body assigned to the function's name or returned a sum that needed the
+  wider type. `uvm_config_db#(T)::get`, `uvm_pool` and `uvm_queue` return such
+  values. The function's name also has the bound type inside the body:
+  `get = v;` with a real `T` rounded, `make = new(i);` left the handle null,
+  and with a struct `T` the members went to module variables of the same names
+  (§6.12.1, §7.2, §8.7).
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).

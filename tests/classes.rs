@@ -1766,3 +1766,5 @@ mod class_typedef_cast;
 
 #[path = "classes/static_callee_same_type_param.rs"]
 mod static_callee_same_type_param;
+#[path = "classes/type_param_return_width.rs"]
+mod type_param_return_width;

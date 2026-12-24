@@ -1820,30 +1820,29 @@ impl Simulator {
         w
     }
 
-    /// §8.25: whether the method's return type, which may be a CLASS TYPE
-    /// PARAMETER (`function T get();`), resolves to a class handle in THIS
-    /// receiver's specialization. Unlike the type-param resolution done once
-    /// at `build_method_call_plan` (which has no receiver yet), this resolves
-    /// against the live receiver instance, so `T` bound to `item` in a
-    /// `box#(item)` specialization yields a null-seeded handle return on every
-    /// call, and `T` bound to an integral type does not.
-    pub(super) fn method_return_type_is_class_handle(
+    /// §8.25: the type that THIS receiver's specialization binds to the
+    /// method's return type, when that is a CLASS TYPE PARAMETER (`function T
+    /// get();`). Unlike the type-param resolution done once at
+    /// `build_method_call_plan` (which has no receiver yet), this resolves
+    /// against the live receiver instance, so `T` is `item` on every call for
+    /// a `box#(item)` and `longint` for a `box#(longint)`.
+    pub(super) fn method_return_type_binding(
         &mut self,
         handle: usize,
         cname: &str,
         dt: &DataType,
-    ) -> bool {
+    ) -> Option<String> {
         // Only a class-scoped (`T`, a class type parameter) reference can be
         // bound by the specialization; a direct class name is already handled
         // by `rp.two_state` via the plan's `class` field.
         let DataType::TypeReference { name, .. } = dt else {
-            return false;
+            return None;
         };
         if name.has_scope()
             || self.module.classes.contains_key(&name.name.name)
             || self.module.typedef_types.contains_key(&name.name.name)
         {
-            return false;
+            return None;
         }
         let saved = self.seed_callee_spec_from_instance(handle, cname);
         self.this_stack.push(Some(handle));
@@ -1853,9 +1852,6 @@ impl Simulator {
         self.this_stack.pop();
         self.restore_spec_pooled(saved);
         concrete
-            .as_deref()
-            .is_some_and(|c| self.module.classes.contains_key(c.trim()))
-            && !self.module.interfaces.contains(concrete.as_deref().unwrap().trim())
     }
 
     pub(super) fn seed_callee_spec_from_instance(
@@ -3347,7 +3343,15 @@ impl Simulator {
                         self.vm_val_args_pool.push(buf);
                     }
                 }
+                // The unpacked struct bound to a type-parameter return (§8.25).
+                let mut ret_bound_su: Option<crate::ast::types::StructUnionType> = None;
                 if let Some(rn) = fn_ret_name {
+                    let ret_bound = match &method.kind {
+                        ClassMethodKind::Function(f) => {
+                            self.method_return_type_binding(handle, cname, &f.return_type)
+                        }
+                        _ => None,
+                    };
                     // An UNPACKED-struct return type keeps its members in the
                     // frame under `<fn>.<member>`, like any other local of that
                     // type; without them a member write inside the body escaped
@@ -3357,6 +3361,15 @@ impl Simulator {
                             Some(r) if plan.type_gen == self.type_tables_gen => r.unpacked.clone(),
                             _ => self.unpacked_struct_of(&f.return_type),
                         };
+                        let bound_dt = ret_bound
+                            .as_deref()
+                            .and_then(|b| self.module.typedef_types.get(b.trim()))
+                            .filter(|dt| {
+                                ret_bound_su = self.unpacked_struct_of(dt);
+                                ret_bound_su.is_some()
+                            })
+                            .cloned();
+                        let su = su.or_else(|| ret_bound_su.clone());
                         if let Some(su) = su {
                             // §13.4.1: and the return variable is a variable
                             // of that type, so a whole-struct assignment to
@@ -3365,7 +3378,7 @@ impl Simulator {
                                 handle,
                                 cname,
                                 rn,
-                                &f.return_type,
+                                bound_dt.as_ref().unwrap_or(&f.return_type),
                                 true,
                             );
                             for (k, seed) in self.struct_return_leaf_seeds(rn, &su) {
@@ -3378,6 +3391,9 @@ impl Simulator {
                     // string Value, not a 32-bit int — otherwise an implicit
                     // `funcname = {a, "b", ...}` string-concat assignment
                     // coerces to the int's 32-bit width and reads back empty.
+                    let mut ret_signed: Option<bool> = None;
+                    // The class bound to a type-parameter return (§8.25).
+                    let mut ret_bound_class: Option<String> = None;
                     let mut init = if matches!(
                         &method.kind,
                         ClassMethodKind::Function(f)
@@ -3400,22 +3416,39 @@ impl Simulator {
                             // too so a later `retname = <narrow>` zero-extends
                             // back, mirroring a typed VarDecl.
                             // §8.25: a return type sized by the class's
-                            // parameters takes the receiver's specialization.
-                            let rw = if let Some(w) =
-                                self.method_formal_param_width(handle, cname, &f.return_type)
-                            {
-                                w
-                            } else {
-                                rp.width
-                            }
-                            .max(1);
+                            // parameters takes the receiver's specialization,
+                            // and one that IS a type parameter (`function T
+                            // get();`) the type bound there: the plan, made
+                            // without a receiver, has 32 bits for any `T`.
+                            let bound = ret_bound.as_deref().map(str::trim);
+                            let bound_w = bound.and_then(|b| self.type_param_result_width(b));
+                            let bound_real =
+                                matches!(bound, Some("real" | "realtime" | "shortreal"));
+                            let (rw, signed, two_state) =
+                                if let (Some(b), Some(w)) = (bound, bound_w) {
+                                    (
+                                        w,
+                                        self.concrete_type_signed(b).unwrap_or(rp.signed),
+                                        self.concrete_type_two_state(b),
+                                    )
+                                } else if bound_real {
+                                    (64, true, false)
+                                } else if let Some(w) =
+                                    self.method_formal_param_width(handle, cname, &f.return_type)
+                                {
+                                    (w, rp.signed, rp.two_state)
+                                } else {
+                                    (rp.width, rp.signed, rp.two_state)
+                                };
+                            let rw = rw.max(1);
+                            ret_signed = Some(signed);
                             match self.widths.get_mut(rn) {
                                 Some(slot) => *slot = rw,
                                 None => {
                                     self.widths.insert(rn.to_string(), rw);
                                 }
                             }
-                            if rp.signed {
+                            if signed {
                                 if !self.signed_signals.contains(rn) {
                                     class_metadata!(self.signed_signals, insert(rn.to_string()));
                                 }
@@ -3431,15 +3464,15 @@ impl Simulator {
                             // falls off the end (UVM's `find_wrapper_by_name`
                             // does this for an unknown name) must yield null,
                             // not x.
-                            if rp.real {
+                            if rp.real || bound_real {
                                 Value::from_f64(0.0)
-                            } else if self.method_return_type_is_class_handle(
-                                handle,
-                                cname,
-                                &f.return_type,
-                            ) {
+                            } else if let Some(b) = bound.filter(|b| {
+                                self.module.classes.contains_key(*b)
+                                    && !self.module.interfaces.contains(*b)
+                            }) {
+                                ret_bound_class = Some(b.to_string());
                                 Value::zero(rw)
-                            } else if rp.two_state {
+                            } else if two_state {
                                 Value::zero(rw)
                             } else {
                                 Value::new(rw)
@@ -3453,7 +3486,7 @@ impl Simulator {
                         && !ret_is_string
                         && !rp.collection
                     {
-                        init.is_signed = rp.signed;
+                        init.is_signed = ret_signed.unwrap_or(rp.signed);
                     }
                     if !locals.contains_key(rn) {
                         locals.insert(rn.to_string(), init);
@@ -3472,7 +3505,8 @@ impl Simulator {
                     // (`new_report_message = new(name)`); fixing it makes the
                     // real report message's set_action/get_action persist so
                     // the report-server `$display` fires natively.
-                    if let Some(cn) = plan.ret.as_ref().and_then(|r| r.class.as_deref()) {
+                    let ret_class = plan.ret.as_ref().and_then(|r| r.class.as_deref());
+                    if let Some(cn) = ret_class.or(ret_bound_class.as_deref()) {
                         frame_types.0.insert(rn.to_string(), cn.to_string());
                         if self.var_class_types.get(rn).map(String::as_str) != Some(cn) {
                             self.meta_note(rn);
@@ -3700,9 +3734,10 @@ impl Simulator {
                         {
                             self.type_param_concrete_in(&f.return_type, &cname)
                                 .and_then(|c| {
+                                    let c = c.trim();
                                     Some((
-                                        self.concrete_type_width(&c)?,
-                                        self.concrete_type_signed(&c),
+                                        self.type_param_result_width(c)?,
+                                        self.concrete_type_signed(c),
                                     ))
                                 })
                         }
@@ -3766,9 +3801,15 @@ impl Simulator {
                 };
                 self.fn_ret_assoc_stack.push(method_ret_assoc);
                 let method_ret_ctx = match &method.kind {
-                    ClassMethodKind::Function(f) => self
-                        .scalar_formal_integral(&f.return_type)
-                        .map_or(0, |(w, _)| w),
+                    // §11.6.1: `return a + b;` is sized by the type bound to
+                    // `T`, not by its operands.
+                    ClassMethodKind::Function(f) => tp_ret_fit.map_or_else(
+                        || {
+                            self.scalar_formal_integral(&f.return_type)
+                                .map_or(0, |(w, _)| w)
+                        },
+                        |(w, _)| w,
+                    ),
                     _ => 0,
                 };
                 self.fn_ret_ctx_stack.push(method_ret_ctx);
@@ -3876,6 +3917,7 @@ impl Simulator {
                             body,
                             fn_ret_name,
                             ret_is_string,
+                            tp_ret_fit.map(|(w, _)| w),
                             CompiledBodyKind::of(&method.kind),
                         )
                     } else {
@@ -3900,6 +3942,7 @@ impl Simulator {
                                 body,
                                 fn_ret_name,
                                 ret_is_string,
+                                tp_ret_fit.map(|(w, _)| w),
                                 CompiledBodyKind::of(&method.kind),
                             );
                             if res.is_some() {
@@ -4054,7 +4097,8 @@ impl Simulator {
                     }
                     (ClassMethodKind::Function(f), _) => self.unpacked_struct_of(&f.return_type),
                     _ => None,
-                };
+                }
+                .or(ret_bound_su);
                 if let (Some(rn), Some(su)) = (fn_ret_name, unpacked_ret_su.as_ref()) {
                     if self.return_value.is_none() {
                         if let Some(v) = self.pack_unpacked_struct(rn, &su.clone()) {

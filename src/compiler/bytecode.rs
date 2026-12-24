@@ -396,6 +396,13 @@ pub(super) struct PreboundCompiledMethod {
     /// dynamic array — the body returns via the `pending_ret_collection`
     /// side channel; the result cell is a width-0 passthrough.
     pub is_collection_result: bool,
+    /// §8.25: the return type is a bare type parameter of the class
+    /// (`function T get();`), bound to neither a class nor a string: its
+    /// width comes with each call.
+    pub is_type_param_result: bool,
+    /// §8.25: the return type is a bare type parameter, whatever it is bound
+    /// to (a class and a string included).
+    pub returns_type_param: bool,
     /// class-perf Step 9b: member-collection names callable with a value-
     /// arg builtin (`size`/`num`, `exists`, `delete`, `push_back`/
     /// `push_front`, `pop_front`/`pop_back`, `insert`) — see the simulator's

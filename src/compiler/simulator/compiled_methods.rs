@@ -2008,6 +2008,7 @@ impl Simulator {
             &td.items,
             None,
             false,
+            None,
             CompiledBodyKind::Task(td),
         );
         if let Some(prev) = saved_meth {
@@ -2194,6 +2195,7 @@ impl Simulator {
             &fd.items,
             Some(&fd.name.name.name),
             ret_is_string,
+            None,
             CompiledBodyKind::Function(fd),
         )
     }
@@ -2207,6 +2209,8 @@ impl Simulator {
         body: &[crate::ast::stmt::Statement],
         fn_ret_name: Option<&str>,
         ret_is_string: bool,
+        // §8.25: the width of the type bound to a type-parameter return.
+        type_param_width: Option<u32>,
         kind: CompiledBodyKind<'_>,
     ) -> Option<Value> {
         use super::bytecode::BytecodeCompiler;
@@ -2496,15 +2500,16 @@ impl Simulator {
                 .classes
                 .get(cname)
                 .map(|cd| cd.type_param_names.clone());
-            let is_type_param_result = !is_class_result
-                && cd_type_params.as_ref().is_some_and(|tp| {
-                    match &_f.return_type {
+            let returns_type_param =
+                cd_type_params
+                    .as_ref()
+                    .is_some_and(|tp| match &_f.return_type {
                         crate::ast::types::DataType::TypeReference { name, .. } => {
                             tp.iter().any(|p| p == &name.name.name)
                         }
                         _ => false,
-                    }
-                });
+                    });
+            let is_type_param_result = !is_class_result && returns_type_param;
             let (static_result_width, result_signed) = if is_string_result {
                 (0u32, false)
             } else if is_class_result || is_type_param_result {
@@ -2687,6 +2692,11 @@ impl Simulator {
                 is_string_result,
                 is_void_result,
                 is_collection_result,
+                is_type_param_result: is_type_param_result
+                    && !is_string_result
+                    && !is_void_result
+                    && !is_collection_result,
+                returns_type_param,
                 string_formals: std::rc::Rc::new(string_formals),
                 coll_members: std::rc::Rc::new(
                     self.without_hidden_colls(self.class_coll_member_names(cname)),
@@ -2709,6 +2719,16 @@ impl Simulator {
                 .insert((cid, mid, spec_id), pre.clone());
             pre
         };
+        // §8.13, §8.25: subclasses without parameters of their own share id 0,
+        // so this plan may come from a sibling that binds a class or a string
+        // where this object binds a vector, or the other way round.
+        if spec_id == 0 && pre.returns_type_param {
+            let binds_class =
+                self.type_param_binding_kind(cname, &pre.return_type) == Some(TypeParamKind::Class);
+            if pre.is_class_result != binds_class || pre.is_string_result != ret_is_string {
+                return None;
+            }
+        }
         // Effective result width: instance-resolved for param-bounded packed
         // returns, else the static width from the plan. A type parameter bound
         // to a real or a string is a width-0 passthrough (see
@@ -2720,6 +2740,11 @@ impl Simulator {
             || self.param_result_is_string(cname, &pre.return_type)
         {
             0
+        } else if pre.is_type_param_result {
+            // §8.25, §13.4.1: `function T get();` returns the type bound to
+            // `T`. `resolve_type_width` takes the bare name for an unknown
+            // typedef of 32 bits, which cut every wider value.
+            type_param_width.unwrap_or(0)
         } else if pre.param_able_result
             && let Some(w) = self.method_formal_param_width(handle, cname, &pre.return_type)
         {
@@ -2749,6 +2774,17 @@ impl Simulator {
         } else {
             pre.static_result_width
         };
+        // A type parameter bound to a type with no width of its own (a real,
+        // an unpacked struct, a virtual interface): the method compiler has
+        // no such result, so the interpreter keeps the method. Subclasses
+        // without parameters of their own share id 0 whatever they bind
+        // (§8.13), so there the answer holds for this object only.
+        if pre.is_type_param_result && result_width == 0 {
+            if spec_id != 0 {
+                self.compiled_method_skip.insert((cid, mid, spec_id));
+            }
+            return None;
+        }
 
         // Intern the (class, method) identity and build the width signature —
         // the cache key. The specialization distinguishes local types even
@@ -4240,7 +4276,9 @@ impl Simulator {
         // cell's CURRENT width, and an unseeded reg (width 1) truncated
         // the handle to its low bit (uvm_sequence_base::create_item
         // returned null under the gate).
-        if pre.is_void_result || pre.is_class_result {
+        // §8.25, §13.4.1: a type-parameter result starts at the default of
+        // the type bound to it (x or 0), which only the frame has.
+        if pre.is_void_result || pre.is_class_result || pre.is_type_param_result {
             let reg = result_reg as usize;
             if reg < block.num_regs as usize {
                 self.vm_regs[reg] = frame
@@ -4539,7 +4577,13 @@ impl Simulator {
         // already compiled and runs it), so the block is specialization-correct.
         // The body/instruction guards below (static locals, fallback insns)
         // are what genuinely forbid a frame-free run.
-        if pre.param_able_result || self.is_static_method(dclass, method) {
+        // A type-parameter return under id 0 may be bound differently in the
+        // next receiver (see `returns_type_param`), which only the full route
+        // checks.
+        if pre.param_able_result
+            || (spec_id == 0 && pre.returns_type_param)
+            || self.is_static_method(dclass, method)
+        {
             never(self);
             return None;
         }

@@ -94,7 +94,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §8.14: ClassMemberNames::hidden_colls.
 // §10.6.2: Simulator::pending_repin_ids.
 // §32.4.1: ModulePaths::moved.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x50";
+// §8.25: PreboundCompiledMethod::is_type_param_result and ::returns_type_param.
+// §12.4–12.6: compiled case checks, delayed violations and pattern types.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x51";
 
 #[derive(Default)]
 struct Session {
@@ -1595,6 +1597,8 @@ checkpoint_state!(
     current_scope,
     current_spec,
     deferred_asserts,
+    pending_unique_violations,
+    pattern_binding_types,
     deferred_comb_pool,
     deferred_proc_entries,
     delay_pids,
