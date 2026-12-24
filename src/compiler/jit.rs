@@ -2730,17 +2730,16 @@ mod enabled {
                 *r,
                 IntCC::UnsignedGreaterThanOrEqual,
             ),
-            Shl(d, l, r) => emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                b.ins().ishl(x, y)
-            }),
-            Shr(d, l, r) => emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                b.ins().ushr(x, y)
-            }),
+            Shl(d, l, r) => emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, ShiftKind::Left),
+            Shr(d, l, r) => {
+                emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, ShiftKind::Logical)
+            }
             AShr(d, l, r) => {
-                // §11.4.10.1: `>>>` shifts in copies of the SIGN BIT — which
-                // lives at the operand's declared width, not at bit 63.
-                // Sign-extend to 64 first so sshr fills correctly; the
-                // post-op width mask trims the result back.
+                // §11.4.10: `>>>` shifts in copies of the SIGN BIT of a
+                // signed operand — which lives at the operand's declared
+                // width, not at bit 63. Sign-extend to 64 first so sshr fills
+                // correctly; the post-op width mask trims the result back.
+                // An unsigned operand shifts logically, whatever its top bit.
                 let lw = reg_w.get(*l as usize).copied().unwrap_or(0);
                 let signed = reg_s.get(*l as usize).copied().unwrap_or(false);
                 if signed && lw > 0 && lw < 64 {
@@ -2748,9 +2747,8 @@ mod enabled {
                     let (ve, xe) = sext_planes(builder, lv, lx, lw);
                     st2(builder, pointer_type, regs, xz, *l, ve, xe);
                 }
-                emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, |b, x, y| {
-                    b.ins().sshr(x, y)
-                })
+                let kind = if signed { ShiftKind::Arithmetic } else { ShiftKind::Logical };
+                emit_shift(builder, pointer_type, regs, xz, *d, *l, *r, kind)
             }
             BitXnor(d, l, r) => {
                 let (av, ax) = ld2(builder, pointer_type, regs, xz, *l);
@@ -4168,9 +4166,19 @@ mod enabled {
         builder.def_var(xz[d as usize], x);
     }
 
+    #[derive(Clone, Copy)]
+    enum ShiftKind {
+        Left,
+        Logical,
+        Arithmetic,
+    }
+
     /// §11.4.10: a shift by a KNOWN amount shifts both planes — `4'bxxxx << 1`
     /// is `xxx0`, because the bit shifted in is a known 0, not an unknown. Only
-    /// an unknown shift AMOUNT makes the whole result unknown.
+    /// an unknown shift AMOUNT makes the whole result unknown. The amount is
+    /// the whole count, not the count modulo 64 (the machine shifts mask it):
+    /// 64 or more shifts every bit out, leaving 0, or copies of the sign bit
+    /// for an arithmetic shift.
     fn emit_shift(
         builder: &mut FunctionBuilder,
         pointer_type: Type,
@@ -4179,13 +4187,30 @@ mod enabled {
         d: u16,
         l: u16,
         r: u16,
-        op: impl Fn(&mut FunctionBuilder, Value, Value) -> Value,
+        kind: ShiftKind,
     ) {
         let (lv, lx) = ld2(builder, pointer_type, regs, xz, l);
         let (rv, rx) = ld2(builder, pointer_type, regs, xz, r);
-        let sv = op(builder, lv, rv);
-        let sx = op(builder, lx, rv);
         let zero = builder.ins().iconst(types::I64, 0);
+        let all_out = builder.ins().icmp_imm(IntCC::UnsignedGreaterThanOrEqual, rv, 64);
+        let (sv, sx) = match kind {
+            ShiftKind::Left | ShiftKind::Logical => {
+                let (v, x) = if matches!(kind, ShiftKind::Left) {
+                    (builder.ins().ishl(lv, rv), builder.ins().ishl(lx, rv))
+                } else {
+                    (builder.ins().ushr(lv, rv), builder.ins().ushr(lx, rv))
+                };
+                (
+                    builder.ins().select(all_out, zero, v),
+                    builder.ins().select(all_out, zero, x),
+                )
+            }
+            ShiftKind::Arithmetic => {
+                let max = builder.ins().iconst(types::I64, 63);
+                let amt = builder.ins().select(all_out, max, rv);
+                (builder.ins().sshr(lv, amt), builder.ins().sshr(lx, amt))
+            }
+        };
         let ones = builder.ins().iconst(types::I64, -1);
         let amt_unknown = builder.ins().icmp(IntCC::NotEqual, rx, zero);
         let out_v = builder.ins().select(amt_unknown, zero, sv);
