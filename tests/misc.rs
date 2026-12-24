@@ -606,6 +606,8 @@ mod two_state_island_coverage;
 mod two_state_lowering_shapes;
 #[path = "misc/two_state_nba_x_select.rs"]
 mod two_state_nba_x_select;
+#[path = "misc/two_state_negative_const.rs"]
+mod two_state_negative_const;
 #[path = "misc/two_state_wide_reduction.rs"]
 mod two_state_wide_reduction;
 #[path = "misc/two_state_x_const_abort.rs"]
