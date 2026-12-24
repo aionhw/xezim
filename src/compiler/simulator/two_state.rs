@@ -2996,7 +2996,9 @@ impl Simulator {
                     };
                 }
                 TsInsn::CovHit(c) => self.ts_cov_hit(*c),
-                TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
+                TsInsn::WaitEdge { .. }
+                | TsInsn::WaitDelayRaw { .. }
+                | TsInsn::WaitDelayInt { .. } => {
                     // FSM streams run on the control executor only.
                     bail!();
                 }
@@ -4112,7 +4114,9 @@ impl Simulator {
                         };
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
-                    TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
+                    TsInsn::WaitEdge { .. }
+                    | TsInsn::WaitDelayRaw { .. }
+                    | TsInsn::WaitDelayInt { .. } => {
                         // FSM streams run on the control executor only.
                         return false;
                     }
@@ -5994,6 +5998,14 @@ impl Simulator {
                     TsInsn::WaitDelayRaw { raw, resume } => {
                         let v = Value::from_f64(f64::from_bits(*raw));
                         let t = self.fsm_delay_ticks(&v, self.fsm_precision_diff);
+                        self.fsm_suspend = Some((*resume, FsmWait::Delay(t)));
+                        return true;
+                    }
+                    TsInsn::WaitDelayInt { r, resume } => {
+                        let t = Self::quantize_integral_delay_ticks(
+                            *rp.add(*r as usize),
+                            self.fsm_precision_diff,
+                        );
                         self.fsm_suspend = Some((*resume, FsmWait::Delay(t)));
                         return true;
                     }

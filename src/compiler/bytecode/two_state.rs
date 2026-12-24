@@ -1018,6 +1018,13 @@ pub enum TsInsn {
         raw: u64,
         resume: u32,
     },
+    /// An integral delay held in register `r` (`#5`, `#(n)`): the tick
+    /// count `fsm_delay_ticks` quantizes, as `Insn::WaitDelayReg` passes
+    /// it. The lowering admits only a register known non-negative.
+    WaitDelayInt {
+        r: u16,
+        resume: u32,
+    },
     /// `Insn::CovHit`; undone on a bail like a hazard save.
     CovHit(u32),
     /// `Insn::DropXz(r)` for the x-plane executor (`v &= !x; x = 0`).
@@ -1105,6 +1112,7 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
         | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
+            | TsInsn::WaitDelayInt { .. }
             | TsInsn::WRedOr { .. }
             | TsInsn::WRedAnd { .. }
             | TsInsn::WSel { .. }
@@ -1163,6 +1171,7 @@ pub fn ts_insn_queues_nba(i: &TsInsn) -> bool {
             | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
+            | TsInsn::WaitDelayInt { .. }
     )
 }
 
@@ -1379,6 +1388,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
+            | TsInsn::WaitDelayInt { .. }
             // A scheduled future write is not a set of signal bits.
             | TsInsn::DelayNba(..)
             | TsInsn::CovHit(..) => return None,
@@ -3089,10 +3099,37 @@ pub fn lower_two_state(
                     out.push(TsInsn::SaveSig { sig });
                 }
             }
-            Insn::WaitDelayReg(_) => {
-                // Only the constant-folded form (below) lowers; a dynamic
-                // delay keeps the process on the four-state VM.
-                gate!("dynamic delay wait");
+            Insn::WaitDelayReg(r) => {
+                // §9.4.1: an integral delay (`#5` where the unit equals the
+                // precision, `#(n)`). The VM hands the register's value to
+                // `fsm_delay_ticks`, which quantizes `to_u64()` of an
+                // integral value; a narrow register known non-negative holds
+                // exactly that u64 as its two-state bits (no x past the read
+                // guards, no sign to extend). A real delay other than the
+                // folded constant below, a wide register, or a signed one
+                // that may be negative keeps the four-state VM.
+                let Some(w) = rw[*r as usize] else {
+                    gate!("dynamic delay wait");
+                };
+                if w > 64 || mn!(*r) {
+                    gate!("dynamic delay wait");
+                }
+                has_wait = true;
+                let resume = ins_i as u32 + 1;
+                out.push(TsInsn::WaitDelayInt {
+                    r: *r as u16,
+                    resume,
+                });
+                wait_resume_fix.push((resume, out.len() as u32));
+                let snap: Vec<(u16, u32, bool)> = rw
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(r, w)| w.map(|w| (r as u16, w, sg[r])))
+                    .collect();
+                wait_regs.push((resume, snap.into_boxed_slice()));
+                for &sig in &hazards {
+                    out.push(TsInsn::SaveSig { sig });
+                }
             }
             // No-op here: every lowered register is unsigned by construction
             // (signed sources bail below).
