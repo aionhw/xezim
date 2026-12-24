@@ -100,6 +100,9 @@ fn add_path_edge(edges: &mut Vec<(u64, u8)>, level: u8, to: u8, now: u64, rule: 
 pub(super) struct ModulePaths {
     /// Path table index by destination signal id.
     dst: HashMap<usize, usize>,
+    /// Output variables whose paths `path_output_connections` moved to the
+    /// parent's signal: variable id to parent id.
+    moved: HashMap<usize, usize>,
     tables: Vec<Vec<PathRt>>,
     /// Tables with a pulse control in effect, by index; empty without any.
     pulsed: Vec<bool>,
@@ -159,6 +162,12 @@ struct PathSrc {
 impl ModulePaths {
     pub(super) fn table_of(&self, id: usize) -> Option<usize> {
         self.dst.get(&id).copied()
+    }
+
+    /// The signal that carries the path delays of `id`. SDF names the cell's
+    /// own output, whose paths may have moved to the parent's signal.
+    fn delayed_signal(&self, id: usize) -> usize {
+        self.moved.get(&id).copied().unwrap_or(id)
     }
 
     /// Path table of a net whose pulses are filtered by `schedule_pulse_path`.
@@ -331,6 +340,7 @@ impl Simulator {
         let dsts: Vec<&String> = self.module.module_paths.keys().collect();
         let moved = self.path_output_connections(&dsts);
         let mut paths = std::mem::take(&mut self.module.module_paths);
+        let mut moved_ids = HashMap::default();
         for (dst, parent) in moved {
             if let Some(p) = paths.remove(&dst) {
                 paths.entry(parent.clone()).or_default().extend(p);
@@ -338,17 +348,19 @@ impl Simulator {
             if let (Some(&from), Some(&to)) = (
                 self.signal_name_to_id.get(dst.as_str()),
                 self.signal_name_to_id.get(parent.as_str()),
-            ) && from < self.sdf_delays.len()
-                && to < self.sdf_delays.len()
-            {
-                self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
-                self.sdf_delays[from] = 0;
+            ) {
+                moved_ids.insert(from, to);
+                if from < self.sdf_delays.len() && to < self.sdf_delays.len() {
+                    self.sdf_delays[to] = self.sdf_delays[to].max(self.sdf_delays[from]);
+                    self.sdf_delays[from] = 0;
+                }
             }
         }
         let mut names: Vec<&String> = paths.keys().collect();
         names.sort();
         let mut mp = ModulePaths {
             dst: HashMap::default(),
+            moved: moved_ids,
             tables: Vec::new(),
             pulsed: Vec::new(),
             srcs: Vec::new(),
@@ -536,6 +548,10 @@ impl Simulator {
                 keep_sdf_example(&mut missed, name.clone());
                 continue;
             };
+            let id = self
+                .module_paths
+                .as_ref()
+                .map_or(id, |mp| mp.delayed_signal(id));
             if let Some(mp) = &mut self.module_paths
                 && let Some(table) = mp.table_of(id)
             {
