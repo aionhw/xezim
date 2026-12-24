@@ -1,8 +1,9 @@
 //! IEEE 1800-2023 §4.4.2, §4.5, §9.4.1: a process FSM the timing wheel
 //! wakes at the top level resumes on a lean path, and a slot whose Active
-//! work is only such a resume or a clock generator toggle, and wakes
-//! nothing, ends without the slot's other stages. Neither may change what
-//! any process observes.
+//! work is only such a resume, a clock generator toggle, or a process the
+//! lean path does not take (a VM-run real-valued loop, an AST process), and
+//! wakes nothing, ends without the slot's other stages. None of this may
+//! change what any process observes.
 //!
 //! Each design runs with the lean paths on and with `XEZIM_LEAN_RESUME=0`,
 //! and both must print the pinned lines, which are the unmodified
@@ -324,6 +325,198 @@ endmodule
             "CHECK t=42 n=4 m=17 k=4",
             "CHECK t=45 n=5 m=17 k=4",
             "CHECK end n=5 m=17 k=4 p=10 clk=1 clk2=1",
+        ],
+    );
+}
+
+/// §4.4.2, §4.5, §9.4.1: processes the lean resume does not take (a
+/// VM-run real-valued delay loop with `$exp` and `$realtime`, a process
+/// that `$strobe`s, one that triggers an event, toggles an edge signal and
+/// runs a `#0`), each alone in most of its slots. A slot ends early only
+/// when no later stage has work: the `$strobe` still prints in the
+/// Postponed region, the `@(ev)` and `@(posedge s)` readers wake in the
+/// slot, and the `#0` write is seen.
+#[test]
+fn general_process_quiet_slots() {
+    let src = r#"
+`timescale 1ns/1ps
+module top;
+  real d = 0.5, x = 1.0, t_last = 0.0;
+  int n = 0, m = 0, k = 0;
+  event ev;
+  logic s = 0;
+  int obs = 0;
+  real y = 0.0;
+  // VM-run real delay loop, nothing reads it: quiet slots.
+  always begin
+    #(d);
+    x = x * $exp(-0.001 * ($realtime - t_last)) + 0.001;
+    t_last = $realtime;
+    n = n + 1;
+  end
+  // A general process that $strobes every third pass.
+  always begin
+    #(1.25);
+    y = y + 0.5;
+    m = m + 1;
+    if (m % 3 == 0) $strobe("CHECK strobe t=%0t m=%0d y=%0.3f", $realtime, m, y);
+  end
+  // Triggers an event and toggles an edge signal on some passes.
+  always begin
+    #(2.5);
+    k = k + 1;
+    if (k % 2 == 0) -> ev;
+    if (k % 3 == 0) s = ~s;
+    if (k % 5 == 0) begin #0 obs = obs + 100; end
+  end
+  always @(ev) $display("CHECK ev t=%0t k=%0d n=%0d", $realtime, k, n);
+  always @(posedge s) $display("CHECK posedge s t=%0t k=%0d obs=%0d", $realtime, k, obs);
+  initial begin
+    wait (n == 7) $display("CHECK wait n==7 t=%0t x=%0.12f", $realtime, x);
+    #20;
+    $display("CHECK end t=%0t n=%0d m=%0d k=%0d obs=%0d x=%h y=%0.3f", $realtime, n, m, k, obs, $realtobits(x), y);
+    $finish;
+  end
+endmodule
+"#;
+    pinned(
+        src,
+        &[
+            "CHECK wait n==7 t=3500 x=1.003495629226",
+            "CHECK strobe t=3750 m=3 y=1.500",
+            "CHECK ev t=5000 k=2 n=10",
+            "CHECK posedge s t=7500 k=3 obs=0",
+            "CHECK strobe t=7500 m=6 y=3.000",
+            "CHECK ev t=10000 k=4 n=20",
+            "CHECK strobe t=11250 m=9 y=4.500",
+            "CHECK ev t=15000 k=6 n=30",
+            "CHECK strobe t=15000 m=12 y=6.000",
+            "CHECK strobe t=18750 m=15 y=7.500",
+            "CHECK ev t=20000 k=8 n=40",
+            "CHECK posedge s t=22500 k=9 obs=100",
+            "CHECK strobe t=22500 m=18 y=9.000",
+            "CHECK end t=23500 n=46 m=18 k=9 obs=100 x=3ff05d2def9196f8 y=9.000",
+        ],
+    );
+}
+
+/// §4.4.2, §9.2.2.2, §9.6.1, §16.4, §21.2.3: a VM-run delay loop whose
+/// writes reach an `always_comb` (the slot settles and its reader wakes),
+/// an `initial` that ends between its delays, a `fork`/`wait fork`, an
+/// active `$monitor` and then `$monitoroff`, and a deferred assertion.
+#[test]
+fn general_process_late_regions() {
+    let src = r#"
+`timescale 1ns/1ns
+module top;
+  real r = 0.0;
+  int a = 0, b;
+  int done = 0;
+  always_comb b = a * 2 + 1;
+  always @(b) $display("CHECK b=%0d t=%0t", b, $time);
+  always begin
+    #3;
+    r = r + 1.5;
+    if (r > 4.0) a = a + 1;
+  end
+  initial begin
+    #1; r = r + 0.25;
+    #1; r = r + 0.25;
+    done = 1;
+  end
+  initial begin
+    fork
+      begin #4; $display("CHECK fork child t=%0t r=%0.2f", $time, r); end
+    join_none
+    wait fork;
+    $display("CHECK after wait fork t=%0t done=%0d", $time, done);
+    #6 $monitor("CHECK mon t=%0t a=%0d r=%0.2f", $time, a, r);
+    #10 $monitoroff;
+    #3 assert #0 (a > 100) else $display("CHECK deferred t=%0t a=%0d", $time, a);
+    #5 $display("CHECK end t=%0t a=%0d b=%0d r=%0.2f", $time, a, b, r);
+    $finish;
+  end
+endmodule
+"#;
+    pinned(
+        src,
+        &[
+            "CHECK b=1 t=0",
+            "CHECK fork child t=4 r=2.00",
+            "CHECK after wait fork t=4 done=1",
+            "CHECK b=3 t=9",
+            "CHECK mon t=10 a=1 r=5.00",
+            "CHECK b=5 t=12",
+            "CHECK mon t=12 a=2 r=6.50",
+            "CHECK b=7 t=15",
+            "CHECK mon t=15 a=3 r=8.00",
+            "CHECK b=9 t=18",
+            "CHECK mon t=18 a=4 r=9.50",
+            "CHECK b=11 t=21",
+            "CHECK deferred t=23 a=5",
+            "CHECK b=13 t=24",
+            "CHECK b=15 t=27",
+            "CHECK end t=28 a=7 b=15 r=14.00",
+        ],
+    );
+}
+
+/// §9.3.2, §9.6.2, §9.7: a delay loop another process suspends, resumes
+/// and kills, two hundred short-lived fork children that sleep twice, and
+/// a `disable` of a named block in a delay loop: the timing wheel's
+/// per-process index answers `status()`, `suspend()` and `kill()` as
+/// before while its records for finished processes go idle and are swept.
+#[test]
+fn process_control_and_many_children() {
+    let src = r#"
+`timescale 1ns/1ns
+module top;
+  int cnt = 0, total = 0, ticks = 0;
+  process p;
+  // A delay loop another process suspends, resumes and kills (§9.7).
+  initial begin
+    p = process::self();
+    forever begin
+      #2 ticks = ticks + 1;
+    end
+  end
+  // Two hundred short-lived fork children, each sleeping twice: their
+  // index records go idle and are swept (§9.3.2).
+  initial begin
+    for (int i = 0; i < 200; i++) begin
+      automatic int k = i;
+      fork
+        begin
+          #(1 + k % 7) cnt = cnt + 1;
+          #(2 + k % 5) total = total + k;
+        end
+      join_none
+    end
+  end
+  // A named block in a delay loop disabled from outside.
+  always begin : blk
+    #3 total = total + 1000;
+  end
+  initial begin
+    #5 $display("CHECK t=%0t status=%s ticks=%0d", $time, p.status().name(), ticks);
+    p.suspend();
+    #6 $display("CHECK t=%0t status=%s ticks=%0d", $time, p.status().name(), ticks);
+    p.resume();
+    #5 $display("CHECK t=%0t status=%s ticks=%0d cnt=%0d", $time, p.status().name(), ticks, cnt);
+    disable blk;
+    #4 p.kill();
+    #4 $display("CHECK t=%0t status=%s ticks=%0d cnt=%0d total=%0d", $time, p.status().name(), ticks, cnt, total);
+    $finish;
+  end
+endmodule
+"#;
+    pinned(
+        src,
+        &[
+            "CHECK t=5 status=WAITING ticks=2",
+            "CHECK t=11 status=SUSPENDED ticks=2",
+            "CHECK t=16 status=WAITING ticks=5 cnt=200",
+            "CHECK t=24 status=KILLED ticks=7 cnt=200 total=26900",
         ],
     );
 }

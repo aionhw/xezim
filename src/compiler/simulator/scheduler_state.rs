@@ -1193,6 +1193,54 @@ mod nba_fast_index_tests {
         assert_eq!(wheel.pop_front(10).map(|event| event.0), Some(3));
         assert_eq!(wheel.next_time(), None);
     }
+
+    /// The per-pid index (event count and locations in one record): a pid
+    /// that pops and re-queues itself, a pid queued twice, `remove_pid`
+    /// (§9.7), an overflow-time event moving into the wheel, and the sweep
+    /// of records whose pid has nothing queued.
+    #[test]
+    fn timing_wheel_pid_index_tracks_counts_locations_and_sweeps() {
+        let mut wheel = TimingWheel::new();
+        // A delay loop: pop, then re-queue at a later time.
+        wheel.schedule(1, 7, ProcCont::empty());
+        for t in 1..1000u64 {
+            assert_eq!(wheel.pop_front(t).map(|e| e.0), Some(7));
+            assert!(!wheel.has_pid(7));
+            assert!(wheel.pending_stmts_for(7).is_none());
+            assert!(wheel.remove_pid(7).is_none());
+            wheel.schedule(t + 1, 7, ProcCont::empty());
+            assert!(wheel.has_pid(7));
+            assert!(wheel.pending_stmts_for(7).is_some());
+        }
+        // Two events for one pid, one far beyond the wheel (overflow).
+        wheel.schedule(1_000_000, 7, ProcCont::empty());
+        assert!(wheel.remove_pid(7).is_some());
+        assert!(!wheel.has_pid(7));
+        assert!(wheel.pending_stmts_for(7).is_none());
+        assert_eq!(wheel.next_time(), None);
+        // An overflow event migrates into the wheel and pops.
+        wheel.schedule(1000 + 100_000, 8, ProcCont::empty());
+        assert!(wheel.has_pid(8));
+        assert_eq!(wheel.next_time(), Some(101_000));
+        assert_eq!(wheel.pop_front(101_000).map(|e| e.0), Some(8));
+        assert!(!wheel.has_pid(8));
+        // Many pids that each run once: their idle records are swept.
+        for pid in 100..1100usize {
+            wheel.schedule(101_001, pid, ProcCont::empty());
+        }
+        for pid in 100..1100usize {
+            assert_eq!(wheel.pop_front(101_001).map(|e| e.0), Some(pid));
+        }
+        assert!(wheel.pid_index_len() <= 2 * 64 + 2);
+        for pid in 100..1100usize {
+            assert!(!wheel.has_pid(pid));
+        }
+        // A swept pid is scheduled again from scratch.
+        wheel.schedule(101_002, 100, ProcCont::empty());
+        assert!(wheel.has_pid(100));
+        assert_eq!(wheel.pop_front(101_002).map(|e| e.0), Some(100));
+        assert!(!wheel.has_pid(100));
+    }
 }
 
 /// §9.4.2 Table 9-2 edge test on the LSB of a raw (v, x) pair — the same
