@@ -403,3 +403,40 @@ endmodule
     assert_eq!(cov["fsm_transition"]["covered"], 2);
     assert_eq!(cov["fsm_transition"]["total"], 2);
 }
+
+/// §10.4.2 and §13.4. Coverage must preserve the number of function calls.
+#[test]
+fn fsm_assignment_calls_function_once() {
+    let d = scratch("rhs_once");
+    let src = r#"
+module top;
+  typedef enum logic {IDLE, RUN} state_t;
+  state_t state;
+  bit clk;
+  int calls;
+  function automatic state_t advance();
+    calls++;
+    return RUN;
+  endfunction
+  always #1 clk = ~clk;
+  always @(posedge clk)
+    case (state)
+      IDLE: state <= advance();
+      RUN: state <= IDLE;
+      default: state <= IDLE;
+    endcase
+  initial begin
+    #4 $display("calls=%0d", calls);
+    $finish;
+  end
+endmodule
+"#;
+    for kind in ["fsm", "all"] {
+        let flag = format!("--code-coverage={kind}");
+        let out = run(&d, src, &["--simulate", "-s", "top", &flag]);
+        assert!(out.status.success(), "{out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("calls=1"), "{out:?}");
+        assert_eq!(states(fsm_of(&coverage(&d))).len(), 2);
+    }
+    let _ = std::fs::remove_dir_all(d);
+}

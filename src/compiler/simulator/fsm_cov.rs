@@ -187,13 +187,15 @@ impl Simulator {
         // that label the state variable — in this block for a machine whose
         // clocked block spells out the next state, in whatever block computes
         // the next-state variable otherwise.
+        // Index once so each candidate visits only blocks in its own instance.
+        let mut by_scope: HashMap<u32, Vec<&AlwaysBlock>> = HashMap::default();
+        for ab in blocks {
+            if let Some(scope) = Self::cov_instance_scope(&self.module, cov, inst_paths, &ab.scope) {
+                by_scope.entry(scope).or_default().push(ab);
+            }
+        }
         for d in drafts.iter_mut() {
-            for ab in blocks {
-                if Self::cov_instance_scope(&self.module, cov, inst_paths, &ab.scope)
-                    != Some(d.scope)
-                {
-                    continue;
-                }
+            for ab in by_scope.get(&d.scope).into_iter().flatten() {
                 let (mut states, mut arcs) = (BTreeMap::new(), BTreeSet::new());
                 Self::fsm_scan(d, &ab.stmt, &params, &[], &mut states, &mut arcs);
                 d.states.extend(states);

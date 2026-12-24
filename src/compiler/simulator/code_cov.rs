@@ -174,6 +174,28 @@ fn simple_state_name(e: &Expression) -> Option<&str> {
     }
 }
 
+/// The marker observes the RHS separately. Only duplicate reads and pure
+/// operators, never calls, increment expressions or assignment expressions.
+fn fsm_observable(e: &Expression) -> bool {
+    use crate::ast::expr::UnaryOp;
+    match &e.kind {
+        ExprKind::Number(_) => true,
+        ExprKind::Ident(h) => h.path.iter().all(|p| p.selects.iter().all(fsm_observable)),
+        ExprKind::Paren(inner) => fsm_observable(inner),
+        ExprKind::Unary { op, operand } => {
+            !matches!(op, UnaryOp::PreIncr | UnaryOp::PostIncr | UnaryOp::PreDecr | UnaryOp::PostDecr)
+                && fsm_observable(operand)
+        }
+        ExprKind::Binary { left, right, .. } => fsm_observable(left) && fsm_observable(right),
+        ExprKind::Conditional { condition, then_expr, else_expr } => {
+            fsm_observable(condition) && fsm_observable(then_expr) && fsm_observable(else_expr)
+        }
+        ExprKind::Index { expr, index } => fsm_observable(expr) && fsm_observable(index),
+        ExprKind::Concatenation(parts) => parts.iter().all(fsm_observable),
+        _ => false,
+    }
+}
+
 /// `$__xz_fsm(<fsm>, <value>)`: the FSM transition hook (`fsm_cov`).
 fn fsm_hit(fsm: u32, value: &Expression, span: Span) -> Statement {
     Statement::new(
@@ -465,7 +487,9 @@ impl Instr<'_> {
         let Some(&fsm) = self.cov.fsm_index.get(&(self.scope, name.to_string())) else {
             return;
         };
-        out.push(fsm_hit(fsm, rvalue, span));
+        if fsm_observable(rvalue) {
+            out.push(fsm_hit(fsm, rvalue, span));
+        }
     }
 
     fn count(&mut self, span: Span, kind: &'static str, out: &mut Vec<Statement>) {
@@ -692,9 +716,9 @@ impl Instr<'_> {
             | StatementKind::RsReturn) => out.push(rebuilt(kind)),
             StatementKind::BlockingAssign { lvalue, mut rvalue } => {
                 self.count(span, "statement", out);
+                self.fsm_hook(&lvalue, &rvalue, span, out);
                 self.expr(&mut rvalue);
                 self.expression(&mut rvalue, "assign");
-                self.fsm_hook(&lvalue, &rvalue, span, out);
                 out.push(rebuilt(StatementKind::BlockingAssign { lvalue, rvalue }));
             }
             StatementKind::NonblockingAssign {
@@ -703,9 +727,9 @@ impl Instr<'_> {
                 mut rvalue,
             } => {
                 self.count(span, "statement", out);
+                self.fsm_hook(&lvalue, &rvalue, span, out);
                 self.expr(&mut rvalue);
                 self.expression(&mut rvalue, "assign");
-                self.fsm_hook(&lvalue, &rvalue, span, out);
                 out.push(rebuilt(StatementKind::NonblockingAssign {
                     lvalue,
                     delay,
