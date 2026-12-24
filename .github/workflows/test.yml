@@ -87,12 +87,15 @@ jobs:
 
   # The full suite with the native backend compiled in and switched on
   # (`--features jit`, XEZIM_JIT=1), so a failure only native code shows is
-  # visible here. Non-blocking: `continue-on-error` keeps the job from
-  # failing the workflow. Its last step fails only on a failure missing from
-  # .github/jit-known-failures.txt, and lists known failures that now pass.
+  # visible here. XEZIM_JIT_HOT=1 compiles each block on demand after its
+  # first wake, so the suite runs both the switch from the VM to native code
+  # and, from the second wake on, native code. Tests that need native code
+  # from the first wake set XEZIM_JIT_EAGER=1 themselves. Its last step
+  # fails only on a failure missing from .github/jit-known-failures.txt
+  # (which holds no native-code failure), and lists known failures that now
+  # pass.
   jit-suite:
     runs-on: ubuntu-latest
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v7
 
@@ -121,9 +124,10 @@ jobs:
           path: target
           key: ${{ runner.os }}-jit-target-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}-${{ env.CORE_SHA }}
 
-      - name: cargo test --features jit with XEZIM_JIT=1
+      - name: cargo test --features jit with XEZIM_JIT=1 XEZIM_JIT_HOT=1
         env:
           XEZIM_JIT: "1"
+          XEZIM_JIT_HOT: "1"
         run: cargo test --features jit --no-fail-fast 2>&1 | tee jit-suite.log
 
       - name: Compare with the known failures
