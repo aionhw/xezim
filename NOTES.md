@@ -13,6 +13,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).
+- A `for` loop in a class method whose counter is a class property
+  (`for (i = 0; i < n; i++)`) steps the property when the module has a
+  variable of the same name. Once compiled, the loop stepped the module's
+  variable and never ended (§8.10, §12.7.1).
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).
@@ -339,6 +343,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).
+- Compile a `for` loop of more than 64 iterations whose body stores to a
+  constant part-select of a signal (`out[W-1:0] = arr[j];`, §11.5.1,
+  §12.7.1). Every iteration ran on the interpreter. A read mux over a
+  256-entry packed array took about 1.1 ms per evaluation and now takes under
+  20 µs.
 - Compile calls of functions that select a formal, local or result declared
   with an ascending range or one that does not end at 0 (`input [0:7] a;`).
   Each select is mapped to its bit position when the call is inlined

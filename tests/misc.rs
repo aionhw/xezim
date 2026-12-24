@@ -820,6 +820,8 @@ mod continuous_assign_time_scope;
 mod release_member_of_packed_element;
 #[path = "misc/lifetime_virtual_interface.rs"]
 mod lifetime_virtual_interface;
+#[path = "misc/loop_const_range_store_compiled.rs"]
+mod loop_const_range_store_compiled;
 
 #[path = "misc/non_ascii_source.rs"]
 mod non_ascii_source;

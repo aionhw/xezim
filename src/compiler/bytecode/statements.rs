@@ -2360,17 +2360,49 @@ impl<'a> BytecodeCompiler<'a> {
                         // vectorized collapses fire there, and an `@` on an
                         // array element in a compiled loop diverges
                         // (§9.4.2).
+                        //
+                        // A body that is simple but for constant part-select
+                        // stores into signals (§11.5.1) unrolls when it can:
+                        // the unroller keeps the selects constant and lets
+                        // one statement fall back. The register-backed loop
+                        // is for more trips than it takes.
+                        ForInit::VarDecl {
+                            name,
+                            init,
+                            data_type,
+                        } if !self.for_body_is_simple(body)
+                            && self.for_body_is_simple_with(body, false, true)
+                            && self
+                                .try_unroll_for(name, data_type, init, condition, step, body) =>
+                        {
+                            self.loop_break_patches.pop();
+                            self.loop_continue_patches.pop();
+                            self.for_loop_var_ids = saved_for_vars;
+                            self.local_var_regs = saved_locals;
+                            return true;
+                        }
                         ForInit::VarDecl {
                             data_type,
                             name,
                             init,
                         } if (self.for_body_is_simple(body)
+                            || (!self.method_mode
+                                && self.for_body_is_simple_with(body, false, true))
                             || (self.fold_const_i64(init).is_none()
-                                && self.for_body_is_simple_with(body, true))
+                                && self.for_body_is_simple_with(
+                                    body,
+                                    true,
+                                    !self.method_mode,
+                                ))
                             || (self.allow_waits
                                 && Self::stmt_is_blocking(body)
                                 && !Self::stmt_suspends_beyond_delay(body)))
-                            && !self.stmt_touches_reg_bank(body) =>
+                            && !self.stmt_touches_reg_bank(body)
+                            // §6.21: an enclosing unrolled loop's constant
+                            // of this name is read before the register, so
+                            // the condition would never change. That loop
+                            // then takes the register-backed path itself.
+                            && !self.local_const_vars.contains_key(&name.name) =>
                         {
                             // §12.7.1: `for (int i = ...)` — the loop var
                             // lives in a VM REGISTER (it has no signal).
@@ -2446,7 +2478,9 @@ impl<'a> BytecodeCompiler<'a> {
                             data_type,
                             name,
                             init,
-                        } if self.method_mode => {
+                        } if self.method_mode
+                            && !self.local_const_vars.contains_key(&name.name) =>
+                        {
                             // General loop-scoped declaration (METHOD bodies
                             // only): bind the induction variable to a plain
                             // register (no reg-bank fast path, no unrolling)
@@ -2598,10 +2632,11 @@ impl<'a> BytecodeCompiler<'a> {
                                 // module/block scope): load, ±1, store.
                                 // Previously bailed the whole loop to the AST
                                 // path ("For_step_other") — ~30µs per edge.
-                                if let Some(id) = self
-                                    .lookup_signal_id(h)
-                                    .filter(|_| self.for_body_is_simple(body))
-                                {
+                                // §8.10: a class property of a signal's name
+                                // is not that signal.
+                                if let Some(id) = self.expr_to_signal_id(operand).filter(|_| {
+                                    self.for_body_is_simple_with(body, false, !self.method_mode)
+                                }) {
                                     let w =
                                         self.signal_widths.get(id).copied().unwrap_or(32).max(1);
                                     let cur = self.alloc_reg();
