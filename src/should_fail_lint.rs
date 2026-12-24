@@ -22,7 +22,10 @@ use xezim_core::ast::expr::{
     AssignmentPatternItem, ExprKind, Expression, HierPathSegment, HierarchicalIdentifier, NumberBase,
     NumberLiteral, RangeKind, SystemCallData, UnaryOp,
 };
-use xezim_core::ast::stmt::{ForInit, Statement, StatementKind, VarDeclarator};
+use xezim_core::ast::stmt::{
+    EventControl, ForInit, ProceduralContinuous, Statement, StatementKind, TimingControl,
+    VarDeclarator,
+};
 use xezim_core::ast::types::{
     DataType, EnumType, IntegerAtomType, PackedDimension, PortDirection, Signing, SimpleType,
     UnpackedDimension,
@@ -369,6 +372,9 @@ fn check_unit<'a>(
     }
     check_foreach_dims(u.name, u.items, elab, errs);
     check_select_depth(u.items, u.name, elab, errs);
+    check_assignment_ops_in_proc_and_events(u.name, u.items, elab, errs);
+    check_replication_legality(u.name, u.items, elab, errs);
+    check_part_select_legality(u.name, u.items, elab, errs);
     if u.elaborated {
         check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
     }
@@ -2973,11 +2979,381 @@ fn check_continuous_assign_ops(
     }
 }
 
+/// §11.3.6: an assignment operator is illegal in an event expression
+/// (`@((a = b))`) and in an expression of a procedural continuous assignment
+/// (`assign v = (a = b);`). The runtime accepts both, so reject them here so
+/// should-fail tests exit non-zero.
+fn check_assignment_ops_in_proc_and_events(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    fn contains_assign(e: &Expression) -> bool {
+        let mut hit = false;
+        for_each_expr(e, &mut |x| {
+            if matches!(x.kind, ExprKind::AssignExpr { .. }) {
+                hit = true;
+            }
+        });
+        hit
+    }
+    fn walk(
+        stmt: &Statement,
+        owner: &str,
+        elab: &ElaboratedModule,
+        errs: &mut Vec<String>,
+    ) {
+        match &stmt.kind {
+            StatementKind::TimingControl { control, .. } => {
+                if let TimingControl::Event(EventControl::EventExpr(ee)) = control {
+                    for e in ee {
+                        if contains_assign(&e.expr) {
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                elab,
+                                stmt.span,
+                                owner,
+                                "an assignment operator is illegal in an event expression \
+                                 (LRM 1800-2023 §11.3.6)",
+                            ));
+                        }
+                    }
+                }
+            }
+            StatementKind::ProceduralContinuous(ProceduralContinuous::Assign {
+                rvalue, ..
+            }) => {
+                if contains_assign(rvalue) {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        stmt.span,
+                        owner,
+                        "an assignment operator is illegal in a procedural continuous \
+                         assignment (LRM 1800-2023 §11.3.6)",
+                    ));
+                }
+            }
+            _ => {}
+        }
+        for_each_child_stmt(stmt, &mut |s| walk(s, owner, elab, errs));
+    }
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => walk(&a.stmt, owner, elab, errs),
+            ModuleItem::InitialConstruct(i) => walk(&i.stmt, owner, elab, errs),
+            _ => {}
+        }
+    }
+}
+
+/// The root identifier name of a select's base expression (`v[3:0]` → "v").
+fn base_ident_name(e: &Expression) -> &str {
+    match &e.kind {
+        ExprKind::Ident(h) => h.path.last().map_or("", |s| s.name.name.as_str()),
+        ExprKind::MemberAccess(ma) => base_ident_name(&ma.expr),
+        ExprKind::Paren(x) => base_ident_name(x),
+        _ => "",
+    }
+}
+
+/// §11.5.1: both bounds of a non-indexed part-select shall be constant integer
+/// expressions, and shall name the more significant bit first (a reversed
+/// order relative to the declared vector range is illegal). §6.12 forbids a
+/// real index into a part-select. The runtime accepts all three, so reject
+/// them here.
+fn check_part_select_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let real_vars = real_var_names(items);
+    let mut real_params = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::LocalparamDeclaration(p) | ModuleItem::ParameterDeclaration(p) = it {
+            if let xezim_core::ast::decl::ParameterKind::Data {
+                data_type,
+                assignments,
+            } = &p.kind
+            {
+                if matches!(data_type, DataType::Real { .. }) {
+                    for a in assignments {
+                        real_params.insert(a.name.name.clone());
+                    }
+                }
+            }
+        }
+    }
+    let p = Some(&elab.parameters);
+    // (msb, lsb) of an ident's declared packed range direction, if any.
+    fn decl_left_right(
+        name: &str,
+        items: &[ModuleItem],
+        p: Option<&ParamMap>,
+    ) -> Option<(i64, i64)> {
+        for it in items {
+            match it {
+                ModuleItem::DataDeclaration(d) => {
+                    if d.declarators.iter().any(|x| x.name.name == name) {
+                        for pd in packed_dims_of(&d.data_type) {
+                            if let PackedDimension::Range { left, right, .. } = pd {
+                                if let (Some(l), Some(r)) = (
+                                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                                ) {
+                                    return Some((l, r));
+                                }
+                            }
+                        }
+                    }
+                }
+                ModuleItem::NetDeclaration(d) => {
+                    if d.declarators.iter().any(|x| x.name.name == name) {
+                        for pd in packed_dims_of(&d.data_type) {
+                            if let PackedDimension::Range { left, right, .. } = pd {
+                                if let (Some(l), Some(r)) = (
+                                    xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                                    xezim_core::elaborate::const_eval_i64_with_params(right, p),
+                                ) {
+                                    return Some((l, r));
+                                }
+                            }
+                        }
+                    }
+                }
+                ModuleItem::ParameterDeclaration(pr) | ModuleItem::LocalparamDeclaration(pr) => {
+                    if let xezim_core::ast::decl::ParameterKind::Data {
+                        data_type,
+                        assignments,
+                    } = &pr.kind
+                    {
+                        if assignments.iter().any(|a| a.name.name == name) {
+                            for pd in packed_dims_of(data_type) {
+                                if let PackedDimension::Range { left, right, .. } = pd {
+                                    if let (Some(l), Some(r)) = (
+                                        xezim_core::elaborate::const_eval_i64_with_params(left, p),
+                                        xezim_core::elaborate::const_eval_i64_with_params(
+                                            right, p,
+                                        ),
+                                    ) {
+                                        return Some((l, r));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+    fn is_real_expr(
+        e: &Expression,
+        real_vars: &std::collections::HashSet<String>,
+        real_params: &std::collections::HashSet<String>,
+    ) -> bool {
+        match &e.kind {
+            ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_)),
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && (real_vars.contains(&h.path[0].name.name)
+                        || real_params.contains(&h.path[0].name.name))
+            }
+            ExprKind::Paren(x) => is_real_expr(x, real_vars, real_params),
+            _ => false,
+        }
+    }
+    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
+        if let ExprKind::RangeSelect(rd) = &e.kind {
+            if rd.kind == RangeKind::Constant {
+                // Real bound.
+                if is_real_expr(&rd.left, &real_vars, &real_params)
+                    || is_real_expr(&rd.right, &real_vars, &real_params)
+                {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        e.span,
+                        owner,
+                        "the bound of a part-select must be a constant integer expression, \
+                         not a real (LRM 1800-2023 §11.5.1/§6.12)",
+                    ));
+                    return;
+                }
+                // Reversed bounds: the first must address a MORE significant bit
+                // than the second, matching the declared vector range order.
+                if let Some((dl, dr)) = decl_left_right(
+                    base_ident_name(&rd.expr),
+                    items,
+                    p,
+                )
+                && let (Some(l), Some(r)) = (
+                    xezim_core::elaborate::const_eval_i64_with_params(&rd.left, p),
+                    xezim_core::elaborate::const_eval_i64_with_params(&rd.right, p),
+                )
+                {
+                    // More significant is larger when the decl descends (dl>dr),
+                    // smaller when it ascends (dl<dr).
+                    let legal = (l >= r) == (dl >= dr);
+                    if !legal {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            e.span,
+                            owner,
+                            "the first bound of a part-select shall address a more \
+                             significant bit than the second, per the declared vector \
+                             range (LRM 1800-2023 §11.5.1)",
+                        ));
+                    }
+                }
+            }
+        }
+    };
+    for it in items {
+        match it {
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    for_each_expr(l, &mut |x| scan(x, owner, errs));
+                    for_each_expr(r, &mut |x| scan(x, owner, errs));
+                }
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs));
+            }
+            ModuleItem::InitialConstruct(i) => {
+                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §11.4.12.1: a replication of integral values needs a constant, non-x/z,
+/// non-negative multiplier; only a string replication (§11.4.12.2) may use a
+/// non-constant one. Also: an expression containing a replication cannot be an
+/// assignment left-hand side. Both are accepted by the runtime, so reject them
+/// here (matches the reference simulator's elaboration error).
+fn check_replication_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    // §11.4.12.2: a replication whose body folds to a string (list) may keep a
+    // non-constant multiplier. Build the set of string-typed variable names.
+    let mut strings = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            if matches!(
+                d.data_type,
+                DataType::Simple {
+                    kind: SimpleType::String,
+                    ..
+                }
+            ) {
+                for decl in &d.declarators {
+                    strings.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    fn is_string(e: &Expression, strings: &std::collections::HashSet<String>) -> bool {
+        match &e.kind {
+            ExprKind::StringLiteral(_) => true,
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && strings.contains(&h.path[0].name.name)
+            }
+            ExprKind::Paren(x) => is_string(x, strings),
+            _ => false,
+        }
+    }
+    let p = Some(&elab.parameters);
+    let nonconst_rep = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
+        if let ExprKind::Replication(rd) = &e.kind {
+            let const_count =
+                xezim_core::elaborate::const_eval_i64_with_params(&rd.count, p).is_some();
+            let body_is_string = rd.exprs.iter().all(|x| is_string(x, &strings));
+            if !const_count && !body_is_string {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    elab,
+                    e.span,
+                    owner,
+                    "the multiplier of a replication of integral values must be a constant \
+                     expression, not a variable (LRM 1800-2023 §11.4.12.1)",
+                ));
+            }
+        }
+    };
+    fn walk_stmt(
+        stmt: &Statement,
+        owner: &str,
+        elab: &ElaboratedModule,
+        nonconst_rep: &dyn Fn(&Expression, &str, &mut Vec<String>),
+        errs: &mut Vec<String>,
+    ) {
+        if let StatementKind::BlockingAssign { lvalue, rvalue }
+        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
+        {
+            let mut has_rep = false;
+            for_each_expr(lvalue, &mut |x| {
+                if matches!(x.kind, ExprKind::Replication(_)) {
+                    has_rep = true;
+                }
+            });
+            if has_rep {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    elab,
+                    stmt.span,
+                    owner,
+                    "an expression that contains a replication cannot be the left-hand side \
+                     of an assignment (LRM 1800-2023 §11.4.12.1)",
+                ));
+            }
+            for_each_expr(rvalue, &mut |x| nonconst_rep(x, owner, errs));
+        }
+        if let StatementKind::Expr(e) = &stmt.kind {
+            for_each_expr(e, &mut |x| nonconst_rep(x, owner, errs));
+        }
+        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, nonconst_rep, errs));
+    }
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => walk_stmt(&a.stmt, owner, elab, &nonconst_rep, errs),
+            ModuleItem::InitialConstruct(i) => walk_stmt(&i.stmt, owner, elab, &nonconst_rep, errs),
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    let mut has_rep = false;
+                    for_each_expr(l, &mut |x| {
+                        if matches!(x.kind, ExprKind::Replication(_)) {
+                            has_rep = true;
+                        }
+                    });
+                    if has_rep {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            ca.span,
+                            owner,
+                            "an expression that contains a replication cannot be the left-hand \
+                             side of an assignment (LRM 1800-2023 §11.4.12.1)",
+                        ));
+                    }
+                    for_each_expr(r, &mut |x| nonconst_rep(x, owner, errs));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Names of `real` variables declared directly in a module/interface scope.
 /// Real is what the §11.3.1 operator restrictions care about (strings are
 /// separately rejected by `check_wildcard_cmp`).
-fn real_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {
-    let mut real = std::collections::HashSet::new();
+fn real_var_names(items: &[ModuleItem]) -> std::collections::HashSet<String> {    let mut real = std::collections::HashSet::new();
     for it in items {
         if let ModuleItem::DataDeclaration(d) = it {
             if matches!(d.data_type, DataType::Real { .. }) {
