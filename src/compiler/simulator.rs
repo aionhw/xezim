@@ -3367,6 +3367,11 @@ pub struct Simulator {
     #[cfg(feature = "jit")]
     #[serde(skip)]
     jit_hot_stats: [u64; 4],
+    /// Native bodies shared by same-shaped edge blocks
+    /// (`jit_share_edge_blocks`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_shared: jit_runtime::JitShared,
     /// True for blocks eligible for parallel execution (no StmtFallback).
     edge_block_parallel: Vec<bool>,
     /// Per-edge-block partition / core assignment. Indexed by edge_block

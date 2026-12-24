@@ -8254,6 +8254,29 @@ impl Simulator {
                                 .map(|cb| if cb.is_some() { hot } else { 0 })
                                 .collect();
                         }
+                        // Same-shaped blocks share one body; the loop below
+                        // compiles the rest one by one.
+                        #[cfg(feature = "jit")]
+                        if jit_hot.is_none() {
+                            let cands: Vec<usize> = (0..self.compiled_edge_blocks.len())
+                                .filter(|&idx| {
+                                    self.compiled_edge_blocks[idx].is_some()
+                                        && block_jit_real_safe[idx]
+                                        && self.jit_fns[idx].is_none()
+                                        && !self.edge_tpl_fns.get(idx).is_some_and(|t| t.is_some())
+                                        && jit_only.as_ref().is_none_or(|o| o.contains(&idx))
+                                        && !jit_skip.contains(&idx)
+                                })
+                                .collect();
+                            super::jit_runtime::jit_share_edge_blocks(
+                                jm,
+                                &self.compiled_edge_blocks,
+                                &cands,
+                                &mut self.jit_shared,
+                                &mut self.edge_tpl_fns,
+                                &mut self.edge_tpl_map_blob,
+                            );
+                        }
                         for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
                             if jit_hot.is_some() {
                                 break;
@@ -8325,12 +8348,18 @@ impl Simulator {
                                 if inline_len > 0 { "on" } else { "off" },
                             );
                         } else if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                            #[cfg(feature = "jit")]
+                            let shared = self.jit_shared.stats;
+                            #[cfg(not(feature = "jit"))]
+                            let shared = [0u64; 2];
                             eprintln!(
-                                "[JIT] backend=cranelift compiled {}/{} edge blocks in {:.1}s (inline_bits={})",
+                                "[JIT] backend=cranelift compiled {}/{} edge blocks in {:.1}s (inline_bits={}; {} blocks share {} bodies)",
                                 jit_count,
                                 self.compiled_edge_blocks.len(),
                                 jit_compile_start.elapsed().as_secs_f64(),
                                 if inline_len > 0 { "on" } else { "off" },
+                                shared[1],
+                                shared[0],
                             );
                         }
                     } else {

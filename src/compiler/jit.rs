@@ -674,6 +674,166 @@ mod enabled {
         /// Some compiled block stores a plain real natively, so the
         /// simulator must refresh the context before native calls.
         plain_native_used: bool,
+        /// Set while a shared body is being generated
+        /// (`try_define_shared`): which operands come from the map.
+        tpl: Option<SharedOperands>,
+    }
+
+    /// The operands of a shared body that differ between the blocks using
+    /// it: each is read from the calling block's map (`u64` words) instead
+    /// of being baked into the code.
+    #[derive(Default)]
+    struct SharedOperands {
+        /// Signal id of the body's representative -> map word holding the
+        /// caller's id.
+        sig: std::collections::HashMap<u32, i32>,
+        /// pc of a `LoadConst` -> map word of the caller's value plane (the
+        /// X/Z plane is the next word).
+        konst: std::collections::HashMap<usize, i32>,
+    }
+
+    /// Code generation's view of `SharedOperands`: the map pointer of the
+    /// function being built, or nothing for an ordinary per-block body.
+    #[derive(Clone, Copy)]
+    struct Tpl<'a> {
+        ops: Option<(&'a SharedOperands, Value)>,
+    }
+
+    impl Tpl<'_> {
+        const NONE: Tpl<'static> = Tpl { ops: None };
+
+        fn word(&self, b: &mut FunctionBuilder, word: i32) -> Value {
+            let (_, map) = self.ops.expect("map word without a map");
+            // The map is immutable while the body runs.
+            let flags = MemFlags::trusted().with_readonly();
+            b.ins().load(types::I64, flags, map, word * 8)
+        }
+
+        /// Signal id `id` as an `ty` value: a constant, or the caller's id
+        /// from the map when the id differs between the blocks sharing the
+        /// body.
+        fn id(&self, b: &mut FunctionBuilder, ty: Type, id: u64) -> Value {
+            if let Some((ops, _)) = self.ops
+                && let Ok(id) = u32::try_from(id)
+                && let Some(&w) = ops.sig.get(&id)
+            {
+                let v = self.word(b, w);
+                return if ty == types::I64 { v } else { b.ins().ireduce(ty, v) };
+            }
+            b.ins().iconst(ty, id as i64)
+        }
+
+        /// Address of the signal's `signal_inline_bits` entry as a base
+        /// value and a constant offset.
+        fn entry(&self, b: &mut FunctionBuilder, pointer_type: Type, base_ptr: u64, id: u32) -> (Value, i32) {
+            let base = b.ins().iconst(pointer_type, base_ptr as i64);
+            if let Some((ops, _)) = self.ops
+                && let Some(&w) = ops.sig.get(&id)
+            {
+                let v = self.word(b, w);
+                let off = b.ins().ishl_imm(v, 4);
+                return (b.ins().iadd(base, off), 0);
+            }
+            (base, (id as i32) * 16)
+        }
+
+        fn has_konst(&self, pc: usize) -> bool {
+            self.ops.is_some_and(|(ops, _)| ops.konst.contains_key(&pc))
+        }
+
+        /// The constant planes of the `LoadConst` at `pc`, when they come
+        /// from the map.
+        fn konst(&self, b: &mut FunctionBuilder, pc: usize) -> Option<(Value, Value)> {
+            let (ops, _) = self.ops?;
+            let &w = ops.konst.get(&pc)?;
+            Some((self.word(b, w), self.word(b, w + 1)))
+        }
+    }
+
+    /// A block's shape for code sharing: equal keys mean equal code once
+    /// the signal ids and the integral `LoadConst` values are taken out.
+    /// Generated designs and instance arrays repeat one block per instance;
+    /// compiling each copy separately spreads identical code over
+    /// megabytes, so every wake misses the instruction cache.
+    pub struct SharedShape {
+        pub key: u64,
+        /// The operations with the operands taken out, and what code
+        /// generation reads per signal; equal for blocks that share a body.
+        pub canon: String,
+        /// The signal id of each ordinal, in first-use order.
+        pub sigs: Vec<u32>,
+        /// The planes of each parametrized `LoadConst`, in pc order.
+        pub consts: Vec<(u64, u64)>,
+        /// The pc of each parametrized `LoadConst`.
+        pub const_pcs: Vec<usize>,
+    }
+
+    /// Which ordinals of a shape a shared body reads from the map (the
+    /// ones whose value differs inside the group it was built for); the
+    /// rest are baked from the representative.
+    pub struct SharedLayout {
+        pub sig_word: Vec<Option<u32>>,
+        pub const_word: Vec<Option<u32>>,
+        pub words: u32,
+    }
+
+    impl SharedLayout {
+        /// Layout for `group` (same key, at least one member).
+        pub fn for_group(group: &[&SharedShape]) -> Self {
+            let rep = group[0];
+            let mut words = 0u32;
+            let sig_word = (0..rep.sigs.len())
+                .map(|k| {
+                    group.iter().any(|s| s.sigs[k] != rep.sigs[k]).then(|| {
+                        words += 1;
+                        words - 1
+                    })
+                })
+                .collect();
+            let const_word = (0..rep.consts.len())
+                .map(|k| {
+                    group.iter().any(|s| s.consts[k] != rep.consts[k]).then(|| {
+                        words += 2;
+                        words - 2
+                    })
+                })
+                .collect();
+            Self { sig_word, const_word, words }
+        }
+
+        /// Whether the body built for `rep` computes `s` (same key): every
+        /// baked operand must match.
+        pub fn fits(&self, rep: &SharedShape, s: &SharedShape) -> bool {
+            rep.key == s.key
+                && rep.canon == s.canon
+                && self
+                    .sig_word
+                    .iter()
+                    .enumerate()
+                    .all(|(k, w)| w.is_some() || rep.sigs[k] == s.sigs[k])
+                && self
+                    .const_word
+                    .iter()
+                    .enumerate()
+                    .all(|(k, w)| w.is_some() || rep.consts[k] == s.consts[k])
+        }
+
+        /// The map words of `s`.
+        pub fn map_for(&self, s: &SharedShape) -> Vec<u64> {
+            let mut m = vec![0u64; self.words as usize];
+            for (k, w) in self.sig_word.iter().enumerate() {
+                if let Some(w) = w {
+                    m[*w as usize] = s.sigs[k] as u64;
+                }
+            }
+            for (k, w) in self.const_word.iter().enumerate() {
+                if let Some(w) = w {
+                    m[*w as usize] = s.consts[k].0;
+                    m[*w as usize + 1] = s.consts[k].1;
+                }
+            }
+            m
+        }
     }
 
     impl JitModule {
@@ -792,6 +952,7 @@ mod enabled {
                 nba_side_queue: None,
                 plain_ctx: None,
                 plain_native_used: false,
+                tpl: None,
             })
         }
 
@@ -974,6 +1135,129 @@ mod enabled {
                     Some(unsafe { std::mem::transmute::<*const u8, JitFn>(code) })
                 })
                 .collect()
+        }
+
+        /// The block's `SharedShape`, or None when it cannot share a body:
+        /// it needs the real-typed lowering, a fallback statement, a named
+        /// array, or a signal outside the plane mirror's snapshots.
+        pub fn shared_shape(&self, insns: &[Insn]) -> Option<SharedShape> {
+            use std::hash::{Hash, Hasher};
+            let (_, inline_len) = self.inline_bits_ptr?;
+            if std::env::var_os("XEZIM_JIT_XZ_BAIL").is_some() {
+                return None;
+            }
+            use std::fmt::Write;
+            let mut canon = String::new();
+            let mut ord: std::collections::HashMap<u32, u32> = std::collections::HashMap::new();
+            let mut sigs: Vec<u32> = Vec::new();
+            let mut consts = Vec::new();
+            let mut const_pcs = Vec::new();
+            let mut ids: Vec<u32> = Vec::new();
+            for (pc, insn) in insns.iter().enumerate() {
+                if !is_supported(insn)
+                    || matches!(
+                        insn,
+                        Insn::StmtFallback(..)
+                            | Insn::Div(..)
+                            | Insn::Pow(..)
+                            | Insn::RealToInt(..)
+                            | Insn::TimeRead(..)
+                            | Insn::RealMath(..)
+                            | Insn::NbaAssignDelayedReg(..)
+                    )
+                {
+                    return None;
+                }
+                let mut c = insn.clone();
+                ids.clear();
+                if !take_signal_operands(&mut c, &mut ids) {
+                    return None;
+                }
+                match &mut c {
+                    Insn::LoadConst(_, v) => {
+                        if v.is_real {
+                            return None;
+                        }
+                        let planes = v.raw_bits();
+                        if v.width <= 64 && v.set_inline_bits(0, 0) {
+                            consts.push(planes);
+                            const_pcs.push(pc);
+                        }
+                    }
+                    // The planes as the store passes them (sign-extended).
+                    Insn::NbaAssignConst(b) => {
+                        if b.val.is_real {
+                            return None;
+                        }
+                        let planes = nba_const_planes(&b.val);
+                        if b.val.width <= 64 && b.val.set_inline_bits(0, 0) {
+                            consts.push(planes);
+                            const_pcs.push(pc);
+                        }
+                    }
+                    _ => {}
+                }
+                let _ = write!(canon, "{c:?}");
+                for &id in &ids {
+                    let next = sigs.len() as u32;
+                    let o = *ord.entry(id).or_insert_with(|| {
+                        sigs.push(id);
+                        next
+                    });
+                    let _ = write!(canon, " #{o}");
+                }
+                canon.push('\n');
+            }
+            // What code generation reads per signal at compile time.
+            for &id in &sigs {
+                let i = id as usize;
+                if i >= self.signal_widths_snapshot.len()
+                    || self.signal_real_snapshot.get(i).copied().unwrap_or(false)
+                    || self.signal_shortreal_snapshot.get(i).copied().unwrap_or(false)
+                {
+                    return None;
+                }
+                let _ = write!(
+                    canon,
+                    "{:?} ",
+                    (
+                        self.signal_widths_snapshot[i],
+                        self.signal_signed_snapshot.get(i).copied(),
+                        id < inline_len,
+                    )
+                );
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            canon.hash(&mut h);
+            Some(SharedShape { key: h.finish(), canon, sigs, consts, const_pcs })
+        }
+
+        /// Define one body for every block with `rep`'s shape that `layout`
+        /// fits: signature `(sim, map) -> u32`, the operands `layout` marks
+        /// read from the map. Finalize it with `finalize_defined`.
+        pub fn try_define_shared(
+            &mut self,
+            insns: &[Insn],
+            num_regs: u32,
+            rep: &SharedShape,
+            layout: &SharedLayout,
+        ) -> Option<JitPending> {
+            let mut ops = SharedOperands::default();
+            for (k, w) in layout.sig_word.iter().enumerate() {
+                if let Some(w) = w {
+                    ops.sig.insert(rep.sigs[k], *w as i32);
+                }
+            }
+            for (k, w) in layout.const_word.iter().enumerate() {
+                if let Some(w) = w {
+                    ops.konst.insert(rep.const_pcs[k], *w as i32);
+                }
+            }
+            self.block_scope_hint = None;
+            self.tpl = Some(ops);
+            let r = self.codegen_define(insns, num_regs, &[], 0, 0);
+            self.tpl = None;
+            r.ok().map(JitPending)
         }
 
         fn codegen_block(
@@ -1185,9 +1469,17 @@ mod enabled {
                 .declare_function("xezim_jit_take_interrupt", Linkage::Import, &intr_sig)
                 .map_err(|_| ())?;
 
-            // Function signature: extern "C" fn(sim: *mut u8) -> u32
+            // Function signature: extern "C" fn(sim: *mut u8) -> u32, or
+            // (sim, map) -> u32 for a shared body (`try_define_shared`).
+            let tpl_ops = self.tpl.take();
+            if tpl_ops.is_some() && !typing.is_trivial() {
+                return Err(());
+            }
             let mut ctx = self.module.make_context();
             ctx.func.signature.params.push(AbiParam::new(pointer_type));
+            if tpl_ops.is_some() {
+                ctx.func.signature.params.push(AbiParam::new(pointer_type));
+            }
             ctx.func.signature.returns.push(AbiParam::new(types::I32));
 
             let mut builder_ctx = FunctionBuilderContext::new();
@@ -1256,6 +1548,13 @@ mod enabled {
 
             builder.switch_to_block(prelude_block);
             let prelude_sim_ptr = builder.block_params(prelude_block)[0];
+            // The prelude is the entry block, so the map pointer is usable
+            // everywhere.
+            let tpl = Tpl {
+                ops: tpl_ops
+                    .as_ref()
+                    .map(|o| (o, builder.block_params(prelude_block)[1])),
+            };
 
             // Import bridge functions into this function scope. Done up-front
             // so the prelude can call xz_check_ref before the per-Insn
@@ -1838,6 +2137,7 @@ mod enabled {
                             blk_range_ref,
                             load_array_ref,
                             pointer_type,
+                            tpl,
                         )?;
                         }
                         let (tv, tx) = ld2(&mut builder, pointer_type, &reg_slots, &xz_slots, *tmp);
@@ -1940,13 +2240,14 @@ mod enabled {
                     Insn::BranchIfSignalFalse(sig_id, target, bit) => {
                         let (v, x) = match raw_sig_loads(
                             &mut builder,
+                            tpl,
                             pointer_type,
                             inline_storage,
                             *sig_id,
                         ) {
                             Some(p) => p,
                             None => {
-                                let id = builder.ins().iconst(types::I32, *sig_id as i64);
+                                let id = tpl.id(&mut builder, types::I32, *sig_id as u64);
                                 let call = builder.ins().call(load_ref, &[sim_ptr, id]);
                                 let v = builder.inst_results(call)[0];
                                 let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, id]);
@@ -2034,7 +2335,7 @@ mod enabled {
                         let offset = builder.ins().imul(len64, entry_size);
                         let slot = builder.ins().iadd(base, offset);
                         // Write signal_id (u32) at offset 0.
-                        let sid = builder.ins().iconst(types::I32, *sig_id as i64);
+                        let sid = tpl.id(&mut builder, types::I32, *sig_id as u64);
                         builder.ins().store(MemFlags::trusted(), sid, slot, 0);
                         // Write val_bits (u64) at offset 8 (skip the 4-byte
                         // pad after signal_id).
@@ -2061,7 +2362,7 @@ mod enabled {
                     {
                         let v =
                             builder.use_var(reg_slots[*val_reg as usize]);
-                        let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                        let id = tpl.id(&mut builder, types::I64, *sig_id as u64);
                         builder.ins().call(nba_fast_ref, &[sim_ptr, id, v]);
                     }
                     // JIT Stage 2: inline LoadSignal / LoadSignalSigned
@@ -2072,7 +2373,7 @@ mod enabled {
                     // unset (XEZIM_INLINE_BITS=0) or sid out of range.
                     Insn::LoadSignal(dest, sig_id) if inline_storage.map_or(false, |(_, len)| (*sig_id as u32) < len) => {
                         let (base_ptr, _len) = inline_storage.unwrap();
-                        let base = builder.ins().iconst(pointer_type, base_ptr as i64);
+                        let (base, entry_off) = tpl.entry(&mut builder, pointer_type, base_ptr, *sig_id);
                         // Each `[u64; 2]` entry is 16 bytes: val_bits at offset
                         // 0, xz_bits at offset 8. BOTH planes must be written.
                         // Storing only the value plane left `xz_slots[dest]`
@@ -2083,7 +2384,7 @@ mod enabled {
                         // is the same trap that took the NBA fast paths out of
                         // service in `FOUR_STATE_NBA_FAST_OK` above; the read
                         // path was missed at the time.
-                        let offset = (*sig_id as i32) * 16;
+                        let offset = entry_off;
                         let val = builder
                             .ins()
                             .load(types::I64, MemFlags::trusted(), base, offset);
@@ -2102,7 +2403,7 @@ mod enabled {
                         );
                     }, Insn::LoadSignalSigned(dest, sig_id) if inline_storage.map_or(false, |(_, len)| (*sig_id as u32) < len) => {
                         let (base_ptr, _len) = inline_storage.unwrap();
-                        let base = builder.ins().iconst(pointer_type, base_ptr as i64);
+                        let (base, entry_off) = tpl.entry(&mut builder, pointer_type, base_ptr, *sig_id);
                         // Each `[u64; 2]` entry is 16 bytes: val_bits at offset
                         // 0, xz_bits at offset 8. BOTH planes must be written.
                         // Storing only the value plane left `xz_slots[dest]`
@@ -2113,7 +2414,7 @@ mod enabled {
                         // is the same trap that took the NBA fast paths out of
                         // service in `FOUR_STATE_NBA_FAST_OK` above; the read
                         // path was missed at the time.
-                        let offset = (*sig_id as i32) * 16;
+                        let offset = entry_off;
                         let val = builder
                             .ins()
                             .load(types::I64, MemFlags::trusted(), base, offset);
@@ -2149,6 +2450,18 @@ mod enabled {
                         builder.ins().brif(finished, exit_block, &[], resume, &[]);
                         builder.switch_to_block(resume);
                     }
+                    // A constant that differs between the blocks sharing
+                    // this body comes from the caller's map.
+                    Insn::LoadConst(dest, _) if tpl.has_konst(i) => {
+                        let (c, cx) = tpl.konst(&mut builder, i).ok_or(())?;
+                        st2(&mut builder, pointer_type, &reg_slots, &xz_slots, *dest, c, cx);
+                    }
+                    Insn::NbaAssignConst(b) if tpl.has_konst(i) => {
+                        let (vc, xc) = tpl.konst(&mut builder, i).ok_or(())?;
+                        let id = tpl.id(&mut builder, types::I64, b.signal_id as u64);
+                        let wc = builder.ins().iconst(types::I32, b.width as i64);
+                        builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
+                    }
                     other => {
                         let emitted = emit_insn(
                             &mut builder,
@@ -2174,6 +2487,7 @@ mod enabled {
                             blk_range_ref,
                             load_array_ref,
                             pointer_type,
+                            tpl,
                         );
                         if emitted.is_err() {
                             if std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
@@ -2297,6 +2611,69 @@ mod enabled {
     /// `finalize_defined` has yet to finalize.
     pub struct JitPending(FuncId);
 
+    /// The planes an `NbaAssignConst` stores. §10.7: a signed constant
+    /// extends by its sign, as `store_planes` extends a register.
+    fn nba_const_planes(k: &xezim_core::Value) -> (u64, u64) {
+        let (mut kv, mut kx) = k.raw_bits();
+        if k.is_signed && (1..64).contains(&k.width) {
+            let sh = 64 - k.width;
+            kv = (((kv << sh) as i64) >> sh) as u64;
+            kx = (((kx << sh) as i64) >> sh) as u64;
+        }
+        (kv, kx)
+    }
+
+    /// Collect the signal ids `insn` names, in operand order, and zero them
+    /// (and a dense array's name) so what remains is the operation alone.
+    /// False for an operand code sharing cannot map (a named array).
+    fn take_signal_operands(insn: &mut Insn, ids: &mut Vec<u32>) -> bool {
+        use crate::compiler::bytecode::ArrayOperand;
+        fn arr(a: &mut ArrayOperand, ids: &mut Vec<u32>) -> bool {
+            match a {
+                ArrayOperand::Dense { name, first_id, .. } => {
+                    let Ok(id) = u32::try_from(*first_id) else {
+                        return false;
+                    };
+                    ids.push(id);
+                    *first_id = 0;
+                    name.clear();
+                    true
+                }
+                ArrayOperand::Named(_) => false,
+            }
+        }
+        let mut take = |s: &mut u32| {
+            ids.push(*s);
+            *s = 0;
+        };
+        match insn {
+            Insn::LoadSignal(_, s)
+            | Insn::LoadSignalSigned(_, s)
+            | Insn::BlockingAssign(s, ..)
+            | Insn::NbaAssign(s, ..)
+            | Insn::NbaAssignBitDyn(s, ..)
+            | Insn::BlockingAssignBitDyn(s, ..)
+            | Insn::LoadSignalBit(_, s, _)
+            | Insn::BranchIfSignalFalse(s, ..) => take(s),
+            Insn::NbaAssignRange(b) => take(&mut b.signal_id),
+            Insn::NbaAssignRangeDyn(b) => take(&mut b.signal_id),
+            Insn::BlockingAssignRangeDyn(b) => take(&mut b.signal_id),
+            Insn::BlockingAssignRange(b) => take(&mut b.signal_id),
+            Insn::LoadSignalRange(b) => take(&mut b.signal_id),
+            Insn::NbaAssignConst(b) => take(&mut b.signal_id),
+            Insn::LoadArrayElem(b) => return arr(&mut b.array, ids),
+            Insn::BlockingAssignArray(b) => return arr(&mut b.array, ids),
+            Insn::NbaAssignArray(b) => return arr(&mut b.array, ids),
+            Insn::NbaAssignArrayRead(b) => {
+                take(&mut b.dst_sig);
+                take(&mut b.idx_sig);
+                return arr(&mut b.array, ids);
+            }
+            _ => {}
+        }
+        true
+    }
+
     fn emit_insn(
         builder: &mut FunctionBuilder,
         insn: &Insn,
@@ -2321,6 +2698,7 @@ mod enabled {
         blk_range_ref: FuncRef,
         _load_array_ref: FuncRef,
         pointer_type: Type,
+        tpl: Tpl,
     ) -> Result<(), ()> {
         use Insn::*;
         match insn {
@@ -2613,10 +2991,10 @@ mod enabled {
             LoadSignal(dest, sig_id) => {
                 // SoA raw loads when the plane mirror covers the id (the
                 // default); one fused bridge call otherwise.
-                match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id) {
+                match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *sig_id) {
                     Some((v, x)) => st2(builder, pointer_type, regs, xz, *dest, v, x),
                     None => {
-                        let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                        let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                         let (v, x) = load2_out(builder, pointer_type, load2_ref, sim_ptr, id);
                         st2(builder, pointer_type, regs, xz, *dest, v, x);
                     }
@@ -2624,10 +3002,10 @@ mod enabled {
             }, LoadSignalSigned(dest, sig_id) => {
                 // SoA raw loads when the plane mirror covers the id (the
                 // default); one fused bridge call otherwise.
-                match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id) {
+                match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *sig_id) {
                     Some((v, x)) => st2(builder, pointer_type, regs, xz, *dest, v, x),
                     None => {
-                        let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                        let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                         let (v, x) = load2_out(builder, pointer_type, load2_ref, sim_ptr, id);
                         st2(builder, pointer_type, regs, xz, *dest, v, x);
                     }
@@ -2939,13 +3317,13 @@ mod enabled {
             }
             BlockingAssign(sig_id, val_reg, width) => {
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let w = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(store_4s_ref, &[sim_ptr, id, v, x, w]);
             }
             Insn::BlockingAssignRangeDyn(b_blocking_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_blocking_assign_range_dyn.signal_id, &b_blocking_assign_range_dyn.hi_reg, &b_blocking_assign_range_dyn.lo_reg, &b_blocking_assign_range_dyn.value_reg);
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
                 let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
                 // §11.5.1: the range bridge takes unsigned 32-bit bounds.
@@ -2974,7 +3352,7 @@ mod enabled {
             // bounds and share the dynamic bridges.
             Insn::BlockingAssignRange(b_blocking_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_blocking_assign_range.signal_id, &b_blocking_assign_range.hi, &b_blocking_assign_range.lo, &b_blocking_assign_range.value_reg);
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
                 let lo_v = builder.ins().iconst(types::I64, *lo as i64);
                 builder
@@ -2983,7 +3361,7 @@ mod enabled {
             }
             BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
                 // A 1-bit write at [idx:idx] — same semantics, same bridge.
                 builder
@@ -2993,24 +3371,17 @@ mod enabled {
             NbaAssign(sig_id, val_reg, width) => {
                 let (nv, nx) =
                     store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let nid = builder.ins().iconst(types::I64, *sig_id as i64);
+                let nid = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let nw = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(nba_4s_ref, &[sim_ptr, nid, nv, nx, nw]);
             }
             // Fused LoadConst + NbaAssign: both planes are compile-time
             // constants. The gate rejected fill/real constants.
             Insn::NbaAssignConst(b_nba_assign_const) => {let (sig_id, k, width) = (&b_nba_assign_const.signal_id, &b_nba_assign_const.val, &b_nba_assign_const.width);
-                let (mut kv, mut kx) = k.raw_bits();
-                // §10.7: a signed constant extends by its sign, as
-                // `store_planes` extends a register.
-                if k.is_signed && (1..64).contains(&k.width) {
-                    let sh = 64 - k.width;
-                    kv = (((kv << sh) as i64) >> sh) as u64;
-                    kx = (((kx << sh) as i64) >> sh) as u64;
-                }
+                let (kv, kx) = nba_const_planes(k);
                 let vc = builder.ins().iconst(types::I64, kv as i64);
                 let xc = builder.ins().iconst(types::I64, kx as i64);
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let wc = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(nba_4s_ref, &[sim_ptr, id, vc, xc, wc]);
             }
@@ -3045,7 +3416,7 @@ mod enabled {
                 builder.ins().brif(inb, store_b, &[], join_b, &[]);
                 builder.switch_to_block(store_b);
                 let off = builder.ins().isub(eff, lo_c);
-                let first_c = builder.ins().iconst(types::I64, *first_id as i64);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
                 let eid = builder.ins().iadd(first_c, off);
                 let wc = builder.ins().iconst(types::I32, *width as i64);
                 builder
@@ -3075,11 +3446,11 @@ mod enabled {
                 // by its sign, as `store_planes` extends a register.
                 let ew = sig_w.get(*first_id).copied().unwrap_or(*elem_w);
                 let esigned = *elem_signed;
-                let (iv, ix) = match raw_sig_loads(builder, pointer_type, inline_storage, *idx_sig)
+                let (iv, ix) = match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *idx_sig)
                 {
                     Some(p) => p,
                     None => {
-                        let idc = builder.ins().iconst(types::I64, *idx_sig as i64);
+                        let idc = tpl.id(&mut *builder, types::I64, *idx_sig as u64);
                         let call = builder.ins().call(load_ref, &[sim_ptr, idc]);
                         let iv = builder.inst_results(call)[0];
                         let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, idc]);
@@ -3100,7 +3471,7 @@ mod enabled {
                 let iclean = builder.ins().icmp(IntCC::Equal, ix, zero_i);
                 let inb = builder.ins().band(inb0, iclean);
                 let off = builder.ins().isub(eff, lo_c);
-                let first_c = builder.ins().iconst(types::I64, *first_id as i64);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
                 let eid = builder.ins().iadd(first_c, off);
                 let eid_safe = builder.ins().select(inb, eid, first_c);
                 let (ev, ex) = match inline_storage {
@@ -3134,13 +3505,13 @@ mod enabled {
                 };
                 let xall = builder.ins().iconst(types::I64, xall_bits);
                 let x = builder.ins().select(inb, ex, xall);
-                let dc = builder.ins().iconst(types::I64, *dst_sig as i64);
+                let dc = tpl.id(&mut *builder, types::I64, *dst_sig as u64);
                 let wc = builder.ins().iconst(types::I32, *width as i64);
                 builder.ins().call(nba_4s_ref, &[sim_ptr, dc, v, x, wc]);
             }
             Insn::NbaAssignRange(b_nba_assign_range) => {let (sig_id, hi, lo, val_reg) = (&b_nba_assign_range.signal_id, &b_nba_assign_range.hi, &b_nba_assign_range.lo, &b_nba_assign_range.value_reg);
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let hi_v = builder.ins().iconst(types::I64, *hi as i64);
                 let lo_v = builder.ins().iconst(types::I64, *lo as i64);
                 builder
@@ -3149,7 +3520,7 @@ mod enabled {
             }
             Insn::NbaAssignRangeDyn(b_nba_assign_range_dyn) => {let (sig_id, hi_reg, lo_reg, val_reg) = (&b_nba_assign_range_dyn.signal_id, &b_nba_assign_range_dyn.hi_reg, &b_nba_assign_range_dyn.lo_reg, &b_nba_assign_range_dyn.value_reg);
                 let (v, x) = store_planes(builder, pointer_type, regs, xz, reg_w, reg_s, *val_reg)?;
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let (hi, hx) = ld2(builder, pointer_type, regs, xz, *hi_reg);
                 let (lo, lx) = ld2(builder, pointer_type, regs, xz, *lo_reg);
                 // §11.5.1: the range bridge takes unsigned 32-bit bounds.
@@ -3176,7 +3547,7 @@ mod enabled {
             }
             NbaAssignBitDyn(sig_id, idx_reg, val_reg) => {
                 let (v, x) = ld2(builder, pointer_type, regs, xz, *val_reg);
-                let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                 let idx = dyn_bit_index_or_oob(builder, pointer_type, regs, xz, *idx_reg);
                 builder.ins().call(nba_bit_ref, &[sim_ptr, id, idx, v, x]);
             }
@@ -3205,7 +3576,7 @@ mod enabled {
                     // >= 64 take the slice bridge; only `LoadSignalRange`
                     // actually did.) Take the same bridge here: it addresses
                     // any window of a wide signal and returns it at bit 0.
-                    let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                    let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                     let loc = builder.ins().iconst(types::I32, *bit as i64);
                     let wc = builder.ins().iconst(types::I32, 1);
                     let call = builder.ins().call(load_slice_ref, &[sim_ptr, id, loc, wc]);
@@ -3219,11 +3590,11 @@ mod enabled {
                     let xb = builder.ins().band(x, one);
                     st2(builder, pointer_type, regs, xz, *dest, vb, xb);
                 } else {
-                    let (v, x) = match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id)
+                    let (v, x) = match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *sig_id)
                     {
                         Some(p) => p,
                         None => {
-                            let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                            let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                             let call = builder.ins().call(load_ref, &[sim_ptr, id]);
                             let v = builder.inst_results(call)[0];
                             let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, id]);
@@ -3259,7 +3630,7 @@ mod enabled {
                 if sw > 64 {
                     // Wide signal: the slice bridges hand back exactly the
                     // addressed window, already shifted to bit 0.
-                    let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                    let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                     let loc = builder.ins().iconst(types::I32, lo as i64);
                     let wc = builder.ins().iconst(types::I32, w as i64);
                     let call = builder.ins().call(load_slice_ref, &[sim_ptr, id, loc, wc]);
@@ -3276,10 +3647,10 @@ mod enabled {
                     st2(builder, pointer_type, regs, xz, *dest, vm, xm);
                     return Ok(());
                 }
-                let (v, x) = match raw_sig_loads(builder, pointer_type, inline_storage, *sig_id) {
+                let (v, x) = match raw_sig_loads(builder, tpl, pointer_type, inline_storage, *sig_id) {
                     Some(p) => p,
                     None => {
-                        let id = builder.ins().iconst(types::I64, *sig_id as i64);
+                        let id = tpl.id(&mut *builder, types::I64, *sig_id as u64);
                         let call = builder.ins().call(load_ref, &[sim_ptr, id]);
                         let v = builder.inst_results(call)[0];
                         let xcall = builder.ins().call(load_xz_ref, &[sim_ptr, id]);
@@ -3578,7 +3949,7 @@ mod enabled {
                 let iclean = builder.ins().icmp(IntCC::Equal, ix, zero);
                 let inb = builder.ins().band(inb0, iclean);
                 let off = builder.ins().isub(eff, lo_c);
-                let first_c = builder.ins().iconst(types::I64, *first_id as i64);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
                 let eid = builder.ins().iadd(first_c, off);
                 let eid_safe = builder.ins().select(inb, eid, first_c);
                 let (val, xzv) = match inline_storage {
@@ -3637,7 +4008,7 @@ mod enabled {
                 builder.ins().brif(inb, store_b, &[], join_b, &[]);
                 builder.switch_to_block(store_b);
                 let off = builder.ins().isub(eff, lo_c);
-                let first_c = builder.ins().iconst(types::I64, *first_id as i64);
+                let first_c = tpl.id(&mut *builder, types::I64, *first_id as u64);
                 let eid = builder.ins().iadd(first_c, off);
                 let wc = builder.ins().iconst(types::I32, *width as i64);
                 builder
@@ -4099,6 +4470,7 @@ mod enabled {
     /// caller keeps its FFI path).
     fn raw_sig_loads(
         builder: &mut FunctionBuilder,
+        tpl: Tpl,
         pointer_type: Type,
         inline_storage: Option<(u64, u32)>,
         sig_id: u32,
@@ -4107,8 +4479,7 @@ mod enabled {
         if sig_id >= len {
             return None;
         }
-        let base = builder.ins().iconst(pointer_type, base_ptr as i64);
-        let off = (sig_id as i32) * 16;
+        let (base, off) = tpl.entry(builder, pointer_type, base_ptr, sig_id);
         let v = builder
             .ins()
             .load(types::I64, MemFlags::trusted(), base, off);

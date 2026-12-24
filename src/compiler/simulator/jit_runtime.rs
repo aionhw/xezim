@@ -2700,6 +2700,137 @@ impl Simulator {
     }
 }
 
+/// One native body shared by edge blocks of one shape.
+#[cfg(feature = "jit")]
+pub(super) struct JitSharedBody {
+    rep: super::jit::SharedShape,
+    layout: super::jit::SharedLayout,
+    f: super::aot::AotTplFn,
+}
+
+/// Native bodies shared by same-shaped edge blocks, by shape key, and the
+/// shapes of blocks that compiled alone (a later block of the same shape
+/// gets a body general enough for both).
+#[cfg(feature = "jit")]
+#[derive(Default)]
+pub(crate) struct JitShared {
+    bodies: std::collections::HashMap<u64, Vec<JitSharedBody>>,
+    seen: std::collections::HashMap<u64, super::jit::SharedShape>,
+    /// (bodies built, blocks running one), for `XEZIM_JIT_VERBOSE`.
+    pub(super) stats: [u64; 2],
+}
+
+/// Code sharing is on unless `XEZIM_JIT_SHARE=0`.
+#[cfg(feature = "jit")]
+pub(super) fn jit_share_enabled() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("XEZIM_JIT_SHARE").as_deref() != Ok("0"))
+}
+
+/// Give the edge blocks `idxs` shared native bodies where they can have one:
+/// a body already built for their shape whose baked operands match, or a new
+/// body when two or more blocks (counting one compiled alone earlier) share
+/// a shape. A body takes the operands that differ between its blocks (signal
+/// ids, integral constants) from the block's map, so a design that repeats a
+/// module N times runs one copy of the code instead of N. The bodies go into
+/// `tpl_fns`, which the edge dispatch tries first; the blocks left over keep
+/// the per-block path. Returns how many blocks got a shared body.
+#[cfg(feature = "jit")]
+pub(super) fn jit_share_edge_blocks(
+    jm: &mut super::jit::JitModule,
+    blocks: &[Option<super::bytecode::CompiledBlock>],
+    idxs: &[usize],
+    shared: &mut JitShared,
+    tpl_fns: &mut Vec<Option<(super::aot::AotTplFn, u32, u32)>>,
+    blob: &mut Vec<u64>,
+) -> usize {
+    use super::jit::{SharedLayout, SharedShape};
+    if !jit_share_enabled() || idxs.is_empty() {
+        return 0;
+    }
+    if tpl_fns.len() < blocks.len() {
+        tpl_fns.resize(blocks.len(), None);
+    }
+    let mut install = |idx: usize, f: super::aot::AotTplFn, map: Vec<u64>| {
+        let off = blob.len() as u32;
+        blob.extend_from_slice(&map);
+        tpl_fns[idx] = Some((f, off, map.len() as u32));
+    };
+    // Shapes, then the bodies already built.
+    let mut groups: Vec<(u64, Vec<(usize, SharedShape)>)> = Vec::new();
+    let mut group_of: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut installed = 0usize;
+    for &idx in idxs {
+        let Some(Some(cb)) = blocks.get(idx) else {
+            continue;
+        };
+        let Some(sh) = jm.shared_shape(&cb.instructions) else {
+            continue;
+        };
+        if let Some(b) = shared
+            .bodies
+            .get(&sh.key)
+            .and_then(|v| v.iter().find(|b| b.layout.fits(&b.rep, &sh)))
+        {
+            install(idx, b.f, b.layout.map_for(&sh));
+            installed += 1;
+            continue;
+        }
+        let g = *group_of.entry(sh.canon.clone()).or_insert_with(|| {
+            groups.push((sh.key, Vec::new()));
+            groups.len() - 1
+        });
+        groups[g].1.push((idx, sh));
+    }
+    // New bodies, finalized together.
+    let mut built: Vec<(Vec<(usize, SharedShape)>, SharedLayout)> = Vec::new();
+    let mut pending: Vec<super::jit::JitPending> = Vec::new();
+    for (key, members) in groups {
+        let earlier = shared.seen.get(&key).filter(|e| e.canon == members[0].1.canon);
+        if members.len() < 2 && earlier.is_none() {
+            let (_, sh) = members.into_iter().next().expect("a group has a member");
+            shared.seen.insert(key, sh);
+            continue;
+        }
+        let mut refs: Vec<&SharedShape> = members.iter().map(|(_, s)| s).collect();
+        refs.extend(earlier);
+        let layout = SharedLayout::for_group(&refs);
+        let Some(Some(cb)) = blocks.get(members[0].0) else {
+            continue;
+        };
+        if let Some(p) = jm.try_define_shared(&cb.instructions, cb.num_regs, &members[0].1, &layout)
+        {
+            built.push((members, layout));
+            pending.push(p);
+        }
+    }
+    if built.is_empty() {
+        return installed;
+    }
+    let fns = jm.finalize_defined(&pending);
+    for ((members, layout), f) in built.into_iter().zip(fns) {
+        let Some(f) = f else { continue };
+        // SAFETY: a shared body is defined with the `(sim, map) -> u32`
+        // signature (`try_define_shared`).
+        let f: super::aot::AotTplFn = unsafe { std::mem::transmute(f) };
+        for (idx, sh) in &members {
+            install(*idx, f, layout.map_for(sh));
+        }
+        installed += members.len();
+        shared.stats[0] += 1;
+        let mut members = members;
+        let rep = members.swap_remove(0).1;
+        shared.seen.remove(&rep.key);
+        shared
+            .bodies
+            .entry(rep.key)
+            .or_default()
+            .push(JitSharedBody { rep, layout, f });
+    }
+    shared.stats[1] += installed as u64;
+    installed
+}
+
 /// Flag bit in a `jit_hot_queue` entry marking a comb-entry index (edge-block
 /// indices stay below it).
 #[cfg(feature = "jit")]
@@ -2784,10 +2915,13 @@ impl Simulator {
                 .any(|i| matches!(i, Insn::TimeRead(..) | Insn::NbaAssignDelayedReg(..)))
         };
         let mut pending: Vec<(u32, super::jit::JitPending)> = Vec::new();
+        let mut edge_ok: Vec<usize> = Vec::new();
         for &q in &queue {
             let idx = (q & !JIT_HOT_COMB) as usize;
             if q & JIT_HOT_COMB == 0 {
-                if self.jit_fns.get(idx).is_none_or(|f| f.is_some()) {
+                if self.jit_fns.get(idx).is_none_or(|f| f.is_some())
+                    || self.edge_tpl_fns.get(idx).is_some_and(|f| f.is_some())
+                {
                     continue;
                 }
                 let Some(Some(cb)) = self.compiled_edge_blocks.get(idx) else {
@@ -2811,24 +2945,7 @@ impl Simulator {
                 {
                     continue;
                 }
-                let scope = self.edge_block_scope_for(idx);
-                jm.set_real_typing(real);
-                match jm.try_define_with_xz_hint(
-                    &cb.instructions,
-                    cb.num_regs,
-                    xz_ptr,
-                    xz_len,
-                    scope.as_deref(),
-                ) {
-                    Some(p) => pending.push((q, p)),
-                    None if trace_bails => eprintln!(
-                        "[EDGESKIP] idx={} insns={} first_unsupported={:?}",
-                        idx,
-                        cb.instructions.len(),
-                        super::jit::first_unsupported(&cb.instructions)
-                    ),
-                    None => {}
-                }
+                edge_ok.push(idx);
             } else {
                 if self.comb_jit_fns.get(idx).is_none_or(|f| f.is_some()) {
                     continue;
@@ -2879,12 +2996,47 @@ impl Simulator {
                 }
             }
         }
+        // Same-shaped edge blocks share one body; the rest compile alone.
+        let shared_n = jit_share_edge_blocks(
+            &mut jm,
+            &self.compiled_edge_blocks,
+            &edge_ok,
+            &mut self.jit_shared,
+            &mut self.edge_tpl_fns,
+            &mut self.edge_tpl_map_blob,
+        );
+        for idx in edge_ok {
+            if self.edge_tpl_fns.get(idx).is_some_and(|f| f.is_some()) {
+                continue;
+            }
+            let Some(Some(cb)) = self.compiled_edge_blocks.get(idx) else {
+                continue;
+            };
+            let scope = self.edge_block_scope_for(idx);
+            jm.set_real_typing(real);
+            match jm.try_define_with_xz_hint(
+                &cb.instructions,
+                cb.num_regs,
+                xz_ptr,
+                xz_len,
+                scope.as_deref(),
+            ) {
+                Some(p) => pending.push((idx as u32, p)),
+                None if trace_bails => eprintln!(
+                    "[EDGESKIP] idx={} insns={} first_unsupported={:?}",
+                    idx,
+                    cb.instructions.len(),
+                    super::jit::first_unsupported(&cb.instructions)
+                ),
+                None => {}
+            }
+        }
         jm.set_real_typing(false);
         let (tags, ids): (Vec<u32>, Vec<super::jit::JitPending>) = pending.into_iter().unzip();
         let fns = jm.finalize_defined(&ids);
         self.jit_plain_used |= jm.plain_native_used();
         self.jit_module = Some(jm);
-        let mut compiled = 0u64;
+        let mut compiled = shared_n as u64;
         for (q, f) in tags.into_iter().zip(fns) {
             let Some(f) = f else { continue };
             compiled += 1;
@@ -2911,7 +3063,7 @@ impl Simulator {
         st[3] += ns;
         if std::env::var_os("XEZIM_JIT_VERBOSE").is_some() {
             eprintln!(
-                "[JIT] time {}: compiled {}/{} hot blocks in {:.2} ms (total {} of {} in {} batches, {:.1} ms)",
+                "[JIT] time {}: compiled {}/{} hot blocks in {:.2} ms (total {} of {} in {} batches, {:.1} ms; {} blocks share {} bodies)",
                 self.time,
                 compiled,
                 queue.len(),
@@ -2919,7 +3071,9 @@ impl Simulator {
                 st[2],
                 st[1],
                 st[0],
-                st[3] as f64 / 1e6
+                st[3] as f64 / 1e6,
+                self.jit_shared.stats[1],
+                self.jit_shared.stats[0]
             );
         }
     }

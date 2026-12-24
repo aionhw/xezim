@@ -612,6 +612,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "JIT: set to 0 to keep edge blocks with real (f64) values, time reads, real math or delayed assignments off the cranelift JIT (differential A/B validation)",
     ),
     (
+        "XEZIM_JIT_SHARE",
+        "JIT: set to 0 to compile every edge block separately instead of sharing one native body between edge blocks of the same shape",
+    ),
+    (
         "XEZIM_JIT_SKIP_IDX",
         "JIT: skip compiling block index N (bisection debug)",
     ),

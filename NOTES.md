@@ -443,6 +443,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   batch. Elaboration compiles nothing, and a block that never gets hot is
   never compiled; a block the gates refuse is not tried again.
   `XEZIM_JIT_EAGER=1` compiles every block at elaboration, as before.
+- Under `XEZIM_JIT=1`, edge blocks of the same shape (the instances of one
+  module) share one native body, which reads the signal ids and
+  parameter-derived constants that differ between them from a per-block
+  map. A design that repeats a module 2,000 times runs one copy of its code
+  instead of 2,000 that missed the instruction cache on every wake: native
+  code was 16% slower than the VM there and is now 5% faster, and its
+  compile batch takes 14 ms instead of 0.5 s. `XEZIM_JIT_SHARE=0` compiles
+  each block separately.
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

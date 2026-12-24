@@ -6154,6 +6154,8 @@ impl Simulator {
             #[cfg(feature = "jit")]
             jit_hot_queue: Vec::new(),
             #[cfg(feature = "jit")]
+            jit_shared: Default::default(),
+            #[cfg(feature = "jit")]
             jit_hot_real: false,
             #[cfg(feature = "jit")]
             jit_hot_stats: [0; 4],
