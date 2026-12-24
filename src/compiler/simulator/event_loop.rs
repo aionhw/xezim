@@ -2536,14 +2536,16 @@ impl Simulator {
         // Late-init writes (memory image loads, all_z nets initialized after
         // the mirror allocation) bypass write_sig!; one O(n) re-snapshot at
         // simulation start makes the planes exact before anything reads them.
+        // The mirror covers the signals that existed when it was allocated;
+        // signals added later (class statics, for one) have no slot, and the
+        // mirror cannot grow: native code holds its address.
         if !self.signal_inline_bits.is_empty() {
-            for (i, v) in self.signal_table.iter().enumerate() {
+            let mirrored = self.signal_inline_bits.len();
+            for (i, v) in self.signal_table.iter().enumerate().take(mirrored) {
                 // §8.9. Static array proxies can be registered after the
                 // native mirror is allocated. Keep its address stable.
-                if let Some(slot) = self.signal_inline_bits.get_mut(i) {
-                    let (vb, xb) = v.raw_bits();
-                    *slot = [vb, xb];
-                }
+                let (vb, xb) = v.raw_bits();
+                self.signal_inline_bits[i] = [vb, xb];
                 if i < self.signal_has_xz.len() {
                     self.signal_has_xz[i] = if v.has_xz() { 1 } else { 0 };
                 }
