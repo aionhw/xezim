@@ -1,0 +1,6 @@
+# Tests that fail in the `jit-suite` CI job (`cargo test --features jit`
+# with XEZIM_JIT=1), one per line as `<suite> <test path>`. The job fails
+# only on a failure missing from this list; remove an entry once it passes.
+
+# Fails on main without the JIT too.
+classes anon_enum_class_property::anon_enum_parameter_and_typedef_struct_forms

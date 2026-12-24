@@ -75,9 +75,10 @@ cargo test --features jit --test <suite> <name>  # with the native backend
   experiments.
 - CI runs the full default suite, two JIT smoke tests and the DPI tests on the
   nested-scheduler fallback and on macOS (`.github/workflows/test.yml`), plus
-  an MSRV build (`msrv.yml`). The full JIT regression is manual
-  (`cargo test --features jit`); JIT execution is switched on at run time
-  with `XEZIM_JIT=1`.
+  an MSRV build (`msrv.yml`). JIT execution is switched on at run time with
+  `XEZIM_JIT=1`; the non-blocking `jit-suite` job runs the full suite that
+  way (`cargo test --features jit`) and fails only on a failure missing from
+  `.github/jit-known-failures.txt`.
 - Use the release build for anything timing-related; a debug build is
   10–30× slower.
 - For a quicker optimized build, set `CARGO_PROFILE_RELEASE_LTO=false` and

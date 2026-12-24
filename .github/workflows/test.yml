@@ -85,6 +85,51 @@ jobs:
           XEZIM_DPI_FIBERS: "0"
         run: cargo test --test strings --no-fail-fast -- dpi_export_task_waits dpi_semantics dpi_export_types
 
+  # The full suite with the native backend compiled in and switched on
+  # (`--features jit`, XEZIM_JIT=1), so a failure only native code shows is
+  # visible here. Non-blocking: `continue-on-error` keeps the job from
+  # failing the workflow. Its last step fails only on a failure missing from
+  # .github/jit-known-failures.txt, and lists known failures that now pass.
+  jit-suite:
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/setup-llvm
+
+      - name: Resolve xezim-core HEAD
+        run: |
+          echo "CORE_SHA=$(git ls-remote https://github.com/aionhw/xezim-core.git refs/heads/main | cut -f1)" >> "$GITHUB_ENV"
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+          key: ${{ runner.os }}-cargoreg-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}
+          restore-keys: ${{ runner.os }}-cargoreg-
+
+      # Its own key: a `--features jit` tree differs from the default one.
+      - name: Cache build artifacts
+        uses: actions/cache@v6
+        with:
+          path: target
+          key: ${{ runner.os }}-jit-target-${{ hashFiles('**/Cargo.toml', '.cargo/config.toml') }}-${{ env.CORE_SHA }}
+
+      - name: cargo test --features jit with XEZIM_JIT=1
+        env:
+          XEZIM_JIT: "1"
+        run: cargo test --features jit --no-fail-fast 2>&1 | tee jit-suite.log
+
+      - name: Compare with the known failures
+        if: always()
+        run: python3 scripts/check_known_failures.py jit-suite.log .github/jit-known-failures.txt
+
   # The DPI groups on macOS arm64: the fibers there are aarch64 and the
   # trampoline links for Mach-O (#290), and the UVM regex builtins call BSD
   # libc's regcomp. Only the DPI tests, not the suite.
