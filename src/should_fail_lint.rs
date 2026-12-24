@@ -1938,19 +1938,18 @@ fn check_stream_legality(
                     if let Some(v) = xezim_core::elaborate::const_eval_i64_with_params(
                         slice_expr,
                         Some(&elab.parameters),
-                    ) {
-                        if v <= 0 {
-                            let msg = format!(
-                                "streaming concatenation slice size must be positive, got {v} \
-                                 (LRM 1800-2023 §11.4.14.2)"
-                            );
-                            errs.push(xezim_core::elaborate::span_error_of(
-                                elab,
-                                slice_expr.span,
-                                owner,
-                                &msg,
-                            ));
-                        }
+                    ) && v <= 0
+                    {
+                        let msg = format!(
+                            "streaming concatenation slice size must be positive, got {v} \
+                             (LRM 1800-2023 §11.4.14.2)"
+                        );
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            slice_expr.span,
+                            owner,
+                            &msg,
+                        ));
                     }
                 }
                 for opnd in &so.exprs {

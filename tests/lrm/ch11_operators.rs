@@ -681,17 +681,15 @@ endmodule
     );
 }
 
-// §11.4.14 legality (issue #2027): a streaming concat has three run-time
-// errors the reference reports and halts on. xezim emits the same
-// diagnostics (it keeps running, but the error is counted). 1) a stream may
-// not be truncated — `pack_narrow = {>>{src}}` with a 16-bit target from a
-// 32-bit source; 2) fixed targets whose widths do not sum to the stream —
-// `{>>{a, b, c}} = src` for three 8-bit targets and a 16-bit source; and
-// 3) a zero slice size — `{<< 0 {a}}`.
+// §11.4.14 legality (issue #2027): a streaming concat whose width/slice is
+// statically illegal — a stream into a narrower fixed target, an unpack
+// whose source is shorter than the fixed targets need, or a non-positive
+// slice size — is an elaboration rejection (the LRM says these "shall give
+// an error", and the references report the width/slice cases at compile or
+// elaboration time). xezim rejects them during elaboration.
 #[test]
 fn c11_4_14_stream_concat_illegal_forms_error() {
-    check_error(
-        "stream_truncate_illegal",
+    let e = t_lines(
         r#"
 module top;
   logic [31:0] src = 32'h1234_5678;
@@ -702,10 +700,12 @@ module top;
 endmodule
 "#,
         "top",
-        "streaming concat may not be truncated",
-    );
-    check_error(
-        "stream_fixed_target_width_mismatch",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_truncate_illegal: expected elaboration error"));
+    assert!(e.contains("exceeds fixed-size target width"), "{e}");
+
+    let e2 = t_lines(
         r#"
 module top;
   logic [7:0] a, b, c;
@@ -716,10 +716,12 @@ module top;
 endmodule
 "#,
         "top",
-        "exceeds the source",
-    );
-    check_error(
-        "stream_zero_slice_size",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_fixed_target_width_mismatch: expected elaboration error"));
+    assert!(e2.contains("too short"), "{e2}");
+
+    let e3 = t_lines(
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -729,14 +731,16 @@ module top;
 endmodule
 "#,
         "top",
-        "Zero or negative slice size is not allowed.",
-    );
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_zero_slice_size: expected elaboration error"));
+    assert!(e3.contains("slice size must be positive"), "{e3}");
+
     // Issue #2027 #7: a NEGATIVE slice size (a signed constant or runtime
     // value) must also be rejected, not silently clamped to 1. The reference
     // reports the same "Zero or negative slice size" error for
     // `localparam int NEG = -1; {<< NEG {a}}`.
-    check_error(
-        "stream_negative_slice_size",
+    let e4 = t_lines(
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -747,14 +751,16 @@ module top;
 endmodule
 "#,
         "top",
-        "Zero or negative slice size is not allowed.",
-    );
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_negative_slice_size: expected elaboration error"));
+    assert!(e4.contains("slice size must be positive"), "{e4}");
+
     // Issue #2027 #7: the slice-size legality check applies to BOTH
     // streaming directions — `{>> 0 {a}}` errors just like `{<< 0 {a}}`,
     // even though `>>` performs no per-slice reversal (the reference
     // reports the same "Zero or negative slice size" error).
-    check_error(
-        "stream_zero_slice_right_to_left_pack",
+    let e5 = t_lines(
         r#"
 module top;
   logic [7:0] a = 8'hA5, b;
@@ -764,10 +770,12 @@ module top;
 endmodule
 "#,
         "top",
-        "Zero or negative slice size is not allowed.",
-    );
-    check_error(
-        "stream_zero_slice_right_to_left_unpack",
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_zero_slice_right_to_left_pack: expected elaboration error"));
+    assert!(e5.contains("slice size must be positive"), "{e5}");
+
+    let e6 = t_lines(
         r#"
 module top;
   logic [7:0] a;
@@ -778,8 +786,10 @@ module top;
 endmodule
 "#,
         "top",
-        "Zero or negative slice size is not allowed.",
-    );
+    )
+    .err()
+    .unwrap_or_else(|| panic!("stream_zero_slice_right_to_left_unpack: expected elaboration error"));
+    assert!(e6.contains("slice size must be positive"), "{e6}");
 }
 
 // §11.4.14: streaming a QUEUE OF STRINGS into a string target is a *text*
