@@ -200,9 +200,8 @@ impl Simulator {
                     } else {
                         None
                     };
-                    if compiled.has_fallback
-                        && (!self.deferred_asserts.is_empty()
-                            || !self.pending_unique_violations.is_empty())
+                    if !self.deferred_asserts.is_empty()
+                        || !self.pending_unique_violations.is_empty()
                     {
                         if let Some(pid) = entry.cold.always_pid {
                             self.flush_deferred_reports(pid);

@@ -1536,6 +1536,69 @@ impl Simulator {
             .push((self.current_pid, span, message, atype));
     }
 
+    /// §12.4.2 / §12.5.3: queue a deferred unique/unique0/priority violation
+    /// from compiled bytecode without incrementing `prof_fallback_insns`.
+    pub(super) fn report_qual_violation(
+        &mut self,
+        qual: super::bytecode::QualKind,
+        is_case: bool,
+        overlap: bool,
+        span: crate::ast::Span,
+    ) {
+        use super::bytecode::QualKind;
+        use crate::ast::stmt::UniquePriority;
+        if !sv_parser::is_sv2023() {
+            return;
+        }
+        let up = match qual {
+            QualKind::Unique => UniquePriority::Unique,
+            QualKind::Unique0 => UniquePriority::Unique0,
+            QualKind::Priority => UniquePriority::Priority,
+        };
+        if !self.unique_check_enabled(Some(&up)) {
+            return;
+        }
+        let (qstr, atype) = match qual {
+            QualKind::Unique => ("unique", 32u8),
+            QualKind::Unique0 => ("unique0", 64u8),
+            QualKind::Priority => ("priority", 128u8),
+        };
+        let msg = match (is_case, overlap) {
+            (true, true) => format!(
+                "Warning: {qstr} case statement: multiple items match ({qstr} violation)"
+            ),
+            (true, false) => format!(
+                "Warning: {qstr} case statement: no item matches ({qstr} violation)"
+            ),
+            (false, true) => format!(
+                "Warning: {qstr} if statement: multiple conditions are true ({qstr} violation)"
+            ),
+            (false, false) => format!(
+                "Warning: {qstr} if statement: no condition matches ({qstr} violation)"
+            ),
+        };
+        self.queue_unique_violation(span, msg, atype);
+    }
+
+    pub(super) fn check_qual_violation(
+        &mut self,
+        count: usize,
+        has_default: bool,
+        is_case: bool,
+        qual: super::bytecode::QualKind,
+        span: crate::ast::Span,
+    ) {
+        use super::bytecode::QualKind;
+        if count > 1 && qual != QualKind::Priority {
+            self.report_qual_violation(qual, is_case, true, span);
+        } else if count == 0
+            && !has_default
+            && matches!(qual, QualKind::Unique | QualKind::Priority)
+        {
+            self.report_qual_violation(qual, is_case, false, span);
+        }
+    }
+
     /// IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: mature all pending
     /// unique/unique0/priority violation reports in the Observed region,
     /// emitting each to stderr (like the reference simulator's vsim-8315 /

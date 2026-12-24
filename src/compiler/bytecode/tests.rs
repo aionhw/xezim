@@ -687,7 +687,7 @@ fn case_jump_admits_short_dense_tables() {
             })
             .collect();
         assert_eq!(
-            compiler.compile_case_jump(&ident_expr("selector"), &items),
+            compiler.compile_case_jump(&ident_expr("selector"), &items, None, span),
             expected
         );
         assert_eq!(

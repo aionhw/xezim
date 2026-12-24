@@ -217,6 +217,34 @@ pub struct CaseMaskJumpData {
     /// Full sequential compare chain, taken when the selector's window has
     /// any x/z bit (a wildcard selector can match several buckets).
     pub xz_path: u32,
+    /// When true (`unique`/`unique0`), take `xz_path` if ANY bit of the
+    /// selector has x/z, not only the window bits, because a `z` outside the
+    /// window could match multiple patterns in the same bucket.
+    pub check_all_xz: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum QualKind {
+    Unique,
+    Unique0,
+    Priority,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct QualViolationData {
+    pub qual: QualKind,
+    pub is_case: bool,
+    pub overlap: bool,
+    pub span: crate::ast::Span,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct QualCheckData {
+    pub regs: Vec<RegId>,
+    pub has_default: bool,
+    pub is_case: bool,
+    pub qual: QualKind,
+    pub span: crate::ast::Span,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -525,6 +553,13 @@ pub enum Insn {
     /// locals — so the fast-path admission gates do not treat it as a
     /// fallback (the `InitLocalColl` precedent).
     AssertImm(RegId, Box<AssertImmData>),
+    /// §12.4.2 / §12.5.3: queue a deferred unique/unique0/priority violation
+    /// report on `self.current_pid` when reached on a no-match path.
+    QualViolation(Box<QualViolationData>),
+    /// §12.4.2 / §12.5.3: count true/matched item registers and queue a
+    /// deferred unique/unique0/priority violation report if >1 match (for
+    /// unique/unique0) or 0 match without default/else (for unique/priority).
+    QualCheck(Box<QualCheckData>),
     /// Expression-level AST escape hatch: interpret ONE sub-expression the
     /// compiler can't handle (unresolvable ident, member access, impure
     /// call, ...) into a register, keeping the REST of the statement
@@ -2335,6 +2370,8 @@ impl Insn {
             | StoreDynElem(..)
             | AssignPendingColl(..)
             | AssertImm(..)
+            | QualViolation(..)
+            | QualCheck(..)
             | EvalExprFallback(..)
             | TimeRead(..)
             | RealMath(..)
@@ -2351,6 +2388,8 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
     match i {
         Insn::LoadConst(..) => "Const",
         Insn::AssertImm(..) => "AssertImm",
+        Insn::QualViolation(..) => "QualViolation",
+        Insn::QualCheck(..) => "QualCheck",
         Insn::LoadSignal(..) => "Load",
         Insn::LoadSignalSigned(..) => "LoadS",
         Insn::LoadProcessLocal(..) => "LoadLocal",

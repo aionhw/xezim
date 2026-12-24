@@ -4934,6 +4934,8 @@ impl Simulator {
                                 | I::QueuePop(..)
                                 | I::StoreDynElem(..)
                                 | I::AssertImm(..)
+                                | I::QualViolation(..)
+                                | I::QualCheck(..)
                         )
                 }) {
                     continue;
@@ -6706,6 +6708,8 @@ impl Simulator {
                         RIns::StmtFallback(..)
                             | RIns::CovHit(..)
                             | RIns::AssertImm(..)
+                            | RIns::QualViolation(..)
+                            | RIns::QualCheck(..)
                             | RIns::EvalExprFallback(..)
                             | RIns::TimeRead(..)
                             | RIns::RealMath(..)

@@ -153,6 +153,8 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::WaitEdge(..) => {}, Insn::CovHit(..) => {}
             // #1920: reads exactly the predicate register.
             Insn::AssertImm(p, ..) => f(*p),
+            Insn::QualViolation(..) => {}
+            Insn::QualCheck(d) => d.regs.iter().for_each(|&r| f(r)),
             Insn::CmpBranch(b_cmp_branch) => {let (_, l, rr, _, _) = (&b_cmp_branch.kind, &b_cmp_branch.l, &b_cmp_branch.r, &b_cmp_branch.r#tmp, &b_cmp_branch.target);
                 f(*l);
                 f(*rr);
@@ -4464,6 +4466,8 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::WaitEdge(..)
                 | Insn::CovHit(..)
                 | Insn::AssertImm(..)
+                | Insn::QualViolation(..)
+                | Insn::QualCheck(..)
                 | Insn::BranchIfFalse(..)
                 | Insn::BranchUnlessZero(..)
                 | Insn::BranchIfSignalFalse(..)

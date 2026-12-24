@@ -367,7 +367,7 @@ fn check_unit<'a>(
             }
         }
     }
-    check_foreach_dims(u.items, errs);
+    check_foreach_dims(u.name, u.items, elab, errs);
     check_select_depth(u.items, errs);
     if u.elaborated {
         check_port_actuals(modules_by_name, u.items, errs);
@@ -5374,7 +5374,7 @@ fn check_struct_pattern_coverage(
 /// the array: its unpacked dimensions, then its packed ones (an integer atom
 /// such as `int` counts as one). `logic a[10]; foreach (a[i, j])` is an error.
 /// Arrays declared at module level only, and not where a local may shadow them.
-fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
+fn check_foreach_dims(owner: &str, items: &[ModuleItem], elab: &ElaboratedModule, errs: &mut Vec<String>) {
     let mut dims: HashMap<&str, usize> = HashMap::new();
     for it in items {
         let ModuleItem::DataDeclaration(d) = it else {
@@ -5406,7 +5406,7 @@ fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
             _ => {}
         }
     }
-    let mut loops: Vec<(String, usize)> = Vec::new();
+    let mut loops: Vec<(String, usize, xezim_core::ast::Span)> = Vec::new();
     for st in &stmts {
         for_each_stmt(st, &mut |s| match &s.kind {
             StatementKind::VarDecl { declarators, .. }
@@ -5418,20 +5418,25 @@ fn check_foreach_dims(items: &[ModuleItem], errs: &mut Vec<String>) {
                     && h.path.len() == 1
                     && h.path[0].selects.is_empty()
                 {
-                    loops.push((h.path[0].name.name.clone(), vars.len()));
+                    loops.push((h.path[0].name.name.clone(), vars.len(), s.span));
                 }
             }
             _ => {}
         });
     }
-    for (name, n) in loops {
+    for (name, n, span) in loops {
         if let Some(&have) = dims.get(name.as_str())
             && n > have
             && !locals.contains(&name)
         {
-            errs.push(format!(
-                "foreach over '{name}' names {n} loop variables, but it has {have} \
-                 dimension(s) (LRM 1800-2017 §12.7.3)"
+            errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                span,
+                owner,
+                &format!(
+                    "foreach over '{name}' names {n} loop variables, but it has {have} \
+                     dimension(s) (LRM 1800-2017 §12.7.3)"
+                ),
             ));
         }
     }

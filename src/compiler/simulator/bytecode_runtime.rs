@@ -376,7 +376,12 @@ Insn::CaseMaskJump(src, mj) => {
                 (1u64 << s.width) - 1
             };
             let wmask = (1u64 << mj.width) - 1;
-            if ((xz & m) >> mj.lo) & wmask == 0 {
+            let has_xz = if mj.check_all_xz {
+                (xz & m) != 0
+            } else {
+                (((xz & m) >> mj.lo) & wmask) != 0
+            };
+            if !has_xz {
                 mj.table[(((v & m) >> mj.lo) & wmask) as usize]
             } else {
                 mj.xz_path
@@ -988,7 +993,9 @@ impl Simulator {
                 | Insn::BlockingAssignArray(..)
                 | Insn::NbaAssignArrayRange(..)
                 | Insn::BlockingAssignArrayRange(..)
-                | Insn::AssertImm(..) => {
+                | Insn::AssertImm(..)
+                | Insn::QualViolation(..)
+                | Insn::QualCheck(..) => {
                     unreachable!(
                         "parallel block should not contain fallback/blocking/NbaRangeDyn instructions"
                     );
@@ -1613,7 +1620,9 @@ impl Simulator {
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
                 | Insn::CovHit(..)
-                | Insn::AssertImm(..) => {
+                | Insn::AssertImm(..)
+                | Insn::QualViolation(..)
+                | Insn::QualCheck(..) => {
                     unsupported = true;
                 }
             });
@@ -4114,7 +4123,12 @@ impl Simulator {
                                 (1u64 << s.width) - 1
                             };
                             let wmask = (1u64 << mj.width) - 1;
-                            if ((xz & m) >> mj.lo) & wmask == 0 {
+                            let has_xz = if mj.check_all_xz {
+                                (xz & m) != 0
+                            } else {
+                                (((xz & m) >> mj.lo) & wmask) != 0
+                            };
+                            if !has_xz {
                                 mj.table[(((v & m) >> mj.lo) & wmask) as usize]
                             } else {
                                 mj.xz_path
@@ -4583,6 +4597,17 @@ impl Simulator {
                     // without assertions.
                     let v = self.vm_regs[*pred as usize].clone();
                     self.vm_assert_imm(&v, data);
+                }
+                Insn::QualViolation(d) => {
+                    self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                }
+                Insn::QualCheck(d) => {
+                    let count = d
+                        .regs
+                        .iter()
+                        .filter(|&&r| self.vm_regs[r as usize].is_true())
+                        .count();
+                    self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
                 }
                 Insn::BlockingAssign(sig_id, val_reg, width) => {
                     let sig_id = &(*sig_id as usize);

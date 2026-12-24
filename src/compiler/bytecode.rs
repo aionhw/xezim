@@ -2192,6 +2192,8 @@ impl<'a> BytecodeCompiler<'a> {
                 Insn::StmtFallback(..)
                     | Insn::StoreDynElem(..)
                     | Insn::AssertImm(..)
+                    | Insn::QualViolation(..)
+                    | Insn::QualCheck(..)
                     | Insn::TimeRead(..)
                     | Insn::NbaAssignDelayedReg(..)
             )

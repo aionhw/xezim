@@ -406,6 +406,8 @@ fn instruction<const COUNT: bool>(
         | BlockingAssignString(..)
         | InitLocalColl(..)
         | AssertImm(..)
+        | QualViolation(..)
+        | QualCheck(..)
         | LoadClassMember(..)
         | StoreClassMember(..)
         | CallMethod(..)
