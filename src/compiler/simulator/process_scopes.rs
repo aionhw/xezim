@@ -5557,7 +5557,20 @@ impl Simulator {
                             self.note_port_store(id, 0, &val, None);
                         }
                         if self.signal_table[id] != val {
-                            write_sig!(self, id, val);
+                            // A narrow integral value with nothing forced,
+                            // x-watched or traced: the same write without
+                            // the general macro's checks.
+                            match val.inline_planes() {
+                                Some((nv, nx))
+                                    if !val.is_real
+                                        && self.forced_signals.is_empty()
+                                        && !self.warn_x
+                                        && self.value_trace_ids.is_none() =>
+                                {
+                                    self.write_sig_changed_inline(id, val, nv, nx)
+                                }
+                                _ => write_sig!(self, id, val),
+                            }
                             self.mark_dirty_id(id);
                             self.table_modified = true;
                             // Clocks-only fast-path bookkeeping
@@ -5944,22 +5957,7 @@ impl Simulator {
                     self.dirty_list.push(id);
                 }
                 self.dirty_any = true;
-                if id < self.signal_has_xz.len() {
-                    self.signal_has_xz[id] = u8::from(nx != 0);
-                }
-                if id < self.signal_inline_bits.len() {
-                    self.signal_inline_bits[id] = [nv, nx];
-                }
-                arm_edge_readers!(
-                    self,
-                    id,
-                    crate::compiler::simulator::Simulator::edge_input_delta(
-                        &self.signal_table[id],
-                        &val,
-                    )
-                );
-                self.signal_table[id] = val;
-                write_sig_done!(self, id, true);
+                self.write_sig_changed_inline(id, val, nv, nx);
                 self.table_modified = true;
                 if self
                     .is_edge_signal_non_clock
@@ -6065,6 +6063,29 @@ impl Simulator {
                 self.nba_touched_edge_non_clock = true;
             }
         }
+    }
+
+    /// `write_sig!(self, id, val)` for a value that differs from the stored
+    /// one and holds inline planes `(nv, nx)`, is not real and already
+    /// carries the signal's signedness, while nothing is forced, x-watched
+    /// (`--warn-x`) or value-traced (the caller checks all of these). The
+    /// macro's remaining steps, in its order: the x-plane byte and inline
+    /// mirror, the armed clocked readers, the store, `write_sig_done!`.
+    #[inline(always)]
+    fn write_sig_changed_inline(&mut self, id: usize, val: Value, nv: u64, nx: u64) {
+        if id < self.signal_has_xz.len() {
+            self.signal_has_xz[id] = u8::from(nx != 0);
+        }
+        if id < self.signal_inline_bits.len() {
+            self.signal_inline_bits[id] = [nv, nx];
+        }
+        arm_edge_readers!(
+            self,
+            id,
+            crate::compiler::simulator::Simulator::edge_input_delta(&self.signal_table[id], &val)
+        );
+        self.signal_table[id] = val;
+        write_sig_done!(self, id, true);
     }
 
     /// Apply delayed signal updates that are due at or before the current time.
