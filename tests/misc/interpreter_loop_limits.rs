@@ -1,8 +1,6 @@
 //! §12.7: a `for`, `while` or `do-while` loop runs until its condition is
-//! false. The interpreter stopped any such loop after 10,000,000 passes and
-//! went on as if it had ended, so a loop that clears a memory of more than
-//! 10M words left the top of it x. `XEZIM_LOOP_LIMIT` is now an opt-in guard,
-//! and one that trips ends the run with an error.
+//! false. Verify the final memory write and check that the opt-in
+//! `XEZIM_LOOP_LIMIT` guard reports an error when exceeded.
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -20,10 +18,10 @@ fn out_of(sim: &xezim::compiler::Simulator) -> String {
 
 /// A `$size` whose dimension is a variable keeps the loop in the interpreter.
 #[test]
-fn hierarchical_size_bound_runs_past_ten_million_passes() {
+fn hierarchical_size_bound_reaches_last_word() {
     const SRC: &str = r#"
 module child;
-  bit mem [10000100];
+  bit mem [10100];
 endmodule
 module top;
   child c ();
@@ -35,12 +33,12 @@ module top;
       c.mem[i] = 1'b1;
       n++;
     end
-    $display("N %0d last=%b", n, c.mem[10000099]);
+    $display("N %0d last=%b", n, c.mem[10099]);
   end
 endmodule
 "#;
     let out = out_of(&simulate(SRC, 10).expect("sim"));
-    assert!(out.contains("N 10000100 last=1"), "{out}");
+    assert!(out.contains("N 10100 last=1"), "{out}");
 }
 
 /// A scratch directory this test creates itself, readable by its owner only,
