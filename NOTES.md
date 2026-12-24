@@ -291,6 +291,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
+  type. Every entry scanned every timing check of the design, so annotation
+  time grew with the square of a gate-level design's size (§32.4.2).
 - Compile calls of functions that select a formal, local or result declared
   with an ascending range or one that does not end at 0 (`input [0:7] a;`).
   Each select is mapped to its bit position when the call is inlined

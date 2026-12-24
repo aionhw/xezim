@@ -657,17 +657,42 @@ impl Simulator {
         if ann.timing_limits.is_empty() || self.timing_checks.is_empty() {
             return;
         }
-        let entries = ann.timing_limits.clone();
+        // The checks of each instance and cell type the entries name. A
+        // gate-level design has a check for nearly every entry, so scanning
+        // all checks per entry is quadratic in the size of the design.
+        let mut by_inst: HashMap<&str, Vec<u32>> = HashMap::default();
+        let mut by_cell: HashMap<&str, Vec<u32>> = HashMap::default();
+        for l in &ann.timing_limits {
+            if l.instance == "*" {
+                by_cell.entry(l.cell_type.as_str()).or_default();
+            } else {
+                by_inst.entry(l.instance.as_str()).or_default();
+            }
+        }
+        for (i, rt) in self.timing_checks.iter().enumerate() {
+            let cold = &rt.cold;
+            if let Some(v) = by_cell.get_mut(cold.def_name.as_str()) {
+                v.push(i as u32);
+            }
+            if let Some(v) = by_inst.get_mut(cold.scope.as_str()) {
+                v.push(i as u32);
+            }
+            if cold.path != cold.scope
+                && let Some(v) = by_inst.get_mut(cold.path.as_str())
+            {
+                v.push(i as u32);
+            }
+        }
         let (mut applied, mut unmatched) = (0usize, 0usize);
-        for l in &entries {
+        for l in &ann.timing_limits {
+            let checks = if l.instance == "*" {
+                &by_cell[l.cell_type.as_str()]
+            } else {
+                &by_inst[l.instance.as_str()]
+            };
             let mut hit = false;
-            for rt in self.timing_checks.iter_mut() {
-                let inst_ok = if l.instance == "*" {
-                    l.cell_type == rt.cold.def_name
-                } else {
-                    l.instance == rt.cold.scope || l.instance == rt.cold.path
-                };
-                if inst_ok && sdf_set_limits(rt, l) {
+            for &i in checks {
+                if sdf_set_limits(&mut self.timing_checks[i as usize], l) {
                     hit = true;
                     applied += 1;
                 }
