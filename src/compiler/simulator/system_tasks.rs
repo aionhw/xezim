@@ -948,7 +948,7 @@ impl Simulator {
                         super::sdf_args::ScaleType::Mtm
                     })
                 };
-                match std::fs::read_to_string(&path) {
+                match std::fs::read_to_string(&path).map(|text| super::sdf::parse_sdf(&text)) {
                     Err(e) => {
                         eprintln!(
                             "Fatal: $sdf_annotate cannot read SDF file '{}': {}",
@@ -956,7 +956,7 @@ impl Simulator {
                         );
                         self.abort_run();
                     }
-                    Ok(content) => match super::sdf::parse_sdf(&content) {
+                    Ok(parsed) => match parsed {
                         Err(e) => {
                             eprintln!(
                                 "Fatal: $sdf_annotate cannot parse SDF file '{}': {}",
@@ -995,7 +995,10 @@ impl Simulator {
                                 }
                                 self.sdf_annotation =
                                     Some(self.resolve_sdf(sdf, select, Some(&scope)));
+                                crate::rss_trace("SDF file read");
                                 self.apply_sdf_annotation_late();
+                                self.sdf_annotation = None;
+                                crate::rss_trace("SDF annotated");
                             }
                         }
                     },

@@ -2279,9 +2279,9 @@ pub struct Simulator {
     /// cascade may run past `cascade_limit` generations and is only declared a
     /// livelock when the signal state recurs (it is cycling, not progressing).
     cascade_limit_explicit: bool,
-    /// SDF delay annotation (None if no SDF loaded).
+    /// The SDF file to annotate, until its delays and limits are applied.
     #[serde(skip)]
-    pub sdf_annotation: Option<super::sdf::SdfAnnotation>,
+    pub sdf_annotation: Option<super::sdf::ResolvedSdf>,
     preserve_sdf_wiring: bool,
     /// min/typ/max selection from the CLI (--sdf-min/typ/max or the
     /// +mindelays/+typdelays/+maxdelays plusargs). A runtime `$sdf_annotate`
