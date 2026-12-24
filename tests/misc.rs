@@ -108,6 +108,8 @@ mod compiled_delayed_nba;
 #[cfg(feature = "jit")]
 #[path = "misc/jit_real_blocks.rs"]
 mod jit_real_blocks;
+#[path = "misc/jit_shared_bodies.rs"]
+mod jit_shared_bodies;
 #[path = "misc/compiled_realtime_expr.rs"]
 mod compiled_realtime_expr;
 #[path = "misc/compiled_timed_loop.rs"]
