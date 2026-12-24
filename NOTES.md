@@ -430,6 +430,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   read an inline signal value's planes without a call. The event-floor
   micro-benchmarks (`bench/event_floor/`) run 2–10% fewer instructions per
   wake, and a clocked RTL pipeline and an NBA fan-out 3% fewer per cycle.
+- Digital RTL shapes: a negative signed constant (`v > 0 ? 1 : -1`,
+  `x + -8'sd1`) lowers to the two-state executor, sign-extended where the
+  expression is signed and wider (§11.8.2); a delay-loop process whose
+  delays are integral (`always begin #1 phi1 = 1; #4 phi1 = 0; ... end`)
+  resumes in two-state code; and a whole-variable nonblocking or matured
+  delayed update commits without the general write's conversion and force
+  checks. A clocked RTL pipeline runs 4% fewer instructions per cycle, an
+  NBA fan-out 5% fewer, and a clocked block of 64 nonblocking counters 13%
+  fewer.
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
