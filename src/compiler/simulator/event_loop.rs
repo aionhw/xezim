@@ -2120,9 +2120,20 @@ impl Simulator {
                             );
                         }
                     }
-                    self.run_scheduled_process(pid, &stmts);
-                    if !self.is_pid_suspended(pid) {
-                        self.child_finished(pid);
+                    match self.try_resume_proc_fsm_lean(pid, &stmts) {
+                        // Rescheduled in the timing wheel: suspended.
+                        Some(true) => {}
+                        Some(false) => {
+                            if !self.is_pid_suspended(pid) {
+                                self.child_finished(pid);
+                            }
+                        }
+                        None => {
+                            self.run_scheduled_process(pid, &stmts);
+                            if !self.is_pid_suspended(pid) {
+                                self.child_finished(pid);
+                            }
+                        }
                     }
                     // #t0-comb-defer: this pop consumed one of the compile-time
                     // time-0 starts (fork children re-queued at the front are not
@@ -2795,6 +2806,7 @@ impl Simulator {
             }
         }
         self.edge_small_pass_cfg = self.edge_small_pass_config();
+        self.lean_resume_cfg = std::env::var("XEZIM_LEAN_RESUME").ok().as_deref() != Some("0");
         self.edge_parallel_disabled = Some(self.edge_parallel_disabled_now());
         let trace_loop = std::env::var("XEZIM_TRACE_INIT").ok().as_deref() == Some("1");
         if trace_loop {

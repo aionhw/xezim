@@ -1996,6 +1996,49 @@ impl Simulator {
         })
     }
 
+    /// Whether `settle_combinatorial` would evaluate nothing and change
+    /// nothing but what `settle_trivially` changes: no force or procedural
+    /// assign tracks an operand, no BSP mode, no held time-0 entry, no
+    /// sleeping two-state entry or release to re-drive, no VPI callback to
+    /// check, and the dirty set (if any) reaches no combinational reader
+    /// (`settle_has_no_work`).
+    #[inline]
+    pub(super) fn settle_is_trivial(&self) -> bool {
+        !self.finished
+            && self.comb_time0_held.is_empty()
+            && self.active_force_exprs.is_empty()
+            && self.proc_assign_exprs.is_empty()
+            && !self.bsp_shadow
+            && !self.bsp_settle
+            && self.ts_sleep.is_empty()
+            && !self.settling
+            && self.pending_release_ids.is_empty()
+            && self.vpi_cb_mask == 0
+            && if self.dirty_any {
+                self.settle_has_no_work()
+            } else {
+                self.proc_settle_defer
+                    || (self.deferred_proc_entries.is_empty() && self.dirty_packed_segs.is_empty())
+            }
+    }
+
+    /// `settle_combinatorial` when `settle_is_trivial` holds: the settle
+    /// phase is counted and the dirty marks are consumed.
+    #[inline]
+    pub(super) fn settle_trivially(&mut self) {
+        if self.event_measure {
+            self.event_phase += 1;
+        }
+        if self.dirty_any {
+            self.settle_calls += 1;
+            for &id in &self.dirty_list {
+                self.dirty_signals[id] = false;
+            }
+            self.dirty_list.clear();
+            self.dirty_any = false;
+        }
+    }
+
     pub(super) fn settle_combinatorial_inner(&mut self) {
         if !self.ts_sleep.is_empty() {
             self.ts_wake_sleepers();

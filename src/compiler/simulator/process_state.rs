@@ -1677,6 +1677,11 @@ pub(super) struct ProcFsmTs {
     pub(super) fails: u32,
     pub(super) resumes: u32,
     pub(super) skip_until: u32,
+    /// Whether the stream holds no statement fallback, the one instruction
+    /// that reads the process's name scope (`try_resume_proc_fsm_lean`).
+    /// None until first asked, as after a checkpoint restore.
+    #[serde(skip)]
+    pub(super) scope_free: Option<bool>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1725,6 +1730,18 @@ pub(super) enum FsmWait {
     Delay(u64),
     /// Index into the frame's `waits` table.
     Edge(u32),
+}
+
+/// How much of a process FSM activation's first pass has run when
+/// `run_proc_fsm_loop` takes over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FsmLoopEntry {
+    /// Nothing: the first pass starts from the top.
+    Start,
+    /// Its two-state segment bailed, so the VM runs the pass.
+    AfterTsBail,
+    /// Its two-state segment ran; `fsm_suspend` holds the suspension.
+    AfterTsSegment,
 }
 
 pub(super) type ClockingOutputDrive = (String, String, Value, Option<Expression>);

@@ -3237,6 +3237,15 @@ pub struct Simulator {
     /// edge mode, `iff` guard or bit-select term is in use. Set when the
     /// event loop starts.
     edge_small_pass_cfg: bool,
+    /// `XEZIM_LEAN_RESUME` (default on): a process FSM the timing wheel
+    /// wakes may take `try_resume_proc_fsm_lean`. Set when the event loop
+    /// starts.
+    lean_resume_cfg: bool,
+    /// Pids `try_resume_proc_fsm_lean` never takes: not a process FSM, or
+    /// one with no scope-free two-state form or with a native body.
+    lean_ineligible: PidBitSet,
+    /// Pids whose shape `try_resume_proc_fsm_lean` has found it can take.
+    lean_shape_ok: PidBitSet,
     /// Reusable work buffers for `check_edges`; populated directly while
     /// walking fired edge signals so we do not scan the whole bitmap to
     /// discover triggered blocks.

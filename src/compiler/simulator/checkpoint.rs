@@ -1305,6 +1305,9 @@ impl Simulator {
             count.set(0);
         }
         super::super::interrupt::publish_sim_time(self.time);
+        // The restored processes are classified afresh by the lean resume.
+        self.lean_ineligible = PidBitSet::default();
+        self.lean_shape_ok = PidBitSet::default();
         self.checkpoint_restored = true;
         audit::write_digests(self, &format!("{path}.restore"));
         Ok(())

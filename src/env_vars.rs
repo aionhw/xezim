@@ -638,6 +638,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Scheduling: defer comb settle across process boundaries (0/1)",
     ),
     (
+        "XEZIM_LEAN_RESUME",
+        "Scheduling: 0 resumes every process FSM the timing wheel wakes through the general process path instead of the lean one (default 1)",
+    ),
+    (
         "XEZIM_LOOP_LIMIT",
         "Runtime guard, off by default: a `for`/`while`/`do-while`/`forever` loop still running after this many passes ends the simulation with an error. Unset, 0, or non-numeric leaves the guard off (no limit)",
     ),
