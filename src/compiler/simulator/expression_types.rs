@@ -1035,7 +1035,7 @@ impl Simulator {
                         ));
                     }
                 }
-            } else if let Some(r) = self.shadowed_member_rewrite(e) {
+            } else if let Some(r) = self.shadowed_rewrite(e) {
                 return Some(r);
             }
         }
@@ -1189,11 +1189,11 @@ impl Simulator {
                     // declared class sees, as the read of `this.f` does.
                     if !matches!(
                         base.kind,
-                        ExprKind::MemberAccess(_) | ExprKind::Ident(_)
+                        ExprKind::MemberAccess(_) | ExprKind::Ident(_) | ExprKind::Index { .. }
                     ) {
                         return None;
                     }
-                    let rb = self.shadowed_member_rewrite(base)?;
+                    let rb = self.shadowed_rewrite(base)?;
                     return Some(Expression::new(
                         ExprKind::MemberAccess(Box::new(MemberAccessData {
                             expr: Box::new(rb),
@@ -1282,6 +1282,13 @@ impl Simulator {
         let tcd = self.module.classes.get(&target)?;
         let target_static =
             tcd.static_properties.contains(m) || tcd.param_defaults.iter().any(|(p, _)| p == m);
+        // A static collection of a parameterized class is named with the
+        // specialization the object's class extends.
+        if leaf != target && self.class_is_parameterized(&target) {
+            if let Some(seen) = self.hidden_static_coll_ref(handle, &target, m, span) {
+                return Some(seen);
+            }
+        }
         // A static the object's own class declares, hiding a base instance
         // property, has no cell in the object either (`d.s.n`).
         if leaf == target && !target_static {
@@ -1315,7 +1322,9 @@ impl Simulator {
             return Some(Expression::new(ExprKind::Ident(Box::new(sh)), span));
         }
         let qkey = format!("{}::{}", target, m);
-        if !inst.contains_prop(qkey.as_str()) {
+        // A hidden associative array has no scalar cell; its entry in the
+        // declaring class's tables names its store.
+        if !inst.contains_prop(qkey.as_str()) && !tcd.assoc_properties.contains_key(&qkey) {
             return None;
         }
         Some(Expression::new(
@@ -1328,27 +1337,153 @@ impl Simulator {
         ))
     }
 
-    /// `shadowed_member_rewrite` under a bit-, part- or element select of a
-    /// packed member (`this.v[3:0] = x` in a base method, §8.14/§11.5.1).
-    /// A collection member is left alone: its elements are not stored under
-    /// the member's key.
-    pub(super) fn shadowed_select_rewrite(&self, e: &Expression) -> Option<Expression> {
-        let base_of = |b: &Expression| -> Option<Expression> {
-            if let Some(r) = self.shadowed_select_rewrite(b) {
-                return Some(r);
+    /// §8.14: `e` with the shadowed member it names or selects from spelled
+    /// by its key: `p`, `h.p`, `h.p[i]`, `h.p[i].f`. `None` when `e` names
+    /// no hidden declaration.
+    pub(super) fn shadowed_rewrite(&self, e: &Expression) -> Option<Expression> {
+        if self.shadowed_prop_mask == 0 {
+            return None;
+        }
+        match &e.kind {
+            // Selects inside a flattened path (`h.p[0].f`).
+            ExprKind::Ident(h) if h.path.iter().any(|s| !s.selects.is_empty()) => {
+                if h.root.is_some()
+                    || !h.path.iter().any(|s| self.prop_maybe_shadowed(&s.name.name))
+                {
+                    return None;
+                }
+                self.shadowed_rewrite(&Self::hier_select_chain(h, e.span))
             }
-            let r = self.shadowed_member_rewrite(b)?;
-            if let ExprKind::MemberAccess(bx_member_access10) = &r.kind
-                && let Some((cls, m)) = bx_member_access10.member.name.split_once("::")
-                && let Some(cd) = self.module.classes.get(cls)
-                && (cd.array_properties.contains_key(m)
-                    || cd.array_nd_properties.contains_key(m)
-                    || cd.queue_properties.contains_key(m)
-                    || cd.assoc_properties.contains_key(m))
-            {let _member = &bx_member_access10.member;
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => self.shadowed_coll_rewrite(e),
+            ExprKind::Index { .. } | ExprKind::RangeSelect(_) => self.shadowed_select_rewrite(e),
+            _ => None,
+        }
+    }
+
+    /// §8.14: `h.p`, `this.p` or `super.p` of a shadowed member, spelled with
+    /// the key of the declaration the reference sees; `None` when that is
+    /// the plain name.
+    pub(super) fn shadowed_coll_rewrite(&self, e: &Expression) -> Option<Expression> {
+        if self.shadowed_prop_mask == 0 {
+            return None;
+        }
+        let super_member = match &e.kind {
+            ExprKind::Ident(h)
+                if h.path.len() == 2
+                    && h.path[0].name.name == "super"
+                    && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                Some(h.path[1].name.name.as_str())
+            }
+            ExprKind::MemberAccess(ma) => match &ma.expr.kind {
+                ExprKind::Ident(bh) if bh.path.len() == 1 && bh.path[0].name.name == "super" => {
+                    Some(ma.member.name.as_str())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        // A bare `p` of a base method. A hidden scalar keeps the plain
+        // spelling: its reads and writes resolve the name themselves.
+        if let ExprKind::Ident(h) = &e.kind
+            && h.path.len() == 1
+        {
+            let nm = h.path[0].name.name.as_str();
+            if h.root.is_some() || !h.path[0].selects.is_empty() || !self.prop_maybe_shadowed(nm) {
                 return None;
             }
-            Some(r)
+            let store = self.instance_assoc_member(nm)?;
+            let (handle, key) = store.split_once('#')?;
+            if !key.contains("::") || !handle.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
+            return Some(Expression::new(
+                ExprKind::MemberAccess(Box::new(MemberAccessData {
+                    expr: Box::new(Expression::new(ExprKind::This, e.span)),
+                    member: crate::ast::Identifier {
+                        name: key.to_string(),
+                        span: e.span,
+                    },
+                    scoped: false,
+                })),
+                e.span,
+            ));
+        }
+        let Some(m) = super_member else {
+            return self.shadowed_member_rewrite(e);
+        };
+        let name = self.shadowed_prop_key(m, true)?;
+        // §8.9: a static fixed array is the class's own store, which the
+        // `super` lookup finds (`super_static_fixed_key`).
+        if let Some((class, _)) = name.rsplit_once("::")
+            && let Some(cd) = self.module.classes.get(class)
+        {
+            if cd.static_fixed_arrays.iter().any(|(n, ..)| n == m) {
+                return None;
+            }
+            let handle = self.this_stack.last().copied().flatten()?;
+            if let Some(seen) = self.hidden_static_coll_ref(handle, class, m, e.span) {
+                return Some(seen);
+            }
+        }
+        Some(Expression::new(
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(Expression::new(ExprKind::This, e.span)),
+                member: crate::ast::Identifier { name, span: e.span },
+                scoped: false,
+            })),
+            e.span,
+        ))
+    }
+
+    /// §8.9, §8.14: `class::m`, or `class#(args)::m` with the arguments the
+    /// class of object `handle` extends it with (§8.25); `None` unless `m` is
+    /// a static collection `class` declares.
+    fn hidden_static_coll_ref(
+        &self,
+        handle: usize,
+        class: &str,
+        m: &str,
+        span: crate::ast::Span,
+    ) -> Option<Expression> {
+        let cd = self.module.classes.get(class)?;
+        if !cd.static_fixed_arrays.iter().any(|(n, ..)| n == m)
+            && !cd.static_collections.iter().any(|(n, ..)| n == m)
+        {
+            return None;
+        }
+        let mut scope = Self::chain_expr(&[class.to_string()], span);
+        if self.class_is_parameterized(class) {
+            let inst = self.heap.get(handle)?.as_deref()?;
+            let (_, type_args_text) = self.hidden_base_spec(inst, class)?;
+            scope = Expression::new(
+                ExprKind::Specialization(Box::new(crate::ast::expr::SpecializationData {
+                    base: Box::new(scope),
+                    type_args_text,
+                })),
+                span,
+            );
+        }
+        Some(Expression::new(
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(scope),
+                member: crate::ast::Identifier {
+                    name: m.to_string(),
+                    span,
+                },
+                scoped: true,
+            })),
+            span,
+        ))
+    }
+
+    /// `shadowed_member_rewrite` under a bit-, part- or element select of a
+    /// packed member (`this.v[3:0] = x` in a base method, §8.14/§11.5.1).
+    /// An element of a hidden collection (`h.q[0]`) is stored under the
+    /// collection's key, so it takes the same rewrite.
+    pub(super) fn shadowed_select_rewrite(&self, e: &Expression) -> Option<Expression> {
+        let base_of = |b: &Expression| -> Option<Expression> {
+            self.shadowed_rewrite(b)
         };
         let kind = match &e.kind {
             ExprKind::RangeSelect(bx_range_select2) => { let (expr, kind, left, right) = (&bx_range_select2.expr, &bx_range_select2.kind, &bx_range_select2.left, &bx_range_select2.right); ExprKind::RangeSelect(Box::new(RangeSelectData {

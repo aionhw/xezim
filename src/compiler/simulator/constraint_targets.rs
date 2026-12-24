@@ -535,6 +535,56 @@ impl Simulator {
     /// (the argument list overrides rand_mode for the call).
     pub(super) fn randomize_members(
         &self,
+        handle: usize,
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        rand_disabled: &HashSet<String>,
+    ) -> Vec<String> {
+        let mut out = self.randomize_declared_members(cd, rand_disabled);
+        // §8.14: a collection a derived class hides has its own entry.
+        if self.shadowed_prop_mask != 0 && !out.is_empty() {
+            let hidden = self.props_declared_below(handle, &cd.name);
+            out.retain(|p| Self::rand_decl_live(cd, p, &hidden));
+        }
+        out
+    }
+
+    /// §8.14: the property names the classes of `handle` derived from
+    /// `class` declare.
+    pub(super) fn props_declared_below(&self, handle: usize, class: &str) -> HashSet<&str> {
+        let mut hidden = HashSet::default();
+        let mut cur = self
+            .heap
+            .get(handle)
+            .and_then(|o| o.as_deref())
+            .map(|i| i.class_name.as_str());
+        while let Some(cn) = cur
+            && cn != class
+        {
+            let Some(cd) = self.module.classes.get(cn) else {
+                break;
+            };
+            hidden.extend(cd.properties.keys().map(String::as_str));
+            cur = cd.extends.as_deref();
+        }
+        hidden
+    }
+
+    /// Does an object keep the random member `p` of `cd` under that name
+    /// ([`Self::coll_decl_live`])? Only a collection has a second entry.
+    pub(super) fn rand_decl_live(
+        cd: &crate::compiler::elaborate::ElaboratedClass,
+        p: &str,
+        hidden: &HashSet<&str>,
+    ) -> bool {
+        if hidden.is_empty() {
+            return !p.contains("::");
+        }
+        (!p.contains("::") && !cd.properties.contains_key(&format!("{}::{}", cd.name, p)))
+            || Self::coll_decl_live(&cd.name, p, hidden)
+    }
+
+    fn randomize_declared_members(
+        &self,
         cd: &crate::compiler::elaborate::ElaboratedClass,
         rand_disabled: &HashSet<String>,
     ) -> Vec<String> {
@@ -585,7 +635,7 @@ impl Simulator {
             let Some(cd) = self.module.classes.get(&cn).cloned() else {
                 break;
             };
-            for prop in &self.randomize_members(&cd, rand_disabled) {
+            for prop in &self.randomize_members(handle, &cd, rand_disabled) {
                 if !seen.insert(prop.clone()) {
                     continue;
                 }
@@ -1129,6 +1179,9 @@ impl Simulator {
             {
                 return Some((handle, member, 1, None));
             }
+            if Self::class_declares_member(cd, &member) {
+                return None;
+            }
             cur_cls = cd.extends.clone();
         }
         None
@@ -1158,6 +1211,10 @@ impl Simulator {
             };
             if cd.random_properties.contains(prop) {
                 return true;
+            }
+            // §8.14: the nearest declaration of a collection decides.
+            if self.prop_maybe_shadowed(prop) && Self::class_declares_member(cd, prop) {
+                return false;
             }
             cur = cd.extends.clone();
         }

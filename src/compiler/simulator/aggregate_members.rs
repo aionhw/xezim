@@ -86,6 +86,10 @@ impl Simulator {
     }
 
     pub(super) fn class_prop_receiver(&mut self, base: &Expression) -> Option<(usize, String)> {
+        // §8.14: the declaration a hidden member's reference sees.
+        if let Some(seen) = self.shadowed_rewrite(base) {
+            return self.class_prop_receiver(&seen);
+        }
         if let ExprKind::Ident(hier) = &base.kind
             && hier.path.len() > 2
             && let Some(h) = self.hier_parent_handle(hier)

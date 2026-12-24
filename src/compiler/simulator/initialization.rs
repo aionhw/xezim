@@ -1244,6 +1244,120 @@ impl Simulator {
         contested
     }
 
+    /// §8.14: a collection property that a derived class redeclares keeps its
+    /// own storage in the derived object, under the key `<Class>::<name>` a
+    /// hidden scalar uses too. Its declaration facts are entered in the
+    /// declaring class's tables under that key as well, so every lookup by
+    /// stored member name (`<handle>#<Class>::<name>`) finds them. Whether an
+    /// object uses the plain entry or this one is decided per object by
+    /// [`Self::coll_decl_live`].
+    pub(super) fn alias_hidden_collections(module: &mut ElaboratedModule) {
+        let mut hidden: Vec<(String, String)> = Vec::new();
+        for cd in module.classes.values() {
+            let mut cur = cd.extends.as_deref();
+            let mut guard = 0;
+            while let Some(base) = cur.and_then(|c| module.classes.get(c)) {
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+                for p in cd.properties.keys() {
+                    if !p.contains("::")
+                        && !base.static_properties.contains(p)
+                        && (base.assoc_properties.contains_key(p)
+                            || base.queue_properties.contains_key(p)
+                            || base.array_properties.contains_key(p)
+                            || base.array_nd_properties.contains_key(p)
+                            || base.array_of_coll_properties.contains_key(p))
+                    {
+                        hidden.push((base.name.clone(), p.clone()));
+                    }
+                }
+                cur = base.extends.as_deref();
+            }
+        }
+        hidden.sort_unstable();
+        hidden.dedup();
+        for (class, prop) in hidden {
+            // The key is taken apart at `#`, `.` and `[`.
+            if class.contains(['#', '.', '[']) {
+                continue;
+            }
+            let Some(cd) = module.classes.get_mut(&class).map(std::sync::Arc::make_mut) else {
+                continue;
+            };
+            let key = format!("{class}::{prop}");
+            // A row or member entry (`p[0]`, `p.q`) follows its root.
+            let renamed = |k: &str| -> Option<String> {
+                let rest = k.strip_prefix(prop.as_str())?;
+                (rest.is_empty() || rest.starts_with(['[', '.'])).then(|| format!("{key}{rest}"))
+            };
+            macro_rules! alias_map {
+                ($($f:ident),* $(,)?) => {$(
+                    let add: Vec<_> = cd
+                        .$f
+                        .iter()
+                        .filter_map(|(k, v)| renamed(k).map(|n| (n, v.clone())))
+                        .collect();
+                    cd.$f.extend(add);
+                )*};
+            }
+            macro_rules! alias_set {
+                ($($f:ident),* $(,)?) => {$(
+                    let add: Vec<String> = cd.$f.iter().filter_map(|k| renamed(k)).collect();
+                    cd.$f.extend(add);
+                )*};
+            }
+            alias_map!(
+                properties,
+                virtual_iface_properties,
+                property_types,
+                property_type_args,
+                assoc_properties,
+                assoc_key_types,
+                assoc_index_props,
+                assoc_key_struct_props,
+                assoc_key_decl_types,
+                queue_properties,
+                queue_property_bounds,
+                array_properties,
+                param_sized_props,
+                array_nd_properties,
+                array_prop_decl_dims,
+                array_of_coll_properties,
+                dynamic_assoc_properties,
+                dynamic_tail_properties,
+                prop_coll_shapes,
+            );
+            alias_set!(
+                random_properties,
+                randc_properties,
+                string_properties,
+                queue_property_names,
+                wildcard_assoc_props,
+            );
+        }
+    }
+
+    /// §8.14: does an object keep the collection `prop` of class `class`
+    /// under that name? `hidden` holds the property names the more derived
+    /// classes of the object declare. The plain name is the most derived
+    /// declaration's; a hidden one uses its `<Class>::<name>` entry.
+    #[inline]
+    pub(super) fn coll_decl_live(class: &str, prop: &str, hidden: &HashSet<&str>) -> bool {
+        let root = match prop.find(['[', '.']) {
+            Some(i) => &prop[..i],
+            None => prop,
+        };
+        match root
+            .strip_prefix(class)
+            .and_then(|r| r.strip_prefix("::"))
+        {
+            Some(plain) => hidden.contains(plain),
+            None => !hidden.contains(root),
+        }
+    }
+
     pub(super) fn classify_typedef_collection_properties(module: &mut ElaboratedModule) {
         use crate::ast::types::{SimpleType, UnpackedDimension as UD};
         let mut classes: Vec<String> = module.classes.keys().cloned().collect();
@@ -2757,6 +2871,7 @@ impl Simulator {
         // collection typedef must be classified as a queue/assoc/array member
         // — elaborate_class only saw the class's OWN local typedefs.
         Self::classify_typedef_collection_properties(&mut module);
+        Self::alias_hidden_collections(&mut module);
         let contested_pkg_vars = Self::split_contested_package_vars(&mut module);
         Self::register_struct_member_packed_dims(&mut module);
         Self::fold_named_sva_members(&mut module);

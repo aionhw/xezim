@@ -580,11 +580,16 @@ impl Simulator {
                 break;
             };
             for prop in &cd.property_order {
-                if seen.insert(prop.clone())
-                    && cd.random_properties.contains(prop)
-                    && !disabled.is_some_and(|d| d.contains(prop))
+                let prop = if seen.insert(prop.clone()) {
+                    prop.clone()
+                } else {
+                    // §8.14: a collection a derived class hides.
+                    format!("{name}::{prop}")
+                };
+                if cd.random_properties.contains(&prop)
+                    && !disabled.is_some_and(|d| d.contains(&prop))
                 {
-                    out.push(prop.clone());
+                    out.push(prop);
                 }
             }
             cls = cd.extends.as_deref();
@@ -1839,7 +1844,7 @@ impl Simulator {
 
     /// Rebuild `a.b.c` as the parser shapes it: an identifier `a` under a
     /// member-access chain.
-    fn chain_expr(names: &[String], span: crate::ast::Span) -> Expression {
+    pub(super) fn chain_expr(names: &[String], span: crate::ast::Span) -> Expression {
         let ident = |n: &str| crate::ast::Identifier {
             name: n.to_string(),
             span,
@@ -2239,6 +2244,43 @@ impl Simulator {
         }
     }
 
+    /// §8.14: spell a collection that `class`'s constraint items name, but a
+    /// more derived class of the object hides, by its storage key.
+    pub(super) fn scope_constraint_items(
+        &self,
+        handle: usize,
+        class: &str,
+        items: &mut [ConstraintItem],
+    ) {
+        if self.shadowed_prop_mask == 0 {
+            return;
+        }
+        let mut hidden: Vec<&str> = self
+            .props_declared_below(handle, class)
+            .into_iter()
+            .filter(|p| !p.contains("::") && self.prop_maybe_shadowed(p))
+            .collect();
+        hidden.sort_unstable();
+        for p in hidden {
+            // The declaration `class` sees.
+            let mut cur = self.module.classes.get(class);
+            while let Some(cd) = cur
+                && !Self::class_declares_member(cd, p)
+            {
+                cur = cd.extends.as_ref().and_then(|b| self.module.classes.get(b));
+            }
+            let Some(cd) = cur else { continue };
+            let key = format!("{}::{}", cd.name, p);
+            if !cd.properties.contains_key(&key) {
+                continue;
+            }
+            let seen = Self::chain_expr(&[key], crate::ast::Span::dummy());
+            for it in items.iter_mut() {
+                Self::subst_ident_item(it, p, &seen);
+            }
+        }
+    }
+
     /// Replace the plain identifier `name` with `lit` throughout `it`
     /// (stopping at a nested `foreach` that rebinds it).
     pub(super) fn subst_ident_item(it: &mut ConstraintItem, name: &str, lit: &Expression) {
@@ -2319,6 +2361,29 @@ impl Simulator {
             {
                 *e = lit.clone();
                 return;
+            }
+        }
+        // Another name for the variable also renames the head of a longer
+        // path or select: `name.size()`, `this.name[i]`.
+        if let ExprKind::Ident(l) = &lit.kind
+            && l.path.len() == 1
+        {
+            let new = &l.path[0].name.name;
+            match &mut e.kind {
+                ExprKind::Ident(h) if h.root.is_none() => {
+                    let at = usize::from(h.path.len() > 1 && h.path[0].name.name == "this");
+                    if h.path[at].name.name == name {
+                        h.path[at].name.name = new.clone();
+                        h.cached_resolved_name = crate::ast::cache::NameCache::new();
+                        h.bound = crate::ast::binding::Bound::UNSET;
+                    }
+                }
+                ExprKind::MemberAccess(m)
+                    if matches!(m.expr.kind, ExprKind::This) && m.member.name == name =>
+                {
+                    m.member.name = new.clone();
+                }
+                _ => {}
             }
         }
         let mut sub = |x: &mut Expression| Self::subst_ident_expr(x, name, lit);
@@ -2881,6 +2946,9 @@ impl Simulator {
             };
             if cd.queue_properties.contains_key(prop) || cd.array_properties.contains_key(prop) {
                 return true;
+            }
+            if Self::class_declares_member(cd, prop) {
+                return false;
             }
             cn = cd.extends.clone();
         }

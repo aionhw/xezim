@@ -86,6 +86,9 @@ impl Simulator {
                     break;
                 }
             }
+            if Self::class_declares_member(class_def, member) {
+                break;
+            }
             current = class_def.extends.clone();
         }
         let Some((dimensions, data_type)) = layout else {

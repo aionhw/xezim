@@ -2563,6 +2563,10 @@ impl Simulator {
     pub(super) fn array_actual_storage(&mut self, arg: &Expression) -> Option<String> {
         use crate::ast::expr::ExprKind;
         let arg = Self::unparen(arg);
+        // §8.14: a hidden member of the reference's declared class
+        // (`base_h.p`).
+        let seen = self.shadowed_coll_rewrite(arg);
+        let arg = seen.as_ref().unwrap_or(arg);
         if matches!(arg.kind, ExprKind::Call(_)) {
             return self.collection_call_actual(arg);
         }

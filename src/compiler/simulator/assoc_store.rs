@@ -404,6 +404,9 @@ impl Simulator {
                     if cd.wildcard_assoc_props.contains(member) {
                         return true;
                     }
+                    if Self::class_declares_member(cd, member) {
+                        return false;
+                    }
                     cur = cd.extends.clone();
                 } else {
                     break;
@@ -478,6 +481,9 @@ impl Simulator {
                         let binding = self.obj_type_param(handle, &cd.name, key)?;
                         return self.named_struct_key_type(&binding);
                     }
+                    if Self::class_declares_member(cd, member) {
+                        return None;
+                    }
                     cur = cd.extends.clone();
                 } else {
                     break;
@@ -515,6 +521,9 @@ impl Simulator {
                 if let Some(cd) = self.module.classes.get(&c) {
                     if let Some(kn) = cd.assoc_key_types.get(member) {
                         return self.module.classes.contains_key(kn.as_str());
+                    }
+                    if Self::class_declares_member(cd, member) {
+                        break;
                     }
                     cur = cd.extends.clone();
                 } else {
@@ -1024,6 +1033,9 @@ impl Simulator {
                     .unwrap_or_else(|| t.clone());
                 return known(&t).then_some(t);
             }
+            if Self::class_declares_member(cd, member) {
+                return None;
+            }
             cur = cd.extends.clone();
         }
         None
@@ -1362,7 +1374,7 @@ impl Simulator {
         if member
             .as_bytes()
             .iter()
-            .any(|&b| b == b'[' || b == b'.' || b == b':')
+            .any(|&b| b == b'[' || b == b'.')
         {
             return None;
         }
@@ -2247,7 +2259,8 @@ impl Simulator {
         {
             if let Some((_, rest)) = name.split_once('#') {
                 let member = rest.split('[').next().unwrap_or(rest);
-                note_store_write(name_key(member));
+                // A hidden member (`Base::p`) wakes the waiters on `p`.
+                note_store_write(name_key(member.rsplit("::").next().unwrap_or(member)));
             }
             let inst = self.heap[handle].as_deref_mut()?;
             if is_fixed {
@@ -2293,7 +2306,7 @@ impl Simulator {
         if let Some((handle, rel, indices, elem_width)) =
             self.parse_class_extra_fixed_scalar_elem(&name)
         {
-            note_store_write(name_key(rel));
+            note_store_write(name_key(rel.rsplit("::").next().unwrap_or(rel)));
             let is_string = self
                 .heap
                 .get(handle)
