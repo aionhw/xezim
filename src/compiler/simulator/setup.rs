@@ -3386,11 +3386,35 @@ impl Simulator {
             .collect();
         // Same >64-bit rule as edge blocks: the bridges move u64 planes and
         // would silently truncate anything wider.
+        //
+        // §6.12: as for edge blocks, an entry refused only for its real
+        // values may compile with every register typed (`jit_real`), unless
+        // it reads the time or schedules a delayed write. Those two bridges
+        // need the edge activation's scope (the time unit, the scheduling
+        // context), which a settle dispatch does not set up before native
+        // code; real arithmetic, real math, conversions, real NBAs and real
+        // stores need nothing from it. `XEZIM_JIT_REAL=0` keeps them off.
+        let real_jit = std::env::var("XEZIM_JIT_REAL").map(|v| v != "0").unwrap_or(true)
+            && std::env::var("XEZIM_AOT").as_deref() != Ok("1");
+        let edge_context_only = |cb: &super::bytecode::CompiledBlock| {
+            cb.instructions.iter().any(|i| {
+                matches!(
+                    i,
+                    super::bytecode::Insn::TimeRead(..)
+                        | super::bytecode::Insn::NbaAssignDelayedReg(..)
+                )
+            })
+        };
         let safe: Vec<bool> = blocks
             .iter()
             .map(|b| {
                 b.as_ref()
-                    .map(|cb| self.block_signals_fit_u64(cb))
+                    .map(|cb| {
+                        self.block_signals_fit_u64(cb)
+                            || (real_jit
+                                && !edge_context_only(cb)
+                                && self.block_signals_fit_u64_with(cb, true))
+                    })
                     .unwrap_or(false)
             })
             .collect();
@@ -3583,9 +3607,10 @@ impl Simulator {
             return;
         }
         if let Some(jm) = self.jit_module.as_mut() {
+            jm.set_real_typing(real_jit);
             for (idx, b) in blocks.iter().enumerate() {
                 let Some(cb) = b else { continue };
-                if !safe[idx] {
+                if !safe[idx] || (real_jit && edge_context_only(cb)) {
                     continue;
                 }
                 // Bisection aid, mirroring XEZIM_JIT_ONLY on the edge-block
@@ -3633,6 +3658,8 @@ impl Simulator {
                     n += 1;
                 }
             }
+            jm.set_real_typing(false);
+            self.jit_plain_used |= jm.plain_native_used();
         }
         if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
             eprintln!(

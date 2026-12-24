@@ -13,7 +13,9 @@
 //! comparisons, `$time`/`$stime`/`$realtime` under a scaled timescale and in
 //! a sub-instance, a loop, and a forced real target; real stores and their
 //! change detection; real nonblocking assignments; branches on a real
-//! constant; narrowing moves of a real; and `**` with a real operand.
+//! constant; narrowing moves of a real; `**` with a real operand; the
+//! wake order around native plain-real stores; and combinational entries
+//! with real values.
 
 use std::process::Command;
 
@@ -453,6 +455,74 @@ module top;
   end
 endmodule
 "#;
+
+/// Combinational entries with real values compile with the same typing as
+/// edge blocks (§6.12, §10.3, §9.2.2.2): continuous assignments and
+/// `always_comb` blocks doing real arithmetic, real math, real comparisons,
+/// conversions to `int`, `shortreal` and a narrow vector, stores of -0.0
+/// and of NaN payloads, a chain of real comb entries, and an edge block and
+/// `always @` readers of their outputs.
+const COMB: &str = r#"`timescale 1ns/1ps
+module top;
+  real a = 0.0, b = 1.0, n1, n2;
+  real s, p, q, m, chain1, chain2, z, nan_out;
+  int  k, nz = 0, ns = 0, clk_n = 0;
+  shortreal sr;
+  logic [7:0] l8;
+  logic clk = 0;
+  assign s = a + b * 0.5;
+  assign chain1 = s * s - 1.0;
+  assign chain2 = chain1 > 0.0 ? $sqrt(chain1) : -chain1;
+  always_comb begin
+    p = $exp(-a) * b;
+    if (p > 0.25) q = p - 0.25; else q = 0.25 - p;
+    m = (a < b) ? a : b;
+    k = p * 1000.0;
+    sr = q / 3.0;
+    l8 = m * 10.0;
+    z = (k & 1) ? 0.0 : -0.0;
+    nan_out = (a > 2.0) ? n1 : n2;
+  end
+  always @(z) nz = nz + 1;
+  always @(s) ns = ns + 1;
+  always @(posedge clk) clk_n = clk_n + (chain2 > 1.0);
+  initial begin
+    n1 = $bitstoreal(64'h7ff8_0000_0000_0001);
+    n2 = $bitstoreal(64'h7ff8_0000_0000_0002);
+    repeat (8) begin
+      #1 a = a + 0.75;
+      b = b * -1.5;
+      #1 clk = 1;
+      #1 clk = 0;
+      $display("a=%h s=%h c=%h,%h p=%h q=%h m=%h k=%0d sr=%h l8=%0d z=%h nan=%h n=%0d,%0d,%0d", $realtobits(a),
+               $realtobits(s), $realtobits(chain1), $realtobits(chain2), $realtobits(p), $realtobits(q),
+               $realtobits(m), k, $shortrealtobits(sr), l8, $realtobits(z), $realtobits(nan_out), nz, ns,
+               clk_n);
+    end
+    $finish;
+  end
+endmodule
+"#;
+
+#[test]
+fn real_comb_entries_match_the_vm() {
+    check(COMB, 3);
+    // In a JIT build, the real comb entries compile too.
+    let (_, log) = run(COMB, &[("XEZIM_JIT", "1"), ("XEZIM_JIT_VERBOSE", "1")]);
+    let (_, off) = run(
+        COMB,
+        &[("XEZIM_JIT", "1"), ("XEZIM_JIT_REAL", "0"), ("XEZIM_JIT_VERBOSE", "1")],
+    );
+    let compiled = |log: &str| -> usize {
+        log.lines()
+            .find_map(|l| l.strip_prefix("[JIT] comb entries compiled "))
+            .and_then(|rest| rest.split('/').next()?.parse().ok())
+            .unwrap_or_else(|| panic!("no comb summary:\n{log}"))
+    };
+    if log.contains("[JIT] comb entries compiled") {
+        assert!(compiled(&log) >= compiled(&off) + 4, "{log}\n{off}");
+    }
+}
 
 #[test]
 fn plain_real_store_order_matches_the_vm() {

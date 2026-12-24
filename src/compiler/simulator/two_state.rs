@@ -8279,8 +8279,8 @@ impl Simulator {
                                 }
                             }
                         }
-                        // Comb entries run outside the edge activation
-                        // context the real-typed bridges rely on.
+                        // Comb entries choose their own real typing
+                        // (`jit_compile_comb_entries`).
                         jm.set_real_typing(false);
                         self.jit_plain_used = jm.plain_native_used();
                         // Diagnostic only. It used to print unconditionally,
