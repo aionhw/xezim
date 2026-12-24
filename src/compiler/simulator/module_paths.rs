@@ -120,11 +120,25 @@ fn cond_true_default() -> fn(&mut Simulator, &Option<Arc<Expression>>) -> bool {
     Simulator::timing_cond_true
 }
 
+/// One operand of a path condition's `&&`: a one-bit signal, and the values
+/// that make the operand a known 0.
+#[derive(Clone, Copy)]
+struct CondTerm {
+    sig: u32,
+    /// Bit `c` is set for the value `Value::get_bit_code` calls `c`.
+    off: u8,
+}
+
 /// The enabling condition of a path, made when it is first evaluated.
 #[derive(Clone)]
 struct PathCond {
     /// The condition as written; `None` once restored from a checkpoint.
     source: Option<InstanceExpr>,
+    /// The condition as terms, when it has that form. A gate-level design
+    /// has millions of conditions such as `CP==1'b1 && D==1'b0`, too many to
+    /// keep an expression for each.
+    terms: std::cell::OnceCell<Option<Box<[CondTerm]>>>,
+    /// The condition as an expression, when it is evaluated as one.
     enable: std::cell::OnceCell<Arc<Expression>>,
 }
 
@@ -153,6 +167,7 @@ impl<'de> serde::Deserialize<'de> for PathCond {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         Ok(PathCond {
             source: None,
+            terms: Default::default(),
             enable: Arc::<Expression>::deserialize(d)?.into(),
         })
     }
@@ -478,6 +493,7 @@ impl Simulator {
                     srcs,
                     cond: p.cond.clone().map(|c| PathCond {
                         source: Some(c),
+                        terms: Default::default(),
                         enable: Default::default(),
                     }),
                     cond_text: p.cond_text.clone(),
@@ -914,24 +930,112 @@ impl Simulator {
             .max()
     }
 
+    /// `cond` as terms: an `&&` of one-bit signals, `!signal`, and signals
+    /// compared with `1'b0` or `1'b1`. It is a known 0, and disables the path
+    /// (§30.4.4.1), exactly when an operand is.
+    fn path_cond_terms(&self, cond: &PathCond) -> Option<Box<[CondTerm]>> {
+        let mut terms = Vec::new();
+        match (&cond.source, cond.enable.get().map(|e| &e.kind)) {
+            (Some(source), _) => self.add_cond_terms(&source.flat(), &mut terms)?,
+            // `path_enable_expr` of the condition, restored.
+            (None, Some(ExprKind::Binary { left, .. })) => self.add_cond_terms(left, &mut terms)?,
+            _ => return None,
+        }
+        Some(terms.into())
+    }
+
+    fn add_cond_terms(&self, e: &Expression, terms: &mut Vec<CondTerm>) -> Option<()> {
+        const ZERO: u8 = 1 << 0;
+        const ONE: u8 = 1 << 1;
+        const UNKNOWN: u8 = 1 << 2 | 1 << 3;
+        let bit_signal = |e: &Expression| {
+            let ExprKind::Ident(name) = &e.kind else {
+                return None;
+            };
+            if name.path.iter().any(|part| !part.selects.is_empty()) {
+                return None;
+            }
+            let sig = self.resolve_ident_id(name, None)?;
+            let one_bit = self.signal_widths[sig] == 1
+                && self.signal_table[sig].width == 1
+                && !self.signal_real[sig];
+            one_bit.then_some(sig as u32)
+        };
+        // An unsigned literal, so the comparison is unsigned as well.
+        let bit_literal = |e: &Expression| match &e.kind {
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::Integer {
+                    size: Some(1),
+                    signed: false,
+                    value,
+                    ..
+                } => match value.as_str() {
+                    "0" => Some(false),
+                    "1" => Some(true),
+                    _ => None,
+                },
+                _ => None,
+            },
+            _ => None,
+        };
+        let e = super::timing_checks::strip_parens(e);
+        let (sig, off) = match &e.kind {
+            ExprKind::Binary { op, left, right } => {
+                if matches!(op, BinaryOp::LogAnd) {
+                    self.add_cond_terms(left, terms)?;
+                    return self.add_cond_terms(right, terms);
+                }
+                let left = super::timing_checks::strip_parens(left);
+                let right = super::timing_checks::strip_parens(right);
+                let (sig, one) = match bit_literal(right) {
+                    Some(one) => (bit_signal(left)?, one),
+                    None => (bit_signal(right)?, bit_literal(left)?),
+                };
+                let other = if one { ZERO } else { ONE };
+                match op {
+                    BinaryOp::Eq => (sig, other),
+                    BinaryOp::CaseEq => (sig, other | UNKNOWN),
+                    _ => return None,
+                }
+            }
+            ExprKind::Unary { op, operand } if matches!(op, UnaryOp::LogNot) => {
+                (bit_signal(super::timing_checks::strip_parens(operand))?, ONE)
+            }
+            ExprKind::Ident(_) => (bit_signal(e)?, ZERO),
+            _ => return None,
+        };
+        terms.push(CondTerm { sig, off });
+        Some(())
+    }
+
     /// The paths of table `k` that apply to the next change of its net:
     /// enabled, and with the latest input change, with the time of that
     /// change; `None` when there is none.
     fn active_module_paths(&mut self, k: usize) -> Option<(Vec<usize>, u64)> {
         let mp = self.module_paths.as_ref()?;
         let cond_true = mp.cond_true;
-        let conds: Vec<(Option<Arc<Expression>>, bool)> = mp.tables[k]
-            .iter()
-            .map(|p| (p.cond.as_ref().map(PathCond::enable), p.ifnone))
-            .collect();
-        let n = conds.len();
+        let n = mp.tables[k].len();
         let mut enabled = vec![false; n];
-        for (i, (cond, ifnone)) in conds.into_iter().enumerate() {
-            enabled[i] = match cond {
-                _ if ifnone => false,
-                c @ Some(_) => cond_true(self, &c),
+        // The conditions to evaluate as expressions.
+        let mut exprs: Vec<(usize, Arc<Expression>)> = Vec::new();
+        for (i, path) in mp.tables[k].iter().enumerate() {
+            enabled[i] = match &path.cond {
+                _ if path.ifnone => false,
                 None => true,
+                Some(cond) => match cond.terms.get_or_init(|| self.path_cond_terms(cond)) {
+                    Some(terms) => !terms.iter().any(|t| {
+                        let code = self.signal_table[t.sig as usize].get_bit_code(0);
+                        t.off >> code & 1 != 0
+                    }),
+                    None => {
+                        exprs.push((i, cond.enable()));
+                        false
+                    }
+                },
             };
+        }
+        for (i, expr) in exprs {
+            enabled[i] = cond_true(self, &Some(expr));
         }
         let mp = self.module_paths.as_ref()?;
         let paths = &mp.tables[k];

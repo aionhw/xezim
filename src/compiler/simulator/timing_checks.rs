@@ -1858,7 +1858,7 @@ fn sdf_set_limits(rt: &mut TimingCheckRt, l: &crate::compiler::sdf::SdfTimingLim
     set
 }
 
-fn strip_parens(mut e: &Expression) -> &Expression {
+pub(super) fn strip_parens(mut e: &Expression) -> &Expression {
     while let ExprKind::Paren(inner) = &e.kind {
         e = inner;
     }
