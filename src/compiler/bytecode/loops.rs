@@ -13,7 +13,7 @@ impl<'a> BytecodeCompiler<'a> {
         step: &[Expression],
         body: &Statement,
     ) -> Option<(RegId, (i64, i64))> {
-        if !self.for_body_is_simple(body) {
+        if !self.for_body_is_simple_with(body, false, true) {
             return None;
         }
         let [ForInit::VarDecl { name, init, .. }] = init else {
