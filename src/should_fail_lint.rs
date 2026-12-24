@@ -378,6 +378,7 @@ fn check_unit<'a>(
     check_lvalue_concat_legality(u.name, u.items, elab, errs);
     check_type_reference_relational(u.name, u.items, elab, errs);
     check_constant_param_syscalls(u.name, u.items, elab, errs);
+    check_inside_legality(u.name, u.items, elab, errs);
     if u.elaborated {
         check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
     }
@@ -3463,6 +3464,138 @@ fn check_constant_param_syscalls(
                     }
                 }
             }
+        }
+    }
+}
+
+/// §11.4.13 / §6.12: inside-operand legality.
+/// - The left operand of `inside` must be singular; an unpacked array cannot be
+///   tested `inside` a set.
+/// - A range whose bounds are class handles has no defined relational order.
+/// - A tolerance range `[c +/- m]` needs an arithmetic center; a string center
+///   (no +/-) is illegal.
+fn check_inside_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut strings = std::collections::HashSet::new();
+    let mut unpacked = std::collections::HashSet::new();
+    let mut class_handles = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            // A class handle is a user-defined type reference (`obj_c h`).
+            if matches!(d.data_type, DataType::TypeReference { .. }) {
+                for decl in &d.declarators {
+                    class_handles.insert(decl.name.name.clone());
+                }
+            }
+            if matches!(
+                d.data_type,
+                DataType::Simple {
+                    kind: SimpleType::String,
+                    ..
+                }
+            ) {
+                for decl in &d.declarators {
+                    strings.insert(decl.name.name.clone());
+                }
+            }
+            for decl in &d.declarators {
+                if !decl.dimensions.is_empty() {
+                    unpacked.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    fn ident_name(e: &Expression) -> Option<String> {
+        match &e.kind {
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                Some(h.path[0].name.name.clone())
+            }
+            ExprKind::Paren(x) => ident_name(x),
+            _ => None,
+        }
+    }
+    // True when the expression (or, for a tolerance, its center) is a string.
+    fn string_in_any(
+        e: &Expression,
+        strings: &std::collections::HashSet<String>,
+    ) -> bool {
+        match &e.kind {
+            ExprKind::StringLiteral(_) => true,
+            _ => ident_name(e).map_or(false, |n| strings.contains(&n)),
+        }
+    }
+    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
+        if let ExprKind::Inside(id2) = &e.kind {
+            // LHS must be singular; an unpacked-array operand is illegal.
+            if let Some(n) = ident_name(&id2.expr) {
+                if unpacked.contains(&n) {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        e.span,
+                        owner,
+                        "the left operand of `inside` must be singular; an unpacked array \
+                         cannot be tested inside a set (LRM 1800-2023 §11.4.13)",
+                    ));
+                    return;
+                }
+            }
+            for r in &id2.ranges {
+                // A class-handle bound in a range: `[h1:h2]`.
+                if let ExprKind::Range(a, b) = &r.kind {
+                    for bound in [a, b] {
+                        if let Some(n) = ident_name(bound) {
+                            if class_handles.contains(&n) {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    e.span,
+                                    owner,
+                                    "a range bound of `inside` is a class handle, for which \
+                                     no relational ordering is defined (LRM 1800-2023 §11.4.13)",
+                                ));
+                                return;
+                            }
+                        }
+                    }
+                }
+                // A tolerance range `[c +/- m]` (encoded as `$__xz_tolerance`
+                // system calls) whose center is a string is illegal.
+                for_each_expr(r, &mut |x| {
+                    if let ExprKind::SystemCall(sc) = &x.kind {
+                        if sc.name == "$__xz_tolerance" && !sc.args.is_empty() {
+                            if string_in_any(&sc.args[0], &strings) {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    e.span,
+                                    owner,
+                                    "the center of a `inside` tolerance range must be \
+                                     arithmetic; a string center has no +/- (LRM 1800-2023 §11.4.13)",
+                                ));
+                            }
+                        }
+                    }
+                });
+            }
+        }
+    };
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => {
+                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs))
+            }
+            ModuleItem::InitialConstruct(i) => {
+                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs))
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    for_each_expr(l, &mut |x| scan(x, owner, errs));
+                    for_each_expr(r, &mut |x| scan(x, owner, errs));
+                }
+            }
+            _ => {}
         }
     }
 }
