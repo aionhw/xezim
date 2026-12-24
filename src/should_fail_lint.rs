@@ -3576,6 +3576,29 @@ fn check_part_select_legality(
     errs: &mut Vec<String>,
 ) {
     let real_vars = real_var_names(items);
+    // Unpacked-array variables: `arr[0:1]` on a `logic [7:0] arr [0:3]` is an
+    // unpacked-dimension slice (ascending bounds legal), not a packed
+    // part-select, so the reversed-bounds check below must skip them.
+    let mut unpacked_vars = std::collections::HashSet::new();
+    for it in items {
+        match it {
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    if !decl.dimensions.is_empty() {
+                        unpacked_vars.insert(decl.name.name.clone());
+                    }
+                }
+            }
+            ModuleItem::NetDeclaration(d) => {
+                for decl in &d.declarators {
+                    if !decl.dimensions.is_empty() {
+                        unpacked_vars.insert(decl.name.name.clone());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
     let mut real_params = std::collections::HashSet::new();
     for it in items {
         if let ModuleItem::LocalparamDeclaration(p) | ModuleItem::ParameterDeclaration(p) = it {
@@ -3692,11 +3715,13 @@ fn check_part_select_legality(
                 }
                 // Reversed bounds: the first must address a MORE significant bit
                 // than the second, matching the declared vector range order.
+                // Skip unpacked-array variables, where `[a:b]` is a legal slice.
                 if let Some((dl, dr)) = decl_left_right(
                     base_ident_name(&rd.expr),
                     items,
                     p,
                 )
+                && !unpacked_vars.contains(base_ident_name(&rd.expr))
                 && let (Some(l), Some(r)) = (
                     xezim_core::elaborate::const_eval_i64_with_params(&rd.left, p),
                     xezim_core::elaborate::const_eval_i64_with_params(&rd.right, p),
