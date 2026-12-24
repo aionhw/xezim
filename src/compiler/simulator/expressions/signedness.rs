@@ -369,8 +369,16 @@ impl super::elaborate::TypeEnv for Simulator {
                     // More indices can enter a nested queue or associative
                     // row. Only a known scalar signal proves a packed select;
                     // unknown class/local storage must retain its own type.
-                    return (unpacked == 0 && (self.module.signals.contains_key(name.as_ref())
-                        || self.signal_name_to_id.contains_key(name.as_ref())))
+                    if unpacked != 0 {
+                        return None;
+                    }
+                    // §6.16.3. A string character is a signed byte, not
+                    // an unsigned bit of a packed vector.
+                    if self.declared_name_is_string(&name) {
+                        return Some(indices == 1);
+                    }
+                    return (self.module.signals.contains_key(name.as_ref())
+                        || self.signal_name_to_id.contains_key(name.as_ref()))
                         .then_some(false);
                 }
                 self.module.var_decl_types.get(name.as_ref()).map(|dt| {
