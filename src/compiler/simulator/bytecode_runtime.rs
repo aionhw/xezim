@@ -1934,6 +1934,17 @@ impl Simulator {
                 }
             }
         }
+        // On-demand compilation: one wake of the block's budget; the time
+        // slot's end compiles it once the budget is spent.
+        #[cfg(feature = "jit")]
+        if let Some(n) = self.jit_hot_edge.get_mut(block_idx)
+            && *n > 0
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.jit_hot_queue.push(block_idx as u32);
+            }
+        }
         // Try the two-state arena after tracing, scope setup, and native dispatch.
         if let Some(h) = self.ts_edge_hdr.get(block_idx).copied()
             && h.kind() != 0

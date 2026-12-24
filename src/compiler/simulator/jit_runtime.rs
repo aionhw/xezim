@@ -2699,3 +2699,228 @@ impl Simulator {
         self.exec_compiled_delayed_nba(d, delay, value);
     }
 }
+
+/// Flag bit in a `jit_hot_queue` entry marking a comb-entry index (edge-block
+/// indices stay below it).
+#[cfg(feature = "jit")]
+pub(super) const JIT_HOT_COMB: u32 = 1 << 31;
+
+/// Wakes a block runs on the VM before on-demand compilation queues it, when
+/// `XEZIM_JIT_HOT` does not say otherwise.
+#[cfg(feature = "jit")]
+pub(super) const JIT_HOT_DEFAULT: u32 = 64;
+
+#[cfg(feature = "jit")]
+impl Simulator {
+    /// The wake budget of on-demand compilation: `XEZIM_JIT_HOT` (default
+    /// 64). `None` compiles every eligible block at elaboration, as with
+    /// `XEZIM_JIT_EAGER=1`, `XEZIM_JIT_HOT=0` or the AOT backend
+    /// (`XEZIM_AOT=1`, which builds one crate for all blocks).
+    pub(super) fn jit_hot_threshold() -> Option<u32> {
+        if std::env::var("XEZIM_JIT_EAGER").is_ok_and(|v| !v.is_empty() && v != "0") {
+            return None;
+        }
+        if std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
+            return None;
+        }
+        let hot = std::env::var("XEZIM_JIT_HOT")
+            .ok()
+            .and_then(|v| v.trim().parse::<u32>().ok())
+            .unwrap_or(JIT_HOT_DEFAULT);
+        (hot > 0).then_some(hot)
+    }
+
+    /// One evaluation of a comb entry off native code; queues the entry for
+    /// compiling once its budget is spent.
+    #[inline]
+    pub(super) fn jit_hot_note_comb(&mut self, eidx: usize) {
+        if let Some(n) = self.jit_hot_comb.get_mut(eidx)
+            && *n > 0
+        {
+            *n -= 1;
+            if *n == 0 {
+                self.jit_hot_queue.push(eidx as u32 | JIT_HOT_COMB);
+            }
+        }
+    }
+
+    /// Compile the queued hot blocks: the gates the eager pass applies at
+    /// elaboration (`compile_edge_blocks`, `jit_compile_comb_entries`), then
+    /// one `finalize_definitions` for the batch, then the native slots. Runs
+    /// at the end of a time slot, where no block is executing, so a block
+    /// switches to native code between two wakes and no state moves. Each
+    /// block is queued at most once (its budget stays 0), so a refused block
+    /// is never tried again.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn jit_compile_hot(&mut self) {
+        use super::bytecode::Insn;
+        let queue = std::mem::take(&mut self.jit_hot_queue);
+        let Some(mut jm) = self.jit_module.take() else {
+            return;
+        };
+        let start = std::time::Instant::now();
+        let xz_ptr = self.signal_has_xz.as_ptr() as u64;
+        let xz_len = self.signal_has_xz.len() as u32;
+        let real = self.jit_hot_real;
+        let trace_bails = std::env::var_os("XEZIM_JIT_BAIL_TRACE").is_some();
+        let jit_only: Option<Vec<usize>> = std::env::var("XEZIM_JIT_ONLY")
+            .ok()
+            .map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect());
+        let jit_skip: Vec<usize> = std::env::var("XEZIM_JIT_SKIP_IDX")
+            .ok()
+            .map(|v| v.split(',').filter_map(|t| t.trim().parse().ok()).collect())
+            .unwrap_or_default();
+        let comb_range: Option<(usize, usize)> =
+            std::env::var("XEZIM_JIT_COMB_RANGE").ok().and_then(|v| {
+                let (a, b) = v.split_once('-')?;
+                Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
+            });
+        // A comb entry that reads the time or schedules a delayed write keeps
+        // the strict gate: those bridges need an edge activation's scope.
+        let edge_context_only = |cb: &super::bytecode::CompiledBlock| {
+            cb.instructions
+                .iter()
+                .any(|i| matches!(i, Insn::TimeRead(..) | Insn::NbaAssignDelayedReg(..)))
+        };
+        let mut pending: Vec<(u32, super::jit::JitPending)> = Vec::new();
+        for &q in &queue {
+            let idx = (q & !JIT_HOT_COMB) as usize;
+            if q & JIT_HOT_COMB == 0 {
+                if self.jit_fns.get(idx).is_none_or(|f| f.is_some()) {
+                    continue;
+                }
+                let Some(Some(cb)) = self.compiled_edge_blocks.get(idx) else {
+                    continue;
+                };
+                if !(self.block_signals_fit_u64(cb)
+                    || (real && self.block_signals_fit_u64_with(cb, true)))
+                {
+                    if trace_bails {
+                        eprintln!(
+                            "[EDGEGATE] idx={} insns={} reason={:?}",
+                            idx,
+                            cb.instructions.len(),
+                            self.block_fit_u64_reason(cb)
+                        );
+                    }
+                    continue;
+                }
+                if jit_only.as_ref().is_some_and(|only| !only.contains(&idx))
+                    || jit_skip.contains(&idx)
+                {
+                    continue;
+                }
+                let scope = self.edge_block_scope_for(idx);
+                jm.set_real_typing(real);
+                match jm.try_define_with_xz_hint(
+                    &cb.instructions,
+                    cb.num_regs,
+                    xz_ptr,
+                    xz_len,
+                    scope.as_deref(),
+                ) {
+                    Some(p) => pending.push((q, p)),
+                    None if trace_bails => eprintln!(
+                        "[EDGESKIP] idx={} insns={} first_unsupported={:?}",
+                        idx,
+                        cb.instructions.len(),
+                        super::jit::first_unsupported(&cb.instructions)
+                    ),
+                    None => {}
+                }
+            } else {
+                if self.comb_jit_fns.get(idx).is_none_or(|f| f.is_some()) {
+                    continue;
+                }
+                let Some(entry) = self.comb_entries.get(idx) else {
+                    continue;
+                };
+                let cb = match &entry.item {
+                    CombItem::CompiledContAssign { compiled }
+                    | CombItem::CompiledAlwaysBlock { compiled, .. } => compiled,
+                    _ => continue,
+                };
+                if real && edge_context_only(cb) {
+                    continue;
+                }
+                if !(self.block_signals_fit_u64(cb)
+                    || (real && self.block_signals_fit_u64_with(cb, true)))
+                {
+                    if trace_bails {
+                        eprintln!(
+                            "[JITGATE] eidx={} insns={} reason={:?}",
+                            idx,
+                            cb.instructions.len(),
+                            self.block_fit_u64_reason(cb)
+                        );
+                    }
+                    continue;
+                }
+                if comb_range.is_some_and(|(lo, hi)| idx < lo || idx >= hi) {
+                    continue;
+                }
+                jm.set_real_typing(real);
+                match jm.try_define_with_xz_hint(
+                    &cb.instructions,
+                    cb.num_regs,
+                    xz_ptr,
+                    xz_len,
+                    entry.cold.scope_hint.as_deref(),
+                ) {
+                    Some(p) => pending.push((q, p)),
+                    None if trace_bails => eprintln!(
+                        "[JITSKIP] eidx={} insns={} first_unsupported={:?}",
+                        idx,
+                        cb.instructions.len(),
+                        super::jit::first_unsupported(&cb.instructions)
+                    ),
+                    None => {}
+                }
+            }
+        }
+        jm.set_real_typing(false);
+        let (tags, ids): (Vec<u32>, Vec<super::jit::JitPending>) = pending.into_iter().unzip();
+        let fns = jm.finalize_defined(&ids);
+        self.jit_plain_used |= jm.plain_native_used();
+        self.jit_module = Some(jm);
+        let mut compiled = 0u64;
+        for (q, f) in tags.into_iter().zip(fns) {
+            let Some(f) = f else { continue };
+            compiled += 1;
+            let idx = (q & !JIT_HOT_COMB) as usize;
+            if q & JIT_HOT_COMB == 0 {
+                self.jit_fns[idx] = Some(f);
+            } else {
+                self.comb_jit_fns[idx] = Some(f);
+                // A plan resolved without native code runs it from now on.
+                // An entry whose two-state island was demoted stays on the
+                // VM, as with eager compilation.
+                if matches!(self.comb_plan.get(idx), Some(CombPlan::Interp))
+                    && !matches!(self.ts_comb.get(idx), Some(TsSlot::Yes(_)))
+                {
+                    self.comb_plan[idx] = CombPlan::Jit;
+                }
+            }
+        }
+        let ns = start.elapsed().as_nanos() as u64;
+        let st = &mut self.jit_hot_stats;
+        st[0] += 1;
+        st[1] += queue.len() as u64;
+        st[2] += compiled;
+        st[3] += ns;
+        if std::env::var_os("XEZIM_JIT_VERBOSE").is_some() {
+            eprintln!(
+                "[JIT] time {}: compiled {}/{} hot blocks in {:.2} ms (total {} of {} in {} batches, {:.1} ms)",
+                self.time,
+                compiled,
+                queue.len(),
+                ns as f64 / 1e6,
+                st[2],
+                st[1],
+                st[0],
+                st[3] as f64 / 1e6
+            );
+        }
+    }
+}

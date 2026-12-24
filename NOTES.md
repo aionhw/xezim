@@ -437,6 +437,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   the time or schedule a delayed write. An event-driven exact-update block
   runs about 2.6x faster per wake than on the VM (§6.12, §20.3, §20.8.2,
   §9.4.5, §10.4.2).
+- Compile on demand under `XEZIM_JIT=1`: a block runs on the VM until it
+  has woken `XEZIM_JIT_HOT` times (default 64), and the blocks that got hot
+  in a time slot are compiled together at its end, with one finalize per
+  batch. Elaboration compiles nothing, and a block that never gets hot is
+  never compiled; a block the gates refuse is not tried again.
+  `XEZIM_JIT_EAGER=1` compiles every block at elaboration, as before.
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

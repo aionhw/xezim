@@ -592,6 +592,14 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "JIT: dump the insn stream of each compiled block",
     ),
     (
+        "XEZIM_JIT_EAGER",
+        "JIT: set to 1 to compile every eligible block at elaboration instead of on demand (XEZIM_JIT_HOT)",
+    ),
+    (
+        "XEZIM_JIT_HOT",
+        "JIT: wakes a block runs on the VM before it is compiled, at the end of that time slot (default 64; 0 compiles every block at elaboration, as XEZIM_JIT_EAGER=1)",
+    ),
+    (
         "XEZIM_JIT_ONLY",
         "JIT: run only JIT'd blocks (bail-audit mode)",
     ),

@@ -912,6 +912,22 @@ mod enabled {
             xz_len: u32,
             scope_hint: Option<&str>,
         ) -> Option<JitFn> {
+            let id = self.try_define_with_xz_hint(insns, num_regs, xz_ptr, xz_len, scope_hint)?;
+            self.finalize_defined(&[id]).pop().flatten()
+        }
+
+        /// Like `try_compile_with_xz_hint`, but only defines the function:
+        /// its code is usable once `finalize_defined` has run. On-demand
+        /// compilation defines a batch of hot blocks and finalizes them
+        /// together, one `finalize_definitions` per batch.
+        pub fn try_define_with_xz_hint(
+            &mut self,
+            insns: &[Insn],
+            num_regs: u32,
+            xz_ptr: u64,
+            xz_len: u32,
+            scope_hint: Option<&str>,
+        ) -> Option<JitPending> {
             for insn in insns {
                 if !is_supported(insn) {
                     return None;
@@ -937,8 +953,27 @@ mod enabled {
                 let leaked: &'static str = Box::leak(h.to_string().into_boxed_str());
                 (leaked.as_ptr() as u64, leaked.len() as u64)
             });
-            self.codegen_block(insns, num_regs, &input_ids, xz_ptr, xz_len)
+            self.codegen_define(insns, num_regs, &input_ids, xz_ptr, xz_len)
                 .ok()
+                .map(JitPending)
+        }
+
+        /// Finalize the functions `try_define_with_xz_hint` defined since
+        /// the last finalize and return their code, in the order given
+        /// (`None` for all of them if finalizing fails).
+        pub fn finalize_defined(&mut self, ids: &[JitPending]) -> Vec<Option<JitFn>> {
+            if ids.is_empty() {
+                return Vec::new();
+            }
+            if self.module.finalize_definitions().is_err() {
+                return ids.iter().map(|_| None).collect();
+            }
+            ids.iter()
+                .map(|id| {
+                    let code = self.module.get_finalized_function(id.0);
+                    Some(unsafe { std::mem::transmute::<*const u8, JitFn>(code) })
+                })
+                .collect()
         }
 
         fn codegen_block(
@@ -949,6 +984,21 @@ mod enabled {
             xz_ptr: u64,
             xz_len: u32,
         ) -> Result<JitFn, ()> {
+            let id = self.codegen_define(insns, num_regs, input_ids, xz_ptr, xz_len)?;
+            self.finalize_defined(&[JitPending(id)])
+                .pop()
+                .flatten()
+                .ok_or(())
+        }
+
+        fn codegen_define(
+            &mut self,
+            insns: &[Insn],
+            num_regs: u32,
+            input_ids: &[u32],
+            xz_ptr: u64,
+            xz_len: u32,
+        ) -> Result<FuncId, ()> {
             // One type per register before anything is emitted (§6.12): a
             // block whose registers cannot be typed stays on the VM.
             let typing: RealTyping =
@@ -2239,12 +2289,13 @@ mod enabled {
                 .define_function(func_id, &mut ctx)
                 .map_err(|_| ())?;
             self.module.clear_context(&mut ctx);
-            self.module.finalize_definitions().map_err(|_| ())?;
-
-            let code = self.module.get_finalized_function(func_id);
-            Ok(unsafe { std::mem::transmute::<*const u8, JitFn>(code) })
+            Ok(func_id)
         }
     }
+
+    /// A function `JitModule::try_define_with_xz_hint` defined and
+    /// `finalize_defined` has yet to finalize.
+    pub struct JitPending(FuncId);
 
     fn emit_insn(
         builder: &mut FunctionBuilder,

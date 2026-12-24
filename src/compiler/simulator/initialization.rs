@@ -6147,6 +6147,16 @@ impl Simulator {
             #[cfg(feature = "jit")]
             prof_comb_jit: [0; 2],
             jit_module: None,
+            #[cfg(feature = "jit")]
+            jit_hot_edge: Vec::new(),
+            #[cfg(feature = "jit")]
+            jit_hot_comb: Vec::new(),
+            #[cfg(feature = "jit")]
+            jit_hot_queue: Vec::new(),
+            #[cfg(feature = "jit")]
+            jit_hot_real: false,
+            #[cfg(feature = "jit")]
+            jit_hot_stats: [0; 4],
             edge_block_parallel: Vec::new(),
             edge_block_partition: Vec::new(),
             edge_block_partition_count: 0,

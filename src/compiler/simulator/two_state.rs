@@ -94,7 +94,11 @@ impl Simulator {
                 self.run_comb_jit_slot(eidx)
             }
             CombPlan::Jit | CombPlan::Tpl => self.run_comb_jit_slot(eidx),
-            CombPlan::Interp | CombPlan::Unresolved => false,
+            CombPlan::Interp | CombPlan::Unresolved => {
+                #[cfg(feature = "jit")]
+                self.jit_hot_note_comb(eidx);
+                false
+            }
         }
     }
 
@@ -170,6 +174,10 @@ impl Simulator {
                         self.downgrade_comb_plan(eidx);
                     }
                 }
+            } else {
+                // A two-state plan's guard bailed and no native code exists
+                // yet: one evaluation of the entry's budget.
+                self.jit_hot_note_comb(eidx);
             }
         }
         false
@@ -7943,12 +7951,20 @@ impl Simulator {
             .map(|v| v != "0" && !v.is_empty())
             .unwrap_or(false);
         self.jit_fns = vec![None; self.compiled_edge_blocks.len()];
+        // On-demand compilation (`XEZIM_JIT_HOT`): no block compiles here.
+        // Each block gets a wake budget instead, and the gates below run
+        // when it is spent (`jit_compile_hot`).
+        #[cfg(feature = "jit")]
+        let jit_hot = if enable_jit { Self::jit_hot_threshold() } else { None };
+        #[cfg(not(feature = "jit"))]
+        let jit_hot: Option<u32> = None;
+        let eager_jit = enable_jit && jit_hot.is_none();
         // Pre-compute which compiled blocks touch any signal with width
         // > 64. JIT bridges (jit_load_signal / jit_load_array_elem) read
         // signals as u64 and silently truncate wider values; refuse to
         // JIT those blocks so the interpreter (which preserves full
         // Value width) handles them.
-        let mut block_jit_safe: Vec<bool> = if enable_jit {
+        let mut block_jit_safe: Vec<bool> = if eager_jit {
             self.compiled_edge_blocks
                 .iter()
                 .map(|cb_opt| match cb_opt {
@@ -7959,7 +7975,7 @@ impl Simulator {
         } else {
             Vec::new()
         };
-        if enable_jit && std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
+        if eager_jit && std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
             for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
                 if let Some(cb) = cb_opt {
                     if !block_jit_safe[idx] {
@@ -7973,7 +7989,7 @@ impl Simulator {
                 }
             }
         }
-        if enable_jit && std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
+        if eager_jit && std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
             self.filter_aot_candidates(&self.compiled_edge_blocks, &mut block_jit_safe, "edge");
         }
         // §6.12: blocks refused above only for their real values may still
@@ -7983,7 +7999,7 @@ impl Simulator {
         // this off for A/B validation.
         let real_jit = enable_jit
             && std::env::var("XEZIM_JIT_REAL").map(|v| v != "0").unwrap_or(true);
-        let block_jit_real_safe: Vec<bool> = if real_jit {
+        let block_jit_real_safe: Vec<bool> = if real_jit && eager_jit {
             self.compiled_edge_blocks
                 .iter()
                 .enumerate()
@@ -8229,7 +8245,19 @@ impl Simulator {
                                 }
                             }
                         }
+                        #[cfg(feature = "jit")]
+                        if let Some(hot) = jit_hot {
+                            self.jit_hot_real = real_jit;
+                            self.jit_hot_edge = self
+                                .compiled_edge_blocks
+                                .iter()
+                                .map(|cb| if cb.is_some() { hot } else { 0 })
+                                .collect();
+                        }
                         for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
+                            if jit_hot.is_some() {
+                                break;
+                            }
                             if let Some(cb) = cb_opt {
                                 if !block_jit_real_safe[idx] {
                                     continue;
@@ -8287,7 +8315,16 @@ impl Simulator {
                         // which leaked into tests that compare whole-run
                         // output (`dump_merged_sv_top_pruning`) the moment the
                         // JIT was enabled.
-                        if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                        if let (Some(hot), true) =
+                            (jit_hot, std::env::var("XEZIM_JIT_VERBOSE").is_ok())
+                        {
+                            eprintln!(
+                                "[JIT] backend=cranelift on demand: {} edge blocks compile after {} wakes (inline_bits={})",
+                                self.compiled_edge_blocks.iter().filter(|b| b.is_some()).count(),
+                                hot,
+                                if inline_len > 0 { "on" } else { "off" },
+                            );
+                        } else if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
                             eprintln!(
                                 "[JIT] backend=cranelift compiled {}/{} edge blocks in {:.1}s (inline_bits={})",
                                 jit_count,

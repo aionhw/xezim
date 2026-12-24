@@ -3096,6 +3096,12 @@ impl Simulator {
                 // The slot is complete and every process is parked in traced
                 // scheduler state: a safe point for class reclamation.
                 self.maybe_collect_class_heap();
+                // ... and for compiling the blocks that became hot in it
+                // (`XEZIM_JIT_HOT`): none is running.
+                #[cfg(feature = "jit")]
+                if !self.jit_hot_queue.is_empty() {
+                    self.jit_compile_hot();
+                }
                 // ... and for a checkpoint; after a `$restart` the queues
                 // are the checkpoint's, so look at them again.
                 if self.checkpoint_audit.is_some() {

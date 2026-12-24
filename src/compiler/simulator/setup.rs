@@ -3375,6 +3375,26 @@ impl Simulator {
         if !enable_jit || self.jit_module.is_none() {
             return;
         }
+        // On-demand compilation: a wake budget per entry instead of a
+        // compile; `jit_compile_hot` runs the gates below once it is spent.
+        if let Some(hot) = Self::jit_hot_threshold() {
+            self.jit_hot_comb = self
+                .comb_entries
+                .iter()
+                .map(|e| match &e.item {
+                    CombItem::CompiledContAssign { .. } | CombItem::CompiledAlwaysBlock { .. } => hot,
+                    _ => 0,
+                })
+                .collect();
+            if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                eprintln!(
+                    "[JIT] comb entries on demand: {} compile after {} evaluations",
+                    self.jit_hot_comb.iter().filter(|&&n| n > 0).count(),
+                    hot
+                );
+            }
+            return;
+        }
         let blocks: Vec<Option<super::bytecode::CompiledBlock>> = self
             .comb_entries
             .iter()

@@ -3342,6 +3342,31 @@ pub struct Simulator {
     /// code pages stay mapped for the life of the simulation.
     #[serde(skip)]
     jit_module: Option<super::jit::JitModule>,
+    /// On-demand native compilation (`XEZIM_JIT_HOT`): the wakes an edge
+    /// block still runs off native code before it is queued for compiling,
+    /// by block index; 0 once queued, or when it is no candidate.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_edge: Vec<u32>,
+    /// The same for comb entries, by comb-entry index.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_comb: Vec<u32>,
+    /// Blocks whose budget ran out, compiled together at the end of the
+    /// time slot (`jit_compile_hot`): an edge-block index, or a comb-entry
+    /// index with `JIT_HOT_COMB` set.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_queue: Vec<u32>,
+    /// Edge blocks compile with the real typing (`XEZIM_JIT_REAL`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_real: bool,
+    /// (batches, blocks queued, blocks compiled, compile time in ns), for
+    /// `XEZIM_JIT_VERBOSE`.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_stats: [u64; 4],
     /// True for blocks eligible for parallel execution (no StmtFallback).
     edge_block_parallel: Vec<bool>,
     /// Per-edge-block partition / core assignment. Indexed by edge_block
