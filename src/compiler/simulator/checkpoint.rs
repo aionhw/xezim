@@ -93,7 +93,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §30.7: PathRt::pulse_limits, PathRt::pulse_style and ModulePaths::pulsed.
 // §8.14: ClassMemberNames::hidden_colls.
 // §10.6.2: Simulator::pending_repin_ids.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4f";
+// §8.25: PreboundCompiledMethod::is_type_param_result and ::returns_type_param.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x50";
 
 #[derive(Default)]
 struct Session {
