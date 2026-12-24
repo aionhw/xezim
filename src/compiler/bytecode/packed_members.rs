@@ -1180,6 +1180,14 @@ impl<'a> BytecodeCompiler<'a> {
         let (Some(params), Some(types)) = (self.params, self.typedef_types) else {
             return;
         };
+        // §6.11.1, §7.2.1: a 2-state type keeps no x or z (`emit_local_fit`).
+        if crate::compiler::elaborate::is_type_two_state_resolved(dt, types)
+            && !matches!(dt, crate::ast::types::DataType::Real { .. })
+        {
+            self.two_state_packed_locals.insert(reg);
+        } else {
+            self.two_state_packed_locals.remove(&reg);
+        }
         // §7.4.1: an array of packed structs or enums (`s_t [1:0][3:0]`) has
         // no vector dimensions to chain, but its type still places a
         // part-select (`local_packed_range_shape`).

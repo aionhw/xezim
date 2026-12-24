@@ -15,6 +15,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§6.19, §8.23).
 - What reads a net that nothing drives takes its undriven value when a force
   of the net is released. It kept the forced value (§6.6.1, §10.6.2).
+- A store of one element into a packed local of a compiled function
+  (`t[k] = v` on `logic [3:0][3:0][7:0] t`) writes that element only. A
+  signed value was widened with its sign and filled the elements above, and
+  a z in the other elements became x (§6.3.1, §11.5.1, §11.6.1).
+- An element of a compiled function's local array keeps the sign of its
+  type, enums, packed structs and packed arrays included: after
+  `byte a [2]; a[1] = 8'h81;`, `int'(a[1])` is -127, not 129. A 2-state
+  element read at an x or out-of-range index gives 0 (§6.19, §7.2.1, §7.4,
+  §7.4.6, §11.8.1).
+- A 2-state packed array or struct (`bit [3:0][7:0]`) that is a local, an
+  argument, a result or a local array's element in compiled code holds no x
+  or z (§6.11.1, §7.2.1, §13.4.1).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
@@ -248,6 +260,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Each select is mapped to its bit position when the call is inlined
   (§7.4.1, §13.4). Selects that can't be mapped exactly, such as a part-select
   with a run-time base, keep the interpreter.
+- Compile blocking stores through two or more selects of a packed local or
+  formal (`b[x][y][z] = v`, `r[x][y][7:0] = v`, `r[x][y] ^= m`). Such a store
+  sent the whole function to the interpreter at every call (§7.4.1, §11.5.1).
+  A signed local, the function's result variable, an ascending or offset
+  range and a run-time part-select base still do.
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.

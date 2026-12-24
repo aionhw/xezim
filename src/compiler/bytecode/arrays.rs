@@ -121,11 +121,50 @@ impl<'a> BytecodeCompiler<'a> {
         if elem_w == 0 || (elem_w > 64 && !is_real) {
             return false;
         }
-        let default = self.type_default_value(data_type, elem_w);
+        let mut default = self.type_default_value(data_type, elem_w);
+        // §7.4, §6.19: an enum or packed-struct element, which has no kind,
+        // still has its type's sign.
+        let elem_sign = if is_real {
+            None
+        } else {
+            self.elem_type_signedness(data_type, None)
+        };
+        if let Some(signed) = elem_sign {
+            default.is_signed = signed;
+        }
+        // §6.11.1, §7.4: each element holds a value of the element type, as a
+        // formal array's elements do: an integral one keeps its sign and a
+        // 2-state one no x or z (`compile_local_array_write`). Without its
+        // kind a `byte` element read back unsigned. A 2-state packed array or
+        // struct element, which has no kind, drops x and z the same way.
+        let elem_kind = if is_real {
+            None
+        } else {
+            self.local_kind_of(data_type, None)
+                .filter(|k| matches!(k, LocalKind::Int { .. }))
+        };
+        let two_state = !is_real
+            && self.typedef_types.is_some_and(|types| {
+                crate::compiler::elaborate::is_type_two_state_resolved(data_type, types)
+            });
         let mut regs = Vec::with_capacity(count as usize);
         for _ in 0..count {
             let r = self.alloc_reg();
             self.emit(Insn::LoadConst(r, Box::new(default.clone())));
+            match elem_kind {
+                Some(kind) => {
+                    self.local_kinds.insert(r, kind);
+                    self.two_state_packed_locals.remove(&r);
+                }
+                None => {
+                    self.local_kinds.remove(&r);
+                    if two_state {
+                        self.two_state_packed_locals.insert(r);
+                    } else {
+                        self.two_state_packed_locals.remove(&r);
+                    }
+                }
+            }
             regs.push(r);
         }
         self.local_var_array.insert(
@@ -135,10 +174,23 @@ impl<'a> BytecodeCompiler<'a> {
                 lo,
                 elem_w,
                 is_real,
-                elem_signed: None,
+                elem_signed: match elem_kind {
+                    Some(LocalKind::Int { signed, .. }) => Some(signed),
+                    _ => elem_sign,
+                },
             },
         );
         true
+    }
+
+    /// §7.4: stamp an element's declared sign on the value stored into it,
+    /// for an element type with no `LocalKind` (an enum, a packed struct).
+    pub(super) fn emit_elem_sign(&mut self, reg: RegId, signed: Option<bool>) {
+        match signed {
+            Some(true) => self.emit(Insn::SetSigned(reg)),
+            Some(false) => self.emit(Insn::ClearSigned(reg)),
+            None => {}
+        }
     }
 
     /// Normalize a dynamic index register into a 64-bit unsigned zero-based
@@ -243,20 +295,15 @@ impl<'a> BytecodeCompiler<'a> {
         let out = self.alloc_reg();
         let default = if ab.is_real {
             Value::from_f64(0.0)
-        } else if ab
-            .regs
-            .first()
-            .and_then(|r| self.local_kinds.get(r))
-            .is_some_and(|k| {
-                matches!(
-                    k,
-                    LocalKind::Int {
-                        two_state: true,
-                        ..
-                    }
-                )
-            })
-        {
+        } else if ab.regs.first().is_some_and(|r| {
+            matches!(
+                self.local_kinds.get(r),
+                Some(LocalKind::Int {
+                    two_state: true,
+                    ..
+                })
+            ) || self.two_state_packed_locals.contains(r)
+        }) {
             let mut z = Value::zero(ab.elem_w);
             z.is_signed = ab.elem_signed.unwrap_or(false);
             z
@@ -296,6 +343,18 @@ impl<'a> BytecodeCompiler<'a> {
             {
                 self.local_kinds.insert(v, kind);
                 self.emit_local_fit(v);
+            } else {
+                if ab
+                    .regs
+                    .first()
+                    .is_some_and(|r| self.two_state_packed_locals.contains(r))
+                {
+                    // §6.11.1: an element of a 2-state type drops x and z.
+                    self.emit(Insn::DropXz(v));
+                }
+                // §7.4: an enum or packed-struct element keeps its type's
+                // sign.
+                self.emit_elem_sign(v, ab.elem_signed);
             }
         }
         if let Some(k) = self.eval_const_self(idx) {
@@ -336,7 +395,17 @@ impl<'a> BytecodeCompiler<'a> {
                 v.is_signed = signed;
                 v
             }
-            None => Value::new(bank.width.max(1)),
+            None => {
+                // §7.4.6: a 2-state element reads 0, a 4-state one x.
+                let w = bank.width.max(1);
+                let mut v = if bank.two_state {
+                    Value::zero(w)
+                } else {
+                    Value::new(w)
+                };
+                v.is_signed = bank.signed.unwrap_or(false);
+                v
+            }
         };
         self.emit(Insn::LoadConst(out, Box::new(default)));
         let sel = self.normalize_local_array_selector(idx_r, bank.lo);
@@ -364,6 +433,12 @@ impl<'a> BytecodeCompiler<'a> {
             if let Some(kind) = bank.element {
                 self.local_kinds.insert(v, kind);
                 self.emit_local_fit(v);
+            } else {
+                if bank.two_state {
+                    // §6.11.1: an element of a 2-state type drops x and z.
+                    self.emit(Insn::DropXz(v));
+                }
+                self.emit_elem_sign(v, bank.signed);
             }
         }
         let sel = self.normalize_local_array_selector(idx_r, bank.lo);

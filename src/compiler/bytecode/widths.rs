@@ -18,6 +18,11 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some((.., m, _)) = self.formal_elem_member(lhs) {
             return m.width;
         }
+        // §7.4.1: two or more selects into a register-backed packed local
+        // (`b[x][y] = v`) pick an element or slice of the local, not a signal.
+        if let Some(w) = self.local_packed_chain_width(lhs) {
+            return w;
+        }
         match &lhs.kind {
             ExprKind::Ident(hier) => {
                 // Register-backed locals FIRST — they shadow any same-named
@@ -536,12 +541,25 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(false);
                 }
                 // §7.4: an unpacked element retains its declared type; only
-                // a packed bit-select is necessarily unsigned (§11.8.1).
+                // a packed bit-select is necessarily unsigned (§11.8.1). A
+                // block-local bank's element too: without its sign an
+                // `int unsigned` element left `a[1] + c[0]` signed.
                 if let ExprKind::Ident(h) = &expr.kind
                     && let Some(signed) = self
                         .local_var_array
                         .get(&Self::hier_raw_name(h))
                         .and_then(|ab| ab.elem_signed)
+                {
+                    return Some(signed);
+                }
+                if let ExprKind::Ident(h) = &expr.kind
+                    && h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && let Some(signed) = self
+                        .local_array_regs
+                        .get(h.path[0].name.name.as_str())
+                        .and_then(|bank| bank.signed)
                 {
                     return Some(signed);
                 }
@@ -611,6 +629,29 @@ impl<'a> BytecodeCompiler<'a> {
         self.lookup_param_value(h)
             .filter(|v| !v.is_real)
             .map(|v| v.is_signed)
+    }
+
+    /// §7.4, §6.19: the sign of an unpacked array's element type: an
+    /// integral type's (`decl_signedness`), with an enum's taken from its
+    /// base type through any typedef (`typedef byte sb_t; typedef enum sb_t
+    /// {..}`).
+    pub(super) fn elem_type_signedness(
+        &self,
+        dt: &crate::ast::types::DataType,
+        scope: Option<&str>,
+    ) -> Option<bool> {
+        if let crate::ast::types::DataType::Enum(e) = self.resolved_decl_type(dt, scope) {
+            // §7.4.1: a packed array of enums is unsigned as a whole.
+            if !e.dimensions.is_empty() {
+                return Some(false);
+            }
+            // §6.19: the default base type is `int`.
+            return match e.base_type.as_deref() {
+                Some(base) => self.decl_signedness(base, scope),
+                None => Some(true),
+            };
+        }
+        self.decl_signedness(dt, scope)
     }
 
     /// §6.11.3: the signedness a declared integral type gives its values;

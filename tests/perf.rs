@@ -187,3 +187,15 @@ mod package_purity;
 
 #[path = "perf/inside_purity.rs"]
 mod inside_purity;
+#[path = "perf/packed_local_chain_stores.rs"]
+mod packed_local_chain_stores;
+#[path = "perf/packed_local_element_stores.rs"]
+mod packed_local_element_stores;
+#[path = "perf/two_state_results_and_arrays.rs"]
+mod two_state_results_and_arrays;
+#[path = "perf/local_array_element_kinds.rs"]
+mod local_array_element_kinds;
+#[path = "perf/reused_register_marks.rs"]
+mod reused_register_marks;
+#[path = "perf/block_array_two_state_elements.rs"]
+mod block_array_two_state_elements;
