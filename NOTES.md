@@ -10,6 +10,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A nonblocking assignment of an x or z constant to a bit or part select in a
+  clocked block (`u[6] <= 1'bx`, `m[7:4] <= 4'b1x0z`) stores the x and z bits
+  (§10.4.2, §11.5.1). When the block ran on the two-state executor it stored
+  0.
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).

@@ -4973,6 +4973,12 @@ pub fn lower_two_state(
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("nba range dest oob/real");
                 }
+                // The range stores below carry only the value plane, so an
+                // x or z constant would land as 0 (§10.4.2, §11.5.1); the
+                // four-state VM stores its x and z bits.
+                if xc[*r as usize].is_some() {
+                    gate!("x-const nba range store");
+                }
                 if let Some(bit) = wfill[*r as usize] {
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
                     if high >= signal_widths[sig] {
