@@ -5532,6 +5532,7 @@ impl Simulator {
             partial_forces: HashMap::default(),
             force_active_ids: HashSet::default(),
             pending_release_ids: Vec::new(),
+            pending_repin_ids: Vec::new(),
             refresh_scratch_a: Vec::new(),
             refresh_scratch_b: Vec::new(),
             comb_writer_index: None,

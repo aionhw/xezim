@@ -328,7 +328,10 @@ impl Simulator {
             }
             if self.active_force_exprs[idx].partial {
                 if let Some((_, Some(id))) = self.force_target(&lvalue) {
-                    self.refresh_partial_force(id, &lvalue, true);
+                    // The net's store in the force's scope, not that of a
+                    // process the settle interrupts, whose locals may have
+                    // the net's name.
+                    self.refresh_partial_force_at(id, &lvalue, true, Some(hint));
                 }
                 let ids = self.active_force_exprs[idx].read_signal_ids.clone();
                 self.active_force_exprs[idx].read_epochs = ids
@@ -615,6 +618,201 @@ impl Simulator {
             && !crate::compiler::simulator::run_options::vpi_libs_configured()
     }
 
+    /// §38.34, §10.6.2: a force from C of bits `lsb..lsb + width` of `id`
+    /// (a handle to a select) holds those bits only, as a `force` of the
+    /// select does, and replaces a force of those bits under the net's other
+    /// names, leaving their other bits forced (§23.3.3.7). It records the
+    /// part force and gives the value to publish: the signal as it is, with
+    /// those bits set. `None` when `id` has no lvalue that leads back to it.
+    pub(in crate::compiler::simulator) fn c_force_bits(
+        &mut self,
+        id: usize,
+        (lsb, width): (u32, u32),
+        value: &Value,
+    ) -> Option<Value> {
+        self.in_root_scope(|sim| {
+            let base = sim.c_force_base(id)?;
+            let v = value.resize(width);
+            let lit = Self::bits_literal(&v, base.span);
+            sim.add_part_force_piece((id, base.clone(), lsb, width), &lit, None, Some(v.clone()));
+            sim.arm_partial_force(id, &base);
+            // §10.6.2: an operand of a driver written and not settled yet,
+            // or put off by the settle after a process's store (#35), makes
+            // the force just armed due at the settle.
+            let (written, put_off) = (&sim.dirty_signals, &sim.deferred_proc_seen);
+            let unsettled = |r: &usize| {
+                let held = put_off.get(r >> 6).map_or(0, |w| (w >> (r & 63)) & 1);
+                held != 0 || written.get(*r) == Some(&true)
+            };
+            if let Some(e) = sim.active_force_exprs.last_mut()
+                && e.read_signal_ids.iter().any(unsettled)
+            {
+                for n in e.read_epochs.iter_mut() {
+                    *n = n.wrapping_sub(1);
+                }
+                sim.force_epoch_gen = sim.force_epoch_gen.wrapping_add(1);
+            }
+            sim.prune_partial_pieces(id);
+            sim.release_peer_bits(id, lsb, width);
+            let bits: Vec<_> = (0..sim.signal_widths[id] as u32)
+                .map(|i| (lsb..lsb + width).contains(&i).then(|| (0, i - lsb)))
+                .collect();
+            let now = sim.signal_table[id].clone();
+            let merged = sim.pin_forced_bits(&base, now, &bits, &[Some(v)]);
+            // §6.11: a 2-state signal holds no x or z.
+            Some(sim.fit_value_to_signal(id, &merged))
+        })
+    }
+
+    /// §38.34, §10.6.2: the release from C of bits `lsb..lsb + width` of
+    /// `id`, and of those bits under the net's other names (§23.3.3.7),
+    /// leaving the other bits forced. `Some(true)` when the caller is to
+    /// release `id` whole instead: no other bit of it stays forced, and
+    /// either nothing forced it, so its drivers run again over a deposit, or
+    /// nothing drives it, so it keeps its value, a deposit included
+    /// (§38.34). `None` when `id` has no lvalue that leads back to it.
+    pub(in crate::compiler::simulator) fn c_release_bits(
+        &mut self,
+        id: usize,
+        (lsb, width): (u32, u32),
+    ) -> Option<bool> {
+        self.in_root_scope(|sim| {
+            let base = sim.c_force_base(id)?;
+            let outside = |i: usize| !(lsb..lsb + width).contains(&(i as u32));
+            let held = match sim.partial_forces.get(&id) {
+                Some(pf) => pf
+                    .bits
+                    .iter()
+                    .enumerate()
+                    .any(|(i, b)| b.is_some() && outside(i)),
+                None => sim.force_active_ids.contains(&id) && width < sim.signal_widths[id] as u32,
+            };
+            let forced = sim.partial_forces.contains_key(&id) || sim.force_active_ids.contains(&id);
+            let whole = !held && (!forced || sim.comb_writers_of(id).is_empty());
+            if !whole {
+                sim.release_partial((id, base, lsb, width));
+            }
+            sim.release_peer_bits(id, lsb, width);
+            Some(whole)
+        })
+    }
+
+    /// Release bits `lsb..lsb + width` of a force under each other name a
+    /// port gives the net `id` (§23.3.3.7).
+    fn release_peer_bits(&mut self, id: usize, lsb: u32, width: u32) {
+        let peers = crate::compiler::simulator::vpi_api::port_net_peers(self, id);
+        for &peer in peers.iter().flat_map(|p| p.iter()) {
+            if peer != id
+                && (self.partial_forces.contains_key(&peer)
+                    || self.force_active_ids.contains(&peer))
+                && let Some(pb) = self.c_force_base(peer)
+            {
+                self.release_partial((peer, pb, lsb, width));
+            }
+        }
+    }
+
+    /// Run `run` in the scope of the design's top, as a call from C names
+    /// its objects (§38.3): without the caller's local and formal frames or
+    /// its scope hint, so a name the caller also declares means the
+    /// design's own.
+    fn in_root_scope<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let ctx = self.take_process_context();
+        let hint = self.name_resolve_hint.replace(None);
+        let scope = self.activation_scope.replace(None);
+        let out = run(self);
+        self.activation_scope.replace(scope);
+        self.name_resolve_hint.replace(hint);
+        self.restore_process_context(ctx);
+        out
+    }
+
+    /// The lvalue of the whole of `id`, a signal or an element of a fixed
+    /// unpacked array (`m[2]`, `m[1][2]`), if `force_target` takes it back
+    /// to `id`.
+    fn c_force_base(&mut self, id: usize) -> Option<Expression> {
+        let name = self.name_for_id(id).to_string();
+        let ident = crate::compiler::simulator::vpi_model::ident_expr;
+        let span = crate::ast::Span::dummy();
+        // An element of an array of one dimension or more (`m[1][2]`): the
+        // array's name, then each index.
+        let (mut array, mut indices) = (name.as_str(), Vec::new());
+        while let Some((head, idx)) = array.strip_suffix(']').and_then(|n| n.rsplit_once('[')) {
+            indices.push(idx.parse().ok()?);
+            array = head;
+        }
+        let base = indices.into_iter().rev().fold(ident(array), |expr, i| {
+            let index = Box::new(Self::int_lit_expr(i, span));
+            Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(expr),
+                    index,
+                },
+                span,
+            )
+        });
+        matches!(self.force_target(&base), Some((_, Some(t))) if t == id).then_some(base)
+    }
+
+    /// The lvalue of the whole of `id` under its own name, found in the
+    /// design's scope (`c_force_base`).
+    pub(in crate::compiler::simulator) fn rooted_base(&mut self, id: usize) -> Option<Expression> {
+        self.in_root_scope(|sim| sim.c_force_base(id))
+    }
+
+    /// Run `f` in the design's scope under hint `at` when it is `Some`,
+    /// else in the caller's.
+    fn in_scope_of<T>(&mut self, at: Option<&Option<String>>, f: impl FnOnce(&mut Self) -> T) -> T {
+        let Some(hint) = at else {
+            return f(self);
+        };
+        let hint = hint.clone();
+        self.in_root_scope(|sim| {
+            *sim.name_resolve_hint.borrow_mut() = hint;
+            f(sim)
+        })
+    }
+
+    /// Whether a comb entry writes `id`, also in a settle.
+    fn net_has_driver(&mut self, id: usize) -> bool {
+        !self.comb_writers_in_view(id).is_empty()
+    }
+
+    /// The comb entries: a settle holds them in its own view
+    /// (`settle_entries_view`), the table otherwise.
+    fn comb_entries_view(&self) -> &[CombEntry] {
+        let (p, n) = self.settle_entries_view;
+        if p.is_null() || n == 0 {
+            return &self.comb_entries;
+        }
+        // SAFETY: the settle published the taken vector's buffer, which is
+        // heap-stable and outlives this call (restored before it returns).
+        unsafe { std::slice::from_raw_parts(p, n) }
+    }
+
+    /// The comb entries that write `id`, in order, as indices into
+    /// `comb_entries_view`. In a settle the writers index is built from its
+    /// view once when it was not built for those entries.
+    fn comb_writers_in_view(&mut self, id: usize) -> Vec<usize> {
+        let n = self.settle_entries_view.1;
+        if self.settle_entries_view.0.is_null() || n == 0 {
+            return self.comb_writers_of(id);
+        }
+        if self
+            .comb_writer_index
+            .as_ref()
+            .is_none_or(|(len, _)| *len != n)
+        {
+            let index = Self::comb_writer_index_of(self.comb_entries_view());
+            self.comb_writer_index = Some((n, index));
+        }
+        self.comb_writer_index
+            .as_ref()
+            .and_then(|(_, index)| index.get(&id))
+            .map(|writers| writers.iter().map(|&e| e as usize).collect())
+            .unwrap_or_default()
+    }
+
     /// §10.6.2 `release` / §10.6.1 `deassign` of `target` (the name and table
     /// slot `force_target` resolved, if any).
     pub(in crate::compiler::simulator) fn release_override(
@@ -705,7 +903,7 @@ impl Simulator {
     /// or the 0 or 1 of a tri0 or tri1 (§6.6.1). `None` when something
     /// drives it, or when `id` is a variable.
     fn net_undriven_value(&mut self, id: usize) -> Option<Value> {
-        if is_packed_id(id) || !self.comb_writers_of(id).is_empty() {
+        if is_packed_id(id) || self.net_has_driver(id) {
             return None;
         }
         self.signal_default_values.get(id).cloned().flatten()
@@ -1964,6 +2162,25 @@ impl Simulator {
         slice: Option<(u32, u32, u32)>,
         now: Option<Value>,
     ) {
+        let (id, base) = (sel.0, sel.1.clone());
+        self.add_part_force_piece(sel, rvalue, slice, now);
+        self.arm_partial_force(id, &base);
+        self.refresh_partial_force(id, &base, false);
+        // Merging overlapping force ranges can leave prior pieces dead (every
+        // bit they covered is now driven by a later force). Drop them so
+        // `pieces` stays bounded across many force/release cycles on a net.
+        self.prune_partial_pieces(id);
+    }
+
+    /// The records of `force_partial_slice`: the piece `rvalue` on the
+    /// selected bits, over a whole force split onto every bit.
+    fn add_part_force_piece(
+        &mut self,
+        sel: (usize, Expression, u32, u32),
+        rvalue: &Expression,
+        slice: Option<(u32, u32, u32)>,
+        now: Option<Value>,
+    ) {
         let (id, base, lo, width) = sel;
         let w = self.signal_widths[id] as usize;
         let hint = self.name_resolve_hint.borrow().clone();
@@ -2013,12 +2230,6 @@ impl Simulator {
                 pf.values.push(Some(pv));
             }
         }
-        self.arm_partial_force(id, &base);
-        self.refresh_partial_force(id, &base, false);
-        // Merging overlapping force ranges can leave prior pieces dead (every
-        // bit they covered is now driven by a later force). Drop them so
-        // `pieces` stays bounded across many force/release cycles on a net.
-        self.prune_partial_pieces(id);
     }
 
     /// §10.6.2: carry the force that holds `id` whole over as a part force
@@ -2104,16 +2315,7 @@ impl Simulator {
             self.remove_active_force_expr(name);
             return (piece, first, value);
         }
-        let lit = Expression::new(
-            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
-                size: Some(w),
-                signed: false,
-                base: crate::ast::expr::NumberBase::Binary,
-                value: cur.to_bin(),
-                cached_val: Default::default(),
-            })),
-            base.span,
-        );
+        let lit = Self::bits_literal(&cur, base.span);
         let value = PieceValue {
             value: cur,
             reads: Some(Vec::new()),
@@ -2126,6 +2328,20 @@ impl Simulator {
             hint: None,
         };
         (piece, 0, value)
+    }
+
+    /// `v` as a sized binary literal.
+    fn bits_literal(v: &Value, span: crate::ast::Span) -> Expression {
+        Expression::new(
+            ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
+                size: Some(v.width),
+                signed: false,
+                base: crate::ast::expr::NumberBase::Binary,
+                value: v.to_bin(),
+                cached_val: Default::default(),
+            })),
+            span,
+        )
     }
 
     /// `value`, just taken for the piece expression `rv` under the current
@@ -2213,9 +2429,10 @@ impl Simulator {
         let Some(pf) = self.partial_forces.get_mut(&id) else {
             return;
         };
+        let mut released = false;
         for k in 0..width {
             if let Some(slot) = pf.bits.get_mut((lo + k) as usize) {
-                *slot = None;
+                released |= slot.take().is_some();
             }
         }
         if pf.bits.iter().all(|b| b.is_none()) {
@@ -2244,6 +2461,14 @@ impl Simulator {
             self.arm_partial_force(id, &base);
         }
         self.refresh_partial_force(id, &base, false);
+        // In a settle or a clocked block the drivers run after it
+        // (`pending_repin_ids`).
+        if released && (self.settling || self.in_edge_block) {
+            if !self.pending_repin_ids.contains(&id) {
+                self.pending_repin_ids.push(id);
+            }
+            self.dirty_any = true;
+        }
         self.prune_partial_pieces(id);
         // A variable keeps the released bits' forced value until its next
         // store: the flop that writes it must run at its next edge, as on
@@ -2296,15 +2521,24 @@ impl Simulator {
         let Some((key, _)) = self.force_target(base) else {
             return;
         };
+        let earlier = self
+            .active_force_exprs
+            .iter()
+            .find(|e| e.partial && e.key == key)
+            .map(|e| (e.read_signal_ids.clone(), e.read_epochs.clone()));
         self.remove_active_force_expr(&key);
         // §10.6.2: the net's drivers from the writers index, as the release
-        // paths find them; a scan of every entry here ran on each force of
-        // part of the net. A variable's procedural writers are left out: they
-        // run on their own, and their stores keep the forced bits.
+        // paths find them, in a settle from its own view of the entries; a
+        // scan of every entry here ran on each force of part of the net. A
+        // variable's procedural writers are left out: they run on their own,
+        // and their stores keep the forced bits.
         let variable = self.partial_forces.get(&id).is_some_and(|pf| pf.variable);
+        let drivers = self.part_force_drivers(id, variable);
+        let entries = self.comb_entries_view();
         let mut ids: Vec<usize> = Vec::new();
-        for eidx in self.part_force_drivers(id, variable) {
-            ids.extend(self.comb_entries[eidx].cold.read_signal_ids.iter().map(|&x| x as usize));
+        for eidx in drivers {
+            let driver_reads = &entries[eidx].cold.read_signal_ids;
+            ids.extend(driver_reads.iter().map(|&x| x as usize));
         }
         let hint = self.name_resolve_hint.borrow().clone();
         let mut has_unresolved_reads = false;
@@ -2319,10 +2553,18 @@ impl Simulator {
         }
         ids.sort_unstable();
         ids.dedup();
-        let read_epochs = ids
-            .iter()
-            .map(|&r| self.active_force_signal_epochs.get(r).copied().unwrap_or(0))
-            .collect();
+        // A force armed again with the same reads (its block runs again)
+        // keeps the epochs it had: a read written since its last refresh
+        // still makes it due.
+        let again = earlier
+            .filter(|(reads, _)| *reads == ids)
+            .map(|(_, epochs)| epochs);
+        let rearmed = again.is_some();
+        let read_epochs = again.unwrap_or_else(|| {
+            ids.iter()
+                .map(|&r| self.active_force_signal_epochs.get(r).copied().unwrap_or(0))
+                .collect()
+        });
         self.push_active_force_expr(ActiveForceExpr {
             key,
             lvalue: base.clone(),
@@ -2334,16 +2576,30 @@ impl Simulator {
             partial: true,
             slice: None,
         });
+        // In a settle or a clocked block the refresh of the force runs no
+        // driver, and the force drops the drivers' stores: the drain after
+        // it (`pending_repin_ids`) runs them and pins the forced bits, under
+        // the net's own name.
+        if !rearmed
+            && (self.settling || self.in_edge_block)
+            && !self.pending_repin_ids.contains(&id)
+            && self.rooted_base(id).is_some()
+        {
+            self.pending_repin_ids.push(id);
+            self.dirty_any = true;
+        }
     }
 
-    /// The comb entries that drive `id` under a part force: all of a net's,
-    /// and only the continuous ones of a variable (`variable`). A variable's
-    /// procedural writer (`always_comb`, `always @*`) runs on its own, and
-    /// its stores keep the forced bits (§10.6.2).
+    /// The comb entries that drive `id` under a part force, as indices into
+    /// `comb_entries_view`: all of a net's, and only the continuous ones of
+    /// a variable (`variable`). A variable's procedural writer
+    /// (`always_comb`, `always @*`) runs on its own, and its stores keep the
+    /// forced bits (§10.6.2).
     fn part_force_drivers(&mut self, id: usize, variable: bool) -> Vec<usize> {
-        let mut writers = self.comb_writers_of(id);
+        let mut writers = self.comb_writers_in_view(id);
         if variable {
-            writers.retain(|&e| !Self::comb_entry_is_procedural(&self.comb_entries[e]));
+            let entries = self.comb_entries_view();
+            writers.retain(|&e| !Self::comb_entry_is_procedural(&entries[e]));
         }
         writers
     }
@@ -2370,6 +2626,20 @@ impl Simulator {
         base: &Expression,
         inputs: bool,
     ) {
+        self.refresh_partial_force_at(id, base, inputs, None);
+    }
+
+    /// `refresh_partial_force`, with the stores to the net through `base`
+    /// made in the design's scope under hint `at` when it is `Some`: a
+    /// local of the task or function that runs, with the net's name, does
+    /// not take them. The forcing expression keeps the caller's scope.
+    pub(in crate::compiler::simulator) fn refresh_partial_force_at(
+        &mut self,
+        id: usize,
+        base: &Expression,
+        inputs: bool,
+        at: Option<Option<String>>,
+    ) {
         // A driver the refresh runs settles, and the settle refreshes the
         // forces whose inputs changed: when the driver writes `id` itself
         // (a procedural writer of a variable taken for a net's driver), that
@@ -2378,11 +2648,17 @@ impl Simulator {
         if !self.partial_force_refreshing.insert(id) {
             return;
         }
-        self.refresh_partial_force_once(id, base, inputs);
+        self.refresh_partial_force_once(id, base, inputs, at.as_ref());
         self.partial_force_refreshing.remove(&id);
     }
 
-    fn refresh_partial_force_once(&mut self, id: usize, base: &Expression, inputs: bool) {
+    fn refresh_partial_force_once(
+        &mut self,
+        id: usize,
+        base: &Expression,
+        inputs: bool,
+        at: Option<&Option<String>>,
+    ) {
         let Some(pf) = self.partial_forces.get(&id) else {
             return;
         };
@@ -2450,11 +2726,9 @@ impl Simulator {
             .get(&id)
             .map(|v| self.fit_value_to_signal(id, v));
         if assigned.is_none() && !self.settling && !self.in_edge_block {
-            let drivers: Vec<CombEntry> = self
-                .part_force_drivers(id, variable)
-                .into_iter()
-                .map(|eidx| self.comb_entries[eidx].clone())
-                .collect();
+            let writers = self.part_force_drivers(id, variable);
+            let entries = self.comb_entries_view();
+            let drivers: Vec<CombEntry> = writers.iter().map(|&e| entries[e].clone()).collect();
             for entry in &drivers {
                 self.eval_comb_entry_full(entry);
             }
@@ -2471,14 +2745,14 @@ impl Simulator {
             .unwrap_or_else(|| self.signal_table[id].clone());
         let merged = self.pin_forced_bits(base, merged, &bits, &vals);
         if merged != self.signal_table[id] {
-            self.assign_value(base, &merged);
+            self.in_scope_of(at, |sim| sim.assign_value(base, &merged));
         }
         if merged != before {
-            self.settle_self_reading_pieces(id, base, &pieces, &bits, &mut vals, &mut own);
+            self.settle_self_reading_pieces(id, (base, at), &pieces, &bits, &mut vals, &mut own);
         }
         // A gate driving the net must see the override (see the whole-net
         // force path).
-        self.ctl_note_deposit(base);
+        self.in_scope_of(at, |sim| sim.ctl_note_deposit(base));
         let stored = self.signal_table[id].clone();
         self.forced_signals.insert(id, stored);
         self.keep_piece_values(id, &pieces, vals, own, &fresh);
@@ -2545,7 +2819,7 @@ impl Simulator {
     fn settle_self_reading_pieces(
         &mut self,
         id: usize,
-        base: &Expression,
+        (base, at): (&Expression, Option<&Option<String>>),
         pieces: &[PartialForcePiece],
         bits: &[Option<(usize, u32)>],
         vals: &mut [Option<Value>],
@@ -2583,7 +2857,7 @@ impl Simulator {
             if merged == self.signal_table[id] {
                 return;
             }
-            self.assign_value(base, &merged);
+            self.in_scope_of(at, |sim| sim.assign_value(base, &merged));
         }
     }
 

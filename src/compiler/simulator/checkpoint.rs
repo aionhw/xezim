@@ -92,7 +92,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // Simulator::untracked_override_write and the release_* counters.
 // §30.7: PathRt::pulse_limits, PathRt::pulse_style and ModulePaths::pulsed.
 // §8.14: ClassMemberNames::hidden_colls.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4e";
+// §10.6.2: Simulator::pending_repin_ids.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x4f";
 
 #[derive(Default)]
 struct Session {
@@ -1817,6 +1818,7 @@ checkpoint_state!(
     pending_observed,
     pending_reactive,
     pending_release_ids,
+    pending_repin_ids,
     persisted_method_context_hash,
     pid_src_file,
     plain_class_types,

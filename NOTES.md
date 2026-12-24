@@ -265,6 +265,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   whole unpacked struct, replaces a part force, and a later part force replaces
   it on its own bits only. A procedural `assign` below a force from C drives
   the signal again at the release (§10.6.1, §10.6.2, §38.34).
+- A force from `vpi_put_value` of a bit, a range or a packed struct member
+  holds those bits only, and its release gives back those bits only, under each
+  name of a port-connected net (§10.6.2, §23.3.3.7, §38.34, #2547). It held
+  the whole signal, and its release ended every force of it. A bit of a 2-state
+  variable forced so to `x` or `z` holds 0 (§6.11).
+- A force or `release` of part of a net made in a clocked block, or while the
+  design settles (in `always_comb`, or in a function a continuous assignment
+  calls), leaves the other bits to the drivers (§10.6.2). They kept the value
+  they had.
+- A force of part of a net that is updated while a task with a local variable of
+  the net's name runs writes the net. It wrote the local (§10.6.2).
 - A force or procedural `assign` whose expression calls a function that stores
   a variable runs to its end. It overflowed the stack or hung (§10.6.1,
   §10.6.2).

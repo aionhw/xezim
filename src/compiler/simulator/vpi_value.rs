@@ -743,16 +743,9 @@ pub unsafe extern "C" fn vpi_put_value(
             if sim.vpi_cb_mask != 0 {
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
-            // Release: lift the force and trigger settle. A handle to some
-            // bits leaves a `force` of the others alone.
-            if h.kind == VpiKind::Slice {
-                sim.forced_signals.remove(&sig_id);
-            } else {
-                lift_net_force(sim, sig_id);
-            }
+            let target = PutTarget::new(h);
             // Drop the deposited contribution on this port or selected bits.
             if !sim.sticky_net_deposits.is_empty() {
-                let target = PutTarget::new(h);
                 let peers = vpi_api::port_net_peers(sim, sig_id);
                 for &id in peers.as_deref().unwrap_or(std::slice::from_ref(&sig_id)) {
                     let changed = if let Some((lsb, width)) = target.slice {
@@ -766,6 +759,24 @@ pub unsafe extern "C" fn vpi_put_value(
                         sim.redrive_released_signal(id);
                     }
                 }
+            }
+            // §10.6.2: the release of a select lifts those bits only, under
+            // each name of the net. One that leaves no bit forced, of a
+            // signal nothing forced or of a net nothing drives, goes on
+            // below as a release of the whole signal.
+            let part = target
+                .slice
+                .and_then(|slice| sim.c_release_bits(sig_id, slice));
+            if part == Some(false) {
+                sim.redrive_released_signal(sig_id);
+                sim.dirty_any = true;
+                return std::ptr::null_mut();
+            }
+            // Release: lift the force and trigger settle.
+            if part.is_none() {
+                lift_net_force(sim, sig_id);
+            } else {
+                forget_force(sim, sig_id);
             }
             // Re-evaluate the continuous drivers of the released net.
             sim.redrive_released_signal(sig_id);
@@ -844,7 +855,14 @@ pub unsafe extern "C" fn vpi_put_value(
             deposit_target(sim, target, value, sticky);
             return std::ptr::null_mut();
         }
-        let Some(value) = target.splice(sim, value) else {
+        // §10.6.2: a force of a select holds those bits only: the value to
+        // publish is the signal's, with those bits forced.
+        let part = match target.slice {
+            Some(slice) if !is_packed_id(sig_id) => sim.c_force_bits(sig_id, slice, &value),
+            _ => None,
+        };
+        let whole = part.is_none();
+        let Some(value) = part.or_else(|| target.splice(sim, value)) else {
             return std::ptr::null_mut();
         };
         if is_packed_id(sig_id) {
@@ -861,7 +879,7 @@ pub unsafe extern "C" fn vpi_put_value(
         } else {
             value
         };
-        if h.kind != VpiKind::Slice {
+        if whole {
             lift_net_force(sim, sig_id);
             sim.force_active_ids.insert(sig_id);
         }
@@ -911,6 +929,11 @@ pub(super) fn lift_net_force(sim: &mut Simulator, id: usize) {
             sim.release_override(Some((&name, Some(peer))));
         }
     }
+    forget_force(sim, id);
+}
+
+/// Lift the force on signal `id`, whole or in part, with its records.
+fn forget_force(sim: &mut Simulator, id: usize) {
     sim.unforce_cell(id);
     sim.partial_forces.remove(&id);
     sim.force_active_ids.remove(&id);
