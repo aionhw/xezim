@@ -4609,9 +4609,9 @@ impl Simulator {
     /// Always emits a one-line `[COV]` summary when at least one assertion
     /// site fired or one covergroup instance was sampled. When the env var
     /// `XEZIM_COV_DB` is set (or the default `xezim_cov.json` path is
-    /// writable AND there is data to record), writes a JSON coverage
-    /// database with per-site assertion counts and per-coverpoint /
-    /// per-cross hit sets + sample totals.
+    /// writable AND there is data to record), writes a native JSON coverage
+    /// database, or UCIS 1.0 XML for a `.xml` / `.ucis` path, with per-site
+    /// assertion counts and per-coverpoint / per-cross hit sets + sample totals.
     pub(super) fn emit_coverage_summary(&self) {
         let n_assert_sites = self.assertion_stats.len();
         let mut tot_pass = 0u64;
@@ -4774,7 +4774,26 @@ impl Simulator {
             json.push_str(&code);
         }
         json.push_str("\n}\n");
-        match std::fs::write(&db_path, &json) {
+        let xml = db_path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| matches!(ext.to_ascii_lowercase().as_str(), "xml" | "ucis"));
+        let data = if xml {
+            match crate::ucis::coverage_json_to_xml(&json, "xezim") {
+                Ok(xml) => xml,
+                Err(e) => {
+                    eprintln!(
+                        "[COV] warning: could not serialize UCIS XML {}: {}",
+                        db_path.display(),
+                        e
+                    );
+                    return;
+                }
+            }
+        } else {
+            json
+        };
+        match std::fs::write(&db_path, data) {
             Ok(()) => chatter!("[COV] wrote coverage DB to {}", db_path.display()),
             Err(e) => eprintln!("[COV] warning: could not write {}: {}", db_path.display(), e),
         }

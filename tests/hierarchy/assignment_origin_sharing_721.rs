@@ -86,13 +86,10 @@ fn statement_coverage_counts_the_assignments_of_every_instance() {
     let lines: Vec<&str> = stdout.lines().filter(|l| l.starts_with("T|")).collect();
     assert_eq!(lines, EXPECTED, "{stdout}");
     let json = std::fs::read_to_string(dir.join("cov.json")).unwrap_or_default();
+    let root: serde_json::Value =
+        serde_json::from_str(&json).unwrap_or_else(|e| panic!("invalid coverage JSON: {e}: {json}"));
     // Per instance: `m0` saw three changes of its input, `m1` two. Lines of
     // `SRC` (the raw string starts with an empty line).
-    let assign = |line: u32, count: u32| {
-        format!(
-            "{{\"file\": \"t.sv\", \"line\": {line}, \"kind\": \"assign\", \"count\": {count}}}"
-        )
-    };
     for (scope, unit, rows) in [
         ("top", "top", vec![(20, 9)]),
         ("top.m0", "mid", vec![(11, 3)]),
@@ -102,16 +99,27 @@ fn statement_coverage_counts_the_assignments_of_every_instance() {
         ("top.m1.a", "unit", vec![(3, 2), (5, 2), (6, 4), (7, 2)]),
         ("top.m1.b", "unit", vec![(3, 2), (5, 2), (6, 4), (7, 2)]),
     ] {
-        let head = format!("\"scope\": \"{scope}\",\n        \"design_unit\": \"{unit}\"");
-        let at = json
-            .find(&head)
+        let entry = root["code_coverage"]["scopes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|entry| {
+                entry["scope"].as_str() == Some(scope)
+                    && entry["design_unit"].as_str() == Some(unit)
+            })
             .unwrap_or_else(|| panic!("no scope {scope}: {json}"));
-        let entry = &json[at..];
-        let entry = &entry[..entry.find("]\n").unwrap_or(entry.len())];
+        let statements = entry["statements"].as_array().unwrap_or_else(|| {
+            panic!("no statements for {scope}: {entry}");
+        });
         for (line, count) in rows {
             assert!(
-                entry.contains(&assign(line, count)),
-                "{scope} line {line}: {entry}"
+                statements.iter().any(|row| {
+                    row["file"].as_str() == Some("t.sv")
+                        && row["line"].as_u64() == Some(line as u64)
+                        && row["kind"].as_str() == Some("assign")
+                        && row["count"].as_u64() == Some(count as u64)
+                }),
+                "{scope} line {line}: {statements:?}"
             );
         }
     }

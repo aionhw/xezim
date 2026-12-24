@@ -83,6 +83,7 @@ pub mod intra_delay;
 pub mod should_fail_lint;
 pub mod static_array_bounds;
 pub mod type_lint;
+pub mod ucis;
 
 use xezim_core::elaborate;
 
