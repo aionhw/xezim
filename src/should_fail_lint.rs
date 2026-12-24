@@ -375,6 +375,9 @@ fn check_unit<'a>(
     check_assignment_ops_in_proc_and_events(u.name, u.items, elab, errs);
     check_replication_legality(u.name, u.items, elab, errs);
     check_part_select_legality(u.name, u.items, elab, errs);
+    check_lvalue_concat_legality(u.name, u.items, elab, errs);
+    check_type_reference_relational(u.name, u.items, elab, errs);
+    check_constant_param_syscalls(u.name, u.items, elab, errs);
     if u.elaborated {
         check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
     }
@@ -3226,6 +3229,240 @@ fn check_part_select_legality(
                 for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs));
             }
             _ => {}
+        }
+    }
+}
+
+/// §10.9/§11.4.12.1: an assignment left-hand side may not be a bit-/part-select
+/// of a concatenation, and may not be a concatenation that includes a string
+/// (strings are variable-length, so cannot be an assignment target). The runtime
+/// accepts both, so reject them here.
+fn check_lvalue_concat_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut strings = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            if matches!(
+                d.data_type,
+                DataType::Simple {
+                    kind: SimpleType::String,
+                    ..
+                }
+            ) {
+                for decl in &d.declarators {
+                    strings.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    fn is_string(e: &Expression, strings: &std::collections::HashSet<String>) -> bool {
+        match &e.kind {
+            ExprKind::StringLiteral(_) => true,
+            ExprKind::Ident(h) => {
+                h.root.is_none()
+                    && h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && strings.contains(&h.path[0].name.name)
+            }
+            ExprKind::Paren(x) => is_string(x, strings),
+            _ => false,
+        }
+    }
+    // Given an lvalue expression, returns a message describing the illegal
+    // construct if the lvalue contains one (scanning top-down, innermost wins
+    // only if it also contains one).
+    fn lv_error(
+        e: &Expression,
+        strings: &std::collections::HashSet<String>,
+    ) -> Option<&'static str> {
+        match &e.kind {
+            // A part-/bit-select of a concatenation: `{a,b}[3:2]` / `{a,b}[3]`.
+            // A single-bit select is a RangeSelect whose left==right constant.
+            ExprKind::RangeSelect(rd) => {
+                if matches!(rd.expr.kind, ExprKind::Concatenation(_)) {
+                    return Some(
+                        "a bit-/part-select of a concatenation cannot be an assignment \
+                         target (LRM 1800-2023 §10.9)",
+                    );
+                }
+                None
+            }
+            // A concatenation of which at least one operand is a string.
+            ExprKind::Concatenation(elts) => {
+                if elts.iter().any(|x| is_string(x, strings)) {
+                    Some(
+                        "a concatenation that contains a string cannot be an assignment \
+                         target (strings are variable-length, LRM 1800-2023 §6.16)",
+                    )
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+    fn walk_stmt(
+        stmt: &Statement,
+        owner: &str,
+        elab: &ElaboratedModule,
+        strings: &std::collections::HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        if let StatementKind::BlockingAssign { lvalue, rvalue }
+        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
+        {
+            if let Some(msg) = lv_error(lvalue, strings) {
+                errs.push(xezim_core::elaborate::span_error_of(elab, lvalue.span, owner, msg));
+            } else {
+                let _ = rvalue;
+            }
+        }
+        if let StatementKind::ProceduralContinuous(
+            xezim_core::ast::stmt::ProceduralContinuous::Assign { lvalue, rvalue },
+        ) = &stmt.kind
+        {
+            if let Some(msg) = lv_error(lvalue, strings) {
+                errs.push(xezim_core::elaborate::span_error_of(elab, lvalue.span, owner, msg));
+            } else {
+                let _ = rvalue;
+            }
+        }
+        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, strings, errs));
+    }
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => walk_stmt(&a.stmt, owner, elab, &strings, errs),
+            ModuleItem::InitialConstruct(i) => walk_stmt(&i.stmt, owner, elab, &strings, errs),
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    if let Some(msg) = lv_error(l, &strings) {
+                        errs.push(xezim_core::elaborate::span_error_of(elab, l.span, owner, msg));
+                    }
+                    let _ = r;
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §v6.23: the type operator `type(T)` produces a *type*, so only equality and
+/// inequality operators may be applied to it; a relational operator like `<`,
+/// `>`, `<=`, `>=` is illegal on a type reference.
+fn check_type_reference_relational(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
+        // `type(T)` is represented as the internal marker call `$__xz_type_op`.
+        let is_type_ref = |e: &Expression| {
+            matches!(e.kind, ExprKind::TypeLiteral(_))
+                || matches!(&e.kind, ExprKind::SystemCall(sc) if sc.name == "$__xz_type_op")
+        };
+        if let ExprKind::Binary { op, left, right } = &e.kind {
+            let relational = matches!(
+                op,
+                BinaryOp::Lt | BinaryOp::Leq | BinaryOp::Gt | BinaryOp::Geq
+            );
+            if relational && (is_type_ref(left) || is_type_ref(right)) {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    elab,
+                    e.span,
+                    owner,
+                    "a type reference `type(T)` can be compared only for equality/inequality, \
+                     not with a relational operator (LRM 1800-2023 §6.23)",
+                ));
+            }
+        }
+    };
+    for it in items {
+        match it {
+            ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) => {
+                if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
+                    for a in assignments {
+                        if let Some(init) = &a.init {
+                            for_each_expr(init, &mut |x| scan(x, owner, errs));
+                        }
+                    }
+                }
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for decl in &d.declarators {
+                    if let Some(init) = &decl.init {
+                        for_each_expr(init, &mut |x| scan(x, owner, errs));
+                    }
+                }
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    for_each_expr(l, &mut |x| scan(x, owner, errs));
+                    for_each_expr(r, &mut |x| scan(x, owner, errs));
+                }
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                for_each_stmt_expr(&a.stmt, &mut |x| scan(x, owner, errs));
+            }
+            ModuleItem::InitialConstruct(i) => {
+                for_each_stmt_expr(&i.stmt, &mut |x| scan(x, owner, errs));
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §6.20.2: a parameter value is a constant expression. `$stacktrace` (and a
+/// few other system functions) are run-time-only and not constant, so calling
+/// one to initialize a parameter is illegal. `$sformatf` with constant \
+/// arguments is legal and is NOT flagged.
+fn check_constant_param_syscalls(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    // System functions whose result depends on run-time state and so can never
+    // appear in a constant expression.
+    const NONCONST: &[&str] = &[
+        "stacktrace",
+        "time",
+        "stime",
+        "realtime",
+        "random",
+        "urandom",
+        "fopen",
+        "fgetc",
+        "fgets",
+        "readmemb",
+    ];
+    let scan = |e: &Expression, owner: &str, errs: &mut Vec<String>| {
+        if let ExprKind::SystemCall(sc) = &e.kind {
+            let plain = sc.name.trim_start_matches('$');
+            if NONCONST.iter().any(|n| n.eq_ignore_ascii_case(plain)) {
+                errs.push(xezim_core::elaborate::span_error_of(
+                    elab,
+                    e.span,
+                    owner,
+                    "this system function is not constant and cannot initialize a \
+                     parameter (LRM 1800-2023 §6.20.2/§20.17.2)",
+                ));
+            }
+        }
+    };
+    for it in items {
+        if let ModuleItem::ParameterDeclaration(p) | ModuleItem::LocalparamDeclaration(p) = it {
+            if let xezim_core::ast::decl::ParameterKind::Data { assignments, .. } = &p.kind {
+                for a in assignments {
+                    if let Some(init) = &a.init {
+                        for_each_expr(init, &mut |x| scan(x, owner, errs));
+                    }
+                }
+            }
         }
     }
 }
