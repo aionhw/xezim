@@ -2455,7 +2455,6 @@ impl Simulator {
             && self.value_trace_ids.is_none()
             && !self.dump_dirty_active
             && self.active_force_exprs.is_empty()
-            && self.signal_inline_bits.is_empty()
             && !(self.event_measure && !self.armed_edge)
             && !self.in_edge_block
             && !self.in_edge_cont

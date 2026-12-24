@@ -3372,6 +3372,11 @@ pub struct Simulator {
     #[cfg(feature = "jit")]
     #[serde(skip)]
     jit_shared: jit_runtime::JitShared,
+    /// On-demand compilation allocates `signal_inline_bits` at its first
+    /// batch, not at elaboration (`alloc_inline_mirror`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_mirror_deferred: bool,
     /// True for blocks eligible for parallel execution (no StmtFallback).
     edge_block_parallel: Vec<bool>,
     /// Per-edge-block partition / core assignment. Indexed by edge_block

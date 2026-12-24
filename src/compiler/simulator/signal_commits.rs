@@ -1343,6 +1343,7 @@ impl Simulator {
             && !self.dump_dirty_active
         {
             // During clean settle, check quiet bits and the compact waiter list.
+            self.refresh_mirror_entry(id, premirrored);
             if (self.quiet_bits[id >> 6] >> (id & 63)) & 1 != 0 {
                 return;
             }
@@ -1359,9 +1360,11 @@ impl Simulator {
                 && !self.dump_dirty_active
                 && self.active_force_exprs.is_empty()
                 && self.proc_assign_exprs.is_empty()
-                && (premirrored || self.signal_inline_bits.is_empty())
                 && !(self.event_measure && !self.armed_edge)
             {
+                // The plane mirror (native code reads it) is the only
+                // observer a quiet signal has.
+                self.refresh_mirror_entry(id, premirrored);
                 if self.profile_report {
                     self.prof_quiet_stores += 1;
                 }
@@ -1384,14 +1387,24 @@ impl Simulator {
                 || self.dump_dirty_active
                 || !self.active_force_exprs.is_empty()
                 || !self.proc_assign_exprs.is_empty()
-                || (!premirrored && !self.signal_inline_bits.is_empty())
                 || (self.event_measure && !self.armed_edge);
             if !edge && !armed && !global {
+                self.refresh_mirror_entry(id, premirrored);
                 return;
             }
             (edge, armed)
         };
         self.after_signal_write_observed(id, premirrored, edge_sidecar, armed_sidecar, changed);
+    }
+
+    /// Bring the signal's `signal_inline_bits` entry up to date after a
+    /// write that did not (`premirrored` false); nothing without a mirror.
+    #[inline(always)]
+    fn refresh_mirror_entry(&mut self, id: usize, premirrored: bool) {
+        if !premirrored && id < self.signal_inline_bits.len() {
+            let (v, x) = self.signal_table[id].raw_bits();
+            self.signal_inline_bits[id] = [v, x];
+        }
     }
 
     #[inline]

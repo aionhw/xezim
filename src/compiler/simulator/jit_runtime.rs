@@ -104,6 +104,29 @@ impl Simulator {
                 }
             }
         }
+        // A whole store to an inline integral signal changes the planes in
+        // place and reports the write as the two-state executor's stores do
+        // (`ts_store_xz`): the mirror, the dirty mark and the write observer,
+        // without building a `Value` and running every hook of `write_sig!`.
+        // The cases that need those hooks (`--warn-x`, a value trace, a
+        // forced target) keep the full path, as the two-state executor
+        // leaves them to the VM.
+        if w == sig_w
+            && !forced
+            && !self.warn_x
+            && self.value_trace_ids.is_none()
+            && self.soa_read_ok.get(id).copied().unwrap_or(false)
+        {
+            let (v, x) = (val_bits & mask, xz_bits & mask);
+            if let Some((ov, ox)) = self.signal_table[id].inline_planes() {
+                self.signal_table[id].set_inline_planes(v, x);
+                self.sync_mirror(id);
+                self.mark_dirty_id(id);
+                self.table_modified = true;
+                self.after_signal_write_premirrored_masked(id, (v ^ ov) | (x ^ ox));
+                return;
+            }
+        }
         let mut new_val = Value::from_inline(val_bits & mask, xz_bits & mask, w);
         if w != sig_w {
             new_val = new_val.resize(sig_w);
@@ -2891,6 +2914,20 @@ impl Simulator {
             return;
         };
         let start = std::time::Instant::now();
+        // The first batch brings up the plane mirror native code reads,
+        // from the signals as they stand (`alloc_inline_mirror`).
+        if std::mem::take(&mut self.jit_mirror_deferred) {
+            self.alloc_inline_mirror();
+            for (h, v) in self.signal_has_xz.iter_mut().zip(&self.signal_table) {
+                *h = u8::from(v.has_xz());
+            }
+            if !self.signal_inline_bits.is_empty() {
+                jm.set_inline_bits_storage(
+                    self.signal_inline_bits.as_ptr() as u64,
+                    self.signal_inline_bits.len() as u32,
+                );
+            }
+        }
         let xz_ptr = self.signal_has_xz.as_ptr() as u64;
         let xz_len = self.signal_has_xz.len() as u32;
         let real = self.jit_hot_real;

@@ -451,6 +451,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   code was 16% slower than the VM there and is now 5% faster, and its
   compile batch takes 14 ms instead of 0.5 s. `XEZIM_JIT_SHARE=0` compiles
   each block separately.
+- Under `XEZIM_JIT=1`, stores cost what they cost without the JIT until
+  native code needs them to cost more. The plane mirror that native code
+  reads is allocated at the first on-demand compile batch, not at
+  elaboration, so a run where no block gets hot keeps no mirror (it cost the
+  delay-loop bench 2% per event). Once it exists, a store to a signal with
+  no edge-block reader or waiter refreshes it and stops there instead of
+  taking the full write-observer path. A native whole store to an inline
+  integral signal updates the signal in place, as the two-state executor's
+  stores do, instead of building a `Value` for `write_sig!` (about 6% fewer
+  instructions per event on the integer-block bench).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).
