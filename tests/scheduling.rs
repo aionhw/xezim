@@ -852,3 +852,5 @@ mod sampled_procedural_preponed;
 
 #[path = "scheduling/elaboration_runtime.rs"]
 mod elaboration_runtime;
+#[path = "scheduling/lean_fsm_resume.rs"]
+mod lean_fsm_resume;
