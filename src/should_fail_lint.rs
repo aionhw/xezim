@@ -379,6 +379,7 @@ fn check_unit<'a>(
     check_type_reference_relational(u.name, u.items, elab, errs);
     check_constant_param_syscalls(u.name, u.items, elab, errs);
     check_inside_legality(u.name, u.items, elab, errs);
+    check_misc_legality(u.name, u.items, elab, errs);
     if u.elaborated {
         check_port_actuals(elab, u.name, modules_by_name, u.items, errs);
     }
@@ -3594,6 +3595,176 @@ fn check_inside_legality(
                 for (l, r) in &ca.assignments {
                     for_each_expr(l, &mut |x| scan(x, owner, errs));
                     for_each_expr(r, &mut |x| scan(x, owner, errs));
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// §11.4.13 / §7.8: whole-unpacked-array equivalence requires equal element
+/// types, so `int[3] == byte[3]` and `sel ? int[3] : byte[3]` are illegal;
+/// and §11.4.14.3: the source of a streaming-concatenation unpack must be of
+/// a bit-stream type, so `{>>{x,y}} = real` is illegal. All accepted by the
+/// runtime, so reject them here.
+fn check_misc_legality(
+    owner: &str,
+    items: &[ModuleItem],
+    elab: &ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    // Element-type fingerprint for a data type (used to compare array element
+    // types); unpacked-array declarations carry the element type directly.
+    fn elem_key(dt: &DataType) -> String {
+        match dt {
+            DataType::IntegerVector { kind, signing, .. } => {
+                format!("intvec:{kind:?}:{signing:?}")
+            }
+            DataType::IntegerAtom { kind, signing, .. } => {
+                format!("intatom:{kind:?}:{signing:?}")
+            }
+            DataType::Real { .. } => "real".to_string(),
+            DataType::Simple { kind, .. } => format!("simple:{kind:?}"),
+            other => format!("{other:?}"),
+        }
+    }
+    // Map unqualified ident -> element-type key, only for unpacked arrays.
+    let mut unpacked_elem: std::collections::HashMap<String, String> =
+        std::collections::HashMap::new();
+    let mut real_names = std::collections::HashSet::new();
+    for it in items {
+        if let ModuleItem::DataDeclaration(d) = it {
+            for decl in &d.declarators {
+                if !decl.dimensions.is_empty() {
+                    unpacked_elem.insert(decl.name.name.clone(), elem_key(&d.data_type));
+                }
+                if matches!(d.data_type, DataType::Real { .. }) {
+                    real_names.insert(decl.name.name.clone());
+                }
+            }
+        }
+    }
+    fn ident(e: &Expression) -> Option<&str> {
+        match &e.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                Some(h.path[0].name.name.as_str())
+            }
+            ExprKind::Paren(x) => ident(x),
+            _ => None,
+        }
+    }
+    // Walk every statement-shaped construct for the checks above.
+    fn walk_stmt(
+        stmt: &Statement,
+        owner: &str,
+        elab: &ElaboratedModule,
+        unpacked_elem: &std::collections::HashMap<String, String>,
+        real_names: &std::collections::HashSet<String>,
+        errs: &mut Vec<String>,
+    ) {
+        // `{>>{x,y}} = <real>` and `{<<slice {..}} = `<real>.
+        if let StatementKind::BlockingAssign { lvalue, rvalue }
+        | StatementKind::NonblockingAssign { lvalue, rvalue, .. } = &stmt.kind
+        {
+            if matches!(lvalue.kind, ExprKind::StreamOp(_)) {
+                if let Some(n) = ident(rvalue) {
+                    if real_names.contains(n) {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            rvalue.span,
+                            owner,
+                            "the source of a streaming-concatenation unpack must be of a \
+                             bit-stream type; a real is not (LRM 1800-2023 §11.4.14.3)",
+                        ));
+                    }
+                }
+            }
+            for_each_expr(rvalue, &mut |x| check_expr_node(x, owner, elab, unpacked_elem, errs));
+        }
+        if let StatementKind::Expr(e) = &stmt.kind {
+            for_each_expr(e, &mut |x| check_expr_node(x, owner, elab, unpacked_elem, errs));
+        }
+        for_each_child_stmt(stmt, &mut |s| walk_stmt(s, owner, elab, unpacked_elem, real_names, errs));
+    }
+    fn check_expr_node(
+        e: &Expression,
+        owner: &str,
+        elab: &ElaboratedModule,
+        unpacked_elem: &std::collections::HashMap<String, String>,
+        errs: &mut Vec<String>,
+    ) {
+        let report = |a: &str, b: &str, owner: &str, errs: &mut Vec<String>| {
+            let ea = unpacked_elem.get(a);
+            let eb = unpacked_elem.get(b);
+            if let (Some(ea), Some(eb)) = (ea, eb) {
+                if ea != eb {
+                    errs.push(xezim_core::elaborate::span_error_of(
+                        elab,
+                        e.span,
+                        owner,
+                        "whole unpacked arrays of different element types cannot be compared \
+                         or selected between in a conditional (LRM 1800-2023 §7.8)",
+                    ));
+                }
+            }
+        };
+        match &e.kind {
+            ExprKind::Binary { op, left, right } => {
+                if matches!(op, BinaryOp::Eq | BinaryOp::Neq) {
+                    if let (Some(la), Some(ra)) = (ident(left), ident(right)) {
+                        report(la, ra, owner, errs);
+                    }
+                }
+            }
+            ExprKind::Conditional {
+                condition: _,
+                then_expr,
+                else_expr,
+            } => {
+                if let (Some(ta), Some(ea)) = (ident(then_expr), ident(else_expr)) {
+                    report(ta, ea, owner, errs);
+                }
+            }
+            _ => {}
+        }
+    }
+    for it in items {
+        match it {
+            ModuleItem::AlwaysConstruct(a) => walk_stmt(
+                &a.stmt,
+                owner,
+                elab,
+                &unpacked_elem,
+                &real_names,
+                errs,
+            ),
+            ModuleItem::InitialConstruct(i) => walk_stmt(
+                &i.stmt,
+                owner,
+                elab,
+                &unpacked_elem,
+                &real_names,
+                errs,
+            ),
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    if matches!(l.kind, ExprKind::StreamOp(_)) {
+                        if let Some(n) = ident(r) {
+                            if real_names.contains(n) {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    elab,
+                                    r.span,
+                                    owner,
+                                    "the source of a streaming-concatenation unpack must be of \
+                                     a bit-stream type; a real is not (LRM 1800-2023 §11.4.14.3)",
+                                ));
+                            }
+                        }
+                    }
+                    check_expr_node(r, owner, elab, &unpacked_elem, errs);
+                    check_expr_node(l, owner, elab, &unpacked_elem, errs);
                 }
             }
             _ => {}
