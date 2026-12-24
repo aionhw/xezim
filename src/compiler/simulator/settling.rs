@@ -100,8 +100,11 @@ impl Simulator {
         // A `release` executed inside the pass (by a level-sensitive block
         // evaluated as a comb entry) could not re-drive its net because the
         // entry table was taken out: do it now and settle again until quiet.
+        // The settle after a process's store puts off the continuous
+        // assignments, the net's drivers among them, and keeps only those
+        // whose inputs changed: the full settle after it re-drives the net.
         let mut rounds = 0;
-        while !self.pending_release_ids.is_empty() && rounds < 8 {
+        while !self.pending_release_ids.is_empty() && rounds < 8 && !self.proc_settle_defer {
             rounds += 1;
             let ids = std::mem::take(&mut self.pending_release_ids);
             for id in ids {

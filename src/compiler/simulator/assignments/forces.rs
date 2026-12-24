@@ -697,6 +697,69 @@ impl Simulator {
         self.dirty_any = true;
     }
 
+    /// The names of the net `id` belongs to (§23.3.3.7) when a force holds
+    /// it under one of them; empty for a variable or a net nothing forces.
+    pub(in crate::compiler::simulator) fn forced_net_names(&mut self, id: usize) -> Rc<[usize]> {
+        let names = crate::compiler::simulator::vpi_api::port_net_peers(self, id)
+            .unwrap_or_else(|| {
+                let net = self.module.nets.contains(self.name_for_id(id))
+                    || self.net_undriven_value(id).is_some();
+                net.then_some(id).into_iter().collect()
+            });
+        if names.iter().any(|n| self.forced_signals.contains_key(n)) {
+            names
+        } else {
+            Rc::from([])
+        }
+    }
+
+    /// §10.6.2, §38.34: after a release from C of a net that a force held,
+    /// give each of its `names` (`forced_net_names`) the value of its
+    /// drivers, or the undriven value when it has none (§6.6.1), at once. A name
+    /// re-driven while another was still forced took the forced value, so
+    /// the drivers of every name run, in order, until a pass changes
+    /// nothing: one pass per name at most.
+    pub(in crate::compiler::simulator) fn redrive_net_names(&mut self, names: &[usize]) {
+        // A settle has the entry table taken out, so a driven net looks
+        // undriven here; `pending_release_ids` re-drives it after the pass.
+        if self.settling {
+            return;
+        }
+        for &name in names {
+            if !self.forced_signals.contains_key(&name)
+                && let Some(value) = self.net_undriven_value(name)
+            {
+                write_sig!(self, name, value);
+                self.mark_dirty_id(name);
+                self.dirty_any = true;
+            }
+        }
+        if self.in_edge_block || self.comb_entries.is_empty() {
+            return;
+        }
+        for _ in 0..names.len() {
+            let mut changed = false;
+            for &name in names {
+                if self.forced_signals.contains_key(&name) {
+                    continue;
+                }
+                let before = self.signal_table[name].clone();
+                let drivers: Vec<CombEntry> = self
+                    .comb_writers_of(name)
+                    .into_iter()
+                    .map(|eidx| self.comb_entries[eidx].clone())
+                    .collect();
+                for entry in &drivers {
+                    self.eval_released_comb_entry(entry);
+                }
+                changed |= self.signal_table[name] != before;
+            }
+            if !changed {
+                break;
+            }
+        }
+    }
+
     /// The value of net `id` when no continuous assignment drives it: `z`,
     /// or the 0 or 1 of a tri0 or tri1 (§6.6.1). `None` when something
     /// drives it, or when `id` is a variable.

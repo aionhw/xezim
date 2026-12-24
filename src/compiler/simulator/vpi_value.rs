@@ -743,6 +743,10 @@ pub unsafe extern "C" fn vpi_put_value(
             if sim.vpi_cb_mask != 0 {
                 sim.vpi_queue_release(vpi_cb::CB_RELEASE, Some(sig_id));
             }
+            let names = match h.kind {
+                VpiKind::Slice => Rc::from([]),
+                _ => sim.forced_net_names(sig_id),
+            };
             // Release: lift the force and trigger settle. A handle to some
             // bits leaves a `force` of the others alone.
             if h.kind == VpiKind::Slice {
@@ -774,6 +778,7 @@ pub unsafe extern "C" fn vpi_put_value(
             // blocks whose clock/data/output depends on the released signal.
             sim.invalidate_edge_blocks_for_release(Some(sig_id));
             sim.dirty_any = true;
+            sim.redrive_net_names(&names);
             sim.resume_proc_assign(sig_id);
             return std::ptr::null_mut();
         }
