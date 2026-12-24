@@ -190,11 +190,20 @@ fn interface_targets_and_parents() {
         &[("t.sv", &format!("{i}{t}"))],
         "more than once",
     );
-    let parent = "interface p; int y; c #(1, 2, 3) u (.y(y)); endinterface
+    // §25.3: check the illegal module separately so it cannot mask §23.10.2.
+    let parent = "interface p; int y; c u (.y(y)); endinterface
+module t; p n (); endmodule\n";
+    rejected(
+        "iface_module",
+        &[("t.sv", &format!("{CHILD}{parent}"))],
+        "module instantiation of 'c' inside interface 'p'",
+    );
+    let iface = "interface c #(parameter int A = 0, B = 0); endinterface\n";
+    let parent = "interface p; c #(1, 2, 3) u (); endinterface
 module t; p n (); endmodule\n";
     rejected(
         "iface_parent",
-        &[("t.sv", &format!("{CHILD}{parent}"))],
+        &[("t.sv", &format!("{iface}{parent}"))],
         "accepts 2",
     );
     let parent = "program p; int y; c #(1, 2, 3) u (.y(y)); endprogram
@@ -420,4 +429,18 @@ fn no_strict_accepts_a_mixed_list() {
         assert!(ok, "rejected:\n{text}");
         assert!(text.contains("y=3"), "{text}");
     }
+}
+
+/// §23.10.1: an array element cannot override a sibling instance.
+#[test]
+fn defparam_cannot_cross_instance_array_elements() {
+    rejected(
+        "defparam_array_sibling",
+        &[(
+            "t.sv",
+            "module c #(parameter P=0); defparam t.u[1].P=5; endmodule
+module t; c u[1:0](); endmodule",
+        )],
+        "outside the generate block / array of instances",
+    );
 }

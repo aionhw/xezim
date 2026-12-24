@@ -19,7 +19,7 @@ module t23g;
   defparam m2.g.gl.P = 9, m2.g.gl.Q = 90;  // into generate scope, list
   leaf #(.P(3)) prec();
   defparam prec.P = 33;             // defparam wins over instance override
-  defparam m1.l2.P = 41;            // higher-level defparam wins over the one in mid
+  defparam m1.l2.P = 41;            // last defparam in source order wins
   leaf dep();
   defparam dep.P = 100;             // Q recomputed from overridden P
 endmodule

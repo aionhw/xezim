@@ -16,13 +16,37 @@ fn c23_10_1_defparam() {
         Order::Exact,
         &[
             "T|t23g.m1.l|P=7 Q=8",
-            "T|t23g.m1.l2|P=40 Q=41",
+            // §23.10.1: in one file the last defparam in source order wins.
+            "T|t23g.m1.l2|P=41 Q=42",
             "T|t23g.m2.l|P=8 Q=9",
             "T|t23g.m2.l2|P=40 Q=41",
             "T|t23g.m2.g.gl|P=9 Q=90",
             "T|t23g.prec|P=33 Q=34",
             "T|t23g.dep|P=100 Q=101",
         ],
+        &[],
+    );
+}
+
+/// §23.10.1: reversing the declarations makes the child override last.
+#[test]
+fn c23_10_1_defparam_child_last() {
+    check(
+        "defparam_child_last",
+        r#"module top;
+             mid m1();
+             defparam m1.l2.P = 41;
+           endmodule
+           module mid;
+             leaf l2();
+             defparam l2.P = 40;
+           endmodule
+           module leaf #(parameter P=1, Q=P+1);
+             initial #1 $display("T|%m|P=%0d Q=%0d", P, Q);
+           endmodule"#,
+        "top",
+        Order::Exact,
+        &["T|top.m1.l2|P=40 Q=41"],
         &[],
     );
 }
