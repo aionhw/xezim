@@ -203,6 +203,17 @@ bug":
   the same either way; `XEZIM_WAITER_INDEX_SHADOW=1` examines all of them
   and stops at a waiter the index would have skipped although its signal
   changed (a write that went unnoticed).
+- `XEZIM_BIT_SENS=0` — wake every combinational reader of a written signal,
+  not only the readers of the bits that changed. `XEZIM_SENS_CHECK=1` keeps
+  the masks and, once each settle converges, runs every reader they skipped
+  again: a reader whose output changes is reported as a stale value
+  (`[SENS-CHECK] stale value at time ...`, naming the reader, the skipped
+  write and both masks) and ends the run. Any other value except `0` names
+  a file that the reports and the run's summary line are appended to, so a
+  whole test suite can share one log. A reader that lists no outputs is
+  compared on the signals it has been seen to write; the summary counts
+  those runs and the ones left with nothing to compare, and names the five
+  readers most often left that way.
 
 If a testbench passes only with one of these set, it has a same-edge race;
 the default matches commercial behavior.

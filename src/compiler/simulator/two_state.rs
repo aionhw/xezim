@@ -2223,9 +2223,37 @@ impl Simulator {
             self.packed_store_value(id, &val);
             return;
         }
+        // In the settle, the chunks the store moves, from the words it
+        // replaces (value and x/z; `set_words` clears x/z and masks the top
+        // word). A bit that was x or z moves whatever its value bit.
+        let mut chg = 0u64;
+        if self.ts_direct_writes {
+            let dw = self.signal_widths[id];
+            let cur = &self.signal_table[id];
+            if !self.ts_diffable(id) {
+                chg = u64::MAX;
+            } else {
+                let mut lo = 0u32;
+                let mut i = 0usize;
+                while lo < dw {
+                    let n = (dw - lo).min(64);
+                    let m = u64::MAX >> (64 - n);
+                    let (ov, ox) = cur.slice_bits_swar(lo as usize, n as usize);
+                    let nv = v.get(i).copied().unwrap_or(0);
+                    chg |= super::bytecode::sig_diff_mask(dw, lo, ((ov ^ nv) | ox) & m);
+                    lo += 64;
+                    i += 1;
+                }
+            }
+        }
         if self.signal_table[id].set_words(v) {
+            // Not measured, or changed without a bit that differs (the
+            // signedness, say): every chunk.
+            if chg == 0 {
+                chg = u64::MAX;
+            }
             if self.ts_direct_writes {
-                self.ts_direct_dirty(id, u64::MAX);
+                self.ts_direct_dirty(id, chg);
             } else if !self.dirty_signals[id] {
                 self.dirty_signals[id] = true;
                 self.dirty_list.push(id);
@@ -2239,19 +2267,41 @@ impl Simulator {
     /// `sig[lo+w-1:lo] = v` for a 65..=128-bit source window: two splices,
     /// one round of change bookkeeping.
     pub(super) fn ts_wide_range_store2(&mut self, id: usize, lo: u32, v: &[u64], w: u32) {
+        // `chg`: the chunks of the signal the store moves (`sig_diff_mask`),
+        // 64 bits of the window at a time. A bit moves when its value bit
+        // differs, or when it was x or z: the splice stores a known bit.
+        let mut chg = 0u64;
+        if self.ts_direct_writes && self.ts_diffable(id) {
+            let dw = self.signal_widths[id];
+            let cur = &self.signal_table[id];
+            let mut off = 0u32;
+            let mut i = 0usize;
+            while off < w {
+                let n = (w - off).min(64);
+                let m = u64::MAX >> (64 - n);
+                let (ov, ox) = cur.slice_bits_swar((lo + off) as usize, n as usize);
+                chg |= super::bytecode::sig_diff_mask(dw, lo + off, ((ov ^ v[i]) | ox) & m);
+                off += 64;
+                i += 1;
+            }
+        }
         if !Self::splice_words(&mut self.signal_table[id], lo, v, w) {
             return;
         }
+        // Not measured, or moved without a bit that differs: every chunk.
+        if chg == 0 {
+            chg = u64::MAX;
+        }
         self.sync_mirror(id);
         if self.ts_direct_writes {
-            self.ts_direct_dirty(id, u64::MAX);
+            self.ts_direct_dirty(id, chg);
         } else if !self.dirty_signals[id] {
             self.dirty_signals[id] = true;
             self.dirty_list.push(id);
             self.dirty_any = true;
         }
         self.table_modified = true;
-        self.after_signal_write_premirrored(id);
+        self.after_signal_write_premirrored_masked(id, chg);
     }
 
     /// Non-blocking twin of `ts_wide_range_store2`.
@@ -4403,12 +4453,25 @@ impl Simulator {
     pub(super) fn ts_wide_range_store(&mut self, id: usize, lo: u32, hi: u32, v: u64, x: u64) {
         let (v, x) = self.ts_scrub_two_state(id, v, x);
         let n = (hi - lo + 1) as usize;
+        // The bits of the window that move, in value or in x/z.
+        let diff = if self.ts_direct_writes && self.ts_diffable(id) {
+            let m = u64::MAX >> (64 - n.min(64));
+            let (ov, ox) = self.signal_table[id].slice_bits_swar(lo as usize, n);
+            ((ov ^ v) | (ox ^ x)) & m
+        } else {
+            0
+        };
         if !self.signal_table[id].splice_bits64(lo as usize, v, x, n) {
             return;
         }
         self.sync_mirror(id);
-        // Chunked by the declared width, as the readers' masks are.
-        let changed = self.span_chg_mask(id as u32, lo, n as u32);
+        // In the settle, the chunks that moved, by the declared width as the
+        // readers' masks are; otherwise (or if the old bits read back
+        // unchanged) every chunk of the window.
+        let changed = match super::bytecode::sig_diff_mask(self.signal_widths[id], lo, diff) {
+            0 => self.span_chg_mask(id as u32, lo, n as u32),
+            c => c,
+        };
         if self.ts_direct_writes {
             self.ts_direct_dirty(id, changed);
         } else if !self.dirty_signals[id] {
@@ -4511,12 +4574,21 @@ impl Simulator {
             return self.ts_wide_range_fill(id, lo, hi, 0);
         }
         let fill_v = if vbit != 0 { u64::MAX } else { 0 };
+        // `chg`: the chunks the fill moves (`sig_diff_mask`). Every bit ends
+        // as x (value 0) or z (value 1), so one that was known moves too.
+        let dw = self.signal_widths[id];
+        let diffable = self.ts_direct_writes && self.ts_diffable(id);
         let mut pos = lo as usize;
         let end = hi as usize + 1;
         let mut changed = false;
+        let mut chg = 0u64;
         while pos < end {
             let n = (end - pos).min(64);
             let m = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+            if diffable {
+                let (ov, ox) = self.signal_table[id].slice_bits_swar(pos, n);
+                chg |= super::bytecode::sig_diff_mask(dw, pos as u32, ((ov ^ fill_v) | !ox) & m);
+            }
             if self.signal_table[id].splice_bits64(pos, fill_v & m, m, n) {
                 changed = true;
             }
@@ -4525,16 +4597,20 @@ impl Simulator {
         if !changed {
             return;
         }
+        // Not measured, or moved without a bit that differs: every chunk.
+        if chg == 0 {
+            chg = u64::MAX;
+        }
         self.sync_mirror(id);
         if self.ts_direct_writes {
-            self.ts_direct_dirty(id, u64::MAX);
+            self.ts_direct_dirty(id, chg);
         } else if !self.dirty_signals[id] {
             self.dirty_signals[id] = true;
             self.dirty_list.push(id);
             self.dirty_any = true;
         }
         self.table_modified = true;
-        self.after_signal_write_premirrored(id);
+        self.after_signal_write_premirrored_masked(id, chg);
     }
 
     pub(super) fn ts_wide_range_fill_nba_xz(&mut self, id: usize, lo: u32, hi: u32, vbit: u8) {
@@ -4642,6 +4718,109 @@ impl Simulator {
             self.table_modified = true;
             self.after_signal_write_premirrored(id);
         }
+    }
+
+    /// Whether a store to `id` should report the chunks it moved: some
+    /// dependent reads only part of the signal, and its stored value is a
+    /// plain vector of its declared width, so the replaced bits can be read
+    /// back. Otherwise the store keeps its old mask.
+    #[inline(always)]
+    fn ts_diffable(&self, id: usize) -> bool {
+        if !self.sig_part_read.get(id).copied().unwrap_or(false) {
+            return false;
+        }
+        let cur = &self.signal_table[id];
+        cur.width == self.signal_widths[id] && !cur.is_real && !cur.is_fill
+    }
+
+    /// Rebuilds `sig_part_read` from the settle's edge masks.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn build_sig_part_read(&mut self) {
+        let n = self.comb_dep_offsets.len().saturating_sub(1);
+        self.sig_part_read.clear();
+        self.sig_part_read.resize(n, false);
+        if self.comb_dep_edges.len() != self.comb_dep_entries.len() {
+            return;
+        }
+        for id in 0..n {
+            let lo = self.comb_dep_offsets[id] as usize;
+            let hi = self.comb_dep_offsets[id + 1] as usize;
+            self.sig_part_read[id] = self.comb_dep_edges[lo..hi]
+                .iter()
+                .any(|e| e.mask != u64::MAX);
+        }
+    }
+
+    /// Appends the value and x/z words of `v`, a `width`-bit signal, to
+    /// `buf` (two words per 64 bits) for `snap_chg_mask`. False, appending
+    /// nothing, unless `v` is a plain vector of 65 to 4096 bits.
+    pub(super) fn snap_words(v: &Value, width: u32, buf: &mut Vec<u64>) -> bool {
+        if width <= 64 || width > 4096 || v.width != width || v.is_real || v.is_fill {
+            return false;
+        }
+        let mut lo = 0u32;
+        while lo < width {
+            let (wv, wx) = v.slice_bits_swar(lo as usize, (width - lo).min(64) as usize);
+            buf.push(wv);
+            buf.push(wx);
+            lo += 64;
+        }
+        true
+    }
+
+    /// `value_chg_mask` between words `snap_words` kept and the current
+    /// value `new`.
+    pub(super) fn snap_chg_mask(width: u32, old: &[u64], new: &Value) -> u64 {
+        if new.width != width || new.is_real || new.is_fill {
+            return u64::MAX;
+        }
+        let mut chg = 0u64;
+        let mut lo = 0u32;
+        let mut i = 0usize;
+        while lo < width {
+            let n = (width - lo).min(64);
+            let m = u64::MAX >> (64 - n);
+            let (nv, nx) = new.slice_bits_swar(lo as usize, n as usize);
+            let (ov, ox) = (old[i], old[i + 1]);
+            chg |= super::bytecode::sig_diff_mask(width, lo, ((ov ^ nv) | (ox ^ nx)) & m);
+            lo += 64;
+            i += 2;
+        }
+        chg
+    }
+
+    /// Changed-chunk mask (`bytecode::sig_diff_mask`) between two values of
+    /// a `width`-bit signal: value and x/z bits, word by word, with the bits
+    /// above the width left out. Zero when no bit differs; `u64::MAX` when
+    /// either value is real, a fill or not `width` bits wide.
+    pub(super) fn value_chg_mask(width: u32, old: &Value, new: &Value) -> u64 {
+        if old.is_real
+            || new.is_real
+            || old.is_fill
+            || new.is_fill
+            || old.width != width
+            || new.width != width
+        {
+            return u64::MAX;
+        }
+        if width <= 64 {
+            let m = u64::MAX >> (64 - width.max(1));
+            let (ov, ox) = old.raw_bits();
+            let (nv, nx) = new.raw_bits();
+            return ((ov ^ nv) | (ox ^ nx)) & m;
+        }
+        let mut chg = 0u64;
+        let mut lo = 0u32;
+        while lo < width {
+            let n = (width - lo).min(64);
+            let m = u64::MAX >> (64 - n);
+            let (ov, ox) = old.slice_bits_swar(lo as usize, n as usize);
+            let (nv, nx) = new.slice_bits_swar(lo as usize, n as usize);
+            chg |= super::bytecode::sig_diff_mask(width, lo, ((ov ^ nv) | (ox ^ nx)) & m);
+            lo += 64;
+        }
+        chg
     }
 
     /// Changed-bit mask (`bytecode::sig_span_mask`) of a one-bit write.
@@ -4823,11 +5002,21 @@ impl Simulator {
     /// change bookkeeping when any bit moved.
     pub(super) fn ts_wide_range_fill(&mut self, id: usize, lo: u32, hi: u32, bit: u8) {
         let fill = if bit != 0 { u64::MAX } else { 0 };
+        // `chg`: the chunks the fill moves (`sig_diff_mask`). Every bit ends
+        // known, so one that was x or z moves too.
+        let dw = self.signal_widths[id];
+        let diffable = self.ts_direct_writes && self.ts_diffable(id);
         let mut pos = lo as usize;
         let end = hi as usize + 1;
         let mut changed = false;
+        let mut chg = 0u64;
         while pos < end {
             let n = (end - pos).min(64);
+            let m = if n >= 64 { u64::MAX } else { (1u64 << n) - 1 };
+            if diffable {
+                let (ov, ox) = self.signal_table[id].slice_bits_swar(pos, n);
+                chg |= super::bytecode::sig_diff_mask(dw, pos as u32, ((ov ^ fill) | ox) & m);
+            }
             if self.signal_table[id].splice_bits64(pos, fill, 0, n) {
                 changed = true;
             }
@@ -4836,16 +5025,20 @@ impl Simulator {
         if !changed {
             return;
         }
+        // Not measured, or moved without a bit that differs: every chunk.
+        if chg == 0 {
+            chg = u64::MAX;
+        }
         self.sync_mirror(id);
         if self.ts_direct_writes {
-            self.ts_direct_dirty(id, u64::MAX);
+            self.ts_direct_dirty(id, chg);
         } else if !self.dirty_signals[id] {
             self.dirty_signals[id] = true;
             self.dirty_list.push(id);
             self.dirty_any = true;
         }
         self.table_modified = true;
-        self.after_signal_write_premirrored(id);
+        self.after_signal_write_premirrored_masked(id, chg);
     }
 
     /// Non-blocking twin of `ts_wide_range_fill`: fill the window in the

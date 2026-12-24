@@ -338,6 +338,8 @@ mod runtime_error_exit_status;
 mod select_depth;
 #[path = "misc/select_semantics_11_5_1.rs"]
 mod select_semantics_11_5_1;
+#[path = "misc/sens_check_reruns.rs"]
+mod sens_check_reruns;
 #[path = "misc/shadow_name_matrix.rs"]
 mod shadow_name_matrix;
 #[path = "misc/simulation_version_banner.rs"]
@@ -376,6 +378,8 @@ mod uvm_dir_env;
 mod uvm_dpi_builtins;
 #[path = "misc/value_trace.rs"]
 mod value_trace;
+#[path = "misc/wide_change_masks.rs"]
+mod wide_change_masks;
 // The AOT backend only exists in --features jit builds; without it the
 // binary ignores XEZIM_AOT and the coverage assertion can never hold.
 #[path = "misc/aligned_lane_coalescing.rs"]

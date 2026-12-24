@@ -938,6 +938,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     ("XEZIM_RS_STATS", "Print resize/copy statistics for Values"),
     (
+        "XEZIM_SENS_CHECK",
+        "Debug: run every comb reader a change mask skipped again after each settle and stop on a stale value (1, or a log file path)",
+    ),
+    (
         "XEZIM_SETTLE_LEVELS",
         "Settle: print levelization depth of the comb graph",
     ),
