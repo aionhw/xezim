@@ -2076,46 +2076,59 @@ impl Simulator {
                 if let Some(idx) = self.cg_index(handle) {
                     return self.exec_cg_method_call(idx, &member.name, args);
                 }
-                // §8.20: a NON-virtual method binds to the receiver's DECLARED
-                // type, not the object's runtime type. Dispatch always started
-                // at the runtime class, so `base_h.nonvirt()` on a handle
-                // holding a Derived ran Derived's override. Only divert when
-                // everything is certain: the receiver is a plain variable with
-                // a known declared class, the method is found in that class's
-                // chain with a real body, and NO definition in the chain is
-                // virtual (an override of a virtual method is virtual even
-                // without the keyword, §8.20).
+                // §8.14/§8.20: a NON-virtual method binds to the receiver's
+                // DECLARED type, not the object's runtime type. Dispatch
+                // always started at the runtime class, so `base_h.nonvirt()`
+                // on a handle holding a Derived ran Derived's override, and
+                // so did a chain through a base-typed call result
+                // (`e.self().who()` where `self()` returns the base class).
+                // Only divert when everything is certain: the receiver's
+                // declared class is known (a plain variable, or a call's
+                // declared return type), the method is found in that
+                // class's chain with a real body, and NO definition in the
+                // chain is virtual (an override of a virtual method is
+                // virtual even without the keyword, §8.20).
                 let mut static_cls: Option<String> = None;
-                if let ExprKind::Ident(h) = &expr.kind {
-                    if h.path.len() == 1 && h.path[0].selects.is_empty() {
-                        if let Some(decl_cls) = self.class_of_var(&h.path[0].name.name) {
-                            let decl_base =
-                                decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
-                            let runtime = self
-                                .heap
-                                .get(handle)
-                                .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.to_string());
-                            let on_chain = runtime
+                let decl_cls = match &expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                        self.class_of_var(&h.path[0].name.name)
+                    }
+                    ExprKind::Call(_) => match self.call_return_datatype(expr) {
+                        Some(crate::ast::types::DataType::TypeReference { name, .. }) => {
+                            self.class_through_typedefs(&name.name.name)
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(decl_cls) = decl_cls {
+                    let decl_base =
+                        decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                    let runtime = self
+                        .heap
+                        .get(handle)
+                        .and_then(|o| o.as_ref())
+                        .map(|i| i.class_name.to_string());
+                    let on_chain = runtime
+                        .as_deref()
+                        .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
+                    if on_chain {
+                        if let Some(target) =
+                            self.nonvirtual_target_class(&decl_base, &member.name)
+                        {
+                            let target_on_chain = runtime
                                 .as_deref()
-                                .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
-                            if let Some(target) =
-                                self.nonvirtual_target_class(&decl_base, &member.name)
-                            {
-                                let target_on_chain = runtime
-                                    .as_deref()
-                                    .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
-                                if target_on_chain && runtime.as_deref() != Some(target.as_str()) {
-                                    return self.exec_method_in_class_hierarchy(
-                                        handle,
-                                        &target,
-                                        &member.name,
-                                        args,
-                                    );
-                                }
-                            } else if on_chain {
-                                static_cls = Some(decl_base);
+                                .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
+                            if target_on_chain && runtime.as_deref() != Some(target.as_str()) {
+                                return self.exec_method_in_class_hierarchy(
+                                    handle,
+                                    &target,
+                                    &member.name,
+                                    args,
+                                );
                             }
+                        } else {
+                            static_cls = Some(decl_base);
                         }
                     }
                 }

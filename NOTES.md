@@ -245,6 +245,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   running after `n` passes ends the simulation with an error naming it,
   and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
   guard (§12.7).
+- Type a chained receiver by the callee's declared return type: a
+  subclass-only member after a base-typed link, and any member of a `void`
+  or scalar call result, are compile errors, and a non-virtual method
+  after a base-typed link binds to the base body (§6.13, §8.14, §8.16).
 - Bind `this` correctly for a method call on a class handle stored in an
   unpacked-struct member (`h.c.set_v(5)`, `o.h.c.set_v(3)`); it fatalled on
   a null dereference or silently lost the write (§7.2, §8.6, §8.11).
