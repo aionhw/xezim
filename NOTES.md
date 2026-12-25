@@ -520,6 +520,10 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Solve `randc` variables that constraints tie to each other (`c == b; b < d;`)
   jointly with the rest of the set, each held to its cycle's unused values, so
   `randomize()` no longer fails on a satisfiable set (§18.4.2, §18.5).
+- An empty match of an implication or followed-by antecedent
+  (`a[*0:2] |-> b`, `a[*0] #-# b`) starts no consequent; only its nonempty
+  matches do, so the property no longer fails at every clock while `a` is
+  low (§16.12.7, Annex F).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of
