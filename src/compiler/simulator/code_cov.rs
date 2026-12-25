@@ -2451,6 +2451,12 @@ impl Simulator {
                 if module.parameters.contains_key(n) || inst_paths.contains(n) {
                     return false;
                 }
+                // The nets elaboration adds to carry delays (`<net>$drv<k>`,
+                // `<net>$netdrv`, a trireg's `<net>$chargedrv`) are not design
+                // objects, as in waveform dumps and VPI scope listings.
+                if xezim_core::elaborate::is_delay_stage_net(n) {
+                    return false;
+                }
                 if module.arrays.contains_key(n)
                     || module.arrays_nd.contains_key(n)
                     || module.dynamic_arrays.contains(n)

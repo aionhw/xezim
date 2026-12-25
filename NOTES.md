@@ -31,6 +31,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   subroutine keeps its entry when the key does not fit in 64 bits, such as a
   string of more than 8 characters (§7.8, §7.8.2). It was lost, so
   `uvm_create_random_seed()` returned 0 on every call (#2657).
+- `$showvars` and toggle coverage leave out the nets elaboration adds to
+  carry the delays of a net with several drivers (`u$drv0`), as waveform
+  dumps and VPI scope listings do.
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the

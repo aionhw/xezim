@@ -838,6 +838,9 @@ mod loop_const_range_store_compiled;
 #[path = "misc/non_ascii_source.rs"]
 mod non_ascii_source;
 
+#[path = "misc/delay_stage_listings.rs"]
+mod delay_stage_listings;
+
 #[path = "misc/unrolled_loop_after_jump.rs"]
 mod unrolled_loop_after_jump;
 
