@@ -162,6 +162,7 @@ fn run_backend(
     if let Some(backend) = backend {
         command
             .env("XEZIM_JIT", "1")
+            .env("XEZIM_JIT_EAGER", "1")
             .env("XEZIM_JIT_VERBOSE", "1")
             .env("XEZIM_CACHE_DIR", directory.join("native-cache"))
             .env("XEZIM_AOT", if backend == "aot" { "1" } else { "0" });

@@ -101,6 +101,7 @@ endmodule
     std::fs::write(&path, src).unwrap();
     let output = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
         .env("XEZIM_JIT", "1")
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_JIT_VERBOSE", "1")
         .args(["--no-cache", "-s", "top"])
         .arg(&path)

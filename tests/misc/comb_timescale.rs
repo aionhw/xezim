@@ -120,6 +120,7 @@ fn native_top_comb_time_uses_its_module_unit() {
             .join(fixture);
         let run = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
             .env("XEZIM_JIT", "1")
+            .env("XEZIM_JIT_EAGER", "1")
             .current_dir(&dir)
             .arg("--no-cache")
             .arg(source)

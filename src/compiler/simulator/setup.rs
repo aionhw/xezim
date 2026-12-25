@@ -3532,6 +3532,26 @@ impl Simulator {
         if !enable_jit || self.jit_module.is_none() {
             return;
         }
+        // On-demand compilation: a wake budget per entry instead of a
+        // compile; `jit_compile_hot` runs the gates below once it is spent.
+        if let Some(hot) = Self::jit_hot_threshold() {
+            self.jit_hot_comb = self
+                .comb_entries
+                .iter()
+                .map(|e| match &e.item {
+                    CombItem::CompiledContAssign { .. } | CombItem::CompiledAlwaysBlock { .. } => hot,
+                    _ => 0,
+                })
+                .collect();
+            if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                eprintln!(
+                    "[JIT] comb entries on demand: {} compile after {} evaluations",
+                    self.jit_hot_comb.iter().filter(|&&n| n > 0).count(),
+                    hot
+                );
+            }
+            return;
+        }
         let blocks: Vec<Option<super::bytecode::CompiledBlock>> = self
             .comb_entries
             .iter()
@@ -3543,11 +3563,35 @@ impl Simulator {
             .collect();
         // Same >64-bit rule as edge blocks: the bridges move u64 planes and
         // would silently truncate anything wider.
+        //
+        // §6.12: as for edge blocks, an entry refused only for its real
+        // values may compile with every register typed (`jit_real`), unless
+        // it reads the time or schedules a delayed write. Those two bridges
+        // need the edge activation's scope (the time unit, the scheduling
+        // context), which a settle dispatch does not set up before native
+        // code; real arithmetic, real math, conversions, real NBAs and real
+        // stores need nothing from it. `XEZIM_JIT_REAL=0` keeps them off.
+        let real_jit = std::env::var("XEZIM_JIT_REAL").map(|v| v != "0").unwrap_or(true)
+            && std::env::var("XEZIM_AOT").as_deref() != Ok("1");
+        let edge_context_only = |cb: &super::bytecode::CompiledBlock| {
+            cb.instructions.iter().any(|i| {
+                matches!(
+                    i,
+                    super::bytecode::Insn::TimeRead(..)
+                        | super::bytecode::Insn::NbaAssignDelayedReg(..)
+                )
+            })
+        };
         let safe: Vec<bool> = blocks
             .iter()
             .map(|b| {
                 b.as_ref()
-                    .map(|cb| self.block_signals_fit_u64(cb))
+                    .map(|cb| {
+                        self.block_signals_fit_u64(cb)
+                            || (real_jit
+                                && !edge_context_only(cb)
+                                && self.block_signals_fit_u64_with(cb, true))
+                    })
                     .unwrap_or(false)
             })
             .collect();
@@ -3740,9 +3784,10 @@ impl Simulator {
             return;
         }
         if let Some(jm) = self.jit_module.as_mut() {
+            jm.set_real_typing(real_jit);
             for (idx, b) in blocks.iter().enumerate() {
                 let Some(cb) = b else { continue };
-                if !safe[idx] {
+                if !safe[idx] || (real_jit && edge_context_only(cb)) {
                     continue;
                 }
                 // Bisection aid, mirroring XEZIM_JIT_ONLY on the edge-block
@@ -3790,6 +3835,8 @@ impl Simulator {
                     n += 1;
                 }
             }
+            jm.set_real_typing(false);
+            self.jit_plain_used |= jm.plain_native_used();
         }
         if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
             eprintln!(
@@ -4693,9 +4740,21 @@ impl Simulator {
                 // the settle's fast dispatcher (two-state plan) first; the
                 // four-state full evaluator only when it declines
                 let handled = match &entries[e].item {
-                    CombItem::CompiledContAssign { compiled, .. }
-                    | CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                    CombItem::CompiledContAssign { compiled, .. } => {
                         self.dispatch_comb_plan(e, compiled)
+                    }
+                    // §16.4.2: an always block runs as its own process, as
+                    // in the settle loop.
+                    CombItem::CompiledAlwaysBlock { compiled, .. } => {
+                        let saved_pid = entries[e]
+                            .cold
+                            .always_pid
+                            .map(|p| std::mem::replace(&mut self.current_pid, p));
+                        let done = self.dispatch_comb_plan(e, compiled);
+                        if let Some(p) = saved_pid {
+                            self.current_pid = p;
+                        }
+                        done
                     }
                     _ => false,
                 };

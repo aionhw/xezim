@@ -64,6 +64,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `get = v;` with a real `T` rounded, `make = new(i);` left the handle null,
   and with a struct `T` the members went to module variables of the same names
   (§6.12.1, §7.2, §8.7).
+- A `real` local of a compiled block or function, and a real function's
+  result, start at the real 0.0. They started as an integral 0, which a
+  path that never assigned them returned as an integer (§6.12, Table 6-7,
+  §13.4.1).
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).
@@ -413,6 +417,28 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   they covered, so a reader of one field of a wide record or struct ran again
   whenever any other field moved. `XEZIM_SENS_CHECK=1` runs every skipped
   reader again after each settle and stops the run at a stale value.
+- A function whose body calls a real math function (`$exp`, `$sqrt`,
+  `$tanh`, ...) is pure in its arguments and is inlined into the calling
+  block. Each call ran on the AST interpreter (§13.4, §20.8.2).
+- Event-driven real blocks with unpacked real arrays indexed in loops
+  (`acc = acc + m[i][k] * x[k]`), inlined real functions, signed `/` and `%`,
+  negative constants, `integer` locals and an error report on a path the
+  block rarely takes run on the two-state executor. They ran on the
+  four-state VM (§6.12, §7.4, §11.4.2, §12.7).
+- `XEZIM_TS_JIT=1` (a `--features jit` build, opt-in) runs hot edge-block and
+  combinational streams of the two-state executor as native code. That
+  covers control flow, loops, reals, array elements, NBAs and delayed NBAs.
+  Same-shaped streams share one body, and whole stores to quiet variables
+  write in place. A bail hands the activation back to the executor, so
+  the output is the executor's.
+- A block that reads and then stores an unpacked array of more than a few
+  hundred elements runs on the two-state executor: each store into such an
+  array saves the element it overwrites, for a bail to put back. Such a
+  block, a bank of pole states updated in loops for example, stayed on the
+  four-state VM (§7.4, §6.12). Under `XEZIM_TS_JIT=1` an edge block whose
+  loops run long becomes native code once the loop work it has done would
+  pay for compiling it, rather than after 32 activations per instruction.
+
 - Compile calls of functions that select a formal, local or result declared
   with an ascending range or one that does not end at 0 (`input [0:7] a;`).
   Each select is mapped to its bit position when the call is inlined
@@ -497,14 +523,49 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   that calls them, run without interpreter fallbacks (§20.8.2, §9.4.5).
   The delayed assignment also runs on the two-state executor, so an integer
   block that re-arms itself stays there.
+- Run real arithmetic on the two-state executor: an event-driven block of
+  `real` variables, `$realtime`, real math functions and delayed
+  nonblocking assignments no longer falls back to the four-state VM. An
+  exact-update block of about 100 real operations per wake runs in half the
+  instructions (§6.12, §20.3, §20.8.2).
   `XEZIM_REAL_MATH_BYTECODE=0` and `XEZIM_NBA_DELAY_BYTECODE=0` restore the
   interpreter for A/B checks.
 - Compile edge blocks with `real` arithmetic, `$time`/`$stime`/`$realtime`,
   the real math functions and `lhs <= #(d) rhs` to native code under
   `XEZIM_JIT=1` (`--features jit`). Every register gets a static real or
-  integral type; a block that cannot be typed stays on the VM. An
-  event-driven exact-update block runs about 1.6x faster per wake
-  (§6.12, §20.3, §20.8.2, §9.4.5).
+  integral type; a block that cannot be typed stays on the VM. Real `<=`,
+  `**`, `==` against a real constant and real-to-integer moves compile
+  too. Native registers live in machine registers, and a store to a plain
+  `real` is compared and written in native code, its bookkeeping batched
+  until the next instruction that could observe it. Continuous assignments
+  and `always_comb` blocks with real values compile too, unless they read
+  the time or schedule a delayed write. An event-driven exact-update block
+  runs about 2.6x faster per wake than on the VM (§6.12, §20.3, §20.8.2,
+  §9.4.5, §10.4.2).
+- Compile on demand under `XEZIM_JIT=1`: a block runs on the VM until it
+  has woken `XEZIM_JIT_HOT` times (default 64), and the blocks that got hot
+  in a time slot are compiled together at its end, with one finalize per
+  batch. Elaboration compiles nothing, and a block that never gets hot is
+  never compiled; a block the gates refuse is not tried again.
+  `XEZIM_JIT_EAGER=1` compiles every block at elaboration, as before.
+- Under `XEZIM_JIT=1`, edge blocks of the same shape (the instances of one
+  module) share one native body, which reads the signal ids and
+  parameter-derived constants that differ between them from a per-block
+  map. A design that repeats a module 2,000 times runs one copy of its code
+  instead of 2,000 that missed the instruction cache on every wake: native
+  code was 16% slower than the VM there and is now 5% faster, and its
+  compile batch takes 14 ms instead of 0.5 s. `XEZIM_JIT_SHARE=0` compiles
+  each block separately.
+- Under `XEZIM_JIT=1`, stores cost what they cost without the JIT until
+  native code needs them to cost more. The plane mirror that native code
+  reads is allocated at the first on-demand compile batch, not at
+  elaboration, so a run where no block gets hot keeps no mirror (it cost the
+  delay-loop bench 2% per event). Once it exists, a store to a signal with
+  no edge-block reader or waiter refreshes it and stops there instead of
+  taking the full write-observer path. A native whole store to an inline
+  integral signal updates the signal in place, as the two-state executor's
+  stores do, instead of building a `Value` for `write_sig!` (about 6% fewer
+  instructions per event on the integer-block bench).
 - Keep compilation-unit binds in one elaboration pass when their only
   blockers are in definitions outside the selected design (§23.10.1,
   §23.11, #721).

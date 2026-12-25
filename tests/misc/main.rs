@@ -447,3 +447,7 @@ mod vhdl_opt_in;
 mod scoped_timescale_wakes;
 mod two_state_integer_delay_loop;
 mod two_state_negative_const;
+mod jit_shared_bodies;
+mod ts_native_bodies;
+mod ts_journaled_arrays;
+mod two_state_real;

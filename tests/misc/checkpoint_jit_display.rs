@@ -70,6 +70,7 @@ fn run(dir: &Path, design: &Path, args: &[&str], jit: bool) -> (Vec<String>, Str
         .args(args)
         .arg(design)
         .env("XEZIM_JIT", if jit { "1" } else { "0" })
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_AOT", "0")
         .env("XEZIM_PROC_FSM", "1")
         .output()

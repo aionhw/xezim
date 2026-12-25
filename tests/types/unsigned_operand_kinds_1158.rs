@@ -35,7 +35,10 @@ fn unsigned_operands_make_the_expression_unsigned() {
         format!("T|comb {row}"),
         format!("T|proc {row}"),
     ];
-    for (tag, env) in [("default", vec![]), ("jit", vec![("XEZIM_JIT", "1")])] {
+    for (tag, env) in [
+        ("default", vec![]),
+        ("jit", vec![("XEZIM_JIT", "1"), ("XEZIM_JIT_EAGER", "1")]),
+    ] {
         assert_eq!(run(&env, tag), expected, "{tag}");
     }
 }

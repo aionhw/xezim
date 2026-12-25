@@ -94,7 +94,11 @@ impl Simulator {
                 self.run_comb_jit_slot(eidx)
             }
             CombPlan::Jit | CombPlan::Tpl => self.run_comb_jit_slot(eidx),
-            CombPlan::Interp | CombPlan::Unresolved => false,
+            CombPlan::Interp | CombPlan::Unresolved => {
+                #[cfg(feature = "jit")]
+                self.jit_hot_note_comb(eidx);
+                false
+            }
         }
     }
 
@@ -140,6 +144,7 @@ impl Simulator {
         #[cfg(feature = "jit")]
         {
             if let Some(Some(f)) = self.comb_jit_fns.get(eidx).copied() {
+                self.jit_plain_refresh();
                 let sp: *mut u8 = self as *mut Self as *mut u8;
                 match unsafe { f(sp) } {
                     0 => {
@@ -169,6 +174,10 @@ impl Simulator {
                         self.downgrade_comb_plan(eidx);
                     }
                 }
+            } else {
+                // A two-state plan's guard bailed and no native code exists
+                // yet: one evaluation of the entry's budget.
+                self.jit_hot_note_comb(eidx);
             }
         }
         false
@@ -2419,6 +2428,22 @@ impl Simulator {
     /// queue operation after a delayed NBA, and the schedule reads nothing
     /// else a later instruction can change.
     #[inline(never)]
+    /// Whether a delayed NBA's delay rounds to zero ticks in the executing
+    /// scope (`exec_compiled_delayed_nba` would queue it in this time step).
+    pub(super) fn ts_dnba_delay_is_zero(
+        &mut self,
+        d: &super::bytecode::NbaAssignDelayedRegData,
+        delay: &Value,
+    ) -> bool {
+        let saved = self.ts_fallback_enter();
+        let (_, prec_exp) = self.current_timescale_exp();
+        let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);
+        let span = crate::ast::Span::new(d.delay_span.0, d.delay_span.1);
+        let ticks = self.delay_value_to_ticks_at(delay, span, precision_diff);
+        self.ts_fallback_exit(saved);
+        ticks == 0
+    }
+
     pub(super) fn ts_finish_dnba(&mut self, ok: bool) {
         let pending = std::mem::take(&mut self.ts_dnba);
         if ok {
@@ -2939,6 +2964,12 @@ impl Simulator {
                 TsInsn::RedXor { d, s } => {
                     regs[*d as usize] = (regs[*s as usize].count_ones() & 1) as u64;
                 }
+                TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                    match super::bytecode::ts_divs(regs[*a as usize], regs[*b as usize], *sa, *sb, *rem, *mask) {
+                        Some(v) => regs[*d as usize] = v,
+                        None => bail!(),
+                    }
+                }
                 TsInsn::Mod { d, a, b, mask } => {
                     let rhs = regs[*b as usize];
                     if rhs == 0 {
@@ -3063,6 +3094,9 @@ impl Simulator {
                 | TsInsn::RangeFillXW { .. }
                 | TsInsn::RangeFillNbaXW { .. }
                 | TsInsn::ConstStoreNbaX(..)
+                | TsInsn::RealTime { .. }
+                | TsInsn::TimeInt { .. }
+                | TsInsn::FStoreNba { .. }
                 | TsInsn::DelayNba(..)
                 | TsInsn::LoopPoll) => match unsafe { self.ts_exec_dyn(insn, regs.as_mut_ptr()) } {
                     0 => {}
@@ -3213,6 +3247,9 @@ impl Simulator {
                     if loop_stop_requested() {
                         return false;
                     }
+                    self.ts_loop_work = self
+                        .ts_loop_work
+                        .wrapping_add((pc + 1).saturating_sub(*t as usize) as u64);
                     pc = *t as usize;
                     continue;
                 }
@@ -3318,6 +3355,9 @@ impl Simulator {
                     let i = regs[op.idx as usize] as i64;
                     if i >= op.lo && i <= op.hi {
                         let eid = op.first + (i - op.lo) as usize;
+                        if op.journal {
+                            self.ts_journal_save(eid);
+                        }
                         let v = regs[op.s as usize] & op.mask;
                         self.ts_store(eid, v, op.mask);
                     }
@@ -3380,6 +3420,32 @@ impl Simulator {
                     let v = regs[*s as usize] & mask;
                     self.ts_store(*sig as usize, v, *mask);
                 }
+                TsInsn::FStore { sig, s } => {
+                    self.ts_store_real(*sig as usize, regs[*s as usize]);
+                }
+                TsInsn::FElemStore(op) => {
+                    let i = regs[op.idx as usize] as i64;
+                    if i >= op.lo && i <= op.hi {
+                        let eid = op.first + (i - op.lo) as usize;
+                        if op.journal {
+                            self.ts_journal_save(eid);
+                        }
+                        self.ts_store_real(eid, regs[op.s as usize]);
+                    }
+                }
+                insn @ (TsInsn::FAdd { .. }
+                | TsInsn::FSub { .. }
+                | TsInsn::FMul { .. }
+                | TsInsn::FDiv { .. }
+                | TsInsn::FAddC { .. }
+                | TsInsn::FSubC { .. }
+                | TsInsn::FMulC { .. }
+                | TsInsn::FCmp { .. }
+                | TsInsn::FNeg { .. }
+                | TsInsn::FNz { .. }
+                | TsInsn::IToF { .. }
+                | TsInsn::FToI { .. }
+                | TsInsn::FMath { .. }) => unsafe { ts_exec_real(insn, regs.as_mut_ptr()) },
                 TsInsn::RangeStore {
                     sig,
                     hi,
@@ -4066,6 +4132,12 @@ impl Simulator {
                     TsInsn::RedXor { d, s } => {
                         r!(*d) = (r!(*s).count_ones() & 1) as u64;
                     }
+                    TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                        match super::bytecode::ts_divs(r!(*a), r!(*b), *sa, *sb, *rem, *mask) {
+                            Some(v) => r!(*d) = v,
+                            None => return false,
+                        }
+                    }
                     TsInsn::Mod { d, a, b, mask } => {
                         let rhs = r!(*b);
                         if rhs == 0 {
@@ -4171,6 +4243,9 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::RealTime { .. }
+                    | TsInsn::TimeInt { .. }
+                    | TsInsn::FStoreNba { .. }
                     | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
@@ -4308,6 +4383,9 @@ impl Simulator {
                         let i = r!(op.idx) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             let v = r!(op.s) & op.mask;
                             self.ts_store(eid, v, op.mask);
                         }
@@ -4355,6 +4433,32 @@ impl Simulator {
                         let v = r!(*s) & mask;
                         self.ts_store(*sig as usize, v, *mask);
                     }
+                    TsInsn::FStore { sig, s } => {
+                        self.ts_store_real(*sig as usize, r!(*s));
+                    }
+                    TsInsn::FElemStore(op) => {
+                        let i = r!(op.idx) as i64;
+                        if i >= op.lo && i <= op.hi {
+                            let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
+                            self.ts_store_real(eid, r!(op.s));
+                        }
+                    }
+                    TsInsn::FAdd { .. }
+                    | TsInsn::FSub { .. }
+                    | TsInsn::FMul { .. }
+                    | TsInsn::FDiv { .. }
+                    | TsInsn::FAddC { .. }
+                    | TsInsn::FSubC { .. }
+                    | TsInsn::FMulC { .. }
+                    | TsInsn::FCmp { .. }
+                    | TsInsn::FNeg { .. }
+                    | TsInsn::FNz { .. }
+                    | TsInsn::IToF { .. }
+                    | TsInsn::FToI { .. }
+                    | TsInsn::FMath { .. } => ts_exec_real(insn, rp),
                     TsInsn::RangeStore {
                         sig,
                         hi,
@@ -4709,6 +4813,15 @@ impl Simulator {
         }
     }
 
+    /// A journaled element store (`TsElemOp::journal`): save the element
+    /// it is about to overwrite, as `TsInsn::SaveSig` would. Out of line,
+    /// so the executor loops keep their register allocation.
+    #[inline(never)]
+    pub(crate) fn ts_journal_save(&mut self, eid: usize) {
+        let (v, x) = self.signal_table[eid].raw_bits();
+        self.ts_save_list.push((eid as u32, v, x));
+    }
+
     pub(super) fn ts_restore_saved(&mut self, base: usize) {
         while self.ts_save_list.len() > base {
             let Some((sig, v, x)) = self.ts_save_list.pop() else {
@@ -4961,6 +5074,43 @@ impl Simulator {
             self.table_modified = true;
             self.after_signal_write_premirrored_masked(id, changed);
         }
+    }
+
+    /// Blocking store of a real register (`TsInsn::FStore`): the value
+    /// `fit_value_to_signal` makes of it (§6.12: a shortreal rounds to
+    /// binary32; the table keeps the declared signedness), stored with the
+    /// change detection and bookkeeping of `ts_store`. A real compares
+    /// bitwise, as `Value` equality does, so +0.0 to -0.0 is a change.
+    pub(crate) fn ts_store_real(&mut self, id: usize, bits: u64) {
+        let mut bits = bits;
+        if !self.shortreal_signals.is_empty() && self.shortreal_signals.contains(&id) {
+            bits = ((f64::from_bits(bits) as f32) as f64).to_bits();
+        }
+        let signed = self.signal_signed[id];
+        let entry: &mut Value = &mut self.signal_table[id];
+        if entry.is_real && entry.is_signed == signed && entry.inline_planes().is_some() {
+            if entry.raw_bits() == (bits, 0) {
+                return;
+            }
+            entry.set_inline_bits(bits, 0);
+        } else {
+            let mut val = Value::from_f64(f64::from_bits(bits));
+            val.is_signed = signed;
+            if *entry == val {
+                return;
+            }
+            *entry = val;
+        }
+        self.sync_mirror(id);
+        if self.ts_direct_writes {
+            self.ts_direct_dirty(id, u64::MAX);
+        } else if !self.dirty_signals[id] {
+            self.dirty_signals[id] = true;
+            self.dirty_list.push(id);
+            self.dirty_any = true;
+        }
+        self.table_modified = true;
+        self.after_signal_write_premirrored_masked(id, u64::MAX);
     }
 
     /// NBA writeback: exact mirror of the `NbaAssign` exec arm — §10.4.2
@@ -5252,6 +5402,29 @@ impl Simulator {
                     self.ts_wide_range_fill_nba_xz(*sig as usize, *lo, *hi, *v);
                     0
                 }
+                // §6.12 reals and time reads: the calls the VM's arms make.
+                // A comb entry's scope (its time unit) is installed only
+                // around its out-of-line calls, as for a `TsInsn::Fallback`;
+                // an edge block's runner installs it for the whole block.
+                TsInsn::RealTime { d } => {
+                    let saved = self.ts_fallback_enter();
+                    *regs.add(*d as usize) = self.time_in_current_unit().to_bits();
+                    self.ts_fallback_exit(saved);
+                    0
+                }
+                TsInsn::TimeInt { d, mask } => {
+                    let saved = self.ts_fallback_enter();
+                    *regs.add(*d as usize) = self.rounded_time_in_current_unit() & mask;
+                    self.ts_fallback_exit(saved);
+                    0
+                }
+                TsInsn::FStoreNba { sig, s } => {
+                    // The VM queues the register's real as it is; the
+                    // commit fits it to the variable (`apply_nba_entry`).
+                    let v = Value::from_f64(f64::from_bits(*regs.add(*s as usize)));
+                    self.ts_store_nba_val(*sig as usize, v);
+                    0
+                }
                 // §9.4.5: the VM's own scheduling call, on the `Value`s its
                 // registers would hold.
                 TsInsn::DelayNba(p) => {
@@ -5266,6 +5439,9 @@ impl Simulator {
                         }
                     };
                     let (val, delay) = (mk(p.val), mk(p.delay));
+                    if p.strict && self.ts_dnba_delay_is_zero(&p.data, &delay) {
+                        return 1;
+                    }
                     self.ts_dnba.push((p.data.clone(), val, delay));
                     0
                 }
@@ -5942,6 +6118,19 @@ impl Simulator {
                     TsInsn::RedXor { d, s } => {
                         (*rp.add(*d as usize)) = ((*rp.add(*s as usize)).count_ones() & 1) as u64;
                     }
+                    TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                        match super::bytecode::ts_divs(
+                            *rp.add(*a as usize),
+                            *rp.add(*b as usize),
+                            *sa,
+                            *sb,
+                            *rem,
+                            *mask,
+                        ) {
+                            Some(v) => *rp.add(*d as usize) = v,
+                            None => return false,
+                        }
+                    }
                     TsInsn::Mod { d, a, b, mask } => {
                         let rhs = *rp.add(*b as usize);
                         if rhs == 0 {
@@ -6060,6 +6249,9 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::RealTime { .. }
+                    | TsInsn::TimeInt { .. }
+                    | TsInsn::FStoreNba { .. }
                     | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll) => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
@@ -6196,6 +6388,9 @@ impl Simulator {
                         if loop_stop_requested() {
                             return false;
                         }
+                        self.ts_loop_work = self
+                            .ts_loop_work
+                            .wrapping_add((pc + 1).saturating_sub(*t as usize) as u64);
                         pc = *t as usize;
                         continue;
                     }
@@ -6268,6 +6463,9 @@ impl Simulator {
                         let i = (*rp.add(op.idx as usize)) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             let v = (*rp.add(op.s as usize)) & op.mask;
                             self.ts_store(eid, v, op.mask);
                         }
@@ -6316,6 +6514,63 @@ impl Simulator {
                         let v = (*rp.add(*s as usize)) & mask;
                         self.ts_store(*sig as usize, v, *mask);
                     }
+                    TsInsn::FStore { sig, s } => {
+                        self.ts_store_real(*sig as usize, *rp.add(*s as usize));
+                    }
+                    TsInsn::FElemStore(op) => {
+                        let i = (*rp.add(op.idx as usize)) as i64;
+                        if i >= op.lo && i <= op.hi {
+                            let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
+                            self.ts_store_real(eid, *rp.add(op.s as usize));
+                        }
+                    }
+                    // §6.12 real arithmetic, inline: this executor runs the
+                    // event-driven real blocks (they branch).
+                    TsInsn::FAdd { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            + f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FSub { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            - f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FMul { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            * f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FDiv { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            / f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FAddC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) + f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FSubC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) - f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FMulC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) * f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FCmp { d, a, b, kind } => {
+                        let x = f64::from_bits(*rp.add(*a as usize));
+                        let y = f64::from_bits(*rp.add(*b as usize));
+                        *rp.add(*d as usize) = ts_fcmp(x, y, *kind);
+                    }
+                    insn @ (TsInsn::FNeg { .. }
+                    | TsInsn::FNz { .. }
+                    | TsInsn::IToF { .. }
+                    | TsInsn::FToI { .. }
+                    | TsInsn::FMath { .. }) => ts_exec_real(insn, rp),
                     TsInsn::RangeStore {
                         sig,
                         hi,
@@ -7965,12 +8220,20 @@ impl Simulator {
             .map(|v| v != "0" && !v.is_empty())
             .unwrap_or(false);
         self.jit_fns = vec![None; self.compiled_edge_blocks.len()];
+        // On-demand compilation (`XEZIM_JIT_HOT`): no block compiles here.
+        // Each block gets a wake budget instead, and the gates below run
+        // when it is spent (`jit_compile_hot`).
+        #[cfg(feature = "jit")]
+        let jit_hot = if enable_jit { Self::jit_hot_threshold() } else { None };
+        #[cfg(not(feature = "jit"))]
+        let jit_hot: Option<u32> = None;
+        let eager_jit = enable_jit && jit_hot.is_none();
         // Pre-compute which compiled blocks touch any signal with width
         // > 64. JIT bridges (jit_load_signal / jit_load_array_elem) read
         // signals as u64 and silently truncate wider values; refuse to
         // JIT those blocks so the interpreter (which preserves full
         // Value width) handles them.
-        let mut block_jit_safe: Vec<bool> = if enable_jit {
+        let mut block_jit_safe: Vec<bool> = if eager_jit {
             self.compiled_edge_blocks
                 .iter()
                 .map(|cb_opt| match cb_opt {
@@ -7981,7 +8244,7 @@ impl Simulator {
         } else {
             Vec::new()
         };
-        if enable_jit && std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
+        if eager_jit && std::env::var("XEZIM_JIT_BAIL_TRACE").is_ok() {
             for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
                 if let Some(cb) = cb_opt {
                     if !block_jit_safe[idx] {
@@ -7995,7 +8258,7 @@ impl Simulator {
                 }
             }
         }
-        if enable_jit && std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
+        if eager_jit && std::env::var("XEZIM_AOT").as_deref() == Ok("1") {
             self.filter_aot_candidates(&self.compiled_edge_blocks, &mut block_jit_safe, "edge");
         }
         // §6.12: blocks refused above only for their real values may still
@@ -8005,7 +8268,7 @@ impl Simulator {
         // this off for A/B validation.
         let real_jit = enable_jit
             && std::env::var("XEZIM_JIT_REAL").map(|v| v != "0").unwrap_or(true);
-        let block_jit_real_safe: Vec<bool> = if real_jit {
+        let block_jit_real_safe: Vec<bool> = if real_jit && eager_jit {
             self.compiled_edge_blocks
                 .iter()
                 .enumerate()
@@ -8057,6 +8320,7 @@ impl Simulator {
                         if inline_len > 0 {
                             jm.set_inline_bits_storage(inline_ptr, inline_len);
                         }
+                        jm.set_plain_ctx(&*self.jit_plain_ctx as *const _ as u64);
                         // JIT Stage 4 Tier A: hand the JIT module a
                         // snapshot of signal widths so the NbaAssign
                         // codegen can pick between the slow / fast
@@ -8064,6 +8328,11 @@ impl Simulator {
                         jm.set_signal_widths(self.signal_widths.clone());
                         jm.set_signal_signed(self.signal_signed.clone());
                         jm.set_signal_real(self.signal_real.clone());
+                        jm.set_signal_shortreal(
+                            (0..self.signal_real.len())
+                                .map(|id| self.shortreal_signals.contains(&id))
+                                .collect(),
+                        );
                         jm.set_real_typing(real_jit);
                         // JIT Stage 4 Tier C Path C1: hand the JIT
                         // module the side-queue base pointer + length
@@ -8245,7 +8514,42 @@ impl Simulator {
                                 }
                             }
                         }
+                        #[cfg(feature = "jit")]
+                        if let Some(hot) = jit_hot {
+                            self.jit_hot_real = real_jit;
+                            self.jit_hot_edge = self
+                                .compiled_edge_blocks
+                                .iter()
+                                .map(|cb| if cb.is_some() { hot } else { 0 })
+                                .collect();
+                        }
+                        // Same-shaped blocks share one body; the loop below
+                        // compiles the rest one by one.
+                        #[cfg(feature = "jit")]
+                        if jit_hot.is_none() {
+                            let cands: Vec<usize> = (0..self.compiled_edge_blocks.len())
+                                .filter(|&idx| {
+                                    self.compiled_edge_blocks[idx].is_some()
+                                        && block_jit_real_safe[idx]
+                                        && self.jit_fns[idx].is_none()
+                                        && !self.edge_tpl_fns.get(idx).is_some_and(|t| t.is_some())
+                                        && jit_only.as_ref().is_none_or(|o| o.contains(&idx))
+                                        && !jit_skip.contains(&idx)
+                                })
+                                .collect();
+                            super::jit_runtime::jit_share_edge_blocks(
+                                jm,
+                                &self.compiled_edge_blocks,
+                                &cands,
+                                &mut self.jit_shared,
+                                &mut self.edge_tpl_fns,
+                                &mut self.edge_tpl_map_blob,
+                            );
+                        }
                         for (idx, cb_opt) in self.compiled_edge_blocks.iter().enumerate() {
+                            if jit_hot.is_some() {
+                                break;
+                            }
                             if let Some(cb) = cb_opt {
                                 if !block_jit_real_safe[idx] {
                                     continue;
@@ -8295,20 +8599,36 @@ impl Simulator {
                                 }
                             }
                         }
-                        // Comb entries run outside the edge activation
-                        // context the real-typed bridges rely on.
+                        // Comb entries choose their own real typing
+                        // (`jit_compile_comb_entries`).
                         jm.set_real_typing(false);
+                        self.jit_plain_used = jm.plain_native_used();
                         // Diagnostic only. It used to print unconditionally,
                         // which leaked into tests that compare whole-run
                         // output (`dump_merged_sv_top_pruning`) the moment the
                         // JIT was enabled.
-                        if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                        if let (Some(hot), true) =
+                            (jit_hot, std::env::var("XEZIM_JIT_VERBOSE").is_ok())
+                        {
                             eprintln!(
-                                "[JIT] backend=cranelift compiled {}/{} edge blocks in {:.1}s (inline_bits={})",
+                                "[JIT] backend=cranelift on demand: {} edge blocks compile after {} wakes (inline_bits={})",
+                                self.compiled_edge_blocks.iter().filter(|b| b.is_some()).count(),
+                                hot,
+                                if inline_len > 0 { "on" } else { "off" },
+                            );
+                        } else if std::env::var("XEZIM_JIT_VERBOSE").is_ok() {
+                            #[cfg(feature = "jit")]
+                            let shared = self.jit_shared.stats;
+                            #[cfg(not(feature = "jit"))]
+                            let shared = [0u64; 2];
+                            eprintln!(
+                                "[JIT] backend=cranelift compiled {}/{} edge blocks in {:.1}s (inline_bits={}; {} blocks share {} bodies)",
                                 jit_count,
                                 self.compiled_edge_blocks.len(),
                                 jit_compile_start.elapsed().as_secs_f64(),
                                 if inline_len > 0 { "on" } else { "off" },
+                                shared[1],
+                                shared[0],
                             );
                         }
                     } else {
@@ -9080,5 +9400,62 @@ endmodule
             "expected CaseCtl slots for case/if entries, got {}",
             sim.case_ctl.len()
         );
+    }
+}
+
+/// `Value`'s real compare for `TsInsn::FCmp` `kind` (see there).
+#[inline(always)]
+pub(super) fn ts_fcmp(x: f64, y: f64, kind: u8) -> u64 {
+    (match kind {
+        0 => x < y,
+        1 => x <= y,
+        2 => x > y,
+        3 => x >= y,
+        4 => x == y,
+        _ => !(x == y),
+    }) as u64
+}
+
+/// The register-only real instructions (§6.12), shared by the executors.
+///
+/// SAFETY: `rp` is the executor's register file, sized for every register
+/// the lowered stream names.
+#[inline(always)]
+pub(super) unsafe fn ts_exec_real(insn: &super::bytecode::TsInsn, rp: *mut u64) {
+    use super::bytecode::TsInsn;
+    unsafe {
+        let f = |r: &u16| f64::from_bits(*rp.add(*r as usize));
+        match insn {
+            TsInsn::FAdd { d, a, b } => *rp.add(*d as usize) = (f(a) + f(b)).to_bits(),
+            TsInsn::FSub { d, a, b } => *rp.add(*d as usize) = (f(a) - f(b)).to_bits(),
+            TsInsn::FMul { d, a, b } => *rp.add(*d as usize) = (f(a) * f(b)).to_bits(),
+            TsInsn::FDiv { d, a, b } => *rp.add(*d as usize) = (f(a) / f(b)).to_bits(),
+            TsInsn::FAddC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) + f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FSubC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) - f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FMulC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) * f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FCmp { d, a, b, kind } => *rp.add(*d as usize) = ts_fcmp(f(a), f(b), *kind),
+            TsInsn::FNeg { d, s } => *rp.add(*d as usize) = (-f(s)).to_bits(),
+            TsInsn::FNz { d, s } => *rp.add(*d as usize) = (f(s) != 0.0) as u64,
+            TsInsn::IToF { d, s, sh, signed } => {
+                let v = *rp.add(*s as usize);
+                *rp.add(*d as usize) = if *signed {
+                    (((v << *sh) as i64) >> *sh) as f64
+                } else {
+                    v as f64
+                }
+                .to_bits();
+            }
+            TsInsn::FToI { d, s, mask } => {
+                *rp.add(*d as usize) = super::bytecode::ts_real_to_bits(f(s)) & mask
+            }
+            TsInsn::FMath { d, a, b, op } => *rp.add(*d as usize) = op.apply(f(a), f(b)).to_bits(),
+            _ => {}
+        }
     }
 }

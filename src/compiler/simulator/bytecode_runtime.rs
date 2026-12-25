@@ -1880,6 +1880,19 @@ impl Simulator {
                 Some(scope.clone())
             };
         }
+        // Native two-state body first (XEZIM_TS_JIT=1): the executor's
+        // stream as machine code; a bail falls through to the paths below,
+        // which run this activation as they would without it.
+        #[cfg(feature = "jit")]
+        if self.ts_jit_on {
+            if let Some(Some((f, off))) = self.ts_native_edge.get(block_idx).copied() {
+                if self.ts_native_edge_run(block_idx, f, off) {
+                    return true;
+                }
+            } else {
+                self.ts_native_note_edge(block_idx);
+            }
+        }
         // Templated AOT slot first (same rc protocol as the JitFn path:
         // 0 = done, 1 = transient X/Z bail — interpreter runs this firing,
         // slot stays armed — >=2 = permanent, disarm).
@@ -1906,6 +1919,8 @@ impl Simulator {
         // directly. Zero-cost when the jit feature is off (jit_fns stays
         // empty; index returns None which short-circuits).
         if let Some(Some(jit_fn)) = self.jit_fns.get(block_idx).copied() {
+            #[cfg(feature = "jit")]
+            self.jit_plain_refresh();
             let self_ptr: *mut u8 = self as *mut Self as *mut u8;
             let rc = unsafe { jit_fn(self_ptr) };
             match rc {
@@ -1934,12 +1949,32 @@ impl Simulator {
                 }
             }
         }
+        // On-demand compilation: one wake of the block's budget; the time
+        // slot's end compiles it once the budget is spent.
+        #[cfg(feature = "jit")]
+        if let Some(n) = self.jit_hot_edge.get_mut(block_idx)
+            && *n > 0
+        {
+            *n -= 1;
+            // A block native two-state code will take waits for it; it
+            // comes back here only if that refuses the stream.
+            if *n == 0 && !(self.ts_jit_on && self.ts_native_edge_eligible(block_idx)) {
+                self.jit_hot_queue.push(block_idx as u32);
+            }
+        }
         // Try the two-state arena after tracing, scope setup, and native dispatch.
         if let Some(h) = self.ts_edge_hdr.get(block_idx).copied()
             && h.kind() != 0
         {
-            return self.ts_guard_and_exec_edge_arena(block_idx, h);
+            #[cfg(feature = "jit")]
+            let w0 = self.ts_loop_work;
+            let ok = self.ts_guard_and_exec_edge_arena(block_idx, h);
+            #[cfg(feature = "jit")]
+            self.ts_native_note_edge_work(block_idx, w0);
+            return ok;
         }
+        #[cfg(feature = "jit")]
+        let w0 = self.ts_loop_work;
         // X-free edge bodies run on u64 words. NBA queue semantics are
         // preserved by StoreNba; blocking stores record §9.2 edge writes
         // through after_signal_write. The resolved slot is checked FIRST so
@@ -1951,6 +1986,8 @@ impl Simulator {
             Some(TsSlot::Yes(ts)) => {
                 let ts = std::sync::Arc::clone(ts);
                 let ok = self.ts_guard_and_exec(&ts);
+                #[cfg(feature = "jit")]
+                self.ts_native_note_edge_work(block_idx, w0);
                 if ok {
                     return true;
                 }
@@ -1979,6 +2016,8 @@ impl Simulator {
                     // interpreter even for a 4-insn 2-flop sync (the old
                     // `>= 8` gate cost 0.85% of c906 memcpy cycles).
                     let ran = self.try_two_state_in(block_idx, &cb, true);
+                    #[cfg(feature = "jit")]
+                    self.ts_native_note_edge_work(block_idx, w0);
                     self.compiled_edge_blocks[block_idx] = Some(cb);
                     if ran {
                         return true;

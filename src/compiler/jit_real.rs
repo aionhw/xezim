@@ -63,6 +63,18 @@ impl RealTyping {
     }
 }
 
+/// The array an array instruction reads or writes.
+fn array_operand(insn: &Insn) -> Option<&super::bytecode::ArrayOperand> {
+    match insn {
+        Insn::LoadArrayElem(d) => Some(d.array.as_ref()),
+        Insn::BlockingAssignArray(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArray(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArrayRange(d) => Some(d.array.as_ref()),
+        Insn::NbaAssignArrayRead(d) => Some(d.array.as_ref()),
+        _ => None,
+    }
+}
+
 fn is_real_sig(sig_real: &[bool], id: usize) -> bool {
     sig_real.get(id).copied().unwrap_or(false)
 }
@@ -76,10 +88,12 @@ fn def_is_real(insn: &Insn, st: &[Ty], sig_real: &[bool]) -> bool {
         LoadConst(_, v) => v.is_real,
         LoadSignal(_, s) | LoadSignalSigned(_, s) => is_real_sig(sig_real, *s as usize),
         Move(_, s) | Negate(_, s) => r(s),
-        // `Value::resize_for_assign(64)` keeps a real; the analysis refuses
-        // a narrower one.
-        MoveResize(_, s, _) => r(s),
-        Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Div(_, a, b) => r(a) || r(b),
+        // `Value::resize_for_assign(64)` keeps a real; a narrower width
+        // converts it to an integer (§6.12.2).
+        MoveResize(_, s, w) => r(s) && *w == 64,
+        Add(_, a, b) | Sub(_, a, b) | Mul(_, a, b) | Div(_, a, b) | Pow(_, a, b) => {
+            r(a) || r(b)
+        }
         BinOpConst(b) => {
             matches!(
                 b.kind,
@@ -101,6 +115,16 @@ pub fn transfer(insn: &Insn, st: &mut [Ty], sig_real: &[bool]) {
         if let Some(t) = st.get_mut(*x as usize)
             && t.is_real()
             && *w != 64
+        {
+            *t = Ty::Int;
+        }
+        return;
+    }
+    // `real_to_int_reg`: a real register becomes `from_real_wrapped(f, 64)`
+    // in place (an in-place register, not a destination).
+    if let Insn::RealToInt(x) = insn {
+        if let Some(t) = st.get_mut(*x as usize)
+            && t.is_real()
         {
             *t = Ty::Int;
         }
@@ -152,6 +176,22 @@ pub fn analyze(insns: &[Insn], num_regs: u32, sig_real: &[bool]) -> Result<RealT
         Insn::TimeRead(..) | Insn::RealMath(..) | Insn::NbaAssignDelayedReg(..) => true,
         _ => false,
     });
+    // An array access gives no static type for its element: the typing
+    // would take a real element (a `real` array, or an interconnect array
+    // whose elements adopt a real port type, §6.6.8) for an integer and
+    // convert its bit pattern. Such a block stays on the VM, as does any
+    // array access in a block with real values whose elements cannot be
+    // checked here (a named array).
+    if let Some(i) = insns.iter().position(|insn| match array_operand(insn) {
+        Some(super::bytecode::ArrayOperand::Dense { first_id, lo, hi, .. }) => {
+            let len = (*hi - *lo).unsigned_abs() as usize + 1;
+            (*first_id..first_id.saturating_add(len)).any(|id| is_real_sig(sig_real, id))
+        }
+        Some(super::bytecode::ArrayOperand::Named(_)) => mentions_real,
+        None => false,
+    }) {
+        return Err(format!("pc {i} {}: an array access with real elements", name(i)));
+    }
     if !mentions_real || n == 0 {
         return Ok(RealTyping {
             entry: BTreeMap::new(),
@@ -277,11 +317,14 @@ pub fn analyze(insns: &[Insn], num_regs: u32, sig_real: &[bool]) -> Result<RealT
                 LoadConst(..) | LoadSignal(..) | LoadSignalSigned(..) | Move(..) | Negate(..) => {
                     true
                 }
-                Add(..) | Sub(..) | Mul(..) | Div(..) => true,
+                // `%` with a real operand is illegal (§11.3.1) and never
+                // reaches bytecode; a real `Mod` keeps the block on the VM.
+                Add(..) | Sub(..) | Mul(..) | Div(..) | Pow(..) => true,
                 Lt(..) | Leq(..) | Gt(..) | Geq(..) | Eq(..) | Neq(..) => true,
                 // Width 64 keeps a real; 1..63 is the §6.12.2 conversion.
                 Resize(_, w) => (1..=64).contains(w),
-                MoveResize(_, _, w) => *w == 64,
+                // 64 keeps a real; 1..63 is the §6.12.2 conversion.
+                MoveResize(_, _, w) => (1..=64).contains(w),
                 // Flags every real operation lowered here ignores.
                 SetSigned(..) | ClearSigned(..) => true,
                 BinOpConst(b) => matches!(
@@ -292,6 +335,12 @@ pub fn analyze(insns: &[Insn], num_regs: u32, sig_real: &[bool]) -> Result<RealT
                         | BinOpConstKind::Eq
                 ),
                 CmpBranch(b) => !matches!(b.kind, CmpKind::CaseEq),
+                // `==` against a constant (`Value::is_equal`); `===` on a
+                // real compares bit patterns and stays on the VM.
+                CmpBranchConst(b) => b.kind == BinOpConstKind::Eq,
+                // `v <= expr` (§10.4.2): the value is rebuilt from its
+                // static type and queued as the VM queues it.
+                NbaAssign(..) => true,
                 // A real condition, or arms of two types (whose result type
                 // the VM picks at run time), stay on the VM.
                 Select(s) => {
@@ -299,6 +348,7 @@ pub fn analyze(insns: &[Insn], num_regs: u32, sig_real: &[bool]) -> Result<RealT
                 }
                 BranchIfFalse(..) => true,
                 BlockingAssign(..) => true,
+                RealToInt(..) => true,
                 TimeRead(..) | RealMath(..) | NbaAssignDelayedReg(..) => true,
                 _ => false,
             };
@@ -408,9 +458,35 @@ mod tests {
         // A bitwise operator on a real has no lowering.
         let insns = [Insn::LoadConst(0, real(1.0)), Insn::BitAnd(1, 0, 0)];
         assert!(analyze(&insns, 2, &[]).is_err());
-        // Nor does a resizing move to a narrower integer.
-        let insns = [Insn::LoadConst(0, real(1.0)), Insn::MoveResize(1, 0, 32)];
+        // Nor does a real modulus, which never reaches bytecode (§11.3.1).
+        let insns = [Insn::LoadConst(0, real(1.0)), Insn::Mod(1, 0, 0)];
         assert!(analyze(&insns, 2, &[]).is_err());
+        // A resizing move to a wider integer is not a §6.12.2 conversion
+        // native code makes.
+        let insns = [Insn::LoadConst(0, real(1.0)), Insn::MoveResize(1, 0, 65)];
+        assert!(analyze(&insns, 2, &[]).is_err());
+    }
+
+    #[test]
+    fn narrowing_move_and_real_to_int_make_an_integer() {
+        // §6.12.2: `MoveResize(d, r, w < 64)` and `RealToInt(r)` of a real
+        // define an integer; `MoveResize(d, r, 64)` keeps the real.
+        let insns = [
+            Insn::LoadConst(0, real(1.5)),
+            Insn::MoveResize(1, 0, 8),
+            Insn::MoveResize(2, 0, 64),
+            Insn::RealToInt(0),
+            Insn::BlockingAssign(0, 1, 8),
+            Insn::BlockingAssign(1, 2, 64),
+            Insn::BlockingAssign(2, 0, 64),
+        ];
+        let t = analyze(&insns, 3, &[false, true, false]).unwrap();
+        assert!(t.insn[1] && t.insn[2] && t.insn[3]);
+        let mut st = vec![Ty::Unset; 3];
+        for insn in &insns[..4] {
+            transfer(insn, &mut st, &[false, true, false]);
+        }
+        assert_eq!(st, vec![Ty::Int, Ty::Int, Ty::Real]);
     }
 
     #[test]

@@ -596,12 +596,28 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "JIT: dump the insn stream of each compiled block",
     ),
     (
+        "XEZIM_JIT_EAGER",
+        "JIT: set to 1 to compile every eligible block at elaboration instead of on demand (XEZIM_JIT_HOT)",
+    ),
+    (
+        "XEZIM_JIT_HOT",
+        "JIT: wakes a block runs on the VM before it is compiled, at the end of that time slot (default 64; 0 compiles every block at elaboration, as XEZIM_JIT_EAGER=1)",
+    ),
+    (
         "XEZIM_JIT_ONLY",
         "JIT: run only JIT'd blocks (bail-audit mode)",
     ),
     (
+        "XEZIM_JIT_PLAIN_NATIVE",
+        "JIT: set to 0 to store plain reals through the bridge instead of in native code with deferred bookkeeping (differential A/B validation)",
+    ),
+    (
         "XEZIM_JIT_REAL",
         "JIT: set to 0 to keep edge blocks with real (f64) values, time reads, real math or delayed assignments off the cranelift JIT (differential A/B validation)",
+    ),
+    (
+        "XEZIM_JIT_SHARE",
+        "JIT: set to 0 to compile every edge block separately instead of sharing one native body between edge blocks of the same shape",
     ),
     (
         "XEZIM_JIT_SKIP_IDX",
@@ -1043,7 +1059,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TS_JIT",
-        "Two-state: compile straight-line streams to native code (jit feature; exploration)",
+        "Two-state: run hot edge-block and comb streams of the two-state executor as native code (jit feature; 1 enables)",
     ),
     (
         "XEZIM_TS_JIT_CLIF",
@@ -1051,11 +1067,15 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TS_JIT_HOT",
-        "Two-state native code: compile a stream after this many evaluations (default 64)",
+        "Two-state native code: compile a stream after this many evaluations (default: 64, and at least 32 per instruction of the stream)",
     ),
     (
         "XEZIM_TS_JIT_RESERVE_MB",
         "Two-state native code: size of the reserved code region (default 256)",
+    ),
+    (
+        "XEZIM_TS_JIT_SHARE",
+        "Two-state native code: set to 0 to compile every stream separately instead of sharing one body between streams of the same shape",
     ),
     (
         "XEZIM_TS_MUX_STREAM",

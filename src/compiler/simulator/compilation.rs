@@ -61,6 +61,48 @@ impl Simulator {
         }
     }
 
+    /// Allocate the SoA plane mirror of `signal_table` (`signal_inline_bits`,
+    /// read by native code) from the table as it stands, with the SoA read
+    /// eligibility and the native NBA side queue. Never resized afterwards:
+    /// native code bakes its address.
+    pub(super) fn alloc_inline_mirror(&mut self) {
+        let n = self.signal_table.len();
+        self.signal_inline_bits = Vec::with_capacity(n);
+        for v in &self.signal_table {
+            let (val_bits, xz_bits) = v.raw_bits();
+            self.signal_inline_bits.push([val_bits, xz_bits]);
+        }
+        // SoA read eligibility: inline-width, non-real, non-string
+        // signals may be read back from `signal_inline_bits` (their
+        // declared width/signedness reconstructs the Value exactly).
+        self.soa_read_ok = (0..n)
+            .map(|i| {
+                // width 0 = untracked class-handle placeholder — excluded.
+                (1..=64).contains(&self.signal_widths[i])
+                    && !self.signal_real[i]
+                    && !self.signal_is_string.get(i).copied().unwrap_or(false)
+            })
+            .collect();
+        // JIT Stage 4 Tier C Path C1: allocate the side queue
+        // alongside signal_inline_bits since both are gated by
+        // the same env var.  1M entries × 16 bytes = 16 MB.
+        // NEVER resize after this point — the JIT will bake a
+        // pointer that must remain valid.
+        const JIT_NBA_SIDE_QUEUE_CAP: usize = 1024 * 1024;
+        self.jit_nba_side_queue = Vec::with_capacity(JIT_NBA_SIDE_QUEUE_CAP);
+        // Fill to capacity with sentinel entries so `Vec::as_ptr`
+        // returns a valid pointer into a fully-initialized buffer.
+        self.jit_nba_side_queue.resize(
+            JIT_NBA_SIDE_QUEUE_CAP,
+            JitNbaSideEntry {
+                signal_id: 0,
+                _pad: 0,
+                val_bits: 0,
+            },
+        );
+        self.jit_nba_side_len = 0;
+    }
+
     pub fn compile(&mut self) {
         if self.compiled {
             return;
@@ -1236,42 +1278,21 @@ impl Simulator {
                 .map(|v| v != "0" && !v.is_empty())
                 .unwrap_or(false),
         };
+        // On-demand native compilation needs the mirror from its first
+        // batch on (`jit_compile_hot`); until then it would only cost every
+        // store a mirror write. A run where no block gets hot never pays.
+        #[cfg(feature = "jit")]
+        let want_mirror = if want_mirror
+            && std::env::var_os("XEZIM_INLINE_BITS").is_none()
+            && Self::jit_hot_threshold().is_some()
+        {
+            self.jit_mirror_deferred = true;
+            false
+        } else {
+            want_mirror
+        };
         if want_mirror && self.signal_inline_bits.is_empty() {
-            let n = self.signal_table.len();
-            self.signal_inline_bits = Vec::with_capacity(n);
-            for v in &self.signal_table {
-                let (val_bits, xz_bits) = v.raw_bits();
-                self.signal_inline_bits.push([val_bits, xz_bits]);
-            }
-            // SoA read eligibility: inline-width, non-real, non-string
-            // signals may be read back from `signal_inline_bits` (their
-            // declared width/signedness reconstructs the Value exactly).
-            self.soa_read_ok = (0..n)
-                .map(|i| {
-                    // width 0 = untracked class-handle placeholder — excluded.
-                    (1..=64).contains(&self.signal_widths[i])
-                        && !self.signal_real[i]
-                        && !self.signal_is_string.get(i).copied().unwrap_or(false)
-                })
-                .collect();
-            // JIT Stage 4 Tier C Path C1: allocate the side queue
-            // alongside signal_inline_bits since both are gated by
-            // the same env var.  1M entries × 16 bytes = 16 MB.
-            // NEVER resize after this point — the JIT will bake a
-            // pointer that must remain valid.
-            const JIT_NBA_SIDE_QUEUE_CAP: usize = 1024 * 1024;
-            self.jit_nba_side_queue = Vec::with_capacity(JIT_NBA_SIDE_QUEUE_CAP);
-            // Fill to capacity with sentinel entries so `Vec::as_ptr`
-            // returns a valid pointer into a fully-initialized buffer.
-            self.jit_nba_side_queue.resize(
-                JIT_NBA_SIDE_QUEUE_CAP,
-                JitNbaSideEntry {
-                    signal_id: 0,
-                    _pad: 0,
-                    val_bits: 0,
-                },
-            );
-            self.jit_nba_side_len = 0;
+            self.alloc_inline_mirror();
         }
         self.collapse_identity_port_nets();
         // §9.2.2.2 / §7.2: identity copies re-point member names at their

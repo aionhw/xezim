@@ -37,7 +37,10 @@ fn named_signed_packed_elements() {
         "T|call -362",
         "T|stream 33 22 11 33 22 11",
     ];
-    for (tag, env) in [("default", vec![]), ("jit", vec![("XEZIM_JIT", "1")])] {
+    for (tag, env) in [
+        ("default", vec![]),
+        ("jit", vec![("XEZIM_JIT", "1"), ("XEZIM_JIT_EAGER", "1")]),
+    ] {
         assert_eq!(run(&env, tag), expected, "{tag}");
     }
 }

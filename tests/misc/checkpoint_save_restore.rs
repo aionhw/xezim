@@ -83,7 +83,12 @@ fn case_arm_mask_reads_selector_above_bit_65535() {
         let (lines, err) = run(
             &f,
             &["--sim-debug"],
-            &[("XEZIM_CTL_MASK", "1"), ("XEZIM_JIT", jit), ("XEZIM_AOT", aot)],
+            &[
+                ("XEZIM_CTL_MASK", "1"),
+                ("XEZIM_JIT", jit),
+                ("XEZIM_JIT_EAGER", "1"),
+                ("XEZIM_AOT", aot),
+            ],
         );
         assert!(err.contains("[CASE-CTL] 6 "), "{err}");
         assert_eq!(
@@ -389,6 +394,7 @@ endmodule
     let jit: &[(&str, &str)] = &[
         ("XEZIM_PROC_FSM", "1"),
         ("XEZIM_JIT", "1"),
+        ("XEZIM_JIT_EAGER", "1"),
         ("XEZIM_AOT", "0"),
     ];
     let aot: &[(&str, &str)] = &[

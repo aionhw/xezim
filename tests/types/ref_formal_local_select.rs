@@ -15,6 +15,7 @@ fn check(name: &str, design: &str, want: &[&str]) {
             .args(["--no-cache", "-s", "tb"])
             .arg(&sv)
             .envs(env)
+            .env("XEZIM_JIT_EAGER", "1")
             .output()
             .unwrap();
         let text = String::from_utf8_lossy(&out.stdout);

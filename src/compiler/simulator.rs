@@ -10,7 +10,7 @@
 
 // Compiler modules shared by the implementation submodules.
 #[cfg(feature = "jit")]
-use super::{aot, ts_jit};
+use super::aot;
 use super::{
     bytecode, dispatch, elaborate, fst_sink, interrupt, jit, sdf, stdout_sink, value, vcd_sink,
 };
@@ -342,7 +342,9 @@ thread_local! {}
 // §11.4.14.1: a stream operand naming an unpacked struct declines.
 // 31eb: static declaration initializers and deferred continuous assignments.
 // 3271: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath` (§20.5).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3271;
+// 3261: §20.8.2, §13.4: a function calling real math functions is pure in its arguments and inlines.
+// 3262: §6.12, §13.4.1: a real local or function result starts at a real 0.0.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3272;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -885,7 +887,9 @@ macro_rules! write_sig {
 // arrays, takes the element's declared width and range.
 // §11.5.1, §12.7.1: loops with constant part-select stores compile with a register loop variable.
 // §20.5: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath`.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB171";
+// §7.4: a constant-index store into an array read at a run-time index is a two-state hazard.
+// §7.4: an array too large to save for a two-state bail journals its stores (`TsElemOp::journal`).
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB172";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -966,6 +970,8 @@ mod inline_constraints;
 mod inspection;
 mod isolated_gates;
 mod jit_runtime;
+#[cfg(feature = "jit")]
+mod ts_native;
 mod dist_default;
 mod sdf_args;
 mod mailbox_types;
@@ -2921,7 +2927,50 @@ pub struct Simulator {
     ts_jit: Option<Box<super::ts_jit::enabled::TsJitModule>>,
     #[cfg(feature = "jit")]
     #[serde(skip)]
-    ts_jit_fns: Vec<Option<super::ts_jit::enabled::TsJitFn>>,
+    ts_jit_fns: Vec<Option<(super::ts_jit::enabled::TsJitFn, u32)>>,
+    /// Per edge block: its native two-state body and the offset of its
+    /// operand map in `ts_native_map` (XEZIM_TS_JIT=1).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge: Vec<Option<(super::ts_jit::enabled::TsJitFn, u32)>>,
+    /// Operand maps of shared native two-state bodies (one run per block).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_map: Vec<u64>,
+    /// Per edge block: activations before it is queued for native code
+    /// (`u32::MAX` once queued).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_evals: Vec<u32>,
+    /// Per edge block: loop work its executor runs have done
+    /// (`ts_loop_work` over those runs), which makes a block whose loops
+    /// run long hot before its activation count does.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_work: Vec<u64>,
+    /// Blocks and entries (`ts_native::TS_NATIVE_COMB`) that became hot in
+    /// the current time slot; compiled at its end.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_queue: Vec<u32>,
+    /// Consecutive native bails per edge block and per comb entry.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_bails: Vec<u8>,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_comb_bails: Vec<u8>,
+    /// What native two-state stores read (`ts_jit::enabled::TsNativeCtx`);
+    /// boxed, so the address native code bakes in stays put.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_ctx: Box<super::ts_jit::enabled::TsNativeCtx>,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    prof_ts_native_evals: u64,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    prof_ts_native_bails: u64,
     #[cfg(feature = "jit")]
     ts_jit_on: bool,
     /// Per comb entry: two-state evaluations so far (native path only);
@@ -2931,6 +2980,11 @@ pub struct Simulator {
     ts_jit_evals: Vec<u32>,
     #[cfg(feature = "jit")]
     ts_jit_hot: u32,
+    /// `XEZIM_TS_JIT_HOT` unset: a stream also waits in proportion to its
+    /// length (`ts_native_min_evals`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_jit_hot_scaled: bool,
     is_clock_tree_signal: Vec<bool>,
     prof_clock_tree_evals: u64,
     /// Instance scope of the comb/edge BLOCK currently being evaluated, for
@@ -3373,6 +3427,13 @@ pub struct Simulator {
     #[cfg(feature = "jit")]
     #[serde(skip)]
     comb_jit_fns: Vec<Option<super::jit::JitFn>>,
+    /// The table address and store gate native plain-real stores read
+    /// (`jit::JitPlainCtx`), boxed so the address baked into native code is
+    /// stable. Refreshed before each native call while `jit_plain_used`.
+    #[serde(skip)]
+    jit_plain_ctx: Box<super::jit::JitPlainCtx>,
+    #[serde(skip)]
+    jit_plain_used: bool,
     /// Template-mode native comb fns: `(body, offset into comb_tpl_map_blob,
     /// map len)` per entry. The mapping arrays are HOST-owned (one flat blob)
     /// so the generated crate carries only the bodies — see
@@ -3400,6 +3461,41 @@ pub struct Simulator {
     /// code pages stay mapped for the life of the simulation.
     #[serde(skip)]
     jit_module: Option<super::jit::JitModule>,
+    /// On-demand native compilation (`XEZIM_JIT_HOT`): the wakes an edge
+    /// block still runs off native code before it is queued for compiling,
+    /// by block index; 0 once queued, or when it is no candidate.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_edge: Vec<u32>,
+    /// The same for comb entries, by comb-entry index.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_comb: Vec<u32>,
+    /// Blocks whose budget ran out, compiled together at the end of the
+    /// time slot (`jit_compile_hot`): an edge-block index, or a comb-entry
+    /// index with `JIT_HOT_COMB` set.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_queue: Vec<u32>,
+    /// Edge blocks compile with the real typing (`XEZIM_JIT_REAL`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_real: bool,
+    /// (batches, blocks queued, blocks compiled, compile time in ns), for
+    /// `XEZIM_JIT_VERBOSE`.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_hot_stats: [u64; 4],
+    /// Native bodies shared by same-shaped edge blocks
+    /// (`jit_share_edge_blocks`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_shared: jit_runtime::JitShared,
+    /// On-demand compilation allocates `signal_inline_bits` at its first
+    /// batch, not at elaboration (`alloc_inline_mirror`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    jit_mirror_deferred: bool,
     /// True for blocks eligible for parallel execution (no StmtFallback).
     edge_block_parallel: Vec<bool>,
     /// Per-edge-block partition / core assignment. Indexed by edge_block
@@ -4840,6 +4936,11 @@ pub struct Simulator {
     /// `TsInsn::SaveSig` records (signal, value bits, x bits) for the
     /// evaluation in progress; restored on a bail, truncated on success.
     ts_save_list: Vec<(u32, u64, u64)>,
+    /// Instructions of the loop bodies the two-state executors have run:
+    /// each back-edge (`TsInsn::JmpPoll`) adds its body's length. Native
+    /// compilation reads it as an estimate of executed work.
+    #[serde(skip)]
+    ts_loop_work: u64,
     /// `TsInsn::DelayNba` schedules of the evaluation in progress, with the
     /// value and delay `Value`s read when the instruction ran: made when the
     /// run completes, dropped when it bails (the four-state re-run makes

@@ -541,6 +541,15 @@ C906's simulation phase in the first place, and on Ibex the warmup needed to
 measure hotness costs more than the compile it saves. Rule of thumb: native
 compilation pays on designs with relatively few, very hot blocks.
 
+The table was measured with every block compiled at elaboration. The
+cranelift JIT now compiles on demand: a block runs on the bytecode VM until
+it has woken `XEZIM_JIT_HOT` times (default 64), and the blocks that crossed
+that count during a time slot are compiled together at its end, so a block
+switches to native code between two wakes. Blocks that never get hot cost
+nothing, and elaboration does no native compilation at all.
+`XEZIM_JIT_EAGER=1` restores compilation at elaboration. The AOT backend
+always compiles at elaboration.
+
 The AOT backend covers combinational entries, edge-sensitive blocks, and — when
 `XEZIM_PROC_FSM=1` is also set — process FSMs. Blocks it cannot lower (values
 wider than 64 bits, unsupported opcodes, X/Z-carrying shapes) stay on the

@@ -20,6 +20,7 @@ fn run(jit: &str) -> String {
             "--no-cache",
         ])
         .env("XEZIM_JIT", jit)
+        .env("XEZIM_JIT_EAGER", "1")
         .output()
         .expect("run package constant check");
     let mut text = String::from_utf8_lossy(&output.stdout).to_string();

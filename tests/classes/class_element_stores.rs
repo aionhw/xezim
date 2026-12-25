@@ -1163,6 +1163,7 @@ endmodule
     ] {
         let output = Command::new(env!("CARGO_BIN_EXE_xezim"))
             .env(key, value)
+            .env("XEZIM_JIT_EAGER", "1")
             .env("XEZIM_FALLBACK_SITES", "1")
             .args(["--simulate", "--no-cache", "-s", "top"])
             .arg(&file)

@@ -1081,6 +1081,7 @@ impl Simulator {
                     TsInsn::Fallback(..)
                     | TsInsn::QualViolation(..)
                     | TsInsn::QualCheck(..)
+                    | TsInsn::DivS { .. }
                     | TsInsn::WaitEdge { .. }
                     | TsInsn::WaitDelayRaw { .. }
                     | TsInsn::WaitDelayInt { .. }
@@ -1110,8 +1111,25 @@ impl Simulator {
                     | TsInsn::WElemLoad(..)
                     | TsInsn::WElemStore(..)
                     | TsInsn::WElemStoreNba(..)
-                    // Not undoable; the lowering keeps such streams off
-                    // this executor (`tsx_insn_ok`).
+                    // Real blocks stay off this executor (`tsx_insn_ok`).
+                    | TsInsn::FAdd { .. }
+                    | TsInsn::FSub { .. }
+                    | TsInsn::FMul { .. }
+                    | TsInsn::FDiv { .. }
+                    | TsInsn::FAddC { .. }
+                    | TsInsn::FSubC { .. }
+                    | TsInsn::FMulC { .. }
+                    | TsInsn::FCmp { .. }
+                    | TsInsn::FNeg { .. }
+                    | TsInsn::FNz { .. }
+                    | TsInsn::IToF { .. }
+                    | TsInsn::FToI { .. }
+                    | TsInsn::FMath { .. }
+                    | TsInsn::RealTime { .. }
+                    | TsInsn::TimeInt { .. }
+                    | TsInsn::FStore { .. }
+                    | TsInsn::FStoreNba { .. }
+                    | TsInsn::FElemStore(..)
                     | TsInsn::DelayNba(..) => return false,
                 }
             }

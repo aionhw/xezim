@@ -206,6 +206,7 @@ endmodule
         .arg(&f)
         .env("XEZIM_PROC_FSM", "1")
         .env("XEZIM_JIT", "1")
+        .env("XEZIM_JIT_EAGER", "1")
         .env("XEZIM_AOT", "1")
         .env("XEZIM_JIT_VERBOSE", "1")
         .output()
