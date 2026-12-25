@@ -19,6 +19,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A store to an associative array through a class handle (`h.a[k] = v`) in a
+  subroutine keeps its entry when the key does not fit in 64 bits, such as a
+  string of more than 8 characters (§7.8, §7.8.2). It was lost, so
+  `uvm_create_random_seed()` returned 0 on every call (#2657).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A block whose x or z constant is read only on a path that a branch can skip,

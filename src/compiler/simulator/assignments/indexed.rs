@@ -651,7 +651,7 @@ impl Simulator {
         // Guarded on the base having no signal of its own, so an
         // ordinary packed-vector bit-write (`v[3] = 1`, where `v` IS a
         // signal) never takes this path.
-        {
+        'struct_member: {
             // `may_create` only for a plain identifier base: that is
             // the procedural-local struct case, where nothing is
             // pre-registered. A MemberAccess base (`q[0].arr[i]`) must
@@ -716,6 +716,13 @@ impl Simulator {
                     && !member_shadows(self, &base)
                 {
                     let Some(i) = self.eval_expr(index).to_index() else {
+                        // §7.8: an associative array reached through a handle
+                        // (`h.a[k] = v`) has no store named `base`, and its
+                        // key need not fit a label: a string over 8
+                        // characters does not. The keyed write below stores it.
+                        if self.names_assoc_array(expr) {
+                            break 'struct_member;
+                        }
                         return false;
                     };
                     // §7.4.1: a bit-select into a FRAME-local unpacked-struct
