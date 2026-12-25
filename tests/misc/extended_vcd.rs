@@ -78,6 +78,9 @@ module top;
   wire bus;
   assign bus = oe ? o : 1'bz;
   dut u(bus, en, v);
+  wire bus2;
+  assign bus2 = oe ? o : 1'bz;
+  dut w(bus2, en, v);
   initial begin
     $dumpports(u, "FILE");
     #1 oe = 1;
@@ -88,15 +91,17 @@ module top;
     #1 oe = 0; en = 0;
   end
 endmodule"#;
-    let (lines, _) = dump("inout", src);
-    let io: Vec<&str> = lines
-        .iter()
-        .filter_map(|l| l.strip_suffix(" <0"))
-        .collect();
-    assert_eq!(
-        io,
-        ["pf 0 0", "pD 6 0", "pU 0 6", "pL 6 0", "pB 6 6", "p1 0 6", "pf 0 0"]
-    );
+    for (label, scope) in [("first", "u"), ("second", "w")] {
+        // Both instances share source offsets, but each drives its own bus.
+        let input = src.replace("$dumpports(u,", &format!("$dumpports({scope},"));
+        let (lines, _) = dump(label, &input);
+        let io: Vec<&str> = lines.iter().filter_map(|l| l.strip_suffix(" <0")).collect();
+        assert_eq!(
+            io,
+            ["pf 0 0", "pD 6 0", "pU 0 6", "pL 6 0", "pB 6 6", "p1 0 6", "pf 0 0"],
+            "{scope}"
+        );
+    }
 }
 
 #[test]

@@ -3013,10 +3013,24 @@ impl Simulator {
                 };
                 let mut flat_drivers = Vec::new();
                 Self::collect_wres_driver_exprs(&ca.rhs, &mut flat_drivers);
-                for &wid in &wids {
-                    let slot = self.net_driver_exprs.entry(wid).or_default();
-                    for d in &flat_drivers {
-                        slot.push((d.clone(), bit_sel, ca.origin().map(|(_, s)| s.clone())));
+                // Each folded net has its own ordered list of origins. Source
+                // offsets alone repeat across instances and source files.
+                let mut origins = std::collections::HashMap::new();
+                if ca.origin().is_none() && writes.len() == 1
+                    && let Some(drivers) = writes.iter().next()
+                        .and_then(|name| self.module.resolved_driver_scopes.get(name.as_str()))
+                {
+                    for (start, end, scope) in drivers.iter().rev() {
+                        origins.entry((*start, *end)).or_insert_with(Vec::new).push(scope);
+                    }
+                }
+                for d in flat_drivers {
+                    let origin = ca.origin().map(|(_, scope)| scope.clone()).or_else(|| {
+                        origins.get_mut(&(d.span.start, d.span.end))?.pop().cloned()
+                    });
+                    for &wid in &wids {
+                        self.net_driver_exprs.entry(wid).or_default()
+                            .push((d.clone(), bit_sel, origin.clone()));
                     }
                 }
             }

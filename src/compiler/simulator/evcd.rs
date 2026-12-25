@@ -521,10 +521,7 @@ impl Simulator {
             .map(|(e, _, origin)| Driver {
                 inside: match origin {
                     Some(origin) => within(origin),
-                    None => match self.module.resolved_driver_scopes.get(&(e.span.start, e.span.end)) {
-                        Some(scope) => within(scope),
-                        None => inside(e, None),
-                    },
+                    None => inside(e, None),
                 },
                 code: strong,
                 ctl: None,
