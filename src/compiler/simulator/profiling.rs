@@ -4675,6 +4675,18 @@ impl Simulator {
         let mut json = String::new();
         json.push_str("{\n");
         json.push_str(&format!("  \"sim_time\": {},\n", self.time));
+        // §20.10: whether the run reached this point without a terminating
+        // severity. `$fatal` (and `$stop`, which also ends a batch run) fail
+        // the process, and nothing else in this database records that, so an
+        // export that reports a pass/fail verdict — the UCIS `testStatus`
+        // above all — can only be right if the database says it. A database
+        // written before this field existed has no key, and readers keep
+        // their previous heuristic; `$error` is not included because the
+        // process still exits 0 unless `--error-exit` asks otherwise.
+        json.push_str(&format!(
+            "  \"test_status\": {},\n",
+            !(self.saw_fatal || self.saw_stop)
+        ));
         json.push_str(&format!("  \"assertion_sites\": {},\n", n_assert_sites));
         json.push_str(&format!("  \"assertion_pass_total\": {},\n", tot_pass));
         json.push_str(&format!("  \"assertion_fail_total\": {},\n", tot_fail));

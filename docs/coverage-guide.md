@@ -388,6 +388,7 @@ The file for the [module example](#a-covergroup-in-a-module-sampled-on-a-clock):
 ```json
 {
   "sim_time": 40,
+  "test_status": true,
   "assertion_sites": 0,
   "assertion_pass_total": 0,
   "assertion_fail_total": 0,
@@ -402,6 +403,7 @@ The file for the [module example](#a-covergroup-in-a-module-sampled-on-a-clock):
 | Field | Meaning |
 |---|---|
 | `sim_time` | The time the run ended: the same number as the closing `Simulation finished at time N` line |
+| `test_status` | Whether the run ended cleanly: `false` after `$fatal` or `$stop`, `true` otherwise. `$error` is not included, because the process still exits 0 unless `--error-exit` asks otherwise. The value describes the run at the moment the file was written, so a `$coverage_save` snapshot taken before the failure says `true` |
 | `assertion_sites` | Number of entries in `assertions` |
 | `assertion_pass_total`, `assertion_fail_total` | The sums of the `pass` and `fail` fields of `assertions` |
 | `assertions` | One entry per assertion or cover statement; see below |
@@ -476,6 +478,12 @@ coverage scope or assertion. Statement, branch, condition, expression, FSM
 state/transition and assertion counts map to their corresponding UCIS nodes.
 XML text and attributes are escaped, and source references use the same file
 and line locations as the native results.
+
+The `historyNodes` record's `testStatus` is the run's own verdict: it follows
+`test_status` from the database, so a run that ended in `$fatal` or `$stop`
+exports `testStatus="false"` even when no assertion failed. A database written
+before `test_status` existed has no verdict, and only then does the export fall
+back to `assertion_fail_total == 0`.
 
 This is an export of the current run, not a UCISDB implementation. Toggle and
 covergroup XML export are not yet available: their native records currently

@@ -49,13 +49,17 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 fn run(dir: &Path, db: &str) -> Output {
-    std::fs::write(dir.join("t.sv"), DESIGN).unwrap();
+    run_source(dir, db, DESIGN, "--code-coverage=all")
+}
+
+fn run_source(dir: &Path, db: &str, design: &str, coverage: &str) -> Output {
+    std::fs::write(dir.join("t.sv"), design).unwrap();
     Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(dir)
         .env("XEZIM_COV_DB", dir.join(db))
         .env_remove("XEZIM_CODE_COVERAGE")
         .env_remove("XEZIM_VERBOSE")
-        .args(["--simulate", "-s", "top", "--code-coverage=all", "t.sv"])
+        .args(["--simulate", "-s", "top", coverage, "t.sv"])
         .output()
         .expect("run xezim")
 }
@@ -91,6 +95,9 @@ fn writes_ucis_xml_and_keeps_native_json() {
     ] {
         assert!(xml.contains(required), "missing {required}:\n{xml}");
     }
+    // A run that reached `$finish` without a terminating severity is a
+    // passed test.
+    assert!(xml.contains("testStatus=\"true\""), "{xml}");
     // ToggleRow has no declaration location yet; a valid UCIS TOGGLE_OBJECT
     // cannot be fabricated from its name and counters alone.
     assert!(!xml.contains("<toggleCoverage>"), "{xml}");
@@ -107,6 +114,11 @@ fn writes_ucis_xml_and_keeps_native_json() {
         serde_json::from_str(&std::fs::read_to_string(dir.join("cov.json")).expect("cov.json"))
             .expect("native JSON remains valid");
     let scopes = json["code_coverage"]["scopes"].as_array().unwrap();
+    assert_eq!(
+        json["test_status"],
+        serde_json::json!(true),
+        "the database records the run outcome: {json}"
+    );
     let top = scopes.iter().find(|s| s["scope"] == "top").unwrap();
     let declaration_line = |needle: &str| {
         DESIGN
@@ -184,4 +196,36 @@ fn ucis_extension_is_case_insensitive() {
     let xml = std::fs::read_to_string(dir.join("cov.UCIS")).unwrap();
     assert!(xml.starts_with("<?xml"));
     assert!(xml.contains("ucisVersion=\"1.0\""));
+}
+
+/// Issue #2621: `$fatal` ends the run with a failing status, and the export
+/// must not record that run as a passed test.
+#[test]
+fn fatal_run_is_not_a_passed_test() {
+    const FATAL: &str = "\
+module top;
+  logic a = 0;
+  initial begin
+    a = 1;
+    #1 $fatal(1, \"bad\");
+  end
+endmodule
+";
+    let dir = scratch("fatal");
+    let out = run_source(&dir, "cov.xml", FATAL, "--code-coverage=stmt");
+    assert!(
+        !out.status.success(),
+        "a $fatal run exits nonzero: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let xml = std::fs::read_to_string(dir.join("cov.xml")).expect("cov.xml");
+    assert!(xml.contains("testStatus=\"false\""), "{xml}");
+    assert!(!xml.contains("testStatus=\"true\""), "{xml}");
+
+    let out = run_source(&dir, "cov.json", FATAL, "--code-coverage=stmt");
+    assert!(!out.status.success());
+    let json: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join("cov.json")).expect("cov.json"))
+            .expect("native JSON");
+    assert_eq!(json["test_status"], serde_json::json!(false), "{json}");
 }
