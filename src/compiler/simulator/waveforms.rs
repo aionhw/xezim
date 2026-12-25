@@ -1366,6 +1366,9 @@ impl Simulator {
         if due {
             self.dump_write_changes();
         }
+        if !self.port_dumps.is_empty() {
+            self.evcd_slot_end();
+        }
     }
 
     // NOTE: `Simulator::vcd_write_value` is GONE. It was a second, divergent

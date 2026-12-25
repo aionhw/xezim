@@ -383,6 +383,7 @@ impl Simulator {
         self.drain_warn_x();
         self.drain_value_trace();
         self.vcd_finish();
+        self.evcd_finish();
         self.xtrace_finish();
         self.fst_finish();
         // Barrier before the caller prints its own summary. `$display` output

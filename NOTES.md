@@ -97,6 +97,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   class declares a property of the same name: the base class's methods,
   constraints and handles use the base's collection, the derived class's use
   the derived one (§8.14).
+- Write extended VCD files with `$dumpports`, `$dumpportsoff`, `$dumpportson`,
+  `$dumpportsall`, `$dumpportsflush` and `$dumpportslimit` (§21.7.3, §21.7.4).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

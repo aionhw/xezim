@@ -3004,7 +3004,7 @@ impl Simulator {
                 for &wid in &wids {
                     let slot = self.net_driver_exprs.entry(wid).or_default();
                     for d in &flat_drivers {
-                        slot.push((d.clone(), bit_sel));
+                        slot.push((d.clone(), bit_sel, ca.origin().map(|(_, s)| s.clone())));
                     }
                 }
             }
