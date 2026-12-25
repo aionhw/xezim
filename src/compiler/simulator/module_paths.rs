@@ -131,6 +131,10 @@ struct PathRt {
     ifnone: bool,
     /// Reject and error limits, when they apply.
     pulse_limits: Option<[u64; 2]>,
+    /// SDF PATHPULSEPERCENT limits, as percentages of each transition's
+    /// delay; they replace `pulse_limits` (§30.7.3).
+    #[serde(default)]
+    pulse_percent: Option<[f64; 2]>,
     pulse_style: u8,
 }
 
@@ -139,7 +143,10 @@ impl PathRt {
     /// the delay (§32.8), which is also the default.
     fn pulse_rule(&self, t: usize) -> PulseRule {
         let delay = self.delays[t];
-        let [reject, error] = self.pulse_limits.unwrap_or([delay; 2]);
+        let [reject, error] = match self.pulse_percent {
+            Some(p) => p.map(|p| (delay as f64 * p / 100.0).round() as u64),
+            None => self.pulse_limits.unwrap_or([delay; 2]),
+        };
         PulseRule {
             delay,
             reject: reject.min(delay),
@@ -421,6 +428,7 @@ impl Simulator {
                         .pulse_limits
                         .filter(|_| use_limits)
                         .map(|l| l.map(&map_delay)),
+                    pulse_percent: None,
                     pulse_style: p.pulse_style,
                 });
             }
@@ -650,6 +658,14 @@ impl Simulator {
             }
             matched += usize::from(hit);
         }
+        let pulse_limits = ann.pulse_limits.clone();
+        let no_checks = ann.timing_limits.is_empty();
+        let (pulsed, missed_pulse) = self.apply_sdf_pulse_limits(&pulse_limits);
+        unmatched += missed_pulse.len();
+        for m in missed_pulse {
+            keep_sdf_example(&mut missed, m);
+        }
+        matched += pulsed;
         eprintln!("[SDF] annotated {matched} signals with delays");
         if unmatched != 0 {
             eprintln!(
@@ -661,11 +677,80 @@ impl Simulator {
         // its specify value. Say so plainly, as the run otherwise looks like
         // an annotated one. A file of TIMINGCHECK entries alone carries no
         // delays to apply.
-        if matched == 0 && (unmatched != 0 || ann.timing_limits.is_empty()) {
+        if matched == 0 && (unmatched != 0 || no_checks) {
             eprintln!(
                 "Warning: SDF annotation applied no delays: no delay entry matched the design. Check the annotation scope, and that the SDF instance and signal names and its DIVIDER match the netlist"
             );
         }
+    }
+
+    /// §30.7.3: PATHPULSE and PATHPULSEPERCENT set the reject and error
+    /// limits of the matching paths, over their `PATHPULSE$` values and the
+    /// pulse options, and turn the pulse model on for those outputs. Returns
+    /// the outputs annotated and the entries that matched no path.
+    fn apply_sdf_pulse_limits(
+        &mut self,
+        entries: &[crate::compiler::sdf::SdfPulseLimit],
+    ) -> (usize, Vec<String>) {
+        let mut missed = Vec::new();
+        let mut outputs: HashSet<usize> = HashSet::default();
+        let Some(mp) = self.module_paths.as_deref_mut() else {
+            missed.extend(entries.iter().map(|e| format!("PATHPULSE {}", e.instance)));
+            return (0, missed);
+        };
+        for e in entries {
+            let mut hit = false;
+            let prefix = if e.instance.is_empty() { String::new() } else { format!("{}.", e.instance) };
+            let src = self.signal_name_to_id.get(e.input.as_str()).copied();
+            // The cell's own names: a path output may be known by the name
+            // of the net it drives above.
+            let cell: HashSet<usize> = if e.output.is_empty() {
+                self.signal_name_to_id
+                    .iter()
+                    .filter(|(n, _)| {
+                        n.strip_prefix(prefix.as_str()).is_some_and(|rest| !rest.contains('.'))
+                    })
+                    .map(|(_, &id)| id)
+                    .collect()
+            } else {
+                self.signal_name_to_id.get(e.output.as_str()).copied().into_iter().collect()
+            };
+            for (&id, &table) in &mp.dst {
+                if !cell.contains(&id) {
+                    continue;
+                }
+                for path in &mut mp.tables[table] {
+                    if !e.input.is_empty()
+                        && src.is_none_or(|s| !path.srcs.iter().any(|&i| mp.srcs[i as usize].sig == s))
+                    {
+                        continue;
+                    }
+                    hit = true;
+                    if e.percent {
+                        let old = path.pulse_percent.unwrap_or([100.0; 2]);
+                        path.pulse_percent = Some([0, 1].map(|k| e.limits[k].unwrap_or(old[k])));
+                    } else {
+                        let own = path.pulse_limits.unwrap_or([u64::MAX; 2]);
+                        path.pulse_limits = Some([0, 1].map(|k| {
+                            e.limits[k].map_or(own[k], |v| v.max(0.0) as u64)
+                        }));
+                        path.pulse_percent = None;
+                    }
+                    outputs.insert(id);
+                }
+            }
+            if !hit {
+                missed.push(format!("PATHPULSE {} -> {}", e.input, e.output));
+            }
+        }
+        if !outputs.is_empty() {
+            mp.pulsed.resize(mp.tables.len(), false);
+            for id in &outputs {
+                let table = mp.dst[id];
+                mp.pulsed[table] = true;
+            }
+        }
+        (outputs.len(), missed)
     }
 
     /// A selected SDF terminal identifies a storage bit of the vector

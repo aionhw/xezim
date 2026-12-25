@@ -101,6 +101,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `$dumpportsall`, `$dumpportsflush` and `$dumpportslimit` (§21.7.3, §21.7.4).
 - Honour `` `delay_mode_zero `` and `` `delay_mode_unit `` for the modules that
   follow them; a `+delay_mode_*` option overrides them (Annex E.6, E.7).
+- Annotate SDF `PATHPULSE` and `PATHPULSEPERCENT` entries as the pulse limits
+  of the matching module paths; they take precedence over `PATHPULSE$` and turn
+  pulse filtering on for those paths. `SCOND` and `CCOND` of a two-port timing
+  check must match the conditions of its data and reference events (§30.7.3,
+  §32.4.1, §32.4.2).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

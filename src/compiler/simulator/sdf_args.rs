@@ -70,6 +70,12 @@ pub(super) fn scale_sdf(sdf: &mut SdfFile, f: [f64; 3], ty: ScaleType) {
                         *value = scale_triple(value, f, ty);
                     }
                 }
+                SdfDelay::PathPulse { values, percent: false, .. } => {
+                    for value in values {
+                        *value = scale_triple(value, f, ty);
+                    }
+                }
+                SdfDelay::PathPulse { percent: true, .. } => {}
                 SdfDelay::TimingCheck { values, .. } => {
                     for value in values.iter_mut().flatten() {
                         *value = scale_triple(value, f, ty);
@@ -129,6 +135,18 @@ pub(super) fn write_annotation_log(
                     ..
                 } => (
                     format!("INTERCONNECT {source} {dest}"),
+                    values.iter().map(|t| picked(select, t)).collect(),
+                ),
+                SdfDelay::PathPulse {
+                    input,
+                    output,
+                    values,
+                    percent,
+                } => (
+                    format!(
+                        "{} {input} {output}",
+                        if *percent { "PATHPULSEPERCENT" } else { "PATHPULSE" }
+                    ),
                     values.iter().map(|t| picked(select, t)).collect(),
                 ),
                 SdfDelay::TimingCheck {

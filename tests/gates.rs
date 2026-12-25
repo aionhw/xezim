@@ -151,6 +151,10 @@ mod package_param_array_wave_scope_1213;
 mod sdf_escaped_names;
 #[path = "gates/sdf_annotate_scaling.rs"]
 mod sdf_annotate_scaling;
+#[path = "gates/sdf_pathpulse.rs"]
+mod sdf_pathpulse;
+#[path = "gates/sdf_scond_ccond.rs"]
+mod sdf_scond_ccond;
 
 #[path = "gates/sdf_nothing_annotated.rs"]
 mod sdf_nothing_annotated;

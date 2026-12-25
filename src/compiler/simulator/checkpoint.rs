@@ -99,7 +99,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §12.4–12.6: compiled case checks, delayed violations and pattern types.
 // §40.3.2: per-instance coverage controls and assertion counts.
 // §16.14.6.1: per-attempt automatic locals and timing metadata.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x54";
+// §30.7.3: PathRt::pulse_percent.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x55";
 
 #[derive(Default)]
 struct Session {
