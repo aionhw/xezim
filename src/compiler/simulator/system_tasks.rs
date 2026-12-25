@@ -204,7 +204,7 @@ impl Simulator {
     /// when adding dispatcher arms — a missed entry shows up as one spurious
     /// once-only warning, never as wrong simulation.
     pub(super) fn known_system_name(name: &str) -> bool {
-        matches!(
+        pla::Pla::parse(name).is_some() || matches!(
             name,
             "$srandom" | "$get_randstate" | "$set_randstate" | // -- statement-position tasks (exec_system_task arms) --
             "$timeformat" | "$printtimescale" | "$cast" | "$info" | "$warning"
@@ -1280,6 +1280,8 @@ impl Simulator {
                 let msg = format!("Warning: {} ignored — interactive task not supported", name);
                 self.warn_system_task_once(name, &msg);
             }
+            // §20.16.
+            _ if let Some(pla) = pla::Pla::parse(name) => self.pla_task(pla, name, args),
             // A `$name` a VPI module registered with `vpi_register_systf`.
             // Checked last so a builtin always wins.
             _ if self.vpi_systf_registered(name) => {
