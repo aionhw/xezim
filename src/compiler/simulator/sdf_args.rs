@@ -1,5 +1,5 @@
-//! IEEE 1800-2023 §32.9: the `scale_factors`, `scale_type` and `log_file`
-//! arguments of `$sdf_annotate`.
+//! IEEE 1800-2023 §32.9: the `config_file`, `scale_factors`, `scale_type` and
+//! `log_file` arguments of `$sdf_annotate`.
 //!
 //! `scale_factors` is a `"min:typ:max"` string of three non-negative reals that
 //! multiply the SDF values before `mtm_spec` picks one. `scale_type`
@@ -44,6 +44,53 @@ pub(super) fn parse_scale_type(text: &str) -> Option<ScaleType> {
         "FROM_MAXIMUM" => Some(ScaleType::Max),
         _ => None,
     }
+}
+
+/// The keywords of a configuration file that §32.9 names; the arguments of
+/// the call override them.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Config {
+    pub(super) mtm_spec: String,
+    pub(super) scale_factors: String,
+    pub(super) scale_type: String,
+    /// Keywords that are not read.
+    pub(super) unknown: Vec<String>,
+}
+
+/// Parse `KEYWORD = value ;` statements with `//` and `/* */` comments. The
+/// value may stand in quotes, and the `=` may be left out.
+pub(super) fn parse_config(text: &str) -> Config {
+    let mut plain = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("//").into_iter().chain(rest.find("/*")).min() {
+        plain.push_str(&rest[..at]);
+        plain.push(' ');
+        let end = if rest[at..].starts_with("//") {
+            rest[at..].find('\n')
+        } else {
+            rest[at + 2..].find("*/").map(|e| e + 4)
+        };
+        rest = end.map_or("", |e| &rest[at + e..]);
+    }
+    plain.push_str(rest);
+    let mut config = Config::default();
+    for statement in plain.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+        let (keyword, value) = statement
+            .split_once(|c: char| c == '=' || c.is_whitespace())
+            .unwrap_or((statement, ""));
+        let value = value
+            .trim_start_matches(|c: char| c == '=' || c.is_whitespace())
+            .trim()
+            .trim_matches('"')
+            .to_string();
+        match keyword.to_ascii_uppercase().as_str() {
+            "MTM_SPEC" => config.mtm_spec = value,
+            "SCALE_FACTORS" => config.scale_factors = value,
+            "SCALE_TYPE" => config.scale_type = value,
+            _ => config.unknown.push(keyword.to_string()),
+        }
+    }
+    config
 }
 
 fn scale_triple(t: &DelayTriple, f: [f64; 3], ty: ScaleType) -> DelayTriple {
@@ -198,6 +245,20 @@ mod tests {
         assert_eq!(parse_scale_factors("1:x:3"), None);
         assert_eq!(parse_scale_factors("1:-2:3"), None);
         assert_eq!(parse_scale_factors(""), None);
+    }
+
+    #[test]
+    fn configuration_keywords() {
+        let text = "// MTM_SPEC = MINIMUM;\nmtm_spec = MAXIMUM; /* SCALE_TYPE\n */\n\
+                    SCALE_FACTORS=\"1:2:3\";\nSCALE_TYPE FROM_MTM;\nMODULE m { };";
+        let want = Config {
+            mtm_spec: "MAXIMUM".into(),
+            scale_factors: "1:2:3".into(),
+            scale_type: "FROM_MTM".into(),
+            unknown: vec!["MODULE".into()],
+        };
+        assert_eq!(parse_config(text), want);
+        assert_eq!(parse_config("/* open"), Config::default());
     }
 
     #[test]

@@ -880,26 +880,45 @@ impl Simulator {
                         return;
                     }
                 }
-                let select = args
-                    .get(4)
-                    .map(|a| self.system_string_arg(a))
-                    .and_then(|s| match s.to_ascii_uppercase().as_str() {
-                        "MINIMUM" => Some(super::sdf::DelaySelect::Min),
-                        "TYPICAL" => Some(super::sdf::DelaySelect::Typ),
-                        "MAXIMUM" => Some(super::sdf::DelaySelect::Max),
-                        _ => None,
-                    })
-                    .or(self.sdf_select)
-                    .unwrap_or(super::sdf::DelaySelect::Typ);
-                // §32.9: arg 2 (config_file) has an implementation-defined
-                // format and is not read; args 3, 5 and 6 are log_file,
-                // scale_factors and scale_type.
                 let text_arg = |s: &mut Self, i: usize| {
-                    args.get(i).map(|a| s.system_string_arg(a)).unwrap_or_default()
+                    args.get(i)
+                        .filter(|a| !matches!(a.kind, ExprKind::Empty))
+                        .map(|a| s.system_string_arg(a).trim().to_string())
+                        .unwrap_or_default()
                 };
+                let config_file = text_arg(self, 2);
                 let log_file = text_arg(self, 3);
-                let factors_text = text_arg(self, 5);
-                let type_text = text_arg(self, 6);
+                let mut config = super::sdf_args::Config::default();
+                if !config_file.is_empty() {
+                    match std::fs::read_to_string(&config_file) {
+                        Ok(text) => config = super::sdf_args::parse_config(&text),
+                        Err(e) => eprintln!(
+                            "Warning: $sdf_annotate cannot read configuration file '{config_file}': {e}"
+                        ),
+                    }
+                    if !config.unknown.is_empty() {
+                        eprintln!(
+                            "Warning: $sdf_annotate reads MTM_SPEC, SCALE_FACTORS and SCALE_TYPE \
+                             from configuration file '{config_file}', not {}",
+                            config.unknown.join(", ")
+                        );
+                    }
+                }
+                // An argument overrides the keyword of the file.
+                let given = |arg: String, keyword: String| {
+                    if arg.is_empty() { keyword } else { arg }
+                };
+                let mtm_text = given(text_arg(self, 4), config.mtm_spec);
+                let factors_text = given(text_arg(self, 5), config.scale_factors);
+                let type_text = given(text_arg(self, 6), config.scale_type);
+                let select = match mtm_text.to_ascii_uppercase().as_str() {
+                    "MINIMUM" => Some(super::sdf::DelaySelect::Min),
+                    "TYPICAL" => Some(super::sdf::DelaySelect::Typ),
+                    "MAXIMUM" => Some(super::sdf::DelaySelect::Max),
+                    _ => None,
+                }
+                .or(self.sdf_select)
+                .unwrap_or(super::sdf::DelaySelect::Typ);
                 let factors = if factors_text.trim().is_empty() {
                     None
                 } else {
