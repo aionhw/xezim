@@ -201,3 +201,5 @@ mod reused_register_marks;
 mod block_array_two_state_elements;
 #[path = "perf/real_subroutines_compiled.rs"]
 mod real_subroutines_compiled;
+#[path = "perf/impure_inline_shadow_locals.rs"]
+mod impure_inline_shadow_locals;
