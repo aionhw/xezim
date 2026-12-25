@@ -19,6 +19,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A block waiting on an event control wakes when a continuous update later
+  in the same time step changes one of its signals again, also when the
+  design has a level-sensitive `wait` process (§9.2, §9.4.2, §10.3). Checking
+  the `wait` conditions settled the continuous assignments without the edge
+  detect that follows a settle, so in a chain of stages the next stage kept
+  the value it computed from the stale input.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
