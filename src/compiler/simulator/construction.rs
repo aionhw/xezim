@@ -5773,6 +5773,31 @@ impl Simulator {
     /// (resolved recursively, so `b.vself()` where `b` is base-typed and
     /// holds a derived object still yields the base return type, not the
     /// covariant override's). `None` when it cannot be pinned.
+    /// The declared class of a property, or `None` when the property
+    /// is declared with a type parameter (§8.25): that is a final
+    /// answer, never a fall-through to a global class of the same name.
+    fn prop_declared_class(&self, cls: &str, member: &str) -> Option<String> {
+        let mut cur = Some(cls.split('#').next().unwrap_or(cls));
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            guard += 1;
+            if guard > 64 {
+                return None;
+            }
+            let cd = self.module.classes.get(cname)?;
+            if let Some(dt) = cd.property_types.get(member) {
+                if let crate::ast::types::DataType::TypeReference { name, .. } = dt
+                    && cd.type_param_names.contains(&name.name.name)
+                {
+                    return None;
+                }
+                break;
+            }
+            cur = cd.extends.as_deref();
+        }
+        self.prop_class_type_from_class(cls, member, None)
+    }
+
     pub(super) fn declared_receiver_class(&mut self, expr: &Expression) -> Option<String> {
         // A receiver reached through a struct member (`h.c`, `this.h.c`
         // inside a class) has no class-typed intermediate property;
@@ -5852,13 +5877,13 @@ impl Simulator {
                     if !seg.selects.is_empty() {
                         return None;
                     }
-                    cls = self.prop_class_type_from_class(&cls, &seg.name.name, None)?;
+                    cls = self.prop_declared_class(&cls, &seg.name.name)?;
                 }
                 Some(cls)
             }
             ExprKind::MemberAccess(bx) => {
                 let base_cls = self.declared_receiver_class(&bx.expr)?;
-                self.prop_class_type_from_class(&base_cls, &bx.member.name, None)
+                self.prop_declared_class(&base_cls, &bx.member.name)
             }
             ExprKind::Call(_) => match self.call_return_datatype_static(expr)? {
                 crate::ast::types::DataType::TypeReference { name, .. } => {
@@ -6041,6 +6066,27 @@ impl Simulator {
         &mut self,
         expr: &Expression,
     ) -> Option<DataType> {
+        let (dt, declaring) = self.call_return_datatype_and_class(expr)?;
+        // A return type naming a type parameter of the declaring
+        // class (§8.25) has no declared class: `T` must not resolve
+        // to a global class named `T`.
+        if let crate::ast::types::DataType::TypeReference { name, .. } = &dt
+            && let Some(decl) = &declaring
+            && self
+                .module
+                .classes
+                .get(decl.split('#').next().unwrap_or(decl))
+                .is_some_and(|cd| cd.type_param_names.contains(&name.name.name))
+        {
+            return None;
+        }
+        Some(dt)
+    }
+
+    fn call_return_datatype_and_class(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<(DataType, Option<String>)> {
         let ExprKind::Call(bx_call) = &expr.kind else {
             return None;
         };
@@ -6054,16 +6100,16 @@ impl Simulator {
                     })),
                     expr.span,
                 );
-                self.call_return_datatype_static(&wrapped)
+                self.call_return_datatype_and_class(&wrapped)
             }
             ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                 let name = &h.path[0].name.name;
                 if let Some(ctx) = self.class_context_stack.last().and_then(|c| c.as_deref()) {
                     if let Some(dt) = self.class_method_return_type(ctx, name) {
-                        return Some(dt);
+                        return Some((dt, Some(ctx.to_string())));
                     }
                 }
-                self.fn_decl_rc(name).map(|fd| fd.return_type.clone())
+                self.fn_decl_rc(name).map(|fd| (fd.return_type.clone(), None))
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let method = &h.path.last()?.name.name;
@@ -6071,21 +6117,23 @@ impl Simulator {
                     let head = &h.path[0].name.name;
                     if self.module.classes.contains_key(head) {
                         if let Some(dt) = self.class_method_return_type(head, method) {
-                            return Some(dt);
+                            return Some((dt, Some(head.to_string())));
                         }
                     }
                     let pkg_fn = format!("{head}::{method}");
                     if let Some(fd) = self.fn_decl_rc(&pkg_fn) {
-                        return Some(fd.return_type.clone());
+                        return Some((fd.return_type.clone(), None));
                     }
                 }
                 let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), func.span);
                 let cls = self.declared_receiver_class(&recv)?;
                 self.class_method_return_type(&cls, method)
+                    .map(|dt| (dt, Some(cls)))
             }
             ExprKind::MemberAccess(bx) => {
                 let cls = self.declared_receiver_class(&bx.expr)?;
                 self.class_method_return_type(&cls, &bx.member.name)
+                    .map(|dt| (dt, Some(cls)))
             }
             _ => None,
         }
