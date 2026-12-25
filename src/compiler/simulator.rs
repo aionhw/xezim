@@ -352,7 +352,18 @@ thread_local! {}
 // §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
 // 3275: module helpers read instance signals and streams accept type slice sizes.
 // 3276: class handle assignments ignore widths from outer frames (§23.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3276;
+// 3277: an assignment of a module's virtual interface stays interpreted (§25.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3277;
+
+/// Resolved waits of loops that go through a virtual interface property, keyed
+/// like `Simulator::forever_sens_cache`. Each holds the binding and the
+/// instance that it named then (§25.9), the signals, and whether the wait is a
+/// clocking event. A restored run resolves them again.
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
+struct VifSensCache {
+    #[serde(skip)]
+    waits: HashMap<(usize, u32), ((usize, String), String, Vec<SensitivityId>, bool)>,
+}
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -5616,6 +5627,7 @@ pub struct Simulator {
     /// hashing them per wake-up (a clocked testbench monitor routed to the
     /// process path did this every cycle).
     forever_sens_cache: HashMap<(usize, u32), (Vec<SensitivityId>, bool)>,
+    vif_sens_cache: VifSensCache,
     forever_cont_cache: HashMap<(usize, usize, usize, usize, u8), Arc<[Statement]>>,
     /// Pending-injection bitset for `settle_combinatorial_inner` (kept to avoid reallocation).
     settle_inject_bits: Vec<u64>,

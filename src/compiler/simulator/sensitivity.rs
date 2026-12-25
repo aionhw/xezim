@@ -4291,6 +4291,137 @@ impl Simulator {
         }
     }
 
+    /// §25.9, §9.4.2: does the signal an event control waits on depend on a
+    /// virtual interface, an object or a local variable? A loop resolves such
+    /// a control again at each wait: `vif` can name another interface by then.
+    pub(super) fn event_follows_handles(&self, event: &EventControl) -> bool {
+        match event {
+            EventControl::EventExpr(terms) => terms.iter().any(|t| {
+                self.expr_follows_handles(&t.expr)
+                    || t.iff.as_ref().is_some_and(|g| self.expr_follows_handles(g))
+            }),
+            EventControl::HierIdentifier(e) => self.expr_follows_handles(e),
+            EventControl::Identifier(_) => false,
+            // The reads of the body are not looked at one by one.
+            _ => {
+                self.this_stack.last().copied().flatten().is_some()
+                    || !self.virtual_iface_bindings.is_empty()
+                    || self.iface_alias_possible()
+            }
+        }
+    }
+
+    /// The binding `(object, property)` that alone decides where an event
+    /// control such as `@(posedge vif.clk)` in a method waits, with `vif` a
+    /// property of the object: while it names the same instance, the resolved
+    /// signals of an earlier wait still hold.
+    fn event_vif_slot(&self, event: &EventControl) -> Option<(usize, String)> {
+        let mut slot = None;
+        let one = match event {
+            EventControl::EventExpr(terms) => terms.iter().all(|t| {
+                self.expr_reads_one_vif(&t.expr, &mut slot)
+                    && (t.iff.as_ref()).map_or(true, |g| self.expr_reads_one_vif(g, &mut slot))
+            }),
+            EventControl::HierIdentifier(e) => self.expr_reads_one_vif(e, &mut slot),
+            _ => false,
+        };
+        slot.filter(|_| one)
+    }
+
+    /// Keep the resolved wait `key` of a loop when one virtual interface
+    /// property decides where it waits.
+    pub(super) fn cache_vif_sens(
+        &mut self,
+        key: (usize, u32),
+        event: &EventControl,
+        terms: &[SensitivityId],
+        clocking: bool,
+    ) {
+        let Some(slot) = self.event_vif_slot(event) else {
+            return;
+        };
+        let Some((inst, _)) = self.virtual_iface_bindings.get(&slot) else {
+            return;
+        };
+        let wait = (slot, inst.clone(), terms.to_vec(), clocking);
+        self.exec_cache_pids.insert(key.0);
+        self.vif_sens_cache.waits.insert(key, wait);
+    }
+
+    /// The wait `key` as `cache_vif_sens` kept it, while the same object's
+    /// virtual interface names the same instance.
+    pub(super) fn cached_vif_sens(&self, key: (usize, u32)) -> Option<(Vec<SensitivityId>, bool)> {
+        let (slot, inst, terms, clocking) = self.vif_sens_cache.waits.get(&key)?;
+        let same = self.this_stack.last().copied().flatten() == Some(slot.0)
+            && self.virtual_iface_bindings.get(slot).is_some_and(|(now, _)| now == inst);
+        same.then(|| (terms.clone(), *clocking))
+    }
+
+    fn expr_reads_one_vif(&self, e: &Expression, slot: &mut Option<(usize, String)>) -> bool {
+        let head = match &e.kind {
+            ExprKind::Paren(x) => return self.expr_reads_one_vif(x, slot),
+            ExprKind::Ident(h) if h.path.len() == 2 => {
+                (!h.path.iter().any(|s| s.scoped || !s.selects.is_empty())).then(|| &h.path[0])
+            }
+            ExprKind::MemberAccess(m) => match &m.expr.kind {
+                ExprKind::Ident(h) if h.path.len() == 1 => {
+                    (!h.path[0].scoped && h.path[0].selects.is_empty()).then(|| &h.path[0])
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        let this = self.this_stack.last().copied().flatten().filter(|&h| h != 0);
+        if let (Some(head), Some(this)) = (head, this) {
+            let name = head.name.name.as_str();
+            let own = !self.local_stack.last().is_some_and(|l| l.contains_key(name))
+                && self.this_prop_names_receiver(name);
+            if own {
+                let key = (this, name.to_string());
+                return match slot {
+                    Some(s) => *s == key,
+                    None if self.virtual_iface_bindings.contains_key(&key) => {
+                        *slot = Some(key);
+                        true
+                    }
+                    None => false,
+                };
+            }
+        }
+        !self.expr_follows_handles(e)
+    }
+
+    fn expr_follows_handles(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_) | ExprKind::StringLiteral(_) => false,
+            ExprKind::Ident(h) => {
+                let head = h.path[0].name.name.as_str();
+                h.path.iter().any(|s| {
+                    s.scoped || s.selects.iter().any(|x| self.expr_follows_handles(x))
+                }) || matches!(head, "this" | "super")
+                    || self.this_prop_names_receiver(head)
+                    || self.local_stack.last().is_some_and(|l| l.contains_key(head))
+                    || (h.path.len() > 1
+                        && (self.class_of_var(head).is_some()
+                            || self.vif_rebase_expr(e).is_some()))
+            }
+            ExprKind::MemberAccess(m) => {
+                self.vif_rebase_expr(e).is_some() || self.expr_follows_handles(&m.expr)
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => self.expr_follows_handles(x),
+            ExprKind::Index { expr, index } => {
+                self.expr_follows_handles(expr) || self.expr_follows_handles(index)
+            }
+            ExprKind::RangeSelect(r) => [&r.expr, &r.left, &r.right]
+                .into_iter()
+                .any(|x| self.expr_follows_handles(x)),
+            ExprKind::Binary { left, right, .. } => {
+                self.expr_follows_handles(left) || self.expr_follows_handles(right)
+            }
+            _ => true,
+        }
+    }
+
     /// §9.4.2: a signal-only waiter cannot follow a selected handle's property
     /// or a class-scoped static event (`@(Class::static_ev)`).
     pub(super) fn event_needs_indexed_class_waiter(&self, event: &EventControl) -> bool {

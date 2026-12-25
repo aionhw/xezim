@@ -703,6 +703,7 @@ impl Simulator {
         // scan on exit.
         self.forever_cont_cache.retain(|&(p, _, _, _, _), _| p != pid);
         self.forever_sens_cache.retain(|&(p, _), _| p != pid);
+        self.vif_sens_cache.waits.retain(|&(p, _), _| p != pid);
     }
 
     /// §24.3: program process `pid` has ended. When it was the last of its
