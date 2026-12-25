@@ -729,3 +729,33 @@ endmodule
     assert_eq!(o.matches("WHO u").count(), 5, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
 }
+
+#[test]
+fn inherited_type_param_return_dispatches_dynamically() {
+    // An inherited method returning a type parameter, and a
+    // class-local alias of one, have no declared class (§8.25).
+    let o = out(r#"
+class t; function void who(); $display("WHO t"); endfunction endclass
+class u extends t; function void who(); $display("WHO u"); endfunction endclass
+class box #(type t = int);
+  typedef t elem_t;
+  elem_t item;
+  function t get(); return item; endfunction
+  function elem_t get2(); return item; endfunction
+endclass
+class ubox extends box #(u); endclass
+module top;
+  initial begin
+    ubox bx;
+    u v;
+    bx = new;
+    v = new;
+    bx.item = v;
+    bx.get().who();
+    bx.get2().who();
+  end
+endmodule
+"#);
+    assert_eq!(o.matches("WHO u").count(), 2, "output:\n{o}");
+    assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
+}
