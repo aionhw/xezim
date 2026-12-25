@@ -1453,6 +1453,19 @@ impl<'a> BytecodeCompiler<'a> {
                     self.bail("Stmt_CaseInside");
                     return self.emit_fallback(stmt);
                 }
+                // §5.7.1, §12.5: a fill selector has the width of the widest item,
+                // which the chain cannot give it when their widths differ.
+                if !inside_kind && Self::case_fill(expr).is_some() {
+                    let mut widths = items
+                        .iter()
+                        .flat_map(|it| &it.patterns)
+                        .map(|p| self.lrm_self_width(p));
+                    let first = widths.next();
+                    if first == Some(0) || widths.any(|w| Some(w) != first) {
+                        self.bail("Stmt_Case_fill");
+                        return self.emit_fallback(stmt);
+                    }
+                }
                 // §12.5: the selector and the items are sized to the widest
                 // of them. An operation selector (`a8 + 8'd1`) narrower than
                 // an item is computed at that width, in the compare chain.
@@ -1485,6 +1498,16 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 let sel_w =
                     (op_selector && common_w > self.lrm_self_width(expr)).then_some(common_w);
+                // The widest item, where a fill label may be wider than the selector.
+                let fill_w = if !inside_kind
+                    && patterns.clone().any(|p| Self::case_fill(p).is_some())
+                {
+                    let own = self.lrm_self_width(expr);
+                    let widest = patterns.clone().map(|p| self.lrm_self_width(p)).max();
+                    widest.filter(|&w| w > own).unwrap_or(0)
+                } else {
+                    0
+                };
                 let case_unsigned = !inside_kind
                     && (self.expr_signedness(expr) == Some(false)
                         || patterns
@@ -1495,8 +1518,10 @@ impl<'a> BytecodeCompiler<'a> {
                 // table lookup replaces the whole compare chain. `===`
                 // semantics hold exactly: the patterns are fully defined, so
                 // a selector with any x/z bit matches none of them → default.
+                // The lookup reads 64 bits of the selector.
                 if sel_w.is_none() && matches!(kind, crate::ast::stmt::CaseKind::Case) {
                     if case_unsigned
+                        && self.expr_max_width(expr) <= 64
                         && !matches!(qual, Some(QualKind::Unique | QualKind::Unique0))
                         && let Some((lhs, table, default, res_w)) = self.case_lut_shape(items)
                     {
@@ -1566,7 +1591,7 @@ impl<'a> BytecodeCompiler<'a> {
                                         }
                                         _ => Insn::CaseEq(cmp_reg, val_reg, pat_reg),
                                     });
-                                    Some(cmp_reg)
+                                    Some(self.compile_case_fill(pat, kind, val_reg, fill_w, cmp_reg))
                                 } else {
                                     None
                                 };
@@ -1662,7 +1687,7 @@ impl<'a> BytecodeCompiler<'a> {
                                     }
                                     _ => Insn::CaseEq(cmp_reg, val_reg, pat_reg),
                                 });
-                                Some(cmp_reg)
+                                Some(self.compile_case_fill(pat, kind, val_reg, fill_w, cmp_reg))
                             } else {
                                 None
                             };

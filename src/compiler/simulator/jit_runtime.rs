@@ -2170,11 +2170,14 @@ impl Simulator {
                 || patterns
                     .clone()
                     .any(|p| self.expression_signed_hint(p) == Some(false)));
-        let op = |e: &Expression| {
-            matches!(
-                Self::unparen(e).kind,
-                ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Conditional { .. }
-            )
+        // A fill has the width of the comparison too (§5.7.1); `'0` is the same
+        // at every width.
+        let op = |e: &Expression| match &Self::unparen(e).kind {
+            ExprKind::Number(n) => {
+                matches!(&**n, crate::ast::expr::NumberLiteral::UnbasedUnsized(c) if *c != '0')
+            }
+            ExprKind::Binary { .. } | ExprKind::Unary { .. } | ExprKind::Conditional { .. } => true,
+            _ => false,
         };
         let fill_item = inside && patterns.clone().any(|p| {
             matches!(
@@ -2192,7 +2195,7 @@ impl Simulator {
             0
         };
         let mut selector = self.eval_expr_typed(expr, width, unsigned);
-        if fill_item && width > 0 {
+        if (fill_item || selector.is_fill) && width > 0 {
             selector = selector.resize_for_assign(width);
         }
         CaseComparison {
@@ -2212,7 +2215,11 @@ impl Simulator {
         if matches!(kind, CaseKind::CaseInside) {
             return self.case_inside_match(selector, pat);
         }
-        let item = self.eval_expr_typed(pat, comparison.width, comparison.unsigned);
+        let mut item = self.eval_expr_typed(pat, comparison.width, comparison.unsigned);
+        // A comparison fits a fill to its other operand, not to the widest item.
+        if item.is_fill && comparison.width > 0 {
+            item = item.resize(comparison.width);
+        }
         match kind {
             CaseKind::Casez => selector.casez_eq(&item).is_true(),
             CaseKind::Casex => selector.casex_eq(&item).is_true(),
