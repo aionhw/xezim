@@ -59,6 +59,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   class declares a property of the same name: the base class's methods,
   constraints and handles use the base's collection, the derived class's use
   the derived one (§8.14).
+- Read `MTM_SPEC`, `SCALE_FACTORS` and `SCALE_TYPE` from the configuration file
+  argument of `$sdf_annotate`; the call's own arguments override them (§32.9).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

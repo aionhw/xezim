@@ -127,3 +127,26 @@ fn the_log_file_gets_an_entry_for_each_annotation() {
         "{log}"
     );
 }
+
+/// §32.9: `MTM_SPEC`, `SCALE_FACTORS` and `SCALE_TYPE` of the configuration
+/// file hold unless the call gives the argument.
+#[test]
+fn the_configuration_file_gives_the_arguments_the_call_leaves_out() {
+    let cfg = std::env::temp_dir().join(format!("xezim_sdf_{}.cfg", std::process::id()));
+    std::fs::write(
+        &cfg,
+        "// selection\nMTM_SPEC = MAXIMUM;\nSCALE_FACTORS = \"2:3:4\"; SCALE_TYPE = FROM_MINIMUM;\n",
+    )
+    .unwrap();
+    let args = |rest: &str| format!(", \"{}\"{rest}", cfg.display());
+    // 1 * 4, 1 * 2, and 3 * 4 with the arguments' own keywords.
+    assert_eq!(run("cfg", &args("")).0, "R rise=14");
+    assert_eq!(run("cfg_mtm", &args(", , \"MINIMUM\"")).0, "R rise=12");
+    assert_eq!(
+        run("cfg_type", &args(", \"\", \"\", \"\", \"FROM_MTM\"")).0,
+        "R rise=22"
+    );
+    std::fs::remove_file(&cfg).unwrap();
+    let out = run("cfg_none", ", \"no_such.cfg\"").0;
+    assert!(out.contains("no_such.cfg") && out.contains("R rise=12"), "{out}");
+}
