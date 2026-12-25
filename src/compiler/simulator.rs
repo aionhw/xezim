@@ -993,6 +993,7 @@ const MEMBER_DIST_MARK: &str = "\u{1}member:";
 mod rand_scope;
 mod sv_file;
 mod task_suspend;
+mod neg_timing;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -1025,6 +1026,7 @@ pub use code_cov::{
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
 pub use module_paths::set_path_pulse;
+pub use neg_timing::set_neg_tchk;
 pub use timing_checks::{set_no_notifier, set_no_tchk_msg, set_no_timing_checks};
 
 /// `XEZIM_MEM_CENSUS` helper: serialized size of any serde value behind a
@@ -2155,6 +2157,8 @@ pub struct Simulator {
     timing_pending: Vec<(u32, u8)>,
     /// Armed time-based `$timeskew`/`$fullskew` deadlines: (time, check).
     timing_timers: Vec<(u64, usize)>,
+    /// §31.9: delayed nets and held events of negative timing checks.
+    neg_timing: neg_timing::NegTiming,
     module: ElaboratedModule,
     #[serde(skip)]
     dpi_libraries: Vec<Library>,

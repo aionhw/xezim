@@ -28,7 +28,6 @@ fn c31_timing_checks() {
 // §31.5, §31.7, §31.3.6: timing check conditions, notifiers, $fullskew
 #[test]
 fn c31_timing_checks_more() {
-    // Known gap (§31.4.2): `31.4.2`: xezim misses `fullskew notifier t=2000`
     // Timing checks that fire in the same time step report from separate notifier processes; IEEE 1800 §4.7 leaves their order open.
     check(
         "c31_more",
@@ -36,6 +35,7 @@ fn c31_timing_checks_more() {
         "c31_more",
         Order::Multiset,
         &[
+            "T|31.4.2|fullskew notifier t=2000",
             "T|31.4.2|fullskew notifier t=12000",
             "T|31.4.2|timeskew notifier t=12000",
             "T|31.7|cond setup notifier t=25000",
@@ -49,6 +49,6 @@ fn c31_timing_checks_more() {
             "T|31.4.2|fullskew notifier t=38700",
             "T|31.4.2|timeskew notifier t=38700",
         ],
-        &["T|31.4.2|fullskew notifier t=2000"],
+        &[],
     );
 }

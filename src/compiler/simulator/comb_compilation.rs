@@ -7569,6 +7569,7 @@ impl Simulator {
         if !dynamic_static_proxy_added {
             self.write_prepared_comb_cache();
         }
+        self.apply_negative_timing();
         // Drop AST storage for items we've consumed into comb_entries.
         // continuous_assigns live on in CombItem::ContAssign (fallback) or
         // as DirectCopy / FusedGate / CompiledContAssign; the source Vec in

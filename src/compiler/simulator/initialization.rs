@@ -2659,7 +2659,9 @@ impl Simulator {
         let checkpoint_requested = startup_tasks.checkpoint;
         // §32.4.4: keep receiver wire identities even in compiled artifacts
         // without source maps, if a runtime SDF annotation can execute.
-        let preserve_sdf_wiring = startup_tasks.sdf;
+        // The delayed nets of negative timing checks get their delays after
+        // the copies are compiled, like those of a runtime `$sdf_annotate`.
+        let preserve_sdf_wiring = startup_tasks.sdf || super::neg_timing::neg_tchk();
         if preserve_sdf_wiring {
             xezim_core::elaborate::stage_delayed_sdf_inputs(&mut module);
         }
@@ -5803,6 +5805,7 @@ impl Simulator {
             module_paths: None,
             timing_pending: Vec::new(),
             timing_timers: Vec::new(),
+            neg_timing: Default::default(),
             module,
             dpi_libraries: Vec::new(),
             dpi_bindings: HashMap::default(),

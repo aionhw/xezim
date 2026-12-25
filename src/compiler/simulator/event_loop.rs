@@ -1928,6 +1928,7 @@ impl Simulator {
             self.settle_combinatorial();
             non_clock_change = true;
         }
+        self.run_neg_events();
 
         // Clock generators fire at their FIFO rank inside the first wheel
         // drain below — see the interleave note at the call site.

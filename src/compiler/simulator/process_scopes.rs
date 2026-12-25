@@ -6139,6 +6139,12 @@ impl Simulator {
             self.end_path_pulse(id);
             return;
         }
+        // §31.9.1: a delayed copy shows every pulse of its source.
+        if self.neg_delayed_net(id) {
+            let back = self.signal_table[id].clone();
+            self.schedule_neg_delayed_net(id, back);
+            return;
+        }
         self.delayed_updates.cancel(id);
     }
 
@@ -6149,7 +6155,9 @@ impl Simulator {
     /// later for every such re-evaluation.
     pub(super) fn delayed_update_pending_is(&self, id: usize, val: &Value) -> bool {
         // `schedule_pulse_path` compares with the net's last pending change.
-        !self.pulsed_path_net(id) && self.delayed_updates.pending_is(id, val)
+        !self.pulsed_path_net(id)
+            && !self.neg_delayed_net(id)
+            && self.delayed_updates.pending_is(id, val)
     }
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).
@@ -6215,6 +6223,10 @@ impl Simulator {
         // §30.4 path-delayed net: the module paths pick the delay.
         if let Some(k) = self.module_paths.as_ref().and_then(|mp| mp.table_of(id)) {
             self.schedule_module_path(id, k, val);
+            return;
+        }
+        if self.neg_delayed_net(id) {
+            self.schedule_neg_delayed_net(id, val);
             return;
         }
         // §28.16: a gate declared `#(rise, fall)` uses the FALL value for a

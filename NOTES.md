@@ -97,6 +97,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   class declares a property of the same name: the base class's methods,
   constraints and handles use the base's collection, the derived class's use
   the derived one (§8.14).
+- Suppress `$skew`, `$timeskew` and `$fullskew` checks whose timestamp event had
+  a false condition, and keep a `$fullskew` window active as its flags say
+  (§31.4.1 to §31.4.3). `+neg_tchk` honours negative limits of `$setuphold` and
+  `$recrem` by delaying the reference and data signals (§31.9).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

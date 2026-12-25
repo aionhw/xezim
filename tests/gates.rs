@@ -76,6 +76,10 @@ mod review_instance_strengths_and_selects;
 mod specify_flags;
 #[path = "gates/specify_path_delays.rs"]
 mod specify_path_delays;
+#[path = "gates/skew_check_conditions.rs"]
+mod skew_check_conditions;
+#[path = "gates/negative_timing_checks.rs"]
+mod negative_timing_checks;
 #[path = "gates/specify_pulse_control.rs"]
 mod specify_pulse_control;
 #[path = "gates/streaming_op_compiles.rs"]

@@ -402,6 +402,7 @@ fn print_usage() {
   +delay_mode_zero Force all structural (specify/SDF) delays to 0 (fast functional GLS)
   +delay_mode_unit Collapse every nonzero structural delay to 1 time unit
   +mindelays/+typdelays/+maxdelays  min:typ:max selection (specify + SDF; default typ)
+  +neg_tchk        Delay the delayed_reference/delayed_data nets of negative timing checks
   +pathpulse       Apply the PATHPULSE$ pulse limits of specify blocks (default: ignored)
   +notimingcheck   Disable specify timing checks ($setup, $hold, $width, ...)
   +no_notifier     Report timing violations without toggling notifiers
@@ -852,8 +853,9 @@ fn set_keywords(version: &str) {
 ///   knows the timing is approximated — never silent.
 /// - `+pathpulse` applies the `PATHPULSE$` limits of specify blocks (§30.7.1).
 /// - `+no_notifier` / `+no_tchk_msg` split a timing violation's two effects
-///   (notifier toggle, message). The other timing-check controls (`+neg_tchk`,
-///   …) are recognized no-ops.
+///   (notifier toggle, message).
+/// - `+neg_tchk` delays the signals of negative `$setuphold` / `$recrem`
+///   checks (§31.9). The other timing-check controls are recognized no-ops.
 fn handle_gls_flag(flag: &str) -> bool {
     // `+pulse_e/0`, `+pulse_r/95` etc. carry a trailing value.
     let head = flag.split('/').next().unwrap_or(flag);
@@ -871,10 +873,10 @@ fn handle_gls_flag(flag: &str) -> bool {
         }
         "+no_notifier" => xezim::compiler::simulator::set_no_notifier(true),
         "+no_tchk_msg" => xezim::compiler::simulator::set_no_tchk_msg(true),
+        "+neg_tchk" => xezim::compiler::simulator::set_neg_tchk(true),
         "+pathpulse" => xezim::compiler::simulator::set_path_pulse(true),
-        // Negative limits are always honored; the rest have no xezim analogue.
-        "+neg_tchk"
-        | "+nonegdelay"
+        // No xezim analogue.
+        "+nonegdelay"
         | "+old_ntc"
         | "+ntc_warn"
         | "+nosdferror"
