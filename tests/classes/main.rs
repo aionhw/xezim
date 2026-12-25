@@ -2,6 +2,7 @@
 
 mod array_equality_class;
 mod batch20_struct_fixes;
+mod block_import_param_class;
 mod class_struct_percent_p;
 mod class_param_struct_percent_p_shapes;
 mod class_param_struct_property_percent_p;
