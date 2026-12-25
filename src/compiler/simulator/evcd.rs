@@ -419,14 +419,14 @@ impl Simulator {
     fn dumpports_ports(&mut self, scope: &str) -> Vec<Port> {
         let full = self.dumpports_scope_text(scope);
         let names: Vec<(String, i32)> = with_model(self, |m, _| {
-            let Some(MRef::Scope(s)) = m.by_name.get(&full) else {
+            let Some(MRef::Scope(s)) = m.by_name(&full) else {
                 return Vec::new();
             };
-            let mut ports: Vec<(u32, String, i32)> = m.scopes[*s as usize]
+            let mut ports: Vec<(u32, String, i32)> = m.scopes[s as usize]
                 .members
                 .iter()
                 .filter_map(|&o| match &m.objs[o as usize].d {
-                    OData::Port(p) => Some((p.index, m.objs[o as usize].name.clone(), p.dir)),
+                    OData::Port(p) => Some((p.index, m.name(o).to_owned(), p.dir)),
                     _ => None,
                 })
                 .collect();

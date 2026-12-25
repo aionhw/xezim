@@ -116,7 +116,7 @@ fn anchor(lib: &Library, symbols: &[&str]) -> Option<usize> {
         // SAFETY: the symbol's address is taken, never used as a value.
         unsafe { lib.get::<*const c_void>(format!("{name}\0").as_bytes()) }
             .ok()
-            .map(|s| unsafe { *(&s as *const _ as *const *const c_void) } as usize)
+            .map(|s| *s as usize)
     })
 }
 
@@ -226,7 +226,7 @@ impl Simulator {
             };
             let rtn = libraries
                 .base_of(cb.digest)
-                .map(|base| base + cb.offset as usize)
+                .and_then(|base| base.checked_add(usize::try_from(cb.offset).ok()?))
                 .or_else(by_name);
             let Some(rtn) = rtn else {
                 vpi_error(

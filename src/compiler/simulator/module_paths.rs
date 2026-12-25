@@ -354,7 +354,7 @@ impl Simulator {
             if mode != 0 {
                 for p in list {
                     let map = |d| super::delay_mode_directives::mode_delay(mode, d);
-                    p.delays = p.delays.map(map);
+                    p.delays = p.delays.map(map).into();
                     p.pulse_limits = p.pulse_limits.map(|l| l.map(map));
                 }
             }
@@ -396,7 +396,7 @@ impl Simulator {
             let mut rts = Vec::new();
             for p in &paths[name] {
                 let mut srcs = Vec::new();
-                for s in &p.srcs {
+                for s in p.srcs.iter() {
                     let Some(&sig) = self.signal_name_to_id.get(s.as_str()) else {
                         continue;
                     };
@@ -420,9 +420,9 @@ impl Simulator {
                 rts.push(PathRt {
                     delays: p.delays.map(&map_delay),
                     srcs,
-                    cond: p.cond.clone().map(path_enable_expr),
-                    cond_text: p.cond_text.clone(),
-                    edge: p.edge.clone(),
+                    cond: p.cond.as_ref().map(|expr| path_enable_expr(expr.flat())),
+                    cond_text: p.cond_text.as_deref().map(str::to_owned),
+                    edge: p.edge.as_deref().map(str::to_owned),
                     ifnone: p.ifnone,
                     pulse_limits: p
                         .pulse_limits
@@ -958,7 +958,8 @@ impl Simulator {
         if (0..width).all(|b| last.get_bit_code(b) == val.get_bit_code(b)) {
             return;
         }
-        let active = self.active_module_paths(k).map(|(paths, _)| paths);
+        let (active, input_time) = self.active_module_paths(k).unwrap_or((Vec::new(), self.time));
+        let elapsed = self.time.saturating_sub(input_time);
         // (when, bit, level) of every pending change of the net.
         let mut changes: Vec<(u64, usize, u8)> = Vec::new();
         for b in 0..width {
@@ -974,12 +975,14 @@ impl Simulator {
             let from = edges.last().map_or(level, |e| e.1);
             if let Some(t) = xezim_core::elaborate::path_transition_index(from, to) {
                 // The shortest delay of the paths that apply; none: no delay.
-                let rule = active
+                let mut rule = active
                     .iter()
-                    .flatten()
                     .filter_map(|&i| Some(self.module_paths.as_ref()?.tables[k][i].pulse_rule(t)))
                     .min_by_key(|r| r.delay)
                     .unwrap_or_default();
+                // §30.6: count time spent inside the module once. Keep the
+                // pulse limits based on the full path delay (§30.7.3).
+                rule.delay = rule.delay.saturating_sub(elapsed);
                 add_path_edge(&mut edges, level, to, self.time, rule);
             }
             changes.extend(edges.into_iter().map(|(t, to)| (t, b, to)));

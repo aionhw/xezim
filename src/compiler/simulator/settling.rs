@@ -1080,7 +1080,7 @@ impl Simulator {
                 }
                 // §10.3.3, §10.9.1: delayed, the pattern's leaves take the
                 // values the spread above gives them, each on its own signal.
-                if (*explicit_delay > 0 || delayed_bits || *hdl_delay || delay_exprs.is_some())
+                if (*explicit_delay > 0 || *hdl_delay || delay_exprs.is_some())
                     && packed_pattern.is_none()
                     && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
                     && let Some(leaves) = self.delayed_pattern_leaves(lhs, rhs)

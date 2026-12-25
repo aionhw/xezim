@@ -826,7 +826,9 @@ pub(super) struct VpiModel {
     /// The specify blocks of each scope whose objects are not made yet.
     unfilled_specify: HashMap<u32, Vec<std::rc::Rc<SpecifyDef>>>,
     /// The statements of the source's procedures (see `vpi_stmts`).
+    pub stmts: Vec<vpi_stmts::StmtDecl>,
     /// The statement of each named block an application asked about.
+    pub block_stmts: HashMap<u32, u32>,
 }
 
 thread_local! {

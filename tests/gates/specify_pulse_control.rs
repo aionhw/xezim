@@ -173,3 +173,28 @@ fn pathpulse_limits_apply_with_the_switch() {
 fn pathpulse_limits_are_ignored_by_default() {
     assert_eq!(run("ignored", LIMITS, &[]), ["410 bus=10"]);
 }
+
+/// §30.6 and §30.7.3: pulse filtering must not add the primitive delay
+/// a second time. Both changes reach the output six ticks after the input.
+#[test]
+fn pulse_control_counts_distributed_delay_once() {
+    let src = r#"`timescale 1ns/1ns
+module path(input a,output y);
+  wire m;
+  buf #2 (m,a);
+  buf (y,m);
+  specify
+    specparam PATHPULSE$a$y = (1, 2);
+    (a => y) = 6;
+  endspecify
+endmodule
+module tb;
+  reg a=0;
+  wire y;
+  path u(a,y);
+  always @(y) $display("T %0t %b", $time, y);
+  initial begin #10 a=1; #20 $display("DONE"); $finish; end
+endmodule
+"#;
+    assert_eq!(run("distributed", src, &["+pathpulse"]), ["6 0", "16 1"]);
+}

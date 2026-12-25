@@ -384,29 +384,30 @@ impl Simulator {
         let mut warnings: Vec<String> = Vec::new();
         let mut watch_of: HashMap<usize, usize> = HashMap::default();
         for tc in checks {
-            let arg = |i: usize| tc.args.get(i).and_then(|a| a.as_ref());
+            let name = tc.check.name.as_ref();
+            let arg = |i: usize| tc.arg(i);
             let konst = |i: usize| tc.consts.get(i).copied().flatten();
-            let path = self.hier_path(&tc.scope);
+            let path = self.hier_path(&tc.site.scope);
             let loc = self.span_file_line_in(
-                tc.span,
-                self.module.src_file_of_module.get(&tc.def_name).copied(),
+                tc.check.span,
+                self.module.src_file_of_module.get(tc.site.def_name.as_ref()).copied(),
             );
             let what = format!(
                 "{} in {}{}",
-                tc.name,
+                name,
                 path,
                 loc.as_ref()
                     .map(|l| format!(" ({})", l))
                     .unwrap_or_default()
             );
-            let (ref_i, data_i): (usize, Option<usize>) = match tc.name.as_str() {
+            let (ref_i, data_i): (usize, Option<usize>) = match name {
                 "$setup" => (1, Some(0)),
                 "$period" | "$width" => (0, None),
                 _ => (0, Some(1)),
             };
             let limit = |i: usize| konst(i).unwrap_or(0);
             if matches!(
-                tc.name.as_str(),
+                name,
                 "$setup" | "$hold" | "$recovery" | "$removal"
             ) && limit(2) < 0
             {
@@ -416,14 +417,14 @@ impl Simulator {
                     self.timing_fmt(limit(2))
                 ));
             }
-            let (kind, notifier_i) = match tc.name.as_str() {
+            let (kind, notifier_i) = match name {
                 // A negative single limit is taken as 0 (it can then never
                 // fire), as in the reference simulator.
                 "$setup" | "$removal" => (
                     TcKind::Window {
                         setup: limit(2).max(0),
                         hold: 0,
-                        recrem: tc.name == "$removal",
+                        recrem: name == "$removal",
                     },
                     3,
                 ),
@@ -431,14 +432,14 @@ impl Simulator {
                     TcKind::Window {
                         setup: 0,
                         hold: limit(2).max(0),
-                        recrem: tc.name == "$recovery",
+                        recrem: name == "$recovery",
                     },
                     3,
                 ),
                 "$setuphold" | "$recrem" => {
                     // $recrem(ref, data, recovery, removal): removal is the
                     // data-before-reference side, recovery the side after.
-                    let (s, h) = if tc.name == "$recrem" {
+                    let (s, h) = if name == "$recrem" {
                         (limit(3), limit(2))
                     } else {
                         (limit(2), limit(3))
@@ -458,7 +459,7 @@ impl Simulator {
                         TcKind::Window {
                             setup: s,
                             hold: h,
-                            recrem: tc.name == "$recrem",
+                            recrem: name == "$recrem",
                         },
                         4,
                     )
@@ -507,14 +508,21 @@ impl Simulator {
                 continue;
             }
             let mut term = |i: usize, role: &str| {
-                let t = arg(i).and_then(|a| self.resolve_timing_term(a));
+                let t = arg(i).and_then(|a| {
+                    self.resolve_timing_term(&TimingCheckArg {
+                        edges: a.edges,
+                        expr: tc.expr(i)?.flat(),
+                        cond: tc.cond(i).map(|c| c.flat()),
+                        text: a.text.to_string(),
+                    })
+                });
                 if t.is_none() {
                     warnings.push(format!(
                         "{}: {} event `{}` is not a signal or a constant bit-select of one; \
                          check skipped",
                         what,
                         role,
-                        arg(i).map(|a| a.text.as_str()).unwrap_or("")
+                        arg(i).map(|a| a.text.as_ref()).unwrap_or("")
                     ));
                 }
                 t
@@ -538,8 +546,8 @@ impl Simulator {
                 ));
                 continue;
             }
-            let notifier = match arg(notifier_i) {
-                Some(a) => match self.resolve_notifier(&a.expr) {
+            let notifier = match arg(notifier_i).zip(tc.expr(notifier_i)) {
+                Some((a, expr)) => match self.resolve_notifier(&expr.flat()) {
                     Some(b) => Some(b),
                     None => {
                         warnings.push(format!(
@@ -551,27 +559,27 @@ impl Simulator {
                 },
                 None => None,
             };
-            let (stamp_cond, check_cond) = if matches!(tc.name.as_str(), "$setuphold" | "$recrem") {
+            let (stamp_cond, check_cond) = if matches!(name, "$setuphold" | "$recrem") {
                 (
-                    arg(5).map(|a| Arc::new(a.expr.clone())),
-                    arg(6).map(|a| Arc::new(a.expr.clone())),
+                    tc.expr(5).map(|expr| Arc::new(expr.flat())),
+                    tc.expr(6).map(|expr| Arc::new(expr.flat())),
                 )
             } else {
                 (None, None)
             };
             // Trailing arguments of the two-limit checks, and of the
             // vendor form of the single-limit ones.
-            let nets_at = match tc.name.as_str() {
+            let nets_at = match name {
                 "$setuphold" | "$recrem" => Some(7),
                 "$setup" | "$hold" | "$recovery" | "$removal" => Some(6),
                 _ => None,
             };
-            let net = |i: usize| match &strip_parens(&arg(i)?.expr).kind {
+            let net = |i: usize| match &strip_parens(&tc.expr(i)?.flat()).kind {
                 ExprKind::Ident(h) => self.resolve_ident_id(h, None),
                 _ => None,
             };
             let mut delayed = nets_at.map_or([None, None], |i| [net(i), net(i + 1)]);
-            if tc.name == "$setup" {
+            if name == "$setup" {
                 // The data event comes first there, so do its nets.
                 delayed.swap(0, 1);
             }
@@ -608,9 +616,9 @@ impl Simulator {
                 dormant: false,
                 neg: None,
                 cold: Box::new(TcCold {
-                    name: tc.name.clone(),
-                    scope: tc.scope.clone(),
-                    def_name: tc.def_name.clone(),
+                    name: name.to_owned(),
+                    scope: tc.site.scope.to_string(),
+                    def_name: tc.site.def_name.to_string(),
                     path,
                     loc,
                     reference,

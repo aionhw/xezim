@@ -229,7 +229,11 @@ module top;
   end
   initial begin
     repeat (5) #1 u = u + 0.75;
-    #1 $display("R|%0d|%016h|%016h|%016h", n, $realtobits(a), $realtobits(b), $realtobits(s));
+  end
+  // Keep reporting outside the compiled stimulus replay. The probe
+  // checks the task and event block, not the display and finish tasks.
+  initial begin
+    #6 $display("R|%0d|%016h|%016h|%016h", n, $realtobits(a), $realtobits(b), $realtobits(s));
     $finish;
   end
 endmodule

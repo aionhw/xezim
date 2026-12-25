@@ -3626,6 +3626,7 @@ impl Simulator {
                     delay: 0,
                     delay_target: None,
                     delay_exprs: None,
+                    hdl_delay: false,
                 }
             } else if !lhs_is_bare_ident || struct_member_base_id.is_some() {
                 // Sub-range LHS: try bytecode compile so bit/range writes run

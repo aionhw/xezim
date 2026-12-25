@@ -192,4 +192,3 @@ endmodule
     let second = all.find("negative limit -10").expect("no warning for -10");
     assert!(first < second, "{all}");
 }
-
