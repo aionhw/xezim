@@ -6006,6 +6006,16 @@ impl Simulator {
                     while let Some(cname) = cur {
                         let cd = self.module.classes.get(cname)?;
                         if let Some(dt) = cd.property_types.get(seg) {
+                            // A type-parameter property (§8.25) has no
+                            // declared class: `T` must not resolve to a
+                            // global class named `T`.
+                            if let crate::ast::types::DataType::TypeReference {
+                                name, ..
+                            } = dt
+                                && cd.type_param_names.contains(&name.name.name)
+                            {
+                                return None;
+                            }
                             found = walk_of(dt);
                             break;
                         }
