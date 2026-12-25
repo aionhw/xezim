@@ -110,3 +110,31 @@ endmodule
     );
     assert_eq!(out, ["n first 3"]);
 }
+
+/// §31.4.2: an armed time-based check can be the only future event.
+/// A matching data edge cancels it without extending the simulation.
+#[test]
+fn idle_slots_keep_only_armed_skew_deadlines() {
+    let src = r#"
+`timescale 1ns/1ns
+module cell_t(input cp, cpn);
+  reg ntf = 0;
+  always @(ntf) $display("n timer %0t", $time);
+  specify
+    $timeskew(posedge cp, negedge cpn, 5, ntf, 0, 0);
+  endspecify
+endmodule
+module tb;
+  reg cp = 0, cpn = 1;
+  cell_t u(cp, cpn);
+  initial #10 cp = 1;
+  // OTHER
+  final $display("n end %0t", $time);
+endmodule
+"#;
+    assert_eq!(lines(src), ["n timer 15", "n end 15"]);
+    let waiter = src.replace("// OTHER", "initial @(negedge cp) $finish;");
+    assert_eq!(lines(&waiter), ["n timer 15", "n end 15"]);
+    let cancelled = src.replace("// OTHER", "initial #12 cpn = 0;");
+    assert_eq!(lines(&cancelled), ["n end 12"]);
+}

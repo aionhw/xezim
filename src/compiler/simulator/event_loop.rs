@@ -3407,7 +3407,10 @@ impl Simulator {
                 self.take_interrupt();
                 break;
             }
-            let has_timed = !self.event_queue.is_empty();
+            // §31.4, §31.9: a timing deadline can be the only remaining
+            // work, including when a process waits for its notifier.
+            let next_timer = self.next_timer_time();
+            let has_timed = !self.event_queue.is_empty() || next_timer.is_some();
             let has_waiters = !self.event_waiters.is_empty();
             let has_clocks = !self.clock_generators.is_empty();
             let has_reactive = !self.pending_reactive.is_empty() || !self.reactive_conts.is_empty();
@@ -3418,12 +3421,6 @@ impl Simulator {
                 && self.delayed_updates.is_empty()
                 && self.delayed_nba_map.is_empty()
                 && !has_reactive
-                // A pending VPI timer (cbAfterDelay, a future cbReadWriteSynch,
-                // ...) is real future work even when the HDL side is idle — a
-                // cocotb testbench drives everything from VPI timers, so
-                // without this the run ends at time 0 and every `Timer`
-                // reports as never set up.
-                && !self.vpi_timed_future()
                 && self.deferred_asserts.is_empty()
                 && !start
             {
@@ -3448,7 +3445,6 @@ impl Simulator {
                 && !has_clocks
                 && self.delayed_updates.is_empty()
                 && self.delayed_nba_map.is_empty()
-                && !self.vpi_timed_future()
                 && self.deferred_asserts.is_empty()
                 && !start
             {
@@ -3486,7 +3482,7 @@ impl Simulator {
             // The earliest of the five, folded by hand: `[..].into_iter()
             // .flatten().min()` stayed a loop, run on every time step.
             let mut scheduled_time = next_eq_time;
-            for t in [next_clk_time, next_delayed, next_nba_time, self.next_timer_time()] {
+            for t in [next_clk_time, next_delayed, next_nba_time, next_timer] {
                 scheduled_time = match (scheduled_time, t) {
                     (Some(a), Some(b)) => Some(a.min(b)),
                     (a, b) => a.or(b),

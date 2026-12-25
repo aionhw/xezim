@@ -1514,7 +1514,11 @@ impl Simulator {
 
     /// Earliest armed `$timeskew`/`$fullskew` deadline (scheduler next-time).
     pub(super) fn next_timing_timer(&self) -> Option<u64> {
-        let skew = self.timing_timers.iter().map(|&(t, _)| t).min();
+        // Cancelled and superseded windows leave stale queue entries.
+        // They must not advance an otherwise idle design.
+        let skew = self.timing_timers.iter().filter_map(|&(t, idx)| {
+            (self.timing_checks[idx].timer == Some(t)).then_some(t)
+        }).min();
         skew.into_iter().chain(self.next_neg_event()).min()
     }
 

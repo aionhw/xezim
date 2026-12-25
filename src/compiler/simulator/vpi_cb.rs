@@ -1177,11 +1177,6 @@ impl Simulator {
         .min()
     }
 
-    /// Can a timed VPI operation still need the scheduler to run?
-    pub(super) fn vpi_timed_future(&self) -> bool {
-        !self.vpi_puts.is_empty() || self.next_vpi_cb_time().is_some()
-    }
-
     /// cbAfterDelay due now (§38.36.2), in the first delta of its time.
     pub(super) fn fire_due_after_delay_cbs(&mut self) -> bool {
         if self.vpi_cb_mask & m(CB_AFTER_DELAY) == 0 {
