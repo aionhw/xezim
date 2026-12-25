@@ -73,6 +73,7 @@ mod package_param_array_wave_scope_1213;
 
 mod sdf_escaped_names;
 mod sdf_annotate_scaling;
+mod sdf_interconnect_rise_fall;
 mod sdf_pathpulse;
 mod sdf_scond_ccond;
 
