@@ -8,6 +8,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Coverage controls and queries select a module, instance or hierarchy by
+  coverage type. Native JSON databases carry counts for `$coverage_merge`
+  and covergroup samples for `$load_coverage_db` (§19.9, §40.3.2). UCIS XML
+  is an export format. Checkpoints from older builds must be regenerated.
+- Constant selects on concatenated inputs keep only the selected parts.
+  Block parameters can supply bounds inside nested programs. Instance
+  binds now resolve before final `defparam` validation, and structure
+  parameter fields can supply override values.
+
 **Correctness**
 
 - Two `case` items with the same label: the first one is taken (§12.5). Where

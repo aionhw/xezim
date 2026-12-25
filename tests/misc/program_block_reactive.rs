@@ -152,3 +152,41 @@ endmodule
     let lines = messages(&sim);
     assert!(lines.iter().any(|m| m == "REACTIVE 1"), "{lines:?}");
 }
+
+/// §§11.5.1, 23.10.1, 23.11, 24.3. A nested program and a bound
+/// observer share elaborated declarations across instance rewrites.
+#[test]
+fn nested_program_and_bound_observer_keep_constant_selects() {
+    let src = r#"
+typedef struct packed { int hi; } cfg_t;
+module leaf(input logic [7:0] d);
+  logic [3:0] y;
+  always_comb begin
+    localparam N = 4;
+    y = d[N+3:4];
+  end
+endmodule
+module mon #(int P=1) (input logic [3:0] s);
+  initial #1 $display("BOUND %0d %h", P,s);
+endmodule
+module top;
+  localparam cfg_t C = '{hi:7};
+  logic [3:0] a=4'ha,b=3;
+  leaf u({a,b});
+  bind top.u mon m(.s(y));
+  defparam u.m.P=C.hi;
+  program p;
+    initial begin
+      localparam HI=2;
+      $display("NESTED %h",a[HI:0]);
+      #2 $finish;
+    end
+  endprogram
+endmodule
+"#;
+    let sim = simulate(src, 10).expect("elaborate nested program and instance bind");
+    let lines = messages(&sim);
+    for expected in ["NESTED 2", "BOUND 7 a"] {
+        assert!(lines.iter().any(|line| line == expected), "{lines:?}");
+    }
+}

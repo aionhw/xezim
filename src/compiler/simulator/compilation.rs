@@ -67,6 +67,7 @@ impl Simulator {
         }
         let _oom_scope = xezim_core::oom_trace::scope("compile bytecode", "", &self.module.name, "");
         self.checkpoint_muted = super::checkpoint::restore_pending();
+        self.register_assertion_coverage();
         self.instrument_code_coverage();
         let trace_compile_phases = std::env::var_os("XEZIM_COMPILE_PHASES").is_some();
         let mut compile_phase_start = std::time::Instant::now();

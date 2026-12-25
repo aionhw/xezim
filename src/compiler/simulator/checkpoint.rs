@@ -97,7 +97,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §32.4.1: ModulePaths::moved.
 // §8.25: PreboundCompiledMethod::is_type_param_result and ::returns_type_param.
 // §12.4–12.6: compiled case checks, delayed violations and pattern types.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x52";
+// §40.3.2: per-instance coverage controls and assertion counts.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x53";
 
 #[derive(Default)]
 struct Session {
@@ -1555,7 +1556,7 @@ checkpoint_state!(
     clocking_snapshots,
     clocking_tick_cache,
     code_cov_hits,
-    code_cov_enabled,
+    coverage_control,
     coll_member_names,
     collection_dim_cache,
     comb_dep_edges,

@@ -15,6 +15,7 @@ mod expressions;
 mod fallbacks;
 mod inlining;
 mod locals;
+pub(super) use locals::stmt_children;
 mod lookup;
 pub(in crate::compiler) use lookup::package_subroutine_key;
 mod loops;

@@ -3519,10 +3519,10 @@ impl Simulator {
             });
         stat.kind = kind;
         if outcome {
-            stat.pass_count += 1;
+            if self.coverage_control.record(&self.sva_sites[site_idx].scope, span_key, true) { stat.pass_count = stat.pass_count.saturating_add(1); }
             self.fire_sva_action(site_idx, true, false);
         } else if kind != 2 {
-            stat.fail_count += 1;
+            if self.coverage_control.record(&self.sva_sites[site_idx].scope, span_key, false) { stat.fail_count = stat.fail_count.saturating_add(1); }
             self.fire_sva_action(site_idx, false, false);
         }
     }
@@ -5039,7 +5039,7 @@ impl Simulator {
                             });
                     stat.kind = site_kind;
                     if site_kind != 2 && vac_enabled {
-                        stat.pass_count += 1;
+                        if self.coverage_control.record(&self.sva_sites[i].scope, span_key, true) { stat.pass_count = stat.pass_count.saturating_add(1); }
                         self.fire_sva_action(i, true, true);
                     }
                 }
@@ -5761,6 +5761,7 @@ impl Simulator {
         let src = self.current_src_file();
         let stat_key = Self::assert_stat_key(a.span.start as usize, src);
         self.note_assert_label(stat_key, data.label.as_deref());
+        let cov_scope = self.running_instance_scope().to_owned();
         let entry = self.assertion_stats.entry(stat_key).or_insert_with(|| {
             super::sva_state::AssertionStat {
                 kind: kind_tag,
@@ -5770,9 +5771,9 @@ impl Simulator {
             }
         });
         if passed {
-            entry.pass_count += 1;
+            if self.coverage_control.record(&cov_scope, stat_key, true) { entry.pass_count = entry.pass_count.saturating_add(1); }
         } else {
-            entry.fail_count += 1;
+            if self.coverage_control.record(&cov_scope, stat_key, false) { entry.fail_count = entry.fail_count.saturating_add(1); }
         }
         if !passed && kind_tag != 2 && ctl.fail_action() {
             // §16.3: with no `else` clause a failure calls `$error` (a cover

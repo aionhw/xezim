@@ -1413,9 +1413,9 @@ impl Simulator {
             fail_count: 0,
         });
         if d.passed {
-            entry.pass_count += 1;
+            if self.coverage_control.record(&d.instance_scope, d.stat_key, true) { entry.pass_count = entry.pass_count.saturating_add(1); }
         } else {
-            entry.fail_count += 1;
+            if self.coverage_control.record(&d.instance_scope, d.stat_key, false) { entry.fail_count = entry.fail_count.saturating_add(1); }
         }
     }
     /// The pending `#0` reports alone (Observed region), counted before any
@@ -1689,9 +1689,9 @@ impl Simulator {
                     fail_count: 0,
                 });
             if outcome {
-                stat.pass_count += 1;
+                if self.coverage_control.record(&probe.dedup_scope, probe.stat_key, true) { stat.pass_count = stat.pass_count.saturating_add(1); }
             } else {
-                stat.fail_count += 1;
+                if self.coverage_control.record(&probe.dedup_scope, probe.stat_key, false) { stat.fail_count = stat.fail_count.saturating_add(1); }
             }
         }
     }

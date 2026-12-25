@@ -1052,7 +1052,7 @@ endmodule
 #[test]
 fn coverage_system_tasks_do_not_trip_unknown_warning() {
     // Implemented names must be serviced by a dispatcher arm; only the two
-    // cross-run database stubs record a once-only warning.
+    // empty database inputs record a once-only warning.
     let src = r#"
 module tb;
   integer g, m, c, merge_res, load_res;

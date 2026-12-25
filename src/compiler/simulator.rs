@@ -2598,10 +2598,7 @@ pub struct Simulator {
     /// Code coverage counters, indexed by the id a `$__xz_cov` marker or an
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
-    /// Whether runtime counting currently runs: START enables, STOP suspends
-    /// (`$coverage_control`). The coverage entry points check it before
-    /// touching `code_cov_hits` or toggle state.
-    code_cov_enabled: bool,
+    coverage_control: code_cov::Control,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

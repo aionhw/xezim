@@ -39,6 +39,7 @@ pub(super) struct DeferredReport {
 /// consumer-side follow-up.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ObservedProbe {
+    pub(super) dedup_scope: String,
     /// The site's `assertion_stats` key, location and kind tag, so its
     /// outcome lands on the same entry the other assertion paths use.
     pub(super) stat_key: usize,

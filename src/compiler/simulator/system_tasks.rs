@@ -370,25 +370,25 @@ impl Simulator {
         match name {
             COV_HIT_TASK => self.cov_hit(args.first()),
             COV_FSM_TASK => self.cov_fsm(args),
-            // §38.36 coverage database / control tasks. The value-returning
+            // §40.3.2 coverage database / control tasks. The value-returning
             // ones also have expression-position arms; here the result is
             // discarded, as when called as a statement.
             "$set_coverage_db_name" => self.cov_set_db_name(args),
-            "$coverage_save" => self.cov_save(args),
+            "$coverage_save" => { self.cov_save(args); }
             "$coverage_control" => {
                 let _ = self.cov_control(args);
             }
             "$coverage_get" => {
-                let _ = self.cov_get(args);
+                let _ = self.cov_query(args, false);
             }
             "$coverage_get_max" => {
-                let _ = self.cov_get_max(args);
+                let _ = self.cov_query(args, true);
             }
             "$coverage_merge" => {
-                let _ = self.cov_merge_stub(name);
+                let _ = self.cov_load(name, args);
             }
             "$load_coverage_db" => {
-                let _ = self.cov_merge_stub(name);
+                let _ = self.cov_load(name, args);
             }
             // §21.3.5 $timeformat(units, precision, suffix, min_width). All
             // arguments are optional in xezim's callers; missing ones keep the
@@ -1286,7 +1286,7 @@ impl Simulator {
                 let span = vpi_api::take_task_call_span();
                 self.vpi_call_systf(name, args, span);
             }
-            // §38.36.3 cbUnresolvedSystf may register the name.
+            // §40.3.2.3 cbUnresolvedSystf may register the name.
             _ if self.vpi_cb_mask != 0 && self.vpi_resolve_unknown_systf(name) => {
                 let span = vpi_api::take_task_call_span();
                 self.vpi_call_systf(name, args, span);
@@ -1383,7 +1383,7 @@ impl Simulator {
         self.record_output(ctx.clone());
         self.stdout_writeln(&line);
         self.stdout_writeln(&ctx);
-        // §20.10: `$error` / `$fatal` are run-time errors — §38.36.3 cbError.
+        // §20.10: `$error` / `$fatal` are run-time errors — §40.3.2.3 cbError.
         if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_ERROR) != 0
             && matches!(severity, "Error" | "Fatal")
         {

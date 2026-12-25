@@ -1,7 +1,7 @@
-//! The §38.36 coverage system tasks/functions: `$coverage_get`,
+//! The §40.3.2 coverage system tasks/functions: `$coverage_get`,
 //! `$coverage_get_max`, `$coverage_control`, `$coverage_save`,
 //! `$set_coverage_db_name`, plus the `$coverage_merge` / `$load_coverage_db`
-//! compatibility stubs. Mirrors `tests/coverage_db_path.rs` (Rust setter
+//! native database operations. Mirrors `tests/coverage_db_path.rs` (Rust setter
 //! mode): code coverage is enabled through the simulator API before
 //! `simulate`, and the function results are read back from module integers.
 //!
@@ -22,11 +22,8 @@ fn int(sim: &xezim::compiler::Simulator, name: &str) -> i64 {
 }
 
 #[test]
-fn coverage_queries_control_save_and_stubs() {
-    let dir = std::env::temp_dir().join(format!(
-        "xezim_cov_sys_tasks_{}",
-        std::process::id()
-    ));
+fn coverage_queries_control_save_and_merge() {
+    let dir = std::env::temp_dir().join(format!("xezim_cov_sys_tasks_{}", std::process::id()));
     fs::create_dir_all(&dir).expect("coverage output directory");
     let default_db = dir.join("default.json");
     let renamed_db = dir.join("other.json");
@@ -38,7 +35,8 @@ fn coverage_queries_control_save_and_stubs() {
     set_coverage_db_path(default_db.clone());
 
     let renamed = renamed_db.display().to_string();
-    let src = format!(r#"
+    let src = format!(
+        r#"
 module tb;
   integer g_stmt, m_stmt, g_tog, m_tog;
   integer c_start, c_reset, c_stop, c_check, c_bad_cmd, c_bad_type;
@@ -50,19 +48,19 @@ module tb;
     v = 2'd0;
     #1 v = 2'd1;
     #1 v = 2'd2;
-    // §38.36.2/.3: covered count and total, global aggregate (scope/name ignored).
+    // §40.3.2.2/.3: covered count and total, global aggregate.
     g_stmt = $coverage_get(22, "", "");
     m_stmt = $coverage_get_max(22, "", "");
     g_tog  = $coverage_get(23, "", "");
     m_tog  = $coverage_get_max(23, "", "");
-    // §38.36.6: START / RESET / STOP / CHECK, plus unknown command/type.
+    // §40.3.2.6: START / RESET / STOP / CHECK, plus unknown command/type.
     c_start    = $coverage_control(0, 22, "", "");
     c_reset    = $coverage_control(2, 22, "", "");
     c_stop     = $coverage_control(1, 22, "", "");
     c_check    = $coverage_control(3, 22, "", "");
     c_bad_cmd  = $coverage_control(9, 22, "", "");
     c_bad_type = $coverage_control(0, 77, "", "");
-    // Compatibility stubs: warn once, return NOCOV (0).
+    // Invalid empty input paths.
     merge_res = $coverage_merge(22, "");
     load_res  = $load_coverage_db("");
     // Redirect the save target; an empty save name keeps that path.
@@ -71,13 +69,22 @@ module tb;
     #20 $finish;
   end
 endmodule
-"#);
+"#
+    );
     let sim = xezim::simulate(&src, 200).expect("simulate failed");
 
     // Covered <= total for statement and toggle; totals are non-empty.
-    assert!(int(&sim, "g_stmt") <= int(&sim, "m_stmt"), "stmt: {:?}", int(&sim, "m_stmt"));
+    assert!(
+        int(&sim, "g_stmt") <= int(&sim, "m_stmt"),
+        "stmt: {:?}",
+        int(&sim, "m_stmt")
+    );
     assert!(int(&sim, "m_stmt") > 0, "statement total must be collected");
-    assert!(int(&sim, "g_tog") <= int(&sim, "m_tog"), "toggle: {:?}", int(&sim, "m_tog"));
+    assert!(
+        int(&sim, "g_tog") <= int(&sim, "m_tog"),
+        "toggle: {:?}",
+        int(&sim, "m_tog")
+    );
     assert!(int(&sim, "m_tog") > 0, "toggle total must be collected");
 
     // Status constants: START/RESET/STOP -> OK (1); CHECK after STOP -> NOCOV (0);
@@ -89,12 +96,18 @@ endmodule
     assert_eq!(int(&sim, "c_bad_cmd"), -1, "unknown command status");
     assert_eq!(int(&sim, "c_bad_type"), -1, "unknown type status");
 
-    // Stubs return NOCOV (0) and record a once-only warning each.
-    assert_eq!(int(&sim, "merge_res"), 0, "merge stub result");
-    assert_eq!(int(&sim, "load_res"), 0, "load stub result");
+    // Empty input paths report ERROR and warn once.
+    assert_eq!(int(&sim, "merge_res"), -1, "invalid merge path");
+    assert_eq!(int(&sim, "load_res"), -1, "invalid load path");
     let warned = sim.warned_system_task_names();
-    assert!(warned.contains(&"$coverage_merge".to_string()), "{warned:?}");
-    assert!(warned.contains(&"$load_coverage_db".to_string()), "{warned:?}");
+    assert!(
+        warned.contains(&"$coverage_merge".to_string()),
+        "{warned:?}"
+    );
+    assert!(
+        warned.contains(&"$load_coverage_db".to_string()),
+        "{warned:?}"
+    );
     for handled in [
         "$coverage_control",
         "$coverage_get",
@@ -138,7 +151,11 @@ endmodule
         int(&assert_sim, "g_pre")
     );
     assert_eq!(int(&assert_sim, "c_reset"), 1, "assertion RESET status");
-    assert_eq!(int(&assert_sim, "g_post"), 0, "assertion covered count after reset");
+    assert_eq!(
+        int(&assert_sim, "g_post"),
+        0,
+        "assertion covered count after reset"
+    );
 
     // --- START after STOP resyncs the toggle baseline: the transition made
     //     while stopped must not be credited as a rise after resumption. ---
@@ -177,6 +194,103 @@ endmodule
         Some(0),
         "no rise credited for the transition made while stopped: {json}"
     );
+
+    // §40.3.2: module selection sums both instances. A reset on one instance
+    // must not affect its sibling or other kinds in the selected scope.
+    let saved = dir.join("saved.json");
+    let end = dir.join("end.json");
+    set_coverage_db_path(end.clone());
+    set_code_coverage(Some(CodeCoverage {
+        kinds: KIND_STATEMENT | KIND_TOGGLE,
+        scopes: Vec::new(),
+    }));
+    let scoped = r#"
+module leaf;
+  bit v;
+  initial begin
+    #1 v = 1;
+    assert(v);
+    #4 v = 0;
+  end
+endmodule
+module tb;
+  leaf a();
+  leaf b();
+  integer all_max, one_max, a_before, b_before, a_after, b_after, restored;
+  integer saved, merged, stopped, partial, other_type, tog_before, tog_after;
+  integer max_early, max_late, a_assert, b_assert, bad, wrong_type, corrupt, loaded;
+  bit p;
+  covergroup cg;
+    cp: coverpoint p;
+  endgroup
+  cg g;
+  initial begin
+    g = new();
+    max_early = $coverage_get_max(20,11,$root);
+    g.sample();
+    #2;
+    all_max = $coverage_get_max(22,10,"leaf");
+    one_max = $coverage_get_max(22,10,tb.a);
+    a_before = $coverage_get(22,11,tb.a);
+    b_before = $coverage_get(22,11,tb.b);
+    tog_before = $coverage_get(23,11,tb.a);
+    saved = $coverage_save(22,"SAVED");
+    $coverage_control(2,22,11,tb.a);
+    a_after = $coverage_get(22,11,tb.a);
+    b_after = $coverage_get(22,11,tb.b);
+    tog_after = $coverage_get(23,11,tb.a);
+    $coverage_control(2,20,11,tb.a);
+    max_late = $coverage_get_max(20,11,$root);
+    a_assert = $coverage_get(20,11,tb.a);
+    b_assert = $coverage_get(20,11,tb.b);
+    merged = $coverage_merge(22,"SAVED");
+    wrong_type = $coverage_merge(23,"SAVED");
+    restored = $coverage_get(22,11,tb.a);
+    $coverage_control(1,22,11,tb.a);
+    stopped = $coverage_control(3,22,11,tb.a);
+    partial = $coverage_control(3,22,10,"leaf");
+    other_type = $coverage_control(3,23,11,tb.a);
+    bad = $coverage_get(22,99,"leaf");
+    corrupt = $coverage_merge(22,"BAD");
+    loaded = $load_coverage_db("END");
+    #5 $finish;
+  end
+endmodule
+"#
+    .replace("SAVED", saved.to_str().unwrap())
+    .replace("BAD", dir.join("bad.json").to_str().unwrap())
+    .replace("END", end.to_str().unwrap());
+    fs::write(dir.join("bad.json"), "{}").unwrap();
+    let _ = fs::remove_file(&end);
+    for expected_load in [-1, 1] {
+        let s = xezim::simulate(&scoped, 100).expect("scoped coverage");
+        for (name, want) in [
+            ("saved", 1),
+            ("merged", 1),
+            ("wrong_type", 0),
+            ("a_after", 0),
+            ("stopped", 0),
+            ("partial", 2),
+            ("other_type", 1),
+            ("bad", -1),
+            ("corrupt", -1),
+            ("max_early", 2),
+            ("max_late", 2),
+            ("a_assert", 0),
+            ("b_assert", 1),
+            ("loaded", expected_load),
+        ] {
+            assert_eq!(int(&s, name), want, "{name}");
+        }
+        assert!(int(&s, "a_before") > 0);
+        assert!(int(&s, "tog_before") > 0);
+        assert_eq!(int(&s, "all_max"), 2 * int(&s, "one_max"));
+        assert_eq!(int(&s, "a_before"), int(&s, "restored"));
+        assert_eq!(int(&s, "b_before"), int(&s, "b_after"));
+        assert_eq!(int(&s, "tog_before"), int(&s, "tog_after"));
+    }
+    let json: serde_json::Value = serde_json::from_slice(&fs::read(end).unwrap()).unwrap();
+    assert_eq!(json["xezim_counts"]["groups"][0]["samples"], 2);
 
     let _ = fs::remove_dir_all(dir);
 }

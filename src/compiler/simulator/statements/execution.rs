@@ -2185,6 +2185,7 @@ impl Simulator {
                     };
                     let this_handle = self.this_stack.last().and_then(|t| *t);
                     self.pending_observed.push(ObservedProbe {
+                        dedup_scope: self.running_instance_scope().to_owned(),
                         stat_key,
                         loc: (src, a.span.start as usize),
                         kind,
@@ -2218,6 +2219,7 @@ impl Simulator {
                 let src = self.current_src_file();
                 let stat_key = Self::assert_stat_key(a.span.start as usize, src);
                 self.note_assert_label(stat_key, site_label.as_deref());
+                let cov_scope = self.running_instance_scope().to_owned();
                 let entry = self
                     .assertion_stats
                     .entry(stat_key)
@@ -2228,9 +2230,9 @@ impl Simulator {
                         fail_count: 0,
                     });
                 if true_branch {
-                    entry.pass_count += 1;
+                    if self.coverage_control.record(&cov_scope, stat_key, true) { entry.pass_count = entry.pass_count.saturating_add(1); }
                 } else {
-                    entry.fail_count += 1;
+                    if self.coverage_control.record(&cov_scope, stat_key, false) { entry.fail_count = entry.fail_count.saturating_add(1); }
                 }
                 if !true_branch {
                     if !ctl.fail_action() {

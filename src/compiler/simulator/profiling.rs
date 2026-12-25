@@ -4617,14 +4617,14 @@ impl Simulator {
     /// `xezim_cov.json`). End-of-sim entry point.
     pub(super) fn emit_coverage_summary(&self) {
         let db_path = super::code_cov::coverage_db_path();
-        self.write_coverage_database(&db_path);
+        self.write_coverage_database(&db_path, None);
     }
 
     /// Serialize the current assertion/code-coverage report and write it to
     /// the explicit `db_path` (JSON, or UCIS XML when the extension is
     /// `.xml`/`.ucis`). Reused by `$coverage_save(<type>, <name>)`; the
     /// serialization below is shared, not duplicated.
-    pub(super) fn write_coverage_database(&self, db_path: &std::path::Path) {
+    pub(super) fn write_coverage_database(&self, db_path: &std::path::Path, ty: Option<i64>) -> bool {
         let n_assert_sites = self.assertion_stats.len();
         let mut tot_pass = 0u64;
         let mut tot_fail = 0u64;
@@ -4660,7 +4660,7 @@ impl Simulator {
         }
 
         if n_assert_sites == 0 && n_cg_instances == 0 && self.code_cov.is_none() {
-            return;
+            return false;
         }
         chatter!(
             "[COV] assertions: {} sites (assert={}, assume={}, cover={}) — \
@@ -4810,15 +4810,26 @@ impl Simulator {
                         db_path.display(),
                         e
                     );
-                    return;
+                    return false;
                 }
             }
         } else {
+            let Ok(payload) = self.native_coverage(ty) else { return false };
+            json.truncate(json.len() - 3);
+            json.push_str(",\n  \"xezim_counts\": ");
+            json.push_str(&payload);
+            json.push_str("\n}\n");
             json
         };
-        match std::fs::write(&db_path, data) {
-            Ok(()) => chatter!("[COV] wrote coverage DB to {}", db_path.display()),
-            Err(e) => eprintln!("[COV] warning: could not write {}: {}", db_path.display(), e),
+        match std::fs::write(db_path, data) {
+            Ok(()) => {
+                chatter!("[COV] wrote coverage DB to {}", db_path.display());
+                true
+            }
+            Err(e) => {
+                eprintln!("[COV] warning: could not write {}: {}", db_path.display(), e);
+                false
+            }
         }
     }
 

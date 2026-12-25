@@ -1128,7 +1128,7 @@ impl<'a> BytecodeCompiler<'a> {
 
 /// The statements directly inside `s`; false for a statement with a
 /// body this walk does not follow.
-fn stmt_children(s: &Statement, f: &mut dyn FnMut(&Statement)) -> bool {
+pub(in crate::compiler) fn stmt_children(s: &Statement, f: &mut dyn FnMut(&Statement)) -> bool {
     match &s.kind {
         StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
             stmts.iter().for_each(f)

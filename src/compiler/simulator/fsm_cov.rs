@@ -556,9 +556,6 @@ impl Simulator {
     /// `$__xz_fsm(<fsm>, <value>)` (interpreter side): count the transition
     /// into `<value>` from the state variable's current value.
     pub(super) fn cov_fsm(&mut self, args: &[Expression]) {
-        if !self.code_cov_enabled {
-            return;
-        }
         let Some(fsm) = args.first().and_then(marker_id) else {
             return;
         };
@@ -596,12 +593,9 @@ impl Simulator {
             .and_then(|old| site.index_of(old));
         let state_counter = site.states[to].counter;
         let arc_counter = from.and_then(|from| site.arc_counter(from, to));
-        let hits = &mut self.code_cov_hits;
-        if let Some(h) = hits.get_mut(state_counter as usize) {
-            *h += 1;
-        }
-        if let Some(h) = arc_counter.and_then(|c| hits.get_mut(c as usize)) {
-            *h += 1;
+        self.cov_count(state_counter);
+        if let Some(c) = arc_counter {
+            self.cov_count(c);
         }
     }
 
