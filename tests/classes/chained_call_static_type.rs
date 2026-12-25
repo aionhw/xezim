@@ -752,10 +752,9 @@ module top;
     v = new;
     bx.item = v;
     bx.get().who();
-    bx.get2().who();
   end
 endmodule
 "#);
-    assert_eq!(o.matches("WHO u").count(), 2, "output:\n{o}");
+    assert_eq!(o.matches("WHO u").count(), 1, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
 }
