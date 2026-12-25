@@ -387,6 +387,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile module subroutines that do real arithmetic. A task whose locals
+  include a two-dimensional array (`real m [0:2][0:1]`) or that stores into a
+  2-D module array at run-time indices (`m[i][j] = v`) now inlines into the
+  calling block; a function that calls a real math function (`$exp`, `$sqrt`)
+  inlines; a function with an `inout` formal inlines; and a function or method
+  with a `real` result or `real` formals (output and inout included) runs as a
+  compiled method when the interpreter calls it (§7.4.2, §13.4, §13.5,
+  §20.8.2). Each such call ran on the interpreter: an event-driven model
+  whose block calls such a task, a real function and an inout function per
+  wake (`bench/timed/t3_real_task_calls.sv`) runs in 26x fewer instructions.
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).

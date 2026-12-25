@@ -465,7 +465,11 @@ impl<'a> BytecodeCompiler<'a> {
         if let Some(a) = self.local_var_array.get(name) {
             return Some((*a.regs.first()?, a.elem_w));
         }
-        self.local_array_regs.get(name).map(|b| (b.base, b.width))
+        // A two-dimensional bank has no one-index element (`cols`).
+        self.local_array_regs
+            .get(name)
+            .filter(|b| b.cols.is_none())
+            .map(|b| (b.base, b.width))
     }
 
     /// §7.4.1: the packed dimensions of an element of the local unpacked

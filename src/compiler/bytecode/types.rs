@@ -505,10 +505,16 @@ impl<'a> BytecodeCompiler<'a> {
                     local.lo + local.regs.len() as i64 - 1,
                     local.elem_w,
                 ))
-            } else if let Some(&LocalArrayBank { width, len, lo, .. }) =
+            } else if let Some(&LocalArrayBank { width, len, lo, cols, .. }) =
                 self.local_array_regs.get(&name)
             {
-                Some((lo, lo + len as i64 - 1, width))
+                // §7.4.2: a two-dimensional bank's first dimension holds
+                // rows of `row_len` elements.
+                let (rows, row_w) = match cols {
+                    Some((row_len, ..)) => (len / row_len, width * row_len as u32),
+                    None => (len, width),
+                };
+                Some((lo, lo + rows as i64 - 1, row_w))
             } else if local_width.is_some() {
                 None
             } else {

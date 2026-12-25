@@ -21,6 +21,10 @@ impl<'a> BytecodeCompiler<'a> {
     /// operator is evaluated, so a shape it cannot type answers false and
     /// keeps the integral rules.
     pub(super) fn expr_is_real_static(&self, e: &Expression) -> bool {
+        // §7.4: an element of a register-bank local `real` array.
+        if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(e) {
+            return true;
+        }
         match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
             ExprKind::Ident(h) => {
@@ -488,6 +492,10 @@ impl<'a> BytecodeCompiler<'a> {
     /// type needs `RealToInt`, and (applied to an assignment target) whether
     /// that target is integral.
     pub(super) fn value_may_be_real(&self, e: &Expression) -> bool {
+        // §7.4: an element of a register-bank local `real` array.
+        if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(e) {
+            return true;
+        }
         match &e.kind {
             ExprKind::Number(n) => matches!(&**n, NumberLiteral::Real(_) | NumberLiteral::Time(_)),
             ExprKind::StringLiteral(_) => false,
@@ -756,6 +764,9 @@ impl<'a> BytecodeCompiler<'a> {
     /// The assignment target `lv` is known to be real: a real variable or
     /// net, or an element of a real unpacked array.
     pub(super) fn lvalue_is_real(&self, lv: &Expression) -> bool {
+        if !self.local_array_regs.is_empty() && self.local_bank_elem_is_real(lv) {
+            return true;
+        }
         match &lv.kind {
             ExprKind::Ident(_) => self.expr_is_real_static(lv),
             ExprKind::Index { expr: base, index } => match &base.kind {

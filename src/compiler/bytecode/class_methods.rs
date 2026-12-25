@@ -178,6 +178,24 @@ impl<'a> BytecodeCompiler<'a> {
                 // A duplicated formal name (defensive) bails.
                 self.bail("method_dup_formal");
             }
+            // §13.5: a `real` formal (width 0, see the plan) is a real local.
+            if self.method_formal_types.is_some_and(|ports| {
+                ports.iter().any(|p| {
+                    p.name.name == *name
+                        && p.dimensions.is_empty()
+                        && matches!(
+                            p.data_type,
+                            crate::ast::types::DataType::Real {
+                                kind: crate::ast::types::RealType::Real
+                                    | crate::ast::types::RealType::RealTime,
+                                ..
+                            }
+                        )
+                })
+            }) {
+                self.local_var_is_real.insert(name.clone());
+                self.local_kinds.insert(r, LocalKind::Real);
+            }
             if string_formals.contains(name.as_str()) {
                 // Mark it string so `infer_lhs_width` keeps 0 instead of
                 // guessing a placeholder width (see the task-path twin).
@@ -369,6 +387,25 @@ impl<'a> BytecodeCompiler<'a> {
                 self.method_result_width = if rw > 0 { Some(rw) } else { None };
                 self.method_result_is_class = is_class;
                 self.method_result_is_string = is_string;
+                // §13.4.1: a `real` result cell (width 0, see the plan).
+                self.method_result_is_real = rname != "new"
+                    && !is_class
+                    && !is_string
+                    && rw == 0
+                    && self.method_return_type.is_some_and(|dt| {
+                        matches!(
+                            dt,
+                            crate::ast::types::DataType::Real {
+                                kind: crate::ast::types::RealType::Real
+                                    | crate::ast::types::RealType::RealTime,
+                                ..
+                            }
+                        )
+                    });
+                if self.method_result_is_real {
+                    self.local_var_is_real.insert(rname.to_string());
+                    self.local_kinds.insert(r, LocalKind::Real);
+                }
                 self.method_ret_is_collection = ret_is_collection;
                 self.method_return_val_reg = Some(r);
                 (Some(r), Some(r))
@@ -434,6 +471,7 @@ impl<'a> BytecodeCompiler<'a> {
             self.method_result_width = None;
             self.method_result_is_class = false;
             self.method_result_is_string = false;
+            self.method_result_is_real = false;
             self.method_ret_is_collection = false;
             self.free_function_mode = false;
             self.string_formal_names.clear();

@@ -397,6 +397,9 @@ pub(super) struct PreboundCompiledMethod {
     /// dynamic array — the body returns via the `pending_ret_collection`
     /// side channel; the result cell is a width-0 passthrough.
     pub is_collection_result: bool,
+    /// §13.4.1: the return type is `real` / `realtime`: a width-0 cell the
+    /// compiled `return` converts to real, seeded from the frame.
+    pub is_real_result: bool,
     /// §8.25: the return type is a bare type parameter of the class
     /// (`function T get();`), bound to neither a class nor a string: its
     /// width comes with each call.
@@ -556,6 +559,13 @@ struct LocalArrayBank {
     /// (an enum, packed struct or packed array of `bit` or `int`): a store
     /// drops x and z, and a read at an invalid index gives 0.
     two_state: bool,
+    /// §7.4.2: a two-dimensional local (`real a [0:1][0:2]`) is one bank of
+    /// `len` registers laid out row-major: `(row_len, inner_lo)` gives the
+    /// second dimension, and `lo` / `descending` describe the first. Every
+    /// one-index access to such a bank declines; `a[i][j]` addresses element
+    /// `(i - lo) * row_len + (j - inner_lo)`. The flag: the second range is
+    /// written descending.
+    cols: Option<(usize, i64, bool)>,
 }
 
 /// A formal declared as a packed array of a packed struct
@@ -1011,6 +1021,9 @@ pub struct BytecodeCompiler<'a> {
     /// the result Value (a byte vector) passes through untouched — the Return
     /// handler tolerates an absent width and skips the Resize.
     method_result_is_string: bool,
+    /// §13.4.1: the method returns `real` / `realtime`: the result cell is
+    /// a real local and `return e` converts `e` to real.
+    method_result_is_real: bool,
     /// class-perf collection-return: the method's return type is a queue /
     /// unsized dynamic array. `return '{…}` literals lower to `RetCollection`
     /// (side-channel hand-off); other return expression forms bail.
@@ -1517,6 +1530,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_result_width: None,
             method_result_is_class: false,
             method_result_is_string: false,
+            method_result_is_real: false,
             method_ret_is_collection: false,
             free_function_mode: false,
             fallback_trace_muted: false,

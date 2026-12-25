@@ -8,6 +8,12 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     pub(super) fn infer_lhs_width(&self, lhs: &Expression) -> u32 {
+        // §7.4.2: an element of a two-dimensional local bank.
+        if !self.local_array_regs.is_empty()
+            && let Some((bank, _, _)) = self.local_bank2_elem(lhs)
+        {
+            return bank.width;
+        }
         // §7.2.1: a member of a register-backed packed-struct local, formal
         // or return variable (`r.data = v`) is as wide as the member. It is
         // no signal, so the lookups below fell to the 32-bit default and the
@@ -39,6 +45,14 @@ impl<'a> BytecodeCompiler<'a> {
                         .local_var_is_string
                         .contains(&Self::hier_raw_name(hier))
                     {
+                        return 0;
+                    }
+                    // §10.7, §11.8.2: so is a width-0 REAL local (a real
+                    // formal or result of a compiled method): its right-hand
+                    // side is self-determined and converted on the store;
+                    // the 32-bit default rounded `held = j / g` to an
+                    // integer.
+                    if self.local_var_is_real.contains(&Self::hier_raw_name(hier)) {
                         return 0;
                     }
                 }
@@ -420,6 +434,11 @@ impl<'a> BytecodeCompiler<'a> {
     /// shared operator-shape oracle recurses into here (operator shapes are
     /// consumed by the oracle itself and never reach this match).
     pub(super) fn expr_leaf_signedness(&mut self, e: &Expression) -> Option<bool> {
+        if !self.local_array_regs.is_empty()
+            && let Some((bank, _, _)) = self.local_bank2_elem(e)
+        {
+            return bank.signed;
+        }
         if let Some((_, m)) = self.formal_struct_member(e) {
             return Some(m.signed);
         }
@@ -943,6 +962,12 @@ impl<'a> BytecodeCompiler<'a> {
     pub(super) fn expr_max_width(&self, expr: &Expression) -> u32 {
         if let Some(q) = self.own_pkg_qualified(expr) {
             return self.expr_max_width(&q);
+        }
+        // §7.4.2: an element of a two-dimensional local bank.
+        if !self.local_array_regs.is_empty()
+            && let Some((bank, _, _)) = self.local_bank2_elem(expr)
+        {
+            return bank.width;
         }
         if let Some((_, m)) = self.formal_struct_member(expr) {
             return m.width;

@@ -378,7 +378,17 @@ impl<'a> BytecodeCompiler<'a> {
     ) -> Option<RegId> {
         let idx_r = self.compile_expr(idx, 0)?;
         let out = self.alloc_reg();
-        let default = match bank.element {
+        let default = self.local_bank_default(bank);
+        self.emit(Insn::LoadConst(out, Box::new(default)));
+        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
+        self.emit_case_jump_array_read(sel, out, &regs);
+        Some(out)
+    }
+
+    /// The value an element of `bank` reads at an invalid index (§7.4.6).
+    fn local_bank_default(&self, bank: LocalArrayBank) -> Value {
+        match bank.element {
             Some(LocalKind::Real) => Value::from_f64(0.0),
             Some(LocalKind::Str) => Value::from_string(""),
             Some(LocalKind::Handle) => Value::zero(32),
@@ -407,12 +417,7 @@ impl<'a> BytecodeCompiler<'a> {
                 v.is_signed = bank.signed.unwrap_or(false);
                 v
             }
-        };
-        self.emit(Insn::LoadConst(out, Box::new(default)));
-        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
-        let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
-        self.emit_case_jump_array_read(sel, out, &regs);
-        Some(out)
+        }
     }
 
     /// Dynamic element WRITE of a `LocalArrayBank` via $O(1)$ `CaseJump`.
@@ -425,6 +430,20 @@ impl<'a> BytecodeCompiler<'a> {
         let Some(idx_r) = self.compile_expr(idx, 0) else {
             return false;
         };
+        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
+        self.emit_local_bank_store(bank, Err(sel), val_reg);
+        true
+    }
+
+    /// Store `val_reg` into element `sel` of `bank`, fitted to the element
+    /// type: `Ok` a constant 0-based slot, `Err` a register holding one (any
+    /// value; out of range stores nothing, §7.4.6).
+    fn emit_local_bank_store(
+        &mut self,
+        bank: LocalArrayBank,
+        sel: Result<usize, RegId>,
+        val_reg: RegId,
+    ) {
         let v = self.alloc_reg();
         self.emit(Insn::Move(v, val_reg));
         if matches!(bank.element, Some(LocalKind::Real)) {
@@ -442,9 +461,189 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_elem_sign(v, bank.signed);
             }
         }
-        let sel = self.normalize_local_array_selector(idx_r, bank.lo);
-        let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
-        self.emit_case_jump_array_write(sel, v, &regs);
+        match sel {
+            Ok(slot) => self.emit(Insn::Move(bank.base + slot as RegId, v)),
+            Err(sel) => {
+                let regs: Vec<RegId> = (0..bank.len).map(|i| bank.base + i as RegId).collect();
+                self.emit_case_jump_array_write(sel, v, &regs);
+            }
+        }
+    }
+
+    /// §7.4.2: the two-dimensional local bank (see `LocalArrayBank::cols`)
+    /// that `e`, a name or a chain of selects of one, is rooted at, with the
+    /// number of selects applied to it (a name may carry its own).
+    pub(super) fn local_bank2_root(&self, e: &Expression) -> Option<(LocalArrayBank, usize)> {
+        let mut cur = e;
+        let mut depth = 0usize;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => {
+                    cur = expr;
+                    depth += 1;
+                }
+                ExprKind::RangeSelect(rs) => {
+                    cur = &rs.expr;
+                    depth += 1;
+                }
+                ExprKind::Paren(x) => cur = x,
+                ExprKind::Ident(h) => {
+                    if h.root.is_some() || h.path.len() != 1 {
+                        return None;
+                    }
+                    let bank = *self.local_array_regs.get(&h.path[0].name.name)?;
+                    bank.cols?;
+                    return Some((bank, depth + h.path[0].selects.len()));
+                }
+                _ => return None,
+            }
+        }
+    }
+
+    /// `(bank, i, j)` when `e` is exactly `m[i][j]` on a two-dimensional
+    /// local bank.
+    pub(super) fn local_bank2_elem<'e>(
+        &self,
+        e: &'e Expression,
+    ) -> Option<(LocalArrayBank, &'e Expression, &'e Expression)> {
+        // `m[i][j]` as two selects, or as a name carrying both.
+        let (h, i, j) = match &e.kind {
+            ExprKind::Index { expr, index: j } => {
+                let ExprKind::Index { expr: root, index: i } = &expr.kind else {
+                    return None;
+                };
+                let ExprKind::Ident(h) = &root.kind else {
+                    return None;
+                };
+                if !h.path.first()?.selects.is_empty() {
+                    return None;
+                }
+                (h, &**i, &**j)
+            }
+            ExprKind::Ident(h) => match h.path.first()?.selects.as_slice() {
+                [i, j] => (h, i, j),
+                _ => return None,
+            },
+            _ => return None,
+        };
+        if h.root.is_some() || h.path.len() != 1 {
+            return None;
+        }
+        let bank = *self.local_array_regs.get(&h.path[0].name.name)?;
+        bank.cols?;
+        Some((bank, i, j))
+    }
+
+    /// §7.4, §11.8.2: `e` is an element of a register-bank local array of
+    /// `real` (one- or two-dimensional).
+    pub(super) fn local_bank_elem_is_real(&self, e: &Expression) -> bool {
+        let bank = match &e.kind {
+            ExprKind::Index { expr, .. } => match &expr.kind {
+                ExprKind::Ident(h)
+                    if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                {
+                    self.local_array_regs
+                        .get(&h.path[0].name.name)
+                        .copied()
+                        .filter(|b| b.cols.is_none())
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .or_else(|| self.local_bank2_elem(e).map(|(b, _, _)| b));
+        bank.is_some_and(|b| matches!(b.element, Some(LocalKind::Real)))
+    }
+
+    /// The 0-based element selector of `m[i][j]` on a two-dimensional bank:
+    /// `(i - lo) * row_len + (j - inner_lo)`, or one past the last element
+    /// when either index is out of its own range or has x/z bits (§7.4.6),
+    /// so a read keeps the element default and a store writes nothing.
+    /// Constant indices fold; a constant out of range bails, as a
+    /// one-dimensional bank does.
+    fn local_bank2_selector(
+        &mut self,
+        bank: LocalArrayBank,
+        i: &Expression,
+        j: &Expression,
+    ) -> Option<Result<usize, RegId>> {
+        let (row_len, inner_lo, _) = bank.cols?;
+        let rows = bank.len / row_len;
+        if let (Some(ci), Some(cj)) = (self.fold_select_i64(i), self.fold_select_i64(j)) {
+            let (r, c) = (ci - bank.lo, cj - inner_lo);
+            if r < 0 || c < 0 || r as usize >= rows || c as usize >= row_len {
+                self.bail("local_array_oob");
+                return None;
+            }
+            return Some(Ok(r as usize * row_len + c as usize));
+        }
+        let iv = self.compile_expr(i, 0)?;
+        let jv = self.compile_expr(j, 0)?;
+        let si = self.normalize_local_array_selector(iv, bank.lo);
+        let sj = self.normalize_local_array_selector(jv, inner_lo);
+        // Unsigned compares: a negative index wrapped to a huge value.
+        self.emit(Insn::ClearSigned(si));
+        self.emit(Insn::ClearSigned(sj));
+        let rows_r = self.alloc_reg();
+        self.emit(Insn::LoadConst(rows_r, Box::new(Value::from_u64(rows as u64, 64))));
+        let cols_r = self.alloc_reg();
+        self.emit(Insn::LoadConst(cols_r, Box::new(Value::from_u64(row_len as u64, 64))));
+        let ok = self.alloc_reg();
+        let t = self.alloc_reg();
+        self.emit(Insn::Lt(ok, si, rows_r));
+        self.emit(Insn::Lt(t, sj, cols_r));
+        self.emit(Insn::BitAnd(ok, ok, t));
+        let flat = self.alloc_reg();
+        self.emit(Insn::Mul(flat, si, cols_r));
+        self.emit(Insn::Resize(flat, 64));
+        self.emit(Insn::Add(flat, flat, sj));
+        self.emit(Insn::Resize(flat, 64));
+        let br = self.insns.len();
+        self.emit(Insn::BranchIfFalse(ok, 0));
+        let after = self.insns.len() as u32 + 2;
+        self.emit(Insn::Jump(after));
+        let oob = self.insns.len() as u32;
+        self.emit(Insn::LoadConst(flat, Box::new(Value::from_u64(bank.len as u64, 64))));
+        self.insns[br] = Insn::BranchIfFalse(ok, oob);
+        Some(Err(flat))
+    }
+
+    /// READ of `m[i][j]` on a two-dimensional local bank.
+    pub(super) fn compile_local_bank2_read(
+        &mut self,
+        bank: LocalArrayBank,
+        i: &Expression,
+        j: &Expression,
+    ) -> Option<RegId> {
+        match self.local_bank2_selector(bank, i, j)? {
+            Ok(slot) => {
+                let r = self.alloc_reg();
+                self.emit(Insn::Move(r, bank.base + slot as RegId));
+                Some(r)
+            }
+            Err(sel) => {
+                let out = self.alloc_reg();
+                let default = self.local_bank_default(bank);
+                self.emit(Insn::LoadConst(out, Box::new(default)));
+                let regs: Vec<RegId> = (0..bank.len).map(|k| bank.base + k as RegId).collect();
+                self.emit_case_jump_array_read(sel, out, &regs);
+                Some(out)
+            }
+        }
+    }
+
+    /// STORE into `m[i][j]` on a two-dimensional local bank.
+    pub(super) fn compile_local_bank2_write(
+        &mut self,
+        bank: LocalArrayBank,
+        i: &Expression,
+        j: &Expression,
+        val_reg: RegId,
+    ) -> bool {
+        let Some(sel) = self.local_bank2_selector(bank, i, j) else {
+            return false;
+        };
+        self.emit_local_bank_store(bank, sel, val_reg);
         true
     }
 

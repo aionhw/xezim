@@ -1920,6 +1920,9 @@ impl<'a> BytecodeCompiler<'a> {
                 return None;
             }
             let bank = *self.local_array_regs.get(&h.path[0].name.name)?;
+            if bank.cols.is_some() {
+                return None;
+            }
             let number = |e: &Expression| {
                 if let ExprKind::Number(n) = &e.kind {
                     self.eval_number_static(n)?.to_u64()
@@ -1974,9 +1977,14 @@ impl<'a> BytecodeCompiler<'a> {
                 // machinery: the body sees a register, the caller's actual
                 // is written on return. AES-style helpers
                 // (`mix_column(c0.., r0..)`) are exactly this shape.
+                // §13.5.2: an inout formal is copied in and out, like an
+                // input that is also written back.
                 (!matches!(
                     p.direction,
-                    PortDirection::Input | PortDirection::Ref | PortDirection::Output
+                    PortDirection::Input
+                        | PortDirection::Ref
+                        | PortDirection::Output
+                        | PortDirection::Inout
                 ) || !p.dimensions.is_empty())
                     && !(is_unsized_dim(p) && dyn_array_formal(p, a))
                     && output_bank.is_none_or(|(index, _)| index != i)
@@ -1995,9 +2003,13 @@ impl<'a> BytecodeCompiler<'a> {
         // ref/output REAL formals stay on the AST path — their write-back
         // would need the reverse conversion against the actual's own type.
         let ret_is_real = self.decl_is_real(&fd.return_type, Some(&name));
-        if fd.ports.iter().any(|p| {
+        // §13.5.2: a written-back REAL formal whose actual is itself real
+        // needs no conversion on the way back, so it is admitted.
+        if fd.ports.iter().zip(args).any(|(p, a)| {
             self.decl_is_real(&p.data_type, Some(&name))
                 && !matches!(p.direction, PortDirection::Input)
+                && !(matches!(p.direction, PortDirection::Output | PortDirection::Inout)
+                    && self.lvalue_is_real(a))
         }) {
             self.bail("Expr_Call_real_ref");
             return None;
@@ -2294,7 +2306,10 @@ impl<'a> BytecodeCompiler<'a> {
             if let Some(elems) = formal_elems {
                 elem_struct_binds.push((p.name.name.clone(), (slot, elems)));
             }
-            if matches!(p.direction, PortDirection::Ref | PortDirection::Output) {
+            if matches!(
+                p.direction,
+                PortDirection::Ref | PortDirection::Output | PortDirection::Inout
+            ) {
                 ref_writes.push((a.clone(), slot, w));
             }
         }
@@ -2789,32 +2804,37 @@ impl<'a> BytecodeCompiler<'a> {
             // inlined AES shift_rows / rcon table.) Every access
             // must fold to a constant index or the enclosing
             // compile fails and rolls back.
-            let bounds = if decl.dimensions.len() == 1 {
-                match &decl.dimensions[0] {
-                    UD::Range { left, right, .. } => {
-                        let l = self
-                            .fold_select_i64(left)
-                            .and_then(|v| u64::try_from(v).ok());
-                        let r = self
-                            .fold_select_i64(right)
-                            .and_then(|v| u64::try_from(v).ok());
-                        match (l, r) {
-                            (Some(l), Some(r)) => {
-                                let (lo, hi) = (l.min(r) as i64, l.max(r) as i64);
-                                Some((lo, (hi - lo + 1) as usize, l > r))
-                            }
-                            _ => None,
+            let dim_bounds = |me: &mut Self, d: &UD| match d {
+                UD::Range { left, right, .. } => {
+                    let l = me.fold_select_i64(left).and_then(|v| u64::try_from(v).ok());
+                    let r = me.fold_select_i64(right).and_then(|v| u64::try_from(v).ok());
+                    match (l, r) {
+                        (Some(l), Some(r)) => {
+                            let (lo, hi) = (l.min(r) as i64, l.max(r) as i64);
+                            Some((lo, (hi - lo + 1) as usize, l > r))
                         }
+                        _ => None,
                     }
-                    UD::Expression { expr, .. } => self
-                        .fold_select_i64(expr)
-                        .and_then(|n| u64::try_from(n).ok())
-                        .filter(|&n| n > 0)
-                        .map(|n| (0i64, n as usize, false)),
-                    _ => None,
                 }
-            } else {
-                None
+                UD::Expression { expr, .. } => me
+                    .fold_select_i64(expr)
+                    .and_then(|n| u64::try_from(n).ok())
+                    .filter(|&n| n > 0)
+                    .map(|n| (0i64, n as usize, false)),
+                _ => None,
+            };
+            // §7.4.2: a two-dimensional local (`real m [0:1][0:1]`, a
+            // task's scratch matrix) is one row-major bank; see `cols`.
+            let (bounds, cols) = match decl.dimensions.as_slice() {
+                [d] => (dim_bounds(self, d), None),
+                [d1, d2] => match (dim_bounds(self, d1), dim_bounds(self, d2)) {
+                    (Some((lo, rows, desc)), Some((lo2, row_len, desc2))) => (
+                        rows.checked_mul(row_len).map(|n| (lo, n, desc)),
+                        Some((row_len, lo2, desc2)),
+                    ),
+                    _ => (None, None),
+                },
+                _ => (None, None),
             };
             let Some((lo, len, descending)) = bounds.filter(|&(_, n, _)| n <= 256) else {
                 self.bail("VarDecl_array");
@@ -2826,6 +2846,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             let ew = self.decl_width(data_type);
             let element = self.local_kind_of(data_type, None);
+            // A two-dimensional bank holds plain integral or real elements.
+            if cols.is_some() && !matches!(element, Some(LocalKind::Real | LocalKind::Int { .. })) {
+                self.bail("VarDecl_array2_elem");
+                return false;
+            }
             // §7.4: the element sign, also for an enum or packed struct.
             let signed = match element {
                 Some(LocalKind::Int { signed, .. }) => Some(signed),
@@ -2863,6 +2888,7 @@ impl<'a> BytecodeCompiler<'a> {
                     element,
                     signed,
                     two_state,
+                    cols,
                 },
             );
             return true;

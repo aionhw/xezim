@@ -855,6 +855,20 @@ impl<'a> BytecodeCompiler<'a> {
                     // resizes/stamps a non-integral (handle) return. The result
                     // width is therefore allowed to be absent when
                     // `method_result_is_class` is set.
+                    // §13.4.1: a `real` result converts the returned value.
+                    if self.method_result_is_real {
+                        let Some(v) = self.compile_expr(e, 0) else {
+                            return false;
+                        };
+                        self.emit(Insn::Move(rv, v));
+                        if !self.expr_is_real_static(e) {
+                            self.emit_to_real(rv);
+                        }
+                        let j = self.insns.len();
+                        self.emit(Insn::Jump(0));
+                        self.method_ret_jumps.push(j);
+                        return true;
+                    }
                     let w = if let Some(w) = self
                         .method_result_reg
                         .and_then(|_| self.method_result_width)
@@ -3461,10 +3475,18 @@ impl<'a> BytecodeCompiler<'a> {
                 return Some(vec![(lo, hi)]);
             }
             if let Some(bank) = self.local_array_regs.get(bare) {
-                let lo = bank.lo;
-                let hi = bank.lo + bank.len as i64 - 1;
-                let pair = if bank.descending { (hi, lo) } else { (lo, hi) };
-                return Some(vec![pair]);
+                let range = |lo: i64, n: usize, desc: bool| {
+                    let hi = lo + n as i64 - 1;
+                    if desc { (hi, lo) } else { (lo, hi) }
+                };
+                // §7.4.2: a two-dimensional bank has both ranges.
+                if let Some((row_len, inner_lo, inner_desc)) = bank.cols {
+                    return Some(vec![
+                        range(bank.lo, bank.len / row_len, bank.descending),
+                        range(inner_lo, row_len, inner_desc),
+                    ]);
+                }
+                return Some(vec![range(bank.lo, bank.len, bank.descending)]);
             }
             // §12.7.3: a formal's argument register is a placeholder for
             // an unpacked collection, including dimensions on a typedef.
