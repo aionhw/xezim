@@ -10,6 +10,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Two `case` items with the same label: the first one is taken (§12.5). Where
+  every arm assigns a constant to one variable, the last one was.
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).
@@ -82,10 +84,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
   (overlapping conditions, and no-true-with-no-trailing-else) and fix the
   §12.5.3 `priority case` false positive (overlapping case items are allowed;
-  only unique/unique0 flag multiple matches). The diagnostic pre-pass runs on
-  the interpreted path; a compiled method still compiles a qualified `if`/`case`
-  as an ordinary one (never AST-fallback the whole method), so the hot RISC-V
-  `unique casez` decoder keeps `fallbacks == 0`. Per §12.4.2.1/§12.5.3.1 the
+  only unique/unique0 flag multiple matches). Compiled code runs the checks
+  itself, in combinational and clocked blocks alike, so a qualified `if`/`case`
+  stays off the interpreter. A selector with x or z bits that matches no item
+  of a compiled `unique casex` is reported once. Per §12.4.2.1/§12.5.3.1 the
   reports are now deferred to the Observed region: they are queued per-process at
   execution time and mature only once the Active region set settles, unless a
   flush point (a process resume after an `@event`/`wait`, or an
