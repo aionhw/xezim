@@ -99,6 +99,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   the derived one (§8.14).
 - Write extended VCD files with `$dumpports`, `$dumpportsoff`, `$dumpportson`,
   `$dumpportsall`, `$dumpportsflush` and `$dumpportslimit` (§21.7.3, §21.7.4).
+- Honour `` `delay_mode_zero `` and `` `delay_mode_unit `` for the modules that
+  follow them; a `+delay_mode_*` option overrides them (Annex E.6, E.7).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

@@ -340,6 +340,18 @@ impl Simulator {
         let dsts: Vec<&String> = self.module.module_paths.keys().collect();
         let moved = self.path_output_connections(&dsts);
         let mut paths = std::mem::take(&mut self.module.module_paths);
+        // Annex E: before the outputs move up, while each path is named by
+        // an output of its own instance.
+        for (dst, list) in paths.iter_mut() {
+            let mode = self.directive_delay_mode(dst);
+            if mode != 0 {
+                for p in list {
+                    let map = |d| super::delay_mode_directives::mode_delay(mode, d);
+                    p.delays = p.delays.map(map);
+                    p.pulse_limits = p.pulse_limits.map(|l| l.map(map));
+                }
+            }
+        }
         let mut moved_ids = HashMap::default();
         for (dst, parent) in moved {
             if let Some(p) = paths.remove(&dst) {

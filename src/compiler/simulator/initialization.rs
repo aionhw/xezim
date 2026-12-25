@@ -5978,6 +5978,7 @@ impl Simulator {
             port_dumps: Vec::new(),
             port_dump_scopes: Vec::new(),
             port_dump_time: None,
+            instance_delay_modes: Default::default(),
             code_cov_toggle_names,
             this_stack: vec![],
             local_stack: vec![],

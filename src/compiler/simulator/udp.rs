@@ -139,8 +139,11 @@ impl Simulator {
         let pv = xezim_core::primitive_verbose();
         for inst in insts {
             let def = &defs[inst.def_id as usize];
-            let rise = apply_delay_mode(inst.delay);
-            let fall = apply_delay_mode(inst.delay_fall.unwrap_or(inst.delay));
+            let mode = Self::base_ident_name(&inst.output)
+                .map_or(0, |name| self.directive_delay_mode(&name));
+            let in_mode = |d| apply_delay_mode(super::delay_mode_directives::mode_delay(mode, d));
+            let rise = in_mode(inst.delay);
+            let fall = in_mode(inst.delay_fall.unwrap_or(inst.delay));
             if def.is_sequential {
                 pv_seq += 1;
             }
