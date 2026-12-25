@@ -1659,6 +1659,22 @@ impl Simulator {
                     return true;
                 }
                 let expand_rows = self.concat_has_non_array_elements(name);
+                // §10.10: in an unpacked array concatenation whose target's
+                // elements are themselves arrays (`q = {r1, row_t'{1, 2}}`
+                // of `row_t q[$]`), an item of the element type is ONE
+                // element: a row. Flattening such items into element values
+                // lost every row. Written as the equivalent pattern.
+                if !expand_rows
+                    && let Some(rows) = self.concat_whole_row_items(exprs)
+                {
+                    let pat = Expression::new(
+                        ExprKind::AssignmentPattern(
+                            rows.into_iter().map(AssignmentPatternItem::Ordered).collect(),
+                        ),
+                        e.span,
+                    );
+                    return self.assign_whole_coll(name, elem_dt, &pat);
+                }
                 let vals = self.unpacked_concat_operand_values(exprs.iter().collect(), expand_rows, None);
                 // §7.10.5: truncate a bounding queue's overflow before
                 // writing, so out-of-bound cells never land in signals (#1875).
@@ -1727,6 +1743,38 @@ impl Simulator {
                 }
             }
         }
+    }
+
+    /// The items of an unpacked array concatenation into a collection of
+    /// arrays when every one is a whole row (see `assign_whole_coll`): a
+    /// typed assignment pattern, or an array variable whose own elements are
+    /// not arrays; an array of rows contributes each of its rows (§10.10).
+    /// `None` when an item is none of these: nested braces `{1, 2}` are a
+    /// self-determined vector or string, never a row (§10.10.3).
+    pub(super) fn concat_whole_row_items(&mut self, exprs: &[Expression]) -> Option<Vec<Expression>> {
+        if exprs.is_empty() {
+            return None;
+        }
+        let mut rows = Vec::with_capacity(exprs.len());
+        for x in exprs {
+            if self.unpacked_typed_pattern(x).is_some() {
+                rows.push(x.clone());
+                continue;
+            }
+            let n = self.array_operand_name(x)?;
+            if self.concat_has_non_array_elements(&n) {
+                rows.push(x.clone());
+                continue;
+            }
+            // An array of rows (`q = {qa, r}`) contributes each of its rows.
+            let lo = self.array_bounds_opt(&n).map_or(0, |a| a.0);
+            let mut idx: Vec<i64> = (lo..lo + self.get_queue_size(&n) as i64).collect();
+            if self.is_descending_array(&n) {
+                idx.reverse();
+            }
+            rows.extend(idx.into_iter().map(|i| Self::index_expr(x, i)));
+        }
+        (!rows.is_empty()).then_some(rows)
     }
 
     /// §7.9.9, §10.9.2: an item of a pattern for a collection whose element

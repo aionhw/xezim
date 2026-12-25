@@ -44,6 +44,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A continuous assignment can wake an event control again in the same
   time step even when a separate process uses `wait`. This keeps chains
   of combinational stages up to date (§9.2, §9.4.2, §10.3).
+- Keep the rows of a queue of queues assigned from an unpacked array
+  concatenation (`q = {r1, row_t'{1, 2}, q}`): an item of the element type
+  is one element, and an array of rows contributes its rows (§10.10).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
