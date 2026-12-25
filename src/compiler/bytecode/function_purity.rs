@@ -227,7 +227,13 @@ impl BytecodeCompiler<'_> {
                     ) {
                         return args.iter().skip(1).all(|a| expr_ok(a, bound, me, ext));
                     }
+                    // §20.8.2: a real math function's value depends only on
+                    // its operands, and it compiles to `Insn::RealMath`, which
+                    // reads registers (an inlined body's formals included).
+                    let real_math = super::reals::real_math_bytecode_on()
+                        && super::RealMathOp::from_name(name).is_some_and(|(_, n)| n == args.len());
                     (matches!(name.as_str(), "$sformatf" | "$psprintf" | "$signed" | "$unsigned")
+                        || real_math
                         || (me.allow_waits && stepped_math_function(name)))
                         && args.iter().all(|a| expr_ok(a, bound, me, ext))
                 }

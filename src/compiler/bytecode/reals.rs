@@ -186,10 +186,7 @@ impl<'a> BytecodeCompiler<'a> {
     /// emitted, when an operand does not compile; the caller then keeps
     /// the expression fallback.
     pub(super) fn compile_real_math(&mut self, name: &str, args: &[Expression]) -> Option<RegId> {
-        static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        if !*ON.get_or_init(|| {
-            !matches!(std::env::var("XEZIM_REAL_MATH_BYTECODE").as_deref(), Ok("0"))
-        }) {
+        if !real_math_bytecode_on() {
             return None;
         }
         let (op, _) = RealMathOp::from_name(name)?;
@@ -788,4 +785,11 @@ impl<'a> BytecodeCompiler<'a> {
             self.emit_to_real(reg);
         }
     }
+}
+
+/// Real math functions compile to `Insn::RealMath` unless
+/// `XEZIM_REAL_MATH_BYTECODE=0` keeps them on the expression fallback.
+pub(super) fn real_math_bytecode_on() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| !matches!(std::env::var("XEZIM_REAL_MATH_BYTECODE").as_deref(), Ok("0")))
 }
