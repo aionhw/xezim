@@ -419,6 +419,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Same-shaped streams share one body, and whole stores to quiet variables
   write in place. A bail hands the activation back to the executor, so
   the output is the executor's.
+- A block that reads and then stores an unpacked array of more than a few
+  hundred elements runs on the two-state executor: each store into such an
+  array saves the element it overwrites, for a bail to put back. Such a
+  block, a bank of pole states updated in loops for example, stayed on the
+  four-state VM (§7.4, §6.12). Under `XEZIM_TS_JIT=1` an edge block whose
+  loops run long becomes native code once the loop work it has done would
+  pay for compiling it, rather than after 32 activations per instruction.
 
 - Compile calls of functions that select a formal, local or result declared
   with an ascending range or one that does not end at 0 (`input [0:7] a;`).
