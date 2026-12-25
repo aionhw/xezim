@@ -459,3 +459,85 @@ endmodule
     );
     assert!(o.contains("VWHO ext"), "output:\n{o}");
 }
+
+#[test]
+fn nested_shadow_dual_typing_deep_chain_and_visibility() {
+    // A block-local shadow types neither a deep chain nor a plain
+    // member access outside its block (§12.7.1, §8.14, §8.18).
+    let o = out(r#"
+class a;
+  int x;
+  function a self(); return this; endfunction
+  function a get(); return this; endfunction
+endclass
+class b;
+  local int x;
+  function b self(); return this; endfunction
+  function b get(); return this; endfunction
+endclass
+module top;
+  a h;
+  initial begin
+    h = new;
+    begin b h; h = new; end
+    h.self().get().x = 4;
+    h.x = 5;
+    $display("V=%0d", h.x);
+  end
+endmodule
+"#);
+    assert!(o.contains("V=5"), "output:\n{o}");
+}
+
+#[test]
+fn indexed_property_shadows_module_collection() {
+    // A collection property of `this` shadows a same-name module
+    // collection for the element-class visibility check (§8.14).
+    let o = out(r#"
+class p; int secret; endclass
+class q; local int secret; endclass
+class c;
+  p items[1];
+  function void f();
+    items[0] = new;
+    items[0].secret = 5;
+    $display("V=%0d", items[0].secret);
+  endfunction
+endclass
+module top;
+  q items[1];
+  initial begin c h; h = new; h.f(); end
+endmodule
+"#);
+    assert!(o.contains("V=5"), "output:\n{o}");
+}
+
+#[test]
+fn struct_property_receiver_dispatches_statically() {
+    // §8.14: a non-virtual method on a handle stored in a struct
+    // property binds to the member's declared class, even when a
+    // same-name module struct declares a derived member.
+    let o = out(r#"
+class base; function void who(); $display("WHO base"); endfunction endclass
+class ext extends base; function void who(); $display("WHO ext"); endfunction endclass
+typedef struct { base c; } hb_t;
+typedef struct { ext c; } hd_t;
+class top_c;
+  hb_t h;
+  function void go();
+    ext d;
+    d = new;
+    h.c = d;
+    h.c.who();
+    (h.c).who();
+    this.h.c.who();
+  endfunction
+endclass
+module top;
+  hd_t h;
+  initial begin top_c t; t = new; t.go(); end
+endmodule
+"#);
+    assert_eq!(o.matches("WHO base").count(), 3, "output:\n{o}");
+    assert!(!o.lines().any(|l| l.trim() == "WHO ext"), "output:\n{o}");
+}
