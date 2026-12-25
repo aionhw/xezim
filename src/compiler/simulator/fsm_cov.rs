@@ -556,6 +556,9 @@ impl Simulator {
     /// `$__xz_fsm(<fsm>, <value>)` (interpreter side): count the transition
     /// into `<value>` from the state variable's current value.
     pub(super) fn cov_fsm(&mut self, args: &[Expression]) {
+        if !self.code_cov_enabled {
+            return;
+        }
         let Some(fsm) = args.first().and_then(marker_id) else {
             return;
         };

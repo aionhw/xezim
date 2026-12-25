@@ -968,10 +968,17 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
 - Text or HTML coverage reports, and merging results across runs (the native
   JSON files can be added up with `jq`: see [Several runs](#several-runs) and
   [Adding runs together](#adding-code-coverage-runs-together)).
-- The coverage system functions `$coverage_control`, `$coverage_get`,
-  `$coverage_get_max`, `$coverage_merge`, `$coverage_save`, `$set_coverage_db_name`
-  and `$load_coverage_db`. They print `Warning: unknown system task '<name>' ignored`
-  once, and the functions return 0.
+- `$coverage_merge(<type>, <name>)` and `$load_coverage_db(<name>)` are
+  compatibility stubs: they warn once and return `SV_COV_NOCOV` (0). The
+  runtime counters are not serialized, the report JSON is a view only, and
+  there are no stable site ids, so a lossless cross-run database restore or
+  merge is not possible in this revision; it is deferred to a later
+  database-schema PR.
+- The implemented coverage tasks/functions (`$coverage_control`,
+  `$coverage_get`, `$coverage_get_max`, `$coverage_save`,
+  `$set_coverage_db_name`) report the global aggregate only: the `scope` and
+  `name` arguments are accepted but ignored, and no per-scope or per-site
+  lookup is performed yet.
 - `coverage save` and `coverage report` in a `-do` script: ignored with a warning;
   the results are in `xezim_cov.json`.
 

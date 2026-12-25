@@ -38,6 +38,24 @@ const KIND_NAMES: [&str; 7] = [
 ];
 type Tallies = [Tally; KIND_NAMES.len()];
 
+/// `$coverage_get`/`$coverage_get_max`/`$coverage_control` coverage types
+/// (IEEE 1800 §38.36.2/.3/.6). Branch, condition, expression and FSM
+/// transition have no `SV_COV_*` constant and are not mapped here.
+pub const SV_COV_ASSERTION: i64 = 20;
+pub const SV_COV_FSM_STATE: i64 = 21;
+pub const SV_COV_STATEMENT: i64 = 22;
+pub const SV_COV_TOGGLE: i64 = 23;
+/// `$coverage_control` commands (§38.36.6).
+pub const SV_COV_START: i64 = 0;
+pub const SV_COV_STOP: i64 = 1;
+pub const SV_COV_RESET: i64 = 2;
+pub const SV_COV_CHECK: i64 = 3;
+/// `$coverage_control` status return codes (§38.36.6).
+pub const SV_COV_ERROR: i64 = -1;
+pub const SV_COV_NOCOV: i64 = 0;
+pub const SV_COV_OK: i64 = 1;
+pub const SV_COV_PARTIAL: i64 = 2;
+
 /// `$__xz_cov(<n>)`: counts counter `n` (a statement or a branch arm).
 pub(crate) const HIT_TASK: &str = "$__xz_cov";
 /// `$__xz_covc(<n>, cond)`: yields `cond`, counting counter `n` when it is
@@ -2335,6 +2353,9 @@ impl Simulator {
     /// hot loops compile as they do without code coverage.
     #[inline(never)]
     pub(super) fn cov_count(&mut self, c: u32) {
+        if !self.code_cov_enabled {
+            return;
+        }
         if let Some(h) = self.code_cov_hits.get_mut(c as usize) {
             *h += 1;
         }
@@ -2350,6 +2371,9 @@ impl Simulator {
 
     /// Count a coverage marker's counter (interpreter side).
     pub(super) fn cov_hit(&mut self, arg: Option<&Expression>) {
+        if !self.code_cov_enabled {
+            return;
+        }
         if let Some(c) = arg
             .and_then(marker_id)
             .and_then(|id| self.code_cov_hits.get_mut(id as usize))
@@ -2364,6 +2388,9 @@ impl Simulator {
             return Value::new(1);
         };
         let v = self.eval_expr(cond);
+        if !self.code_cov_enabled {
+            return v;
+        }
         if let Some(id) = args.first().and_then(marker_id) {
             let slot = match v.is_nonzero() {
                 Some(true) => Some(id),
@@ -2593,6 +2620,9 @@ impl Simulator {
     /// End of a tick or of a time slot: compare every tracked signal written
     /// since the last sample with its value at the end of the previous slot.
     pub(super) fn cov_toggle_sample(&mut self) {
+        if !self.code_cov_enabled {
+            return;
+        }
         let Some(t) = self.code_cov.as_mut().and_then(|c| c.toggle.as_mut()) else {
             return;
         };
@@ -2632,6 +2662,229 @@ impl Simulator {
                     t.sample(k, v, x, w, now);
                 }
             }
+        }
+    }
+
+    /// Reset every runtime counter to zero: the statement/branch/condition/
+    /// expression/FSM counters in `code_cov_hits`, and the toggle rise/fall
+    /// (and time) counts. Called by `$coverage_control(RESET, ...)`.
+    pub(super) fn cov_reset_counters(&mut self) {
+        for h in self.code_cov_hits.iter_mut() {
+            *h = 0;
+        }
+        if let Some(t) = self.code_cov.as_mut().and_then(|c| c.toggle.as_mut()) {
+            for c in t.rise.iter_mut() {
+                *c = 0;
+            }
+            for c in t.fall.iter_mut() {
+                *c = 0;
+            }
+            for c in t.t1.iter_mut() {
+                *c = 0;
+            }
+            for c in t.tx.iter_mut() {
+                *c = 0;
+            }
+        }
+    }
+
+    /// On START after a STOP, refresh each tracked toggle word's baseline to
+    /// the signal's current value without crediting rise/fall or time. While
+    /// collection was stopped, `cov_toggle_sample` did not run, so the stored
+    /// previous value is stale; the first post-START sample would otherwise
+    /// count transitions that happened during the stop.
+    pub(super) fn cov_toggle_resync(&mut self) {
+        let Some(t) = self.code_cov.as_mut().and_then(|c| c.toggle.as_mut()) else {
+            return;
+        };
+        let now = self.time;
+        for k in 0..t.ids.len() {
+            let id = t.ids[k] as usize;
+            let width = t.width[k] as usize;
+            let w0 = t.word0[k] as usize;
+            if width <= 64 {
+                let (v, x) = match self.signal_inline_bits.get(id) {
+                    Some(sl) => (sl[0], sl[1]),
+                    None => self.signal_table[id].raw_bits(),
+                };
+                let mask = if width == 64 { u64::MAX } else { (1u64 << width) - 1 };
+                let v = v & mask;
+                let x = x & mask;
+                t.words[w0] = Word { v, x, at: now, bv: v, bx: x };
+            } else {
+                for w in 0..width.div_ceil(64) {
+                    let n = (width - w * 64).min(64);
+                    let (v, x) = self.signal_table[id].slice_bits_swar(w * 64, n);
+                    t.words[w0 + w] = Word { v, x, at: now, bv: v, bx: x };
+                }
+            }
+        }
+    }
+
+    /// Aggregate statement/branch/toggle/condition/expression/FSM tallies for
+    /// the whole design (the per-scope `Report`s added up), for the
+    /// `$coverage_get`/`$coverage_get_max` queries.
+    fn cov_totals(&self) -> Tallies {
+        let mut total = Tallies::default();
+        for r in self.cov_report() {
+            for (t, x) in total.iter_mut().zip(r.tallies()) {
+                t.add(x);
+            }
+        }
+        total
+    }
+
+    /// Covered (hit) count for a coverage type; `None` when the type has no
+    /// tally in this collector. The `scope` and `name` arguments are accepted
+    /// but ignored: the first version reports the global aggregate only.
+    pub(super) fn cov_query_covered(&self, ty: i64) -> Option<u64> {
+        match ty {
+            SV_COV_ASSERTION => Some(
+                self.assertion_stats
+                    .values()
+                    .filter(|s| s.pass_count > 0)
+                    .count() as u64,
+            ),
+            SV_COV_STATEMENT => Some(self.cov_totals()[0].covered),
+            SV_COV_TOGGLE => Some(self.cov_totals()[2].covered),
+            SV_COV_FSM_STATE => Some(self.cov_totals()[5].covered),
+            _ => None,
+        }
+    }
+
+    /// A signed 32-bit `$coverage_control` status return.
+    fn cov_status(n: i64) -> Value {
+        let mut v = Value::from_u64(n as u64, 32);
+        v.is_signed = true;
+        v
+    }
+
+    /// `$set_coverage_db_name(<name>)`: redirect the coverage DB output file.
+    /// Empty name leaves the current/default path in place.
+    pub(super) fn cov_set_db_name(&mut self, args: &[Expression]) {
+        let name = args
+            .first()
+            .map(|a| self.eval_expr(a).to_sv_string())
+            .unwrap_or_default();
+        if !name.trim().is_empty() {
+            super::code_cov::set_coverage_db_path(std::path::PathBuf::from(name));
+        }
+    }
+
+    /// `$coverage_save(<type>, <name>)`: serialize and write the current report
+    /// to `<name>`; an empty name uses the default coverage DB path. The
+    /// `<type>` argument is accepted but ignored in this version (the whole
+    /// report is written, as the collector has no per-type database split).
+    pub(super) fn cov_save(&mut self, args: &[Expression]) {
+        let name = args
+            .get(1)
+            .map(|a| self.eval_expr(a).to_sv_string())
+            .unwrap_or_default();
+        let path = if name.trim().is_empty() {
+            super::code_cov::coverage_db_path()
+        } else {
+            std::path::PathBuf::from(name)
+        };
+        self.write_coverage_database(&path);
+    }
+
+    /// Whether `ty` names a coverage type this collector tallies.
+    fn cov_type_known(ty: i64) -> bool {
+        matches!(
+            ty,
+            SV_COV_ASSERTION | SV_COV_FSM_STATE | SV_COV_STATEMENT | SV_COV_TOGGLE
+        )
+    }
+
+    /// `$coverage_control(<cmd>, <type>, <scope>, <name>)`: START/STOP gate
+    /// counting, RESET clears the counters, CHECK reports whether collection
+    /// is active and present. `<scope>` and `<name>` are ignored (global
+    /// aggregate) in this version.
+    pub(super) fn cov_control(&mut self, args: &[Expression]) -> Value {
+        let cmd = args.first().and_then(|a| self.eval_expr(a).to_i64()).unwrap_or(-1);
+        let ty = args.get(1).and_then(|a| self.eval_expr(a).to_i64()).unwrap_or(-1);
+        if !Self::cov_type_known(ty) {
+            return Self::cov_status(SV_COV_ERROR);
+        }
+        match cmd {
+            SV_COV_START => {
+                if self.code_cov.is_none() && self.assertion_stats.is_empty() {
+                    return Self::cov_status(SV_COV_NOCOV);
+                }
+                self.cov_toggle_resync();
+                self.code_cov_enabled = true;
+                Self::cov_status(SV_COV_OK)
+            }
+            SV_COV_STOP => {
+                self.code_cov_enabled = false;
+                Self::cov_status(SV_COV_OK)
+            }
+            SV_COV_RESET => {
+                self.cov_reset_counters();
+                if ty == SV_COV_ASSERTION {
+                    for st in self.assertion_stats.values_mut() {
+                        st.pass_count = 0;
+                        st.fail_count = 0;
+                    }
+                }
+                Self::cov_status(SV_COV_OK)
+            }
+            SV_COV_CHECK => {
+                if !self.code_cov_enabled || (self.code_cov.is_none() && self.assertion_stats.is_empty())
+                {
+                    Self::cov_status(SV_COV_NOCOV)
+                } else {
+                    Self::cov_status(SV_COV_OK)
+                }
+            }
+            _ => Self::cov_status(SV_COV_ERROR),
+        }
+    }
+
+    /// `$coverage_get(<type>, <scope>, <name>)`: covered count for the type;
+    /// `<scope>` and `<name>` are ignored (global aggregate).
+    pub(super) fn cov_get(&mut self, args: &[Expression]) -> Value {
+        let ty = args.first().and_then(|a| self.eval_expr(a).to_i64()).unwrap_or(-1);
+        match self.cov_query_covered(ty) {
+            Some(n) => Value::from_u64(n, 32),
+            None => Self::cov_status(SV_COV_ERROR),
+        }
+    }
+
+    /// `$coverage_get_max(<type>, <scope>, <name>)`: total site count for the
+    /// type; `<scope>` and `<name>` are ignored (global aggregate).
+    pub(super) fn cov_get_max(&mut self, args: &[Expression]) -> Value {
+        let ty = args.first().and_then(|a| self.eval_expr(a).to_i64()).unwrap_or(-1);
+        match self.cov_query_total(ty) {
+            Some(n) => Value::from_u64(n, 32),
+            None => Self::cov_status(SV_COV_ERROR),
+        }
+    }
+
+    /// `$coverage_merge(<type>, <name>)` / `$load_coverage_db(<name>)`:
+    /// compatibility stubs. The runtime counters are not serialized, the JSON
+    /// is a report view only, and there are no stable site ids, so a lossless
+    /// cross-run restore/merge is impossible in this revision; deferred to a
+    /// later database-schema PR. Each warns once and returns NOCOV / 0.
+    pub(super) fn cov_merge_stub(&mut self, name: &str) -> Value {
+        self.warn_system_task_once(
+            name,
+            &format!(
+                "Warning: {name} ignored — cross-run coverage database merge/restore \
+                 is not supported yet (report JSON only, no stable site ids)"
+            ),
+        );
+        Self::cov_status(SV_COV_NOCOV)
+    }
+
+    /// Total (site) count for a coverage type; see `cov_query_covered`.
+    pub(super) fn cov_query_total(&self, ty: i64) -> Option<u64> {
+        match ty {
+            SV_COV_ASSERTION => Some(self.assertion_stats.len() as u64),
+            SV_COV_STATEMENT => Some(self.cov_totals()[0].total),
+            SV_COV_TOGGLE => Some(self.cov_totals()[2].total),
+            SV_COV_FSM_STATE => Some(self.cov_totals()[5].total),
+            _ => None,
         }
     }
 

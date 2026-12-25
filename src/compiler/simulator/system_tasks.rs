@@ -229,6 +229,10 @@ impl Simulator {
                 | "$dumpall" | "$dumpflush" | "$dumplimit"
                 | "$q_initialize" | "$q_add" | "$q_remove" | "$q_exam" | "$q_full"
                 | "$system" | "$stacktrace"
+                | "$set_coverage_db_name" | "$coverage_save" | "$coverage_merge"
+                | "$load_coverage_db"
+                // -- coverage query/control functions (SystemCall eval arms) --
+                | "$coverage_control" | "$coverage_get" | "$coverage_get_max"
                 // -- expression-position functions (SystemCall eval arms) --
                 | "$past" | "$rose" | "$fell" | "$stable" | "$changed"
                 | "$sformatf" | "$psprintf"
@@ -366,6 +370,26 @@ impl Simulator {
         match name {
             COV_HIT_TASK => self.cov_hit(args.first()),
             COV_FSM_TASK => self.cov_fsm(args),
+            // §38.36 coverage database / control tasks. The value-returning
+            // ones also have expression-position arms; here the result is
+            // discarded, as when called as a statement.
+            "$set_coverage_db_name" => self.cov_set_db_name(args),
+            "$coverage_save" => self.cov_save(args),
+            "$coverage_control" => {
+                let _ = self.cov_control(args);
+            }
+            "$coverage_get" => {
+                let _ = self.cov_get(args);
+            }
+            "$coverage_get_max" => {
+                let _ = self.cov_get_max(args);
+            }
+            "$coverage_merge" => {
+                let _ = self.cov_merge_stub(name);
+            }
+            "$load_coverage_db" => {
+                let _ = self.cov_merge_stub(name);
+            }
             // §21.3.5 $timeformat(units, precision, suffix, min_width). All
             // arguments are optional in xezim's callers; missing ones keep the
             // prior/default value.
