@@ -245,6 +245,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   running after `n` passes ends the simulation with an error naming it,
   and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
   guard (§12.7).
+- Reject a member select on a class constructor (`(new txn).set_a(7)`);
+  `class_new` is not an expression and used to evaluate to a null handle
+  (§8.7).
 - Type a chained receiver by the callee's declared return type: a
   subclass-only member after a base-typed link, and any member of a `void`
   or scalar call result, are compile errors, and a non-virtual method
