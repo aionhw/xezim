@@ -419,6 +419,8 @@ mod property_new_initializer;
 mod prtest_runner;
 #[path = "misc/randcase_randsequence_weights.rs"]
 mod randcase_randsequence_weights;
+#[path = "misc/randsequence_join_recursion.rs"]
+mod randsequence_join_recursion;
 #[path = "misc/random_stability.rs"]
 mod random_stability;
 #[path = "misc/reg3456_pure_sv.rs"]
