@@ -2095,7 +2095,7 @@ impl Simulator {
                 }
                 let decl_cls = match &recv_expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
-                        self.class_of_var(&h.path[0].name.name)
+                        self.declared_receiver_class(recv_expr)
                     }
                     ExprKind::Call(_) => match self.call_return_datatype_static(recv_expr) {
                         Some(crate::ast::types::DataType::TypeReference { name, .. }) => {

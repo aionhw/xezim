@@ -5773,6 +5773,39 @@ impl Simulator {
     /// (resolved recursively, so `b.vself()` where `b` is base-typed and
     /// holds a derived object still yields the base return type, not the
     /// covariant override's). `None` when it cannot be pinned.
+    /// True when `tn` names a type parameter (or a class-local alias
+    /// of one) anywhere in `start`'s extends chain (§8.25): such a
+    /// type has no declared class and must not resolve to a global
+    /// class of the same name.
+    fn type_name_is_type_param_in_chain(&self, start: &str, tn: &str) -> bool {
+        let mut cur = Some(start.split('#').next().unwrap_or(start));
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            guard += 1;
+            if guard > 64 {
+                return true;
+            }
+            let Some(cd) = self.module.classes.get(cname) else {
+                return false;
+            };
+            if cd.type_param_names.iter().any(|n| n == tn) {
+                return true;
+            }
+            if let Some(crate::ast::types::DataType::TypeReference {
+                name: tname, ..
+            }) = cd.typedef_targets.get(tn)
+                && cd.type_param_names.contains(&tname.name.name)
+            {
+                return true;
+            }
+            cur = cd
+                .extends
+                .as_deref()
+                .map(|e| e.split('#').next().unwrap_or(e));
+        }
+        false
+    }
+
     /// The declared class of a property, or `None` when the property
     /// is declared with a type parameter (§8.25): that is a final
     /// answer, never a fall-through to a global class of the same name.
@@ -5787,7 +5820,7 @@ impl Simulator {
             let cd = self.module.classes.get(cname)?;
             if let Some(dt) = cd.property_types.get(member) {
                 if let crate::ast::types::DataType::TypeReference { name, .. } = dt
-                    && cd.type_param_names.contains(&name.name.name)
+                    && self.type_name_is_type_param_in_chain(cname, &name.name.name)
                 {
                     return None;
                 }
@@ -5857,7 +5890,46 @@ impl Simulator {
                 }
                 // No property fallback: a shadowing non-class local
                 // must not be re-typed as the property it shadows.
-                // `class_of_var` already resolves properties of `this`.
+                // `class_of_var` already resolves properties of `this`,
+                // except a type-parameter property, which has no
+                // declared class (§8.25).
+                if let Some(ctx) = self
+                    .class_context_stack
+                    .last()
+                    .and_then(|c| c.as_deref())
+                    .map(str::to_string)
+                    && self.prop_declared_class(&ctx, name).is_none()
+                    && self
+                        .module
+                        .classes
+                        .get(ctx.split('#').next().unwrap_or(&ctx))
+                        .is_some_and(|cd| {
+                            let mut cur = Some(cd);
+                            let mut found = false;
+                            let mut guard = 0;
+                            while let Some(c) = cur {
+                                guard += 1;
+                                if guard > 64 {
+                                    break;
+                                }
+                                if c.property_types.contains_key(name) {
+                                    found = true;
+                                    break;
+                                }
+                                cur = c
+                                    .extends
+                                    .as_deref()
+                                    .and_then(|e| {
+                                        self.module
+                                            .classes
+                                            .get(e.split('#').next().unwrap_or(e))
+                                    });
+                            }
+                            found
+                        })
+                {
+                    return None;
+                }
                 self.class_of_var(name)
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -6037,7 +6109,8 @@ impl Simulator {
                             if let crate::ast::types::DataType::TypeReference {
                                 name, ..
                             } = dt
-                                && cd.type_param_names.contains(&name.name.name)
+                                && self
+                                    .type_name_is_type_param_in_chain(cname, &name.name.name)
                             {
                                 return None;
                             }
@@ -6073,34 +6146,8 @@ impl Simulator {
         if let crate::ast::types::DataType::TypeReference { name, .. } = &dt
             && let Some(decl) = &declaring
         {
-            // The method may be inherited: check every class in the
-            // extends chain, following class-local typedef aliases of
-            // a type parameter (`typedef T elem_t;`).
-            let mut cur = Some(decl.split('#').next().unwrap_or(decl));
-            let mut guard = 0;
-            while let Some(cname) = cur {
-                guard += 1;
-                if guard > 64 {
-                    return None;
-                }
-                let Some(cd) = self.module.classes.get(cname) else {
-                    break;
-                };
-                if cd.type_param_names.contains(&name.name.name) {
-                    return None;
-                }
-                if let Some(target) = cd.typedef_targets.get(&name.name.name)
-                    && let crate::ast::types::DataType::TypeReference {
-                        name: tname, ..
-                    } = target
-                    && cd.type_param_names.contains(&tname.name.name)
-                {
-                    return None;
-                }
-                cur = cd
-                    .extends
-                    .as_deref()
-                    .map(|e| e.split('#').next().unwrap_or(e));
+            if self.type_name_is_type_param_in_chain(decl, &name.name.name) {
+                return None;
             }
         }
         Some(dt)
