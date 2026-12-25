@@ -939,7 +939,26 @@ impl Simulator {
         self.prof_settle_ab_count += 1;
     }
 
+    /// §23.9: install the scope a combinational entry's bare names are
+    /// declared in (see `activation_scope`) and return the one it replaces,
+    /// for the caller to restore. Without it a bare name followed the resolve
+    /// hint, which an earlier hierarchical reference of the same statement
+    /// had moved into the instance it names (`ar[0].a = a` read `ar[0].a`),
+    /// or took the scope of the process whose write started this settle. The
+    /// entry's `scope_hint` is a guess from the names it uses, so it is not
+    /// enough. An assignment without a known scope keeps the hint-first order.
+    pub(super) fn enter_comb_scope(&self, entry: &CombEntry) -> Option<String> {
+        let scope = entry.cold.rhs_time_scope.as_deref().map(str::to_string);
+        self.activation_scope.replace(scope)
+    }
+
     pub(super) fn eval_ast_comb_entry(&mut self, entry: &CombEntry) {
+        let saved_activation = self.enter_comb_scope(entry);
+        self.eval_ast_comb_entry_scoped(entry);
+        *self.activation_scope.borrow_mut() = saved_activation;
+    }
+
+    fn eval_ast_comb_entry_scoped(&mut self, entry: &CombEntry) {
         match &entry.item {
             CombItem::ContAssign {
                 lhs,
@@ -2056,7 +2075,17 @@ impl Simulator {
                     .cold
                     .always_pid
                     .map(|p| std::mem::replace(&mut self.current_pid, p));
+                let saved_scope = compiled.has_fallback.then(|| {
+                    (
+                        self.name_resolve_hint.replace(entry.cold.scope_hint.clone()),
+                        self.enter_comb_scope(entry),
+                    )
+                });
                 self.exec_insns(insns);
+                if let Some((hint, activation)) = saved_scope {
+                    *self.name_resolve_hint.borrow_mut() = hint;
+                    *self.activation_scope.borrow_mut() = activation;
+                }
                 if let Some(p) = saved_pid {
                     self.current_pid = p;
                 }
@@ -4139,6 +4168,7 @@ impl Simulator {
                                     let saved = if compiled.has_fallback {
                                         let prev_hint = self.name_resolve_hint.borrow().clone();
                                         let prev_ts = self.timescale_scope_override.take();
+                                        let prev_act = self.enter_comb_scope(&entries[eidx]);
                                         let sc = entries[eidx].cold.scope_hint.clone();
                                         self.set_m_block_scope(sc.as_deref());
                                         *self.name_resolve_hint.borrow_mut() = sc.clone();
@@ -4150,12 +4180,13 @@ impl Simulator {
                                                 .unwrap_or_default()
                                                 .to_owned(),
                                         );
-                                        Some((prev_hint, prev_ts))
+                                        Some((prev_hint, prev_ts, prev_act))
                                     } else {
                                         None
                                     };
                                     self.exec_insns(insns);
-                                    if let Some((prev_hint, prev_ts)) = saved {
+                                    if let Some((prev_hint, prev_ts, prev_act)) = saved {
+                                        *self.activation_scope.borrow_mut() = prev_act;
                                         *self.name_resolve_hint.borrow_mut() = prev_hint;
                                         self.timescale_scope_override = prev_ts;
                                     }
@@ -4285,7 +4316,7 @@ impl Simulator {
                                     let saved_hint = if compiled.has_fallback {
                                         let prev = self.name_resolve_hint.borrow().clone();
                                         *self.name_resolve_hint.borrow_mut() = entries[eidx].cold.scope_hint.clone();
-                                        Some(prev)
+                                        Some((prev, self.enter_comb_scope(&entries[eidx])))
                                     } else {
                                         None
                                     };
@@ -4302,8 +4333,9 @@ impl Simulator {
                                     if let Some(prev) = saved_vm_ts {
                                         self.timescale_scope_override = prev;
                                     }
-                                    if let Some(prev) = saved_hint {
+                                    if let Some((prev, prev_act)) = saved_hint {
                                         *self.name_resolve_hint.borrow_mut() = prev;
+                                        *self.activation_scope.borrow_mut() = prev_act;
                                     }
                                     n_ab += 1;
                                     if self.proc_depth > 0 {

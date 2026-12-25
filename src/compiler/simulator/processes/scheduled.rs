@@ -206,7 +206,7 @@ impl Simulator {
                     let saved_hint = if compiled.has_fallback {
                         let prev = self.name_resolve_hint.borrow().clone();
                         *self.name_resolve_hint.borrow_mut() = entry.cold.scope_hint.clone();
-                        Some(prev)
+                        Some((prev, self.enter_comb_scope(&entry)))
                     } else {
                         None
                     };
@@ -225,8 +225,9 @@ impl Simulator {
                     if let Some(p) = saved_pid {
                         self.current_pid = p;
                     }
-                    if let Some(prev) = saved_hint {
+                    if let Some((prev, prev_act)) = saved_hint {
                         *self.name_resolve_hint.borrow_mut() = prev;
+                        *self.activation_scope.borrow_mut() = prev_act;
                     }
                     self.timescale_scope_override = saved_ts;
                     if let Some(caller_regs) = caller_regs {

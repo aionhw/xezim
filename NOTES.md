@@ -52,6 +52,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   an element select (`q[0]`, `ops[i].taken`) to a copy of that array; the
   callee read all zeros, and an `inout` formal wrote the zeros back
   (§7.5, §7.8, §7.10, §13.5.1).
+- A simple name in a combinational block or a continuous assignment belongs
+  to the scope that holds it after a hierarchical name in the same process
+  (§23.6, §23.9). With a variable `a` in the module and a member `a` in the
+  interface, `ar[0].a = a; ar[1].a = !a;` read `ar[0].a`, and so did a member
+  of a packed structure `a.x` in any process of the top module, and the
+  arguments of a function called in another instance (`y = u.f(a)`).
 - A store to an associative array through a class handle (`h.a[k] = v`) in a
   subroutine keeps its entry when the key does not fit in 64 bits, such as a
   string of more than 8 characters (§7.8, §7.8.2). It was lost, so
