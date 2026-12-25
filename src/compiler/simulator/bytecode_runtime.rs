@@ -1964,8 +1964,15 @@ impl Simulator {
         if let Some(h) = self.ts_edge_hdr.get(block_idx).copied()
             && h.kind() != 0
         {
-            return self.ts_guard_and_exec_edge_arena(block_idx, h);
+            #[cfg(feature = "jit")]
+            let w0 = self.ts_loop_work;
+            let ok = self.ts_guard_and_exec_edge_arena(block_idx, h);
+            #[cfg(feature = "jit")]
+            self.ts_native_note_edge_work(block_idx, w0);
+            return ok;
         }
+        #[cfg(feature = "jit")]
+        let w0 = self.ts_loop_work;
         // X-free edge bodies run on u64 words. NBA queue semantics are
         // preserved by StoreNba; blocking stores record §9.2 edge writes
         // through after_signal_write. The resolved slot is checked FIRST so
@@ -1977,6 +1984,8 @@ impl Simulator {
             Some(TsSlot::Yes(ts)) => {
                 let ts = std::sync::Arc::clone(ts);
                 let ok = self.ts_guard_and_exec(&ts);
+                #[cfg(feature = "jit")]
+                self.ts_native_note_edge_work(block_idx, w0);
                 if ok {
                     return true;
                 }
@@ -2005,6 +2014,8 @@ impl Simulator {
                     // interpreter even for a 4-insn 2-flop sync (the old
                     // `>= 8` gate cost 0.85% of c906 memcpy cycles).
                     let ran = self.try_two_state_in(block_idx, &cb, true);
+                    #[cfg(feature = "jit")]
+                    self.ts_native_note_edge_work(block_idx, w0);
                     self.compiled_edge_blocks[block_idx] = Some(cb);
                     if ran {
                         return true;

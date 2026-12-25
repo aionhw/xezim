@@ -16,6 +16,10 @@ pub(super) const TS_NATIVE_COMB: u32 = 1 << 31;
 /// every activation).
 const TS_NATIVE_BAIL_LIMIT: u8 = 16;
 
+/// Executed loop instructions per stream instruction after which an edge
+/// block is compiled (`ts_native_loop_hot`).
+const TS_NATIVE_LOOP_WORK_PER_INSN: u64 = 8192;
+
 impl Simulator {
     // ---- helpers native code calls ----
 
@@ -268,7 +272,10 @@ impl Simulator {
         }
         let c = c + 1;
         self.ts_native_edge_evals[idx] = c;
-        if c >= self.ts_jit_hot && c as usize >= self.ts_native_min_evals(self.ts_edge.get(idx)) {
+        if c >= self.ts_jit_hot
+            && (c as usize >= self.ts_native_min_evals(self.ts_edge.get(idx))
+                || self.ts_native_loop_hot(idx))
+        {
             // Not lowered yet (the executor lowers on the first run): look
             // again on the next activation.
             if matches!(self.ts_edge.get(idx), None | Some(TsSlot::Untried)) {
@@ -282,6 +289,38 @@ impl Simulator {
                 eprintln!("[TS-JIT] edge#{idx} hot, not a plain two-state stream");
             }
         }
+    }
+
+    /// After an executor run of edge block `idx` that started with
+    /// `ts_loop_work` at `w0`: add the loop work it did to the block's
+    /// count.
+    #[inline]
+    pub(super) fn ts_native_note_edge_work(&mut self, idx: usize, w0: u64) {
+        let dw = self.ts_loop_work.wrapping_sub(w0);
+        if dw == 0 || !self.ts_jit_on {
+            return;
+        }
+        if idx >= self.ts_native_edge_work.len() {
+            self.ts_native_edge_work.resize(idx + 1, 0);
+        }
+        self.ts_native_edge_work[idx] = self.ts_native_edge_work[idx].saturating_add(dw);
+    }
+
+    /// Has edge block `idx` run enough loop work on the executor to pay for
+    /// compiling its stream? An activation of a block with long loops runs
+    /// many times its stream's length, which the activation count
+    /// (`ts_native_min_evals`) does not see. Compiling costs about 10 to 40
+    /// microseconds per stream instruction and native code saves about 1 to
+    /// 2 nanoseconds per executed one, so the bar is
+    /// `TS_NATIVE_LOOP_WORK_PER_INSN` executed loop instructions per stream
+    /// instruction (unless `XEZIM_TS_JIT_HOT` sets the count).
+    fn ts_native_loop_hot(&self, idx: usize) -> bool {
+        let Some(TsSlot::Yes(ts)) = self.ts_edge.get(idx) else {
+            return false;
+        };
+        self.ts_jit_hot_scaled
+            && self.ts_native_edge_work.get(idx).copied().unwrap_or(0)
+                >= (ts.insns.len() as u64).saturating_mul(TS_NATIVE_LOOP_WORK_PER_INSN)
     }
 
     /// One executor evaluation of comb entry `eidx`.

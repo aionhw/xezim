@@ -5909,6 +5909,8 @@ impl Simulator {
             #[cfg(feature = "jit")]
             ts_native_edge_evals: Vec::new(),
             #[cfg(feature = "jit")]
+            ts_native_edge_work: Vec::new(),
+            #[cfg(feature = "jit")]
             ts_native_queue: Vec::new(),
             #[cfg(feature = "jit")]
             ts_native_edge_bails: Vec::new(),
@@ -6575,6 +6577,7 @@ impl Simulator {
             ts_exec_aborted: false,
             ts_xread_bail: false,
             ts_save_list: Vec::new(),
+            ts_loop_work: 0,
             ts_dnba: Vec::new(),
             ts_cur_eidx: u32::MAX,
             settle_entries_view: (std::ptr::null(), 0),

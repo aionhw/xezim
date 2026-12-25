@@ -3234,6 +3234,9 @@ impl Simulator {
                     if loop_stop_requested() {
                         return false;
                     }
+                    self.ts_loop_work = self
+                        .ts_loop_work
+                        .wrapping_add((pc + 1).saturating_sub(*t as usize) as u64);
                     pc = *t as usize;
                     continue;
                 }
@@ -6362,6 +6365,9 @@ impl Simulator {
                         if loop_stop_requested() {
                             return false;
                         }
+                        self.ts_loop_work = self
+                            .ts_loop_work
+                            .wrapping_add((pc + 1).saturating_sub(*t as usize) as u64);
                         pc = *t as usize;
                         continue;
                     }

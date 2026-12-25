@@ -2889,6 +2889,12 @@ pub struct Simulator {
     #[cfg(feature = "jit")]
     #[serde(skip)]
     ts_native_edge_evals: Vec<u32>,
+    /// Per edge block: loop work its executor runs have done
+    /// (`ts_loop_work` over those runs), which makes a block whose loops
+    /// run long hot before its activation count does.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_work: Vec<u64>,
     /// Blocks and entries (`ts_native::TS_NATIVE_COMB`) that became hot in
     /// the current time slot; compiled at its end.
     #[cfg(feature = "jit")]
@@ -4846,6 +4852,11 @@ pub struct Simulator {
     /// `TsInsn::SaveSig` records (signal, value bits, x bits) for the
     /// evaluation in progress; restored on a bail, truncated on success.
     ts_save_list: Vec<(u32, u64, u64)>,
+    /// Instructions of the loop bodies the two-state executors have run:
+    /// each back-edge (`TsInsn::JmpPoll`) adds its body's length. Native
+    /// compilation reads it as an estimate of executed work.
+    #[serde(skip)]
+    ts_loop_work: u64,
     /// `TsInsn::DelayNba` schedules of the evaluation in progress, with the
     /// value and delay `Value`s read when the instruction ran: made when the
     /// run completes, dropped when it bails (the four-state re-run makes
