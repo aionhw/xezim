@@ -1083,6 +1083,8 @@ endmodule
     }
     assert!(warned.contains(&"$coverage_merge".to_string()), "{warned:?}");
     assert!(warned.contains(&"$load_coverage_db".to_string()), "{warned:?}");
-    assert_eq!(u(&sim, "merge_res"), 0);
-    assert_eq!(u(&sim, "load_res"), 0);
+    // §40.3.2.4: a missing database is an error. Read the signed status.
+    for name in ["merge_res", "load_res"] {
+        assert_eq!(sim.get_signal(name).unwrap().to_i64(), Some(-1), "{name}");
+    }
 }
