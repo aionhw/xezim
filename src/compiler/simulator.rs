@@ -349,7 +349,8 @@ thread_local! {}
 // §13.5, §20.8.2, §7.4.2).
 // 3252: an inlined body's locals may shadow other names; a function with effects inlines where
 // its call runs once (§13.4, §6.21).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3273;
+// §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3274;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -894,7 +895,8 @@ macro_rules! write_sig {
 // §20.5: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath`.
 // §7.4: a constant-index store into an array read at a run-time index is a two-state hazard.
 // §7.4: an array too large to save for a two-state bail journals its stores (`TsElemOp::journal`).
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB172";
+// §4.9.1, §10.3.3: ContAssign items record whether the source gives a delay.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB173";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -2034,6 +2036,112 @@ pub struct Simulator {
     /// §5 diagnosability: how many settles exhausted the cap, and when last.
     settle_limit_hits: u64,
     settle_limit_last_time: u64,
+    /// §4.4.2.2: the time slot of the late-update rounds counted below,
+    /// which follow each other with a late update left between them. None
+    /// restarts the count, unless the slot has saturated
+    /// (`late_slot_saturated`).
+    late_round_time: Option<u64>,
+    /// The most times those rounds changed one bit again, with updates from
+    /// zero-delay drivers alone, against `settle_limit`
+    /// (`apply_late_updates`).
+    late_rounds: u64,
+    /// For each net those rounds committed with such updates, how many
+    /// times the commits after its first changed each of its bits.
+    late_seen: HashMap<usize, Vec<u32>>,
+    /// Set while a late round settles the fan-out of its commits: an update
+    /// queued then comes from zero-delay drivers alone.
+    late_fanout: bool,
+    /// The nets with a late update queued while `late_fanout` was set,
+    /// until the next round takes it.
+    late_from_fanout: HashSet<usize>,
+    /// The nets the last counted rounds committed with an update a
+    /// process's write queued.
+    late_written: Vec<usize>,
+    /// (net, driving entry) of the commits in the last counted rounds that
+    /// changed a bit again: the nets still changing, for the settle-limit
+    /// warning and `late_frozen`.
+    late_churn: Vec<(usize, Option<usize>)>,
+    /// The nets on a cycle still changing when a bit's count reached the
+    /// settle limit. Their late updates are dropped until the count
+    /// restarts, or a change reaches them; the other nets' updates go on.
+    late_frozen: HashSet<usize>,
+    /// The nets of the loops stopped since the count restarted, and the
+    /// nets off each that reach it (`redrive_reached_late_nets`).
+    late_loop: HashSet<usize>,
+    late_feeders: HashSet<usize>,
+    /// The value of each of `late_feeders` when its loop stopped.
+    late_feeder_vals: Vec<(usize, Value)>,
+    /// For each net, the number of the late round that last committed it
+    /// or, written another way, in which a settle saw it change
+    /// (`note_late_inputs`); the late rounds so far, and their number when
+    /// the count restarted (`give_up_late_updates`).
+    late_when: Vec<u64>,
+    /// The value each signal written in the slot's late rounds had when a
+    /// settle last saw it (`note_late_inputs`).
+    late_inputs: HashMap<usize, Value>,
+    late_round_no: u64,
+    late_count_round: u64,
+    /// The time slot of the late rounds, and how many of them committed an
+    /// update (`late_slot_saturated`).
+    late_slot: (u64, u64),
+    /// The signals that changed once the slot saturated, how many, and that
+    /// count when each stopped net last ran its drivers again
+    /// (`redrive_reached_late_nets`).
+    late_slot_inputs: HashSet<usize>,
+    late_fresh: u64,
+    late_slot_redriven: HashMap<usize, u64>,
+    /// The nets the late rounds stopped, whose drivers have not run since.
+    /// A change that reaches one runs them again
+    /// (`redrive_reached_late_nets`).
+    late_dirty: HashSet<usize>,
+    /// The nets of `late_dirty` whose drivers the running settle ran.
+    late_noted: Vec<usize>,
+    /// The nets the late rounds stopped that have not caught up, the slot of
+    /// the last catch-up, how many it had and how many ran each net, and the
+    /// rounds left to the
+    /// running one, the part of `late_mark` it counts from its start, and
+    /// the nets of the loops it runs, sorted (`catch_up_stopped_late_nets`).
+    late_stale: Vec<usize>,
+    late_caught_up: (u64, u64),
+    late_caught_nets: HashMap<usize, u64>,
+    late_catch: Option<(u64, u64, Vec<usize>)>,
+    /// The late rounds that committed a net off the loops of the running
+    /// catch-up (any net, when none runs), and the nets of the loops the
+    /// slot's catch-ups stopped still changing, with `late_mark` for the
+    /// last of them (`stop_late_catch_up`).
+    late_off: u64,
+    late_quiet: Option<(u64, Vec<usize>)>,
+    /// The `force` and `assign` statements run, and the `release` and
+    /// `deassign` statements that had something to lift, VPI and
+    /// `uvm_hdl_force` forces and releases among them, and their count when
+    /// a settle last looked for the stopped nets they set or lift an
+    /// override on, with those nets that had one then, and the nets that a
+    /// force or `assign` since set one on, one there or not
+    /// (`note_late_overrides`).
+    override_stmts: u64,
+    late_overrides_seen: u64,
+    late_forced: HashSet<usize>,
+    late_override_hits: Vec<usize>,
+    /// The stopped nets such an override reached since the last catch-up,
+    /// which catch up though no cycle runs through them any more
+    /// (`catch_up_stopped_late_nets`).
+    late_overridden: HashSet<usize>,
+    /// The signals off the stopped loops that their comb drivers read, with
+    /// the value each had when a settle last looked (`note_late_gates`), and
+    /// the large arrays they read, packed or as a run of signals, each with
+    /// a net of the loop that reads it (`note_late_gate_seg`,
+    /// `note_late_gate_cell`).
+    late_gates: HashMap<usize, Value>,
+    late_gate_segs: HashMap<usize, (Vec<usize>, u64)>,
+    late_gate_ranges: Vec<(std::ops::Range<usize>, Vec<usize>, u64)>,
+    /// How many times the redrive has taken `late_noted`: an array whose
+    /// nets were noted since is not noted again (`note_late_gate_seg`).
+    late_noted_gen: u64,
+    /// How often a loop at the settle limit went on in the slot because a
+    /// net reaching it had just changed (`LATE_FEEDER_PASSES`), by net.
+    late_passed: HashMap<usize, u64>,
+    /// The nets of the loops the slot's settle-limit warnings named.
+    late_warned: HashSet<usize>,
     /// §5.5/§10.3 (#35): when set, the running settle DEFERS cont-assign
     /// family entries (the writing PROCESS must not observe its own write's
     /// propagation until it yields); UDP/gate/always entries stay eager.
@@ -3764,6 +3872,18 @@ pub struct Simulator {
     /// large) real delay value, keyed by the delay expression's source offset —
     /// warn once per site so a spiking clock names itself without spamming.
     warned_delay_spikes: HashSet<usize>,
+    /// Delayed targets `drive_unplaced_delayed` warned about, by span.
+    warned_unplaced_delays: HashSet<(u32, u32)>,
+    /// §10.3.3: where the bits of a delayed continuous-assignment target
+    /// that `schedule_delayed_placed` places go, by target (its address and
+    /// span), scope and the values of its non-constant selects: the target's
+    /// width and its runs as (cell, lowest bit, width, offset in the value);
+    /// None if it cannot be placed.
+    #[allow(clippy::type_complexity)]
+    delayed_target_bits: HashMap<
+        (usize, u32, u32, Option<String>, Vec<i64>),
+        Option<Rc<(u32, Vec<(usize, u32, u32, u32)>)>>,
+    >,
     /// Assignment patterns already warned about an uncovered member.
     #[serde(skip)]
     warned_uncovered_patterns: HashSet<(usize, usize)>,

@@ -644,6 +644,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "XEZIM_LARGE_ARRAY_NAME_THRESHOLD",
         "Elab: element-count threshold above which per-element names are lazy",
     ),
+    (
+        "XEZIM_LATE_ZERO_DELAYS",
+        "Same as --late-zero-delays: an explicit zero delay on a continuous assignment updates late in the Active region (§4.7, §10.3.3; 1 enables)",
+    ),
     ("XEZIM_LAYOUT", "Print signal-table memory layout summary"),
     (
         "XEZIM_LAZY_ALWAYS",

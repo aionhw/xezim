@@ -109,6 +109,22 @@ pub fn always_rerun_late_inputs() -> bool {
         })
 }
 
+/// `--late-zero-delays`: a continuous assignment with an explicit zero delay
+/// (`assign #0 y = x;`) updates its target late in the Active region, after
+/// the work already queued there (§4.4.2.2, §4.7, §10.3.3).
+static LATE_ZERO_DELAYS: AtomicBool = AtomicBool::new(false);
+
+pub fn set_late_zero_delays(enabled: bool) {
+    LATE_ZERO_DELAYS.store(enabled, Ordering::Relaxed);
+}
+
+/// `--late-zero-delays` or `XEZIM_LATE_ZERO_DELAYS=1`.
+pub fn late_zero_delays() -> bool {
+    static ENV: OnceLock<bool> = OnceLock::new();
+    LATE_ZERO_DELAYS.load(Ordering::Relaxed)
+        || *ENV.get_or_init(|| std::env::var("XEZIM_LATE_ZERO_DELAYS").is_ok_and(|v| v == "1"))
+}
+
 /// `--relax-format-zero-pad`: a leading zero in a decimal field width
 /// (`%02d`) zero-pads as in C. Off by default: IEEE 1800-2023
 /// §21.2.1.2/.3 makes the width a plain decimal number (`02` is 2, no

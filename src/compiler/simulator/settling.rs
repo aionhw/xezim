@@ -93,6 +93,20 @@ impl Simulator {
         if !self.proc_assign_exprs.is_empty() {
             self.refresh_proc_assigns();
         }
+        // §4.4.2.2: once the slot's late rounds saturate, each signal that
+        // changes for the first time lets the stopped nets run their drivers
+        // again (`redrive_reached_late_nets`).
+        if !self.settling && !self.late_dirty.is_empty() && self.late_slot_saturated() {
+            for &id in &self.dirty_list {
+                if self.dirty_signals[id] && self.late_slot_inputs.insert(id) {
+                    self.late_fresh += 1;
+                }
+            }
+        }
+        // The late rounds note what changed from outside a loop.
+        if !self.late_seen.is_empty() && !self.settling {
+            self.note_late_inputs();
+        }
         // §9.4.2: a continuous assignment is no process's own write, so the
         // blocks waiting on its target must wake, whichever ran last.
         let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
@@ -149,6 +163,21 @@ impl Simulator {
         // released net has been re-driven.
         if self.vpi_cb_mask != 0 {
             self.vpi_checkpoint();
+        }
+        // §4.4.2.2: the settle ran the drivers of nets a zero-delay loop
+        // left stopped, or a statement set or lifted an override on one.
+        if self.override_stmts != self.late_overrides_seen && !self.settling {
+            self.note_late_overrides();
+        }
+        if !(self.late_gates.is_empty()
+            && self.late_gate_segs.is_empty()
+            && self.late_gate_ranges.is_empty())
+            && !self.settling
+        {
+            self.note_late_gates();
+        }
+        if !self.late_noted.is_empty() && !self.settling {
+            self.redrive_reached_late_nets();
         }
     }
 
@@ -918,7 +947,13 @@ impl Simulator {
                 delay: explicit_delay,
                 delay_target,
                 delay_exprs,
+                hdl_delay,
             } => {
+                if *hdl_delay {
+                    for &w in &entry.cold.write_signal_ids {
+                        self.note_late_driver(w as usize);
+                    }
+                }
                 if let Some(c) = entry.cold.cov {
                     self.cov_count(c);
                 }
@@ -986,6 +1021,7 @@ impl Simulator {
                 // evaluate `f(args)` ONCE and scatter its result across every leaf signal,
                 // rather than re-running `f` N times inside per-member drivers.
                 if *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && matches!(rhs.kind, ExprKind::Call(_))
                     && entry.cold.write_signal_ids.len() >= 2
@@ -1031,6 +1067,7 @@ impl Simulator {
                 // there is no delay — a delayed assign must stay on the
                 // collapse path (which is what it did before).
                 if *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && packed_pattern.is_none()
                     && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
@@ -1041,12 +1078,32 @@ impl Simulator {
                     self.prof_ast_ca(&t_entry);
                     return;
                 }
+                // §10.3.3, §10.9.1: delayed, the pattern's leaves take the
+                // values the spread above gives them, each on its own signal.
+                if (*explicit_delay > 0 || *hdl_delay || delay_exprs.is_some())
+                    && packed_pattern.is_none()
+                    && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
+                    && let Some(leaves) = self.delayed_pattern_leaves(lhs, rhs)
+                {
+                    let runtime = delay_exprs.as_deref().map(|exprs| self.eval_driver_delays(exprs));
+                    self.timescale_scope_override = saved_ts;
+                    let delay = match runtime {
+                        Some([Some(rise), _, _]) => rise,
+                        _ => *explicit_delay,
+                    };
+                    let runtime = runtime.map(|[_, fall, off]| (fall, off));
+                    self.schedule_delayed_leaves(lhs, leaves, delay, delay_target, runtime, *hdl_delay);
+                    *self.name_resolve_hint.borrow_mut() = saved_hint;
+                    self.prof_ast_ca(&t_entry);
+                    return;
+                }
                 let val = match packed_pattern {
                     Some(v) => v.resize_for_assign(w),
                     None => self.eval_expr_ctx(rhs, w).resize_for_assign(w),
                 };
                 if rhs_is_call
                     && *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && self.pending_ret_collection.is_some()
                     && self.assign_pending_ret_collection(lhs)
@@ -1103,7 +1160,7 @@ impl Simulator {
                     let value = self.fit_value_to_signal(id, &val);
                     self.schedule_sdf_interconnect_bits(id, value);
                 } else if !initialize_sdf_input
-                    && (runtime.is_some() || delay > 0
+                    && (runtime.is_some() || delay > 0 || *hdl_delay
                         || delay_target.is_some_and(|t| t.select_delays.is_some())
                         || lhs_id.is_some_and(|id| {
                             self.gate_fall_delay_by_id.contains_key(&id)
@@ -1120,12 +1177,12 @@ impl Simulator {
                         } else if val.is_real {
                             Self::real_to_int(val.to_f64(), self.signal_widths[id])
                         } else {
-                            val
+                            self.two_state_fit(id, val)
                         };
                         if self.signal_table[id] != val {
                             if !self.delayed_update_pending_is(id, &val) {
                                 self.schedule_delayed_transition(id, val, delay, delay_target,
-                                    runtime.map(|[_, fall, off]| (fall, off)));
+                                    runtime.map(|[_, fall, off]| (fall, off)), *hdl_delay);
                             }
                         } else {
                             self.cancel_delayed(id);
@@ -1137,6 +1194,7 @@ impl Simulator {
                             delay,
                             delay_target,
                             runtime.map(|[_, fall, off]| (fall, off)),
+                            *hdl_delay,
                         );
                     }
                 } else if let Some(id) = lhs_id {
@@ -1220,10 +1278,11 @@ impl Simulator {
         rise: u64,
         target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         match &lhs.kind {
             ExprKind::Paren(inner) => {
-                self.schedule_delayed_cont_lhs(inner, value, rise, target, runtime);
+                self.schedule_delayed_cont_lhs(inner, value, rise, target, runtime, hdl);
                 return;
             }
             ExprKind::Concatenation(parts) => {
@@ -1232,7 +1291,7 @@ impl Simulator {
                     let width = self.infer_lhs_width(part) as usize;
                     if width != 0 {
                         let bits = value.range_select(low + width - 1, low);
-                        self.schedule_delayed_cont_lhs(part, &bits, rise, None, runtime);
+                        self.schedule_delayed_cont_lhs(part, &bits, rise, None, runtime, hdl);
                         low += width;
                     }
                 }
@@ -1240,6 +1299,23 @@ impl Simulator {
             }
             _ => {}
         }
+
+        // §10.3 Table 10-1: the selects of a target are constant. One that is
+        // not is read once per update and the target is then read with its
+        // value; an x or z select writes nothing (§11.5.1, §7.4.6).
+        let key = (lhs as *const Expression as usize, lhs.span.start, lhs.span.end);
+        let mut vals = Vec::new();
+        let fixed;
+        let lhs = match self.delayed_select_values(lhs, &mut vals) {
+            Some(false) => return,
+            Some(true) if !vals.is_empty() => {
+                let mut e = lhs.clone();
+                Self::fix_delayed_selects(&mut e, &mut vals.iter());
+                fixed = e;
+                &fixed
+            }
+            _ => lhs,
+        };
 
         let selected;
         let (value, member_select) = match self.packed_member_select_bits(lhs) {
@@ -1258,36 +1334,600 @@ impl Simulator {
                 let (name, lo, width) = self.packed_struct_member_slice(lhs)?;
                 Some((self.resolve_signal_id(&name)?, lo, width))
             })
-            .or_else(|| self.drive_select_bits(lhs).map(|(id, lo, width, _)| (id, lo, width)));
+            .or_else(|| {
+                // A raw index range (an element of a packed array) places the
+                // target only when it is as wide as the target.
+                let (id, lo, width, plain) = self.drive_select_bits(lhs)?;
+                (plain || width == self.infer_lhs_width(lhs)).then_some((id, lo, width))
+            });
         if let Some((id, lo, width)) = slice {
-            let value = value.resize(width);
-            let fall_off = runtime
-                .or(target.and_then(|t| t.select_delays))
-                .or_else(|| {
-                    // §10.3.3: a concatenation or packed-struct member
-                    // reaches here without a select_delays target; fall and
-                    // turn-off delays were recorded per constituent net in
-                    // `comb_compilation` and apply per slice.
-                    let f = self.gate_fall_delay_by_id.get(&id).copied();
-                    let o = self.gate_off_delay_by_id.get(&id).copied();
-                    (f.or(o)).map(|_| (f, o))
-                });
-            let delay = if let Some((fall, off)) = fall_off {
-                let old = self.signal_table[id]
-                    .range_select((lo + width - 1) as usize, lo as usize);
-                let vector = width > 1 || target.is_some_and(|t| t.vector);
-                Self::transition_delay(&value, &old, rise, fall, off, vector)
-            } else {
-                rise
-            };
-            self.schedule_delayed_slice(id, lo, width, &value, delay);
-        } else if let Some(id) = self.get_lhs_signal_id(lhs) {
+            self.schedule_delayed_bits(id, lo, width, value, rise, target, runtime, hdl);
+        } else if let Some(id) = self.delayed_whole_target(lhs) {
             let value = self.fit_value_to_signal(id, value);
             if self.signal_table[id] == value {
                 self.cancel_delayed(id);
             } else if !self.delayed_update_pending_is(id, &value) {
-                self.schedule_delayed_transition(id, value, rise, target, runtime);
+                self.schedule_delayed_transition(id, value, rise, target, runtime, hdl);
             }
+        } else if !self.schedule_delayed_placed(lhs, key, vals, value, rise, target, runtime, hdl) {
+            self.drive_unplaced_delayed(lhs, value, rise, runtime, hdl);
+        }
+    }
+
+    /// §10.3.3: schedule bits `lo..lo + width` of `id` to take `value`, with
+    /// the fall and turn-off delays that apply to this slice.
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_delayed_bits(
+        &mut self,
+        id: usize,
+        lo: u32,
+        width: u32,
+        value: &Value,
+        rise: u64,
+        target: Option<DelayTarget>,
+        runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
+    ) {
+        let value = self.two_state_fit(id, value.resize(width));
+        let fall_off = runtime
+            .or(target.and_then(|t| t.select_delays))
+            .or_else(|| {
+                // §10.3.3: a concatenation or packed-struct member
+                // reaches here without a select_delays target; fall and
+                // turn-off delays were recorded per constituent net in
+                // `comb_compilation` and apply per slice.
+                let f = self.gate_fall_delay_by_id.get(&id).copied();
+                let o = self.gate_off_delay_by_id.get(&id).copied();
+                (f.or(o)).map(|_| (f, o))
+            });
+        let delay = if let Some((fall, off)) = fall_off {
+            let old = self.signal_table[id].range_select((lo + width - 1) as usize, lo as usize);
+            let vector = width > 1 || target.is_some_and(|t| t.vector);
+            Self::transition_delay(&value, &old, rise, fall, off, vector)
+        } else {
+            rise
+        };
+        self.schedule_delayed_slice(id, lo, width, &value, delay, hdl);
+    }
+
+    /// The signal a delayed target names whole: a name, or a select or member
+    /// that is exactly one cell (`n[1]`, `s.m`).
+    fn delayed_whole_target(&mut self, lhs: &Expression) -> Option<usize> {
+        let id = self.get_lhs_signal_id(lhs)?;
+        (matches!(lhs.kind, ExprKind::Ident(_)) || self.signal_widths[id] == self.infer_lhs_width(lhs))
+            .then_some(id)
+    }
+
+    /// One select of a delayed target: None when it is x or z, `Some(None)`
+    /// when it is a constant expression, else its value now.
+    fn delayed_select_value(&mut self, s: &Expression) -> Option<Option<i64>> {
+        if super::elaborate::const_eval_i64_with_params(s, None).is_some() {
+            return Some(None);
+        }
+        let v = self.eval_expr(s);
+        if v.has_xz() {
+            return None;
+        }
+        v.to_i64().map(Some)
+    }
+
+    /// The selects of delayed target `e` that are not constant expressions,
+    /// read once each, outermost first, into `out`. `Some(false)` when one is
+    /// x or z; None for a form other than a name, select or member.
+    fn delayed_select_values(&mut self, e: &Expression, out: &mut Vec<i64>) -> Option<bool> {
+        let (inner, sels): (&Expression, [Option<&Expression>; 2]) = match &e.kind {
+            ExprKind::Ident(_) => return Some(true),
+            ExprKind::Paren(x) => (x, [None, None]),
+            ExprKind::MemberAccess(m) => (&m.expr, [None, None]),
+            ExprKind::Index { expr, index } => (expr, [Some(index), None]),
+            ExprKind::RangeSelect(r) => (&r.expr, [Some(&r.left), Some(&r.right)]),
+            _ => return None,
+        };
+        for s in sels.into_iter().flatten() {
+            match self.delayed_select_value(s) {
+                None => return Some(false),
+                Some(v) => out.extend(v),
+            }
+        }
+        self.delayed_select_values(inner, out)
+    }
+
+    /// Replace the selects of `e` that are not constant expressions by the
+    /// values `delayed_select_values` read, in the same order.
+    fn fix_delayed_selects(e: &mut Expression, vals: &mut std::slice::Iter<'_, i64>) {
+        let fix = |s: &mut Box<Expression>, vals: &mut std::slice::Iter<'_, i64>| {
+            if super::elaborate::const_eval_i64_with_params(s, None).is_some() {
+                return;
+            }
+            let v = vals.next().copied().unwrap_or(0);
+            let mut lit = Self::int_lit_expr(v.unsigned_abs() as i64, s.span);
+            if v < 0 {
+                lit = Expression::new(
+                    ExprKind::Unary { op: crate::ast::expr::UnaryOp::Minus, operand: Box::new(lit) },
+                    s.span,
+                );
+            }
+            **s = lit;
+        };
+        match &mut e.kind {
+            ExprKind::Paren(x) => Self::fix_delayed_selects(x, vals),
+            ExprKind::MemberAccess(m) => Self::fix_delayed_selects(&mut m.expr, vals),
+            ExprKind::Index { expr, index } => {
+                fix(index, vals);
+                Self::fix_delayed_selects(expr, vals);
+            }
+            ExprKind::RangeSelect(r) => {
+                fix(&mut r.left, vals);
+                fix(&mut r.right, vals);
+                Self::fix_delayed_selects(&mut r.expr, vals);
+            }
+            _ => {}
+        }
+    }
+
+    /// §10.3.3: schedule a delayed target that the resolvers above do not
+    /// place, run by run into the cells that hold it: a select or member of
+    /// an unpacked array element (`n[1][3:0]`, `p[0].h`, `m[1][1][3:1]`), of
+    /// a packed array of structures (`pp[0].h`), through an interface or a
+    /// hierarchical name, or an unpacked array member of an unpacked
+    /// structure (`u[1].m = '{a, b}`). Where the bits go is found once per
+    /// target, scope and value of its non-constant selects (`vals`) and kept.
+    /// Returns false if the target cannot be placed.
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_delayed_placed(
+        &mut self,
+        lhs: &Expression,
+        (at, start, end): (usize, u32, u32),
+        vals: Vec<i64>,
+        value: &Value,
+        rise: u64,
+        target: Option<DelayTarget>,
+        runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
+    ) -> bool {
+        let key = (at, start, end, self.name_resolve_hint.borrow().clone(), vals);
+        let bits = match self.delayed_target_bits.get(&key) {
+            Some(bits) => bits.clone(),
+            None => {
+                // A scope the path selects by a constant expression is named
+                // by its value, wherever the target is read.
+                let folded = self.delayed_scope_selects_folded(lhs);
+                let lhs = folded.as_ref().unwrap_or(lhs);
+                let bits = if self.delayed_selects_have_xz(lhs) {
+                    Some((0, Vec::new()))
+                } else {
+                    let bits = self
+                        .delayed_cell_bits(lhs)
+                        .or_else(|| self.delayed_element_bits(lhs, value.width));
+                    if bits.as_ref().is_some_and(|b| b.1.is_empty()) {
+                        self.warn_delayed_target(
+                            lhs,
+                            "selects no bits of the variable it names; it writes nothing (§11.5.1)",
+                        );
+                    }
+                    bits
+                };
+                let bits = bits.map(Rc::new);
+                self.delayed_target_bits.insert(key, bits.clone());
+                bits
+            }
+        };
+        let Some(bits) = bits else {
+            return false;
+        };
+        let value = value.resize(bits.0);
+        for &(cell, lo, n, at) in &bits.1 {
+            let part = value.range_select((at + n - 1) as usize, at as usize);
+            self.schedule_delayed_bits(cell, lo, n, &part, rise, target, runtime, hdl);
+        }
+        true
+    }
+
+    /// §7.4, §7.2.1, §23.3.2: the storage cell that `e` names: a whole
+    /// signal, an element of an unpacked array (`n[1]`, `m[1][0]`, `i.m[1]`,
+    /// `b[1].m[0]` through an array of instances, `g[1].m[0]` in a generate
+    /// block), or a member of an unpacked structure; None for anything
+    /// else, a real, or an element kept in the packed arena. The selects of
+    /// `e` are constant. A path is resolved as a whole: a signal that only
+    /// shares its last name is not the one it names.
+    fn delayed_target_cell(&mut self, e: &Expression) -> Option<usize> {
+        // A scope the path selects by a constant expression (`w[N-1].n`,
+        // `z[j+1].n` for a genvar `j`) is named by its value.
+        if let Some(folded) = self.delayed_scope_selects_folded(e) {
+            return self.delayed_target_cell(&folded);
+        }
+        // An array member of an element of an array of instances is stored
+        // under one name (`inst_array_member_canon`).
+        if let Some(folded) = self.inst_array_member_canon(e) {
+            return self.delayed_target_cell(&folded);
+        }
+        // The selects of a path's last name select an element of it.
+        if let Some(elem) = Self::path_selects_as_indices(e) {
+            return self.delayed_target_cell(&elem);
+        }
+        let id = match &e.kind {
+            ExprKind::Ident(h) if h.path.len() == 1 => self.get_lhs_signal_id(e)?,
+            ExprKind::Ident(h) => {
+                let name = self.resolve_hier_name(h).into_owned();
+                self.resolve_signal_id(&name)?
+            }
+            ExprKind::Index { .. } => {
+                let mut idx = Vec::new();
+                let mut cur = e;
+                while let ExprKind::Index { expr, index } = &cur.kind {
+                    let i = self.eval_expr(index);
+                    if i.has_xz() {
+                        return None;
+                    }
+                    idx.push(i.to_i64()?);
+                    cur = expr;
+                }
+                let ExprKind::Ident(h) = &cur.kind else {
+                    return None;
+                };
+                if h.path.last().is_some_and(|s| !s.selects.is_empty()) {
+                    return None;
+                }
+                idx.reverse();
+                let base = self.resolve_hier_name(h).into_owned();
+                self.elem_cell(&base, &idx)?
+            }
+            ExprKind::MemberAccess(_) => {
+                let flat = self.flat_member_name(e)?;
+                self.resolve_signal_id(&flat)?
+            }
+            _ => return None,
+        };
+        (!is_packed_id(id) && !self.signal_real.get(id).copied().unwrap_or(true)).then_some(id)
+    }
+
+    /// `e` with the selects of the scopes on its path that are not number
+    /// literals (`w[N-1].n`, `z[j+1].n` for a genvar `j`) written as their
+    /// values; None if there are none, or one has no known value.
+    fn delayed_scope_selects_folded(&mut self, e: &Expression) -> Option<Expression> {
+        let mut out = e.clone();
+        let changed = self.delayed_fold_scope_selects(&mut out, false)?;
+        changed.then_some(out)
+    }
+
+    /// `delayed_scope_selects_folded` in place: whether a select changed.
+    /// `scope`: a member of `e` is named below it.
+    fn delayed_fold_scope_selects(&mut self, e: &mut Expression, scope: bool) -> Option<bool> {
+        match &mut e.kind {
+            ExprKind::Index { expr, index } => {
+                let mut changed = self.delayed_fold_scope_selects(expr, scope)?;
+                if scope && !matches!(index.kind, ExprKind::Number(_)) {
+                    let v = self.eval_expr(index);
+                    if v.has_xz() {
+                        return None;
+                    }
+                    **index = Self::int_lit_expr(v.to_i64()?, index.span);
+                    changed = true;
+                }
+                Some(changed)
+            }
+            ExprKind::RangeSelect(sel) => self.delayed_fold_scope_selects(&mut sel.expr, scope),
+            ExprKind::MemberAccess(m) => self.delayed_fold_scope_selects(&mut m.expr, true),
+            ExprKind::Ident(h) if h.root.is_none() => {
+                // The last name's selects select an element of it, unless a
+                // member of that element is named.
+                let scopes = h.path.len() - usize::from(!scope);
+                let mut changed = false;
+                for seg in h.path.iter_mut().take(scopes) {
+                    for sel in &mut seg.selects {
+                        if !matches!(sel.kind, ExprKind::Number(_)) {
+                            let v = self.eval_expr(sel);
+                            if v.has_xz() {
+                                return None;
+                            }
+                            *sel = Self::int_lit_expr(v.to_i64()?, sel.span);
+                            changed = true;
+                        }
+                    }
+                }
+                if changed {
+                    h.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                    h.cached_resolved_name = crate::ast::cache::NameCache::new();
+                    h.bound = crate::ast::binding::Bound::UNSET;
+                }
+                Some(changed)
+            }
+            _ => Some(false),
+        }
+    }
+
+    /// A path whose last name carries selects (`n[1]`, `b.m[0][1]`) as
+    /// those selects, as indices, of the path without them; None for any
+    /// other expression.
+    fn path_selects_as_indices(e: &Expression) -> Option<Expression> {
+        let ExprKind::Ident(h) = &e.kind else {
+            return None;
+        };
+        if h.root.is_some() || h.path.last()?.selects.is_empty() {
+            return None;
+        }
+        let mut path = h.path.clone();
+        let sels = std::mem::take(&mut path.last_mut()?.selects);
+        let mut elem = Self::delayed_path_ident(h, path, e.span);
+        for sel in sels {
+            elem = Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(elem),
+                    index: Box::new(sel),
+                },
+                e.span,
+            );
+        }
+        Some(elem)
+    }
+
+    /// The path `path` of identifier `h`, as an expression of its own.
+    fn delayed_path_ident(
+        h: &crate::ast::expr::HierarchicalIdentifier,
+        path: Vec<crate::ast::expr::HierPathSegment>,
+        span: crate::ast::Span,
+    ) -> Expression {
+        Expression::new(
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                root: None,
+                module_scoped: h.module_scoped,
+                path,
+                span: h.span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            })),
+            span,
+        )
+    }
+
+    /// The target `e` is part of, one select or member less: the operand
+    /// of a select or member access, or a path without its last select or
+    /// last name (`b[1].s[0].l` is part of `b[1].s[0]`, that of `b[1].s`).
+    /// Whether it leaves a member or a name of the path out comes with it.
+    fn delayed_target_parent(e: &Expression) -> Option<(Expression, bool)> {
+        match &e.kind {
+            ExprKind::Index { expr, .. } => Some(((**expr).clone(), false)),
+            ExprKind::RangeSelect(sel) => Some(((*sel.expr).clone(), false)),
+            ExprKind::MemberAccess(m) => Some(((*m.expr).clone(), true)),
+            ExprKind::Ident(h) if h.root.is_none() => {
+                let mut path = h.path.clone();
+                let last = path.last_mut()?;
+                let member = last.selects.pop().is_none();
+                if member {
+                    if path.len() < 2 {
+                        return None;
+                    }
+                    path.pop();
+                }
+                Some((Self::delayed_path_ident(h, path, e.span), member))
+            }
+            _ => None,
+        }
+    }
+
+    /// Where the bits of target `lhs` lie in the cell that holds it: the
+    /// target's width and its runs of bits as (cell, lowest bit, width,
+    /// offset in the value). The cell is the longest prefix of the target
+    /// that names one and holds a bit of it. Read as an expression, the
+    /// target takes its bits from the cell's bits; which ones is read off by
+    /// filling the cell with each bit's position plus one, one read per bit
+    /// of the position. The cell holds only these values while `lhs`, whose
+    /// selects are constant, is read, and gets its own value back, bit for
+    /// bit, before anything else runs: nothing is written, marked or woken.
+    /// A bit read from elsewhere reads the same in every plane, so all zeros
+    /// or all ones, and the planes are one more than needed so that neither
+    /// numbers a bit; it is left out. No runs: the target selects no bit
+    /// of a cell that only its selects are left out of (an out-of-range
+    /// select). None: no cell holds it.
+    fn delayed_cell_bits(&mut self, lhs: &Expression) -> Option<(u32, Vec<(usize, u32, u32, u32)>)> {
+        let mut next = Some((lhs.clone(), false));
+        let mut found = None;
+        let mut left_member = false;
+        while let Some((part, member)) = next.take() {
+            left_member |= member;
+            next = Self::delayed_target_parent(&part);
+            let Some(cell) = self.delayed_target_cell(&part) else {
+                continue;
+            };
+            let cell_w = self.signal_widths[cell] as usize;
+            let planes = (usize::BITS - (cell_w + 1).leading_zeros()) as usize;
+            let saved = self.signal_table[cell].clone();
+            let mut code = Vec::new();
+            let mut known = Vec::new();
+            for p in 0..planes {
+                let mut v = Value::zero(cell_w as u32);
+                for k in 0..cell_w {
+                    if ((k + 1) >> p) & 1 == 1 {
+                        v.set_bit_code(k, 1);
+                    }
+                }
+                v.is_signed = saved.is_signed;
+                self.signal_table[cell] = v;
+                let r = self.eval_expr(lhs);
+                if p == 0 {
+                    code = vec![0usize; r.width as usize];
+                    known = vec![true; r.width as usize];
+                }
+                for (j, (c, k)) in code.iter_mut().zip(known.iter_mut()).enumerate() {
+                    match (j < r.width as usize).then(|| r.get_bit_code(j)) {
+                        Some(0) => {}
+                        Some(1) => *c |= 1 << p,
+                        _ => *k = false,
+                    }
+                }
+            }
+            self.signal_table[cell] = saved;
+            let width = code.len();
+            let ok = |j: usize| known[j] && (1..=cell_w).contains(&code[j]);
+            let mut runs = Vec::new();
+            let mut j = 0;
+            while j < width {
+                if ok(j) {
+                    let start = j;
+                    while j + 1 < width && ok(j + 1) && code[j + 1] == code[j] + 1 {
+                        j += 1;
+                    }
+                    let lo = (code[start] - 1) as u32;
+                    runs.push((cell, lo, (j - start + 1) as u32, start as u32));
+                }
+                j += 1;
+            }
+            if !runs.is_empty() {
+                return Some((width as u32, runs));
+            }
+            if !left_member {
+                found = Some(width as u32);
+            }
+        }
+        found.map(|w| (w, Vec::new()))
+    }
+
+    /// Whether a select of delayed target `e`, whose selects are constant,
+    /// is x or z (§11.5.1, §7.4.6: the target then writes nothing).
+    fn delayed_selects_have_xz(&mut self, e: &Expression) -> bool {
+        let (inner, sels): (&Expression, [Option<&Expression>; 2]) = match &e.kind {
+            ExprKind::Paren(x) => (x, [None, None]),
+            ExprKind::MemberAccess(m) => (&m.expr, [None, None]),
+            ExprKind::Index { expr, index } => (expr, [Some(index), None]),
+            ExprKind::RangeSelect(r) => (&r.expr, [Some(&r.left), Some(&r.right)]),
+            _ => return false,
+        };
+        sels.into_iter().flatten().any(|s| self.eval_expr(s).has_xz()) || self.delayed_selects_have_xz(inner)
+    }
+
+    /// §7.6: an unpacked array member of an unpacked structure (`u[1].m`),
+    /// one cell per element, as runs for `delayed_cell_bits`. A value of
+    /// `width` bits holds the elements in their declared order, the first in
+    /// its most significant bits.
+    fn delayed_element_bits(
+        &mut self,
+        lhs: &Expression,
+        width: u32,
+    ) -> Option<(u32, Vec<(usize, u32, u32, u32)>)> {
+        let flat = self.flat_member_name(lhs)?;
+        let (_, Some(lists)) = self.flat_path_type(&flat)? else {
+            return None;
+        };
+        let mut names = vec![flat];
+        for list in &lists {
+            names = names
+                .iter()
+                .flat_map(|n| list.iter().map(move |i| format!("{n}[{i}]")))
+                .collect();
+        }
+        let mut cells = Vec::with_capacity(names.len());
+        for n in &names {
+            match self.resolve_signal_id(n) {
+                Some(id) if !is_packed_id(id) && !self.signal_real[id] => cells.push(id),
+                _ => return None,
+            }
+        }
+        let total: u32 = cells.iter().map(|&id| self.signal_widths[id]).sum();
+        if total != width || cells.is_empty() {
+            return None;
+        }
+        let mut top = total;
+        let runs = cells
+            .into_iter()
+            .map(|id| {
+                let w = self.signal_widths[id];
+                top -= w;
+                (id, 0, w, top)
+            })
+            .collect();
+        Some((total, runs))
+    }
+
+    /// §10.3.3: a delayed target nothing above places. A zero delay drives
+    /// it at once, as an undelayed assignment does; any other delay does so
+    /// too, with a warning, once per target.
+    #[cold]
+    fn drive_unplaced_delayed(
+        &mut self,
+        lhs: &Expression,
+        value: &Value,
+        rise: u64,
+        runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
+    ) {
+        let zero = rise == 0
+            && runtime.is_none_or(|(f, o)| f.unwrap_or(0) == 0 && o.unwrap_or(0) == 0);
+        if !(zero && hdl) {
+            self.warn_delayed_target(
+                lhs,
+                "cannot be delayed; it takes the value at once (§10.3.3)",
+            );
+        }
+        self.assign_value(lhs, value);
+    }
+
+    /// §10.3.3, §10.9.1: the leaves a delayed `lhs = '{...}` drives and
+    /// their values, as the undelayed spread (`spread_ast_ca_pattern`)
+    /// computes them, captured instead of written. None when the pattern
+    /// does not spread over `lhs`.
+    fn delayed_pattern_leaves(&mut self, lhs: &Expression, rhs: &Expression) -> Option<Vec<(String, Value)>> {
+        let prev = self.pattern_nba_leaves.replace(Vec::new());
+        let spread = self.spread_ast_ca_pattern(lhs, rhs);
+        let leaves = self.pattern_nba_leaves.take().unwrap_or_default();
+        self.pattern_nba_leaves = prev;
+        (spread && !leaves.is_empty()).then_some(leaves)
+    }
+
+    /// §10.3.3: schedule each leaf of a delayed pattern assignment on its
+    /// own signal, with the fall and turn-off delays that apply to it. A
+    /// leaf without a signal of its own is driven at once, as
+    /// `drive_unplaced_delayed` drives a target it cannot place.
+    #[allow(clippy::too_many_arguments)]
+    fn schedule_delayed_leaves(
+        &mut self,
+        lhs: &Expression,
+        leaves: Vec<(String, Value)>,
+        rise: u64,
+        target: Option<DelayTarget>,
+        runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
+    ) {
+        for (name, value) in leaves {
+            match self.resolve_signal_id(&name) {
+                Some(id) if !is_packed_id(id) && self.signal_real[id] => {
+                    let value = self.fit_value_to_signal(id, &value);
+                    let fall_off = runtime.or(target.and_then(|t| t.select_delays));
+                    if self.signal_table[id] == value {
+                        self.cancel_delayed(id);
+                    } else if !self.delayed_update_pending_is(id, &value) {
+                        self.schedule_delayed_transition(id, value, rise, None, fall_off, hdl);
+                    }
+                }
+                Some(id) if !is_packed_id(id) => {
+                    let value = self.fit_value_to_signal(id, &value);
+                    let width = self.signal_widths[id];
+                    self.schedule_delayed_bits(id, 0, width, &value, rise, target, runtime, hdl);
+                }
+                _ => {
+                    let zero = rise == 0
+                        && runtime.is_none_or(|(f, o)| f.unwrap_or(0) == 0 && o.unwrap_or(0) == 0);
+                    if !(zero && hdl) {
+                        self.warn_delayed_target(
+                            lhs,
+                            "cannot be delayed; it takes the value at once (§10.3.3)",
+                        );
+                    }
+                    self.write_leaf_by_name(&name, value);
+                }
+            }
+        }
+    }
+
+    /// Warn once per target about a delayed continuous assignment's target.
+    #[cold]
+    fn warn_delayed_target(&mut self, lhs: &Expression, what: &str) {
+        if self.warned_unplaced_delays.insert((lhs.span.start, lhs.span.end)) {
+            let scope = self.name_resolve_hint.borrow().clone();
+            let at = self
+                .span_file_line_in(lhs.span, self.scope_src_file(scope.as_deref()))
+                .unwrap_or_else(|| "?".to_string());
+            eprintln!("[WARN] {at}: this continuous assignment's target {what}");
         }
     }
 
@@ -1322,7 +1962,7 @@ impl Simulator {
             if self.signal_table[dst] == val {
                 self.cancel_delayed(dst);
             } else if !self.delayed_update_pending_is(dst, &val) {
-                self.schedule_delayed_transition(dst, val, rise, None, None);
+                self.schedule_delayed_transition(dst, val, rise, None, None, false);
             }
             k += 1;
         }
@@ -2243,6 +2883,9 @@ impl Simulator {
                             }
                         }
                         if let Some(rdeps) = Self::sig_range_deps_in(&sig_range_deps, id) {
+                            if !self.late_gate_ranges.is_empty() {
+                                self.note_late_gate_cell(id);
+                            }
                             for &eidx_u32 in rdeps {
                                 let eidx = eidx_u32 as usize;
                                 if skip_deferred_at_t0 && entries[eidx].defer_at_time0 {
@@ -2660,6 +3303,9 @@ impl Simulator {
                 if __chg != 0
                     && let Some(__rdeps) = Self::sig_range_deps_in(&sig_range_deps, __tid)
                 {
+                    if !self.late_gate_ranges.is_empty() {
+                        self.note_late_gate_cell(__tid);
+                    }
                     for &__dep_u32 in __rdeps {
                         let __dep = __dep_u32 as usize;
                         if __dep == $eidx
@@ -4169,15 +4815,7 @@ impl Simulator {
         // first three hits verbosely, then every 1000th with the running
         // count; `finish_diagnostics` prints a final total.
         if total_iters >= limit && !converged && !self.settle_triggered_list.is_empty() {
-            self.settle_limit_hits += 1;
-            self.settle_limit_last_time = self.time;
-            if self.settle_limit_hits <= 3 || self.settle_limit_hits % 1000 == 0 {
-                eprintln!(
-                    "[WARN] settle limit hit ({} iters) at time {} — signals may not have converged (hit #{}) . Use --settle-limit to increase.",
-                    limit, self.time, self.settle_limit_hits
-                );
-                self.report_settle_churn(&churn, CHURN_TAIL);
-            }
+            self.note_settle_limit(limit, &churn, CHURN_TAIL);
         }
         if total_iters > self.max_settle_iters {
             self.max_settle_iters = total_iters;
@@ -4188,6 +4826,21 @@ impl Simulator {
             self.self_latch.end_settle();
         }
         self.settling = false;
+    }
+
+    /// Count a settle that ran out of its `limit` iterations, and warn for
+    /// the first three and every 1000th, naming the signals in `churn` that
+    /// were still changing in its last `tail` iterations.
+    pub(super) fn note_settle_limit(&mut self, limit: u64, churn: &[(usize, usize)], tail: u64) {
+        self.settle_limit_hits += 1;
+        self.settle_limit_last_time = self.time;
+        if self.settle_limit_hits <= 3 || self.settle_limit_hits % 1000 == 0 {
+            eprintln!(
+                "[WARN] settle limit hit ({} iters) at time {} — signals may not have converged (hit #{}) . Use --settle-limit to increase.",
+                limit, self.time, self.settle_limit_hits
+            );
+            self.report_settle_churn(churn, tail);
+        }
     }
 
     /// Attribution for the settle-limit warning: name the signals that were

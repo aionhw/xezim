@@ -332,6 +332,9 @@ impl Simulator {
                     // process the settle interrupts, whose locals may have
                     // the net's name.
                     self.refresh_partial_force_at(id, &lvalue, true, Some(hint));
+                    if !is_conservative {
+                        self.note_late_driver(id);
+                    }
                 }
                 let ids = self.active_force_exprs[idx].read_signal_ids.clone();
                 self.active_force_exprs[idx].read_epochs = ids
@@ -364,6 +367,11 @@ impl Simulator {
                         self.assign_value(&lvalue, &v);
                         let stored = self.signal_table.get(id).cloned().unwrap_or(v);
                         self.forced_signals.insert(id, stored);
+                    }
+                    // §4.4.2.2: a new operand may end a loop that the late
+                    // rounds stopped, though the value stays.
+                    if !is_conservative {
+                        self.note_late_driver(id);
                     }
                 }
                 Some((name, None)) => {
@@ -456,7 +464,8 @@ impl Simulator {
             };
             work += 1;
 
-            if self.proc_assign_exprs[idx].has_unresolved_reads {
+            let conservative = self.proc_assign_exprs[idx].has_unresolved_reads;
+            if conservative {
                 conservative_done[idx] = true;
             }
             let (lvalue, rvalue, hint, slice) = {
@@ -506,6 +515,10 @@ impl Simulator {
                         self.assign_value(&lvalue, &v);
                         let stored = self.signal_table.get(id).cloned().unwrap_or(v);
                         self.forced_signals.insert(id, stored);
+                        // §4.4.2.2: as for a forced expression (above).
+                        if !conservative {
+                            self.note_late_driver(id);
+                        }
                     }
                 }
                 Some((name, None)) => {

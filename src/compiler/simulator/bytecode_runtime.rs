@@ -4806,17 +4806,20 @@ impl Simulator {
                     // re-evaluation when it matures). No forced-signal check:
                     // a delayed CA never drives a forced target.
                     let id = *sig_id as usize;
+                    self.note_late_driver(id);
                     let src = &self.vm_regs[*val_reg as usize];
                     let val = if self.signal_real[id] {
                         self.fit_value_to_signal(id, src)
                     } else if src.is_real {
                         Self::real_to_int(src.to_f64(), self.signal_widths[id])
                     } else {
-                        src.clone()
+                        self.two_state_fit(id, src.clone())
                     };
                     if self.signal_table[id] != val {
                         if !self.delayed_update_pending_is(id, &val) {
-                            self.schedule_delayed_transition(id, val, *delay, None, None);
+                            // Only a delay the source gives compiles to this
+                            // store, so a zero one is `#0` (§4.9.1).
+                            self.schedule_delayed_transition(id, val, *delay, None, None, true);
                         }
                     } else {
                         self.cancel_delayed(id);
@@ -4828,6 +4831,7 @@ impl Simulator {
                     // `eval_driver_delays` does. A zero delay still goes
                     // through the scheduler, as it does there.
                     let id = d.signal_id as usize;
+                    self.note_late_driver(id);
                     let delay_val = self.vm_regs[d.delay_reg as usize].clone();
                     let delay = apply_delay_mode(self.compiled_delay_ticks(
                         &delay_val,
@@ -4840,11 +4844,11 @@ impl Simulator {
                     } else if src.is_real {
                         Self::real_to_int(src.to_f64(), self.signal_widths[id])
                     } else {
-                        src.clone()
+                        self.two_state_fit(id, src.clone())
                     };
                     if self.signal_table[id] != val {
                         if !self.delayed_update_pending_is(id, &val) {
-                            self.schedule_delayed_transition(id, val, delay, None, None);
+                            self.schedule_delayed_transition(id, val, delay, None, None, true);
                         }
                     } else {
                         self.cancel_delayed(id);
@@ -4856,6 +4860,7 @@ impl Simulator {
                     // schedules it: one delay for every transition, merged
                     // into the net's pending update by the slice scheduler.
                     let id = d.signal_id as usize;
+                    self.note_late_driver(id);
                     let delay_val = self.vm_regs[d.delay_reg as usize].clone();
                     let delay = apply_delay_mode(self.compiled_delay_ticks(
                         &delay_val,
@@ -4864,7 +4869,7 @@ impl Simulator {
                     ));
                     let (lo, width) = (u32::from(d.lo), u32::from(d.width));
                     let value = self.vm_regs[d.value_reg as usize].resize(width);
-                    self.schedule_delayed_slice(id, lo, width, &value, delay);
+                    self.schedule_delayed_slice(id, lo, width, &value, delay, true);
                 }
                 Insn::BlockingAssignBitDyn(sig_id, idx_reg, val_reg) => {
                     let sig_id = &(*sig_id as usize);

@@ -2232,7 +2232,7 @@ impl Simulator {
             if let Some(&id) = self.signal_name_to_id.get(proxy.as_str())
                 && self.signals.get(&name) != Some(&val)
             {
-                self.mark_dirty_id(id);
+                self.mark_proxy_dirty(id);
             }
         }
         if !name.as_bytes().contains(&b'#') {

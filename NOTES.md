@@ -35,6 +35,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`mem[addr[5:0]] = data`, `h.a[k[0 +: 4]] = v`) while a class object or a
   static class variable exists. The run ended with a stack overflow (§7.4.5,
   §11.5.1, #2659).
+- A delayed continuous assignment (`assign #1 n[1][3:0] = d`) drives a target
+  that is part of an unpacked array element, of an unpacked structure or of a
+  member of either, also in an element of an array of interfaces or modules
+  (§7.2.1, §7.4, §10.3.3, §23.3.2). It left the target at its initial value.
+- A delayed continuous assignment to a 2-state target stores 0 for an x or z
+  bit, as an undelayed one does (§6.11.2, §10.7).
+- With some bits of a net forced, the other bits follow the net's delayed
+  drivers (§10.3.3, §10.6.2). They kept their value until the release (#2565).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
@@ -622,6 +630,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   widths such as `%02d`. The default follows IEEE 1800 §21.2.1.3.
 - Use `--always-rerun-late-inputs` to re-evaluate selected level-sensitive
   blocks after a later input changes in the same settle.
+- Use `--late-zero-delays` to update the target of a continuous assignment
+  with an explicit zero delay after the other events of the Active region
+  and before `#0` waits and nonblocking assignments (§4.7, §10.3.3).
 - Recompile artifacts and regenerate checkpoints for the updated format.
 
 - **BREAKING:** a `.v`/`.vh` file is now read with the Verilog-2005

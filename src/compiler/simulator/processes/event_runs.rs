@@ -257,6 +257,11 @@ impl Simulator {
                 .into_iter()
                 .flatten()
                 .min();
+            // §4.4.2.2: the nets the late rounds stopped catch up before
+            // time moves on (see the main loop).
+            if nt_opt.is_none_or(|t| t > self.time) && self.catch_up_stopped_late_nets() {
+                continue;
+            }
             let nt = match nt_opt {
                 Some(t) if t <= target => t,
                 _ => {
@@ -364,6 +369,9 @@ impl Simulator {
             // time without applying NBAs yet. Settle first so they observe
             // completed active-region (cont-assign) state.
             vpi_fired |= self.drain_active_delayed_updates();
+            // §4.4.2.2, §4.9.1: the updates explicit zero delays hold, which
+            // run last in the Active region, before `#0` continuations.
+            self.drain_late_updates();
             if self.promote_inactive_to_active() && self.event_queue.next_time() == Some(self.time)
             {
                 if self.dirty_any {

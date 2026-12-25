@@ -1262,11 +1262,15 @@ impl Simulator {
             return true;
         }
         if force {
+            // §4.4.2.2: this may end a loop that the late rounds stopped
+            // (`note_late_overrides`).
+            self.override_stmts += 1;
             // A second force replaces the first (§10.6.2): lift it so the
             // guarded write below lands, then re-arm with the new value.
             if let HdlObj::Slot(id) = t.obj {
                 vpi_value::lift_net_force(self, id);
                 self.force_active_ids.insert(id);
+                self.note_late_override_hit(id);
             }
             self.forced_names.remove(&t.key);
             self.remove_active_force_expr(&t.key);
@@ -1305,6 +1309,7 @@ impl Simulator {
             ));
             return false;
         }
+        self.override_stmts += 1;
         let id = match t.obj {
             HdlObj::Slot(id) => Some(id),
             HdlObj::Named(_) => None,

@@ -4529,13 +4529,13 @@ impl Simulator {
     pub(super) fn touch_queue(&mut self, obj_name: &str) {
         let key = Self::name_with_suffix(obj_name, ".size");
         if let Some(&id) = self.signal_name_to_id.get(key.as_str()) {
-            self.mark_dirty_id(id);
+            self.mark_proxy_dirty(id);
             self.dirty_any = true;
         }
         if let Some((root, _)) = obj_name.split_once('[') {
             let rkey = Self::name_with_suffix(root, ".size");
             if let Some(&id) = self.signal_name_to_id.get(rkey.as_str()) {
-                self.mark_dirty_id(id);
+                self.mark_proxy_dirty(id);
                 self.dirty_any = true;
             }
         }

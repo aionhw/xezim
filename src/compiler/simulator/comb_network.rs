@@ -50,6 +50,10 @@ pub(super) enum CombItem {
         delay_target: Option<Box<DelayTarget>>,
         // §10.3.3: expressions are evaluated when the right-hand side changes.
         delay_exprs: Option<Box<[Option<Expression>; 3]>>,
+        /// The source gives this assignment a delay, so a transition whose
+        /// delay is zero (`#0`, a run-time delay that is 0 now) commits late
+        /// in the Active region (§4.4.2.2, §4.9.1).
+        hdl_delay: bool,
     },
     /// §28.16 fused VECTOR net delay (issue #1871, P2.2): one node replaces
     /// the W per-bit `net$netbit{i}` delayed cont-assign stages that the

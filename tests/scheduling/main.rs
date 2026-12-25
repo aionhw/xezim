@@ -471,3 +471,7 @@ mod sampled_procedural_preponed;
 mod elaboration_runtime;
 mod lean_fsm_resume;
 mod compiled_stimulus_replay;
+mod explicit_zero_delay;
+mod delayed_targets;
+mod zero_delay_loops;
+mod delayed_two_state;
