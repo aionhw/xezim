@@ -1,0 +1,120 @@
+//! Integration-test group: perf.
+//!
+//! Guards against PERFORMANCE regressions using deterministic work counters
+//! rather than wall-clock, which would flake. See the module below.
+
+mod work_counters;
+
+mod bench_host_workloads;
+
+mod report_stats;
+
+mod packed_matrix_workload;
+
+mod design_shape_regression;
+mod front_end_levers;
+mod comb_fixed_bit;
+mod loop_block_counters;
+mod packed_record_edge_loop;
+mod packed_member_path_store;
+mod wide_block_counters;
+mod x_plane_executor;
+
+mod case_fusion;
+
+mod cmp_branch_const;
+
+mod named_event_intern;
+
+mod direct_scoped_calls;
+
+mod direct_ref_formal_calls;
+mod condition_waiter_gate;
+mod delay_loop_compiled;
+mod impure_call_delegated;
+mod review_impure_call_single_assign;
+
+mod eqc_branch;
+
+mod struct_resolver_compiled;
+
+mod displaced_local_meta_reapply;
+
+mod same_name_live_frames_943;
+
+mod const_index_array_arming;
+
+mod class_aggregate_resolution;
+
+mod parked_waiter_index;
+mod delayed_queue_scans;
+mod timescale_scope_memo;
+mod queue_shift_counters;
+mod select_store_counters;
+mod timing_check_conditions;
+mod struct_formal_member_calls;
+mod struct_formal_named_like_local;
+mod static_local_select_cover;
+
+mod static_block_cells_1649;
+mod local_select_width_chain;
+
+mod fallback_hotspots;
+mod process_memory_paths;
+mod packed_member_path_read;
+mod decl_param_scope_scaling;
+mod scoped_package_calls;
+
+mod queue_capture_loop;
+mod sva_idle_sites;
+mod class_spec_caching;
+mod struct_operand_type_probe;
+mod struct_member_read_copies;
+mod release_idle_state;
+mod release_without_overrides;
+mod instance_packed_member_reads;
+mod array_elem_dyn_bit_store;
+mod sva_packed_member_clocks;
+
+mod class_param_dims_sharing;
+
+mod runtime_delay_ca_compiled;
+
+mod queue_delete_row_keys;
+
+mod rooted_member_read;
+
+mod packed_elem_member_store;
+
+mod formal_struct_elem_member;
+
+mod formal_struct_elem_operands;
+
+mod case_paren_selector;
+
+mod formal_struct_elem_selects;
+
+mod pkg_call_loop;
+
+mod pkg_call_scope;
+
+mod ascending_select_stores;
+mod inlined_name_widths;
+mod local_stores_keep_z;
+
+mod hier_array_query_fold;
+
+mod ascending_elem_selects;
+mod ascending_inlined_selects;
+mod type_param_new_compiled;
+mod unpacked_array_copy_compiled;
+mod two_state_x_const_join;
+mod package_purity;
+
+mod inside_purity;
+mod packed_local_chain_stores;
+mod packed_local_element_stores;
+mod two_state_results_and_arrays;
+mod local_array_element_kinds;
+mod reused_register_marks;
+mod block_array_two_state_elements;

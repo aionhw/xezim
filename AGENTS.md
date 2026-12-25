@@ -42,7 +42,7 @@ src/compiler/simulator/        execution by responsibility: event_loop, processe
 src/compiler/jit.rs, aot.rs    native compilation (feature `jit`)
 src/compiler/fst_sink.rs       FST waveform writer
 include/                       svdpi.h, vpi_user.h, sv_vpi_user.h, the UVM DPI driver
-tests/<suite>.rs + tests/<suite>/   integration suites (one test binary per suite)
+tests/<suite>/main.rs               integration suites (one test binary per suite)
 docs/                          user guide and topic guides
 scripts/                       PGO build, UVM DPI build, local-core switch
 ```
@@ -58,18 +58,20 @@ use Clang with the Rust toolchain's bundled LLD.
 
 ```bash
 cargo build --release                          # target/release/xezim (thin LTO)
-cargo test --release --no-fail-fast            # the full default suite, as CI runs it
+cargo test --no-fail-fast                      # default CI suite
+cargo test --features vhdl-tests --test vhdl   # optional VHDL suite
 cargo test --release --test <suite> <name>     # one suite, filtered by test name
 cargo test --features jit --test <suite> <name>  # with the native backend
 ./target/release/xezim repro.sv --no-cache     # run a design; --no-cache while bisecting
 ```
 
-- The suites are `classes`, `collections`, `gates`, `hierarchy`, `lrm`,
-  `misc`, `perf`, `scheduling`, `strings`, `types` and `upf`; see
-  `CONTRIBUTING.md` for what each covers. A new test goes in
-  `tests/<suite>/<name>.rs` with one `#[path = "<suite>/<name>.rs"] mod <name>;`
-  entry in `tests/<suite>.rs`. Most tests call `xezim::simulate(src, max_time)`
-  and check the printed lines.
+- See `CONTRIBUTING.md` for the suite list. Put a new integration test in
+  `tests/<suite>/<name>.rs` and register it with `mod <name>;` in
+  `tests/<suite>/main.rs`. Avoid new top-level Rust files under `tests/`
+  because each adds a separate link of the simulator. Most cases call
+  `xezim::simulate(src, max_time)` and check the printed lines.
+- The `coverage` suite owns process-wide coverage configuration. Hold its
+  `COVERAGE` lock whenever a test changes or depends on that configuration.
 - Some tests spawn the built `xezim` binary. Do not rebuild the same target
   directory while a suite runs from it; use a separate `CARGO_TARGET_DIR` for
   experiments.

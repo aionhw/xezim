@@ -86,7 +86,7 @@ vhdl-tests = []
 
 [[test]]
 name = "vhdl"
-path = "tests/vhdl.rs"
+path = "tests/vhdl/main.rs"
 required-features = ["vhdl-tests"]
 
 [[bin]]
@@ -96,6 +96,7 @@ path = "src/main.rs"
 [[bin]]
 name = "xezim-bench"
 path = "src/bin/bench.rs"
+test = false
 
 [lib]
 name = "xezim"

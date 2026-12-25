@@ -1,18 +1,18 @@
 //! The §40.3.2 coverage system tasks/functions: `$coverage_get`,
 //! `$coverage_get_max`, `$coverage_control`, `$coverage_save`,
 //! `$set_coverage_db_name`, plus the `$coverage_merge` / `$load_coverage_db`
-//! native database operations. Mirrors `tests/coverage_db_path.rs` (Rust setter
-//! mode): code coverage is enabled through the simulator API before
-//! `simulate`, and the function results are read back from module integers.
+//! native database operations.
 //!
-//! All scenarios run sequentially in one test because the coverage config and
-//! DB path are process-locale statics; parallel tests in the same binary would
-//! race on them.
+//! Coverage configuration and the database path are process-wide. Keep these
+//! tests in their own binary and hold the lock across each entire scenario.
 use std::fs;
+use std::sync::Mutex;
 
 use xezim::compiler::simulator::{
     CodeCoverage, KIND_STATEMENT, KIND_TOGGLE, set_code_coverage, set_coverage_db_path,
 };
+
+static COVERAGE: Mutex<()> = Mutex::new(());
 
 fn int(sim: &xezim::compiler::Simulator, name: &str) -> i64 {
     sim.get_signal(name)
@@ -23,6 +23,7 @@ fn int(sim: &xezim::compiler::Simulator, name: &str) -> i64 {
 
 #[test]
 fn coverage_queries_control_save_and_merge() {
+    let _guard = COVERAGE.lock().unwrap_or_else(|e| e.into_inner());
     let dir = std::env::temp_dir().join(format!("xezim_cov_sys_tasks_{}", std::process::id()));
     fs::create_dir_all(&dir).expect("coverage output directory");
     let default_db = dir.join("default.json");
@@ -293,4 +294,28 @@ endmodule
     assert_eq!(json["xezim_counts"]["groups"][0]["samples"], 2);
 
     let _ = fs::remove_dir_all(dir);
+}
+
+#[test]
+fn successive_library_simulations_write_distinct_coverage_databases() {
+    let _guard = COVERAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!("xezim_coverage_path_{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("coverage output directory");
+    let first = dir.join("first.json");
+    let second = dir.join("second.json");
+    set_code_coverage(Some(CodeCoverage {
+        kinds: KIND_STATEMENT,
+        scopes: Vec::new(),
+    }));
+    set_coverage_db_path(first.clone());
+    xezim::simulate("module top; initial #1 $finish; endmodule", 20).expect("first run");
+    let original = fs::read_to_string(&first).expect("first coverage database");
+
+    set_coverage_db_path(second.clone());
+    xezim::simulate("module top; initial #7 $finish; endmodule", 20).expect("second run");
+    let later = fs::read_to_string(&second).expect("second coverage database");
+    let retained = fs::read_to_string(&first).expect("first database still exists");
+    fs::remove_dir_all(dir).expect("remove test output");
+    assert_eq!(original, retained);
+    assert_ne!(original, later);
 }

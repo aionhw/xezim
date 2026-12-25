@@ -24,7 +24,7 @@ Open an issue on [GitHub](https://github.com/aionhw/xezim/issues) with:
 * **Keep formatting separate.** Run `cargo fmt` on your change, but don't mix
   a reformat of untouched code into a fix.
 * **Add a regression test for each fix** under `tests/<group>/`, registered
-  in `tests/<group>.rs`, that fails without the fix. Expected values should
+  in `tests/<group>/main.rs`, that fails without the fix. Expected values should
   follow the LRM; cite the section in a comment. When you checked them against
   another simulator, say "the reference simulator" rather than naming a
   product.
@@ -38,31 +38,37 @@ Open an issue on [GitHub](https://github.com/aionhw/xezim/issues) with:
 
 ## Test suites
 
-Each grouped suite is one test binary, `tests/<suite>.rs`, with its cases in
-`tests/<suite>/`. Register new modules in that suite to avoid linking another
-copy of the simulator. Run a single module with a filter such as
-`cargo test --test scheduling proc_assign_nba_fifo`. The coverage database
-path test runs separately because it changes process-wide settings.
+Each directory under `tests/` with a `main.rs` builds one integration test
+binary. Add a case in `tests/<suite>/<name>.rs` and register it with
+`mod <name>;` in that suite’s `main.rs`. A top-level `tests/*.rs` file
+would link another copy of the simulator.
 
-The 0.11.8 default suite passes 9,906 tests, including
-9,691 integration tests, 214 unit tests and one documentation test. Three
-more are ignored by default. One uses an external UVM distribution, one
-records a deliberate scheduling difference, and one covers an open type
-query issue.
+```bash
+cargo test --test scheduling proc_assign_nba_fifo
+cargo test --test classes -- --list
+cargo test --test coverage
+cargo test --features vhdl-tests --test vhdl
+```
 
-| Grouped suite | Passing tests | Covers |
-|---|---:|---|
-| `classes` | 2,019 | classes, UVM, randomization, covergroups |
-| `collections` | 741 | queues, dynamic and associative arrays, array methods |
-| `gates` | 319 | gate primitives, UDPs, drive strengths, waveform dumps |
-| `hierarchy` | 1,334 | instances, ports, interfaces, binds, hierarchical references |
-| `lrm` | 266 | IEEE 1800-2023 conformance cases |
-| `misc` | 1,676 | CLI, lint, elaboration, assignments and other cases |
-| `perf` | 113 | deterministic work counters that catch performance regressions |
-| `scheduling` | 1,160 | event regions, sensitivity, timing, assertions |
-| `strings` | 410 | strings, formatting, DPI and VPI |
-| `types` | 1,452 | data types, widths, selects, operators |
-| `upf` | 26 | power intent (`--upf`) |
+| Suite | Covers |
+|---|---|
+| `classes` | Classes, UVM, randomization and covergroups |
+| `collections` | Queues, dynamic and associative arrays, array methods |
+| `coverage` | Coverage database paths, queries, control, save and merge |
+| `gates` | Gate primitives, UDPs, drive strengths and waveform dumps |
+| `hierarchy` | Instances, ports, interfaces, binds and hierarchical references |
+| `lrm` | IEEE 1800-2023 conformance cases |
+| `misc` | CLI, lint, elaboration and assignments |
+| `perf` | Deterministic work counters for performance regressions |
+| `scheduling` | Event regions, sensitivity, timing and assertions |
+| `strings` | Strings, formatting, DPI and VPI |
+| `types` | Data types, widths, selects and operators |
+| `upf` | Power intent (`--upf`) |
+| `vhdl` | VHDL and mixed-language designs, enabled by `vhdl-tests` |
+
+The former `coverage_db_path` and `coverage_system_tasks` targets now share
+the `coverage` binary. Each test holds the `COVERAGE` lock while using the
+process-wide settings. Other suites run in separate processes.
 
 The xezim-core repository has its own tests for the parser and elaboration.
 

@@ -1,0 +1,970 @@
+//! Integration-test group: classes.
+
+mod array_equality_class;
+mod batch20_struct_fixes;
+mod class_struct_percent_p;
+mod class_param_struct_percent_p_shapes;
+mod class_param_struct_property_percent_p;
+mod nested_assoc_row_release;
+mod shallow_copy_nested_rows;
+mod solve_before_modulo_distribution;
+mod assoc_typedef_element_class;
+mod bit_class_property_signedness;
+mod byte_array_elem_signed_bytecode_store;
+mod block_local_shadows_enclosing;
+mod blocking_task_super_dispatch;
+mod forward_class_dyn_array_element_new;
+mod global_class_assert_else_block_local;
+mod assert_action_block_local_visibility;
+mod blocklocal_struct_named_like_member;
+#[path = "call_actual_formal_width_557.rs"]
+mod call_actual_formal_width;
+mod class_assoc_struct_string_keys;
+mod class_typedef_assoc_key;
+mod class_descending_array_members;
+mod class_formal_named_like_struct;
+mod class_formal_typedef_widen;
+mod param_typedef_formal_fast_call;
+mod param_typedef_formal_direct_call_shapes;
+mod implicit_formal_width_1044;
+mod class_interface_same_name;
+mod class_member_name_clash;
+#[path = "class_member_operand_width_557.rs"]
+mod class_member_operand_width;
+mod class_method_named_put_from_function;
+mod class_scope_array_const_whole_refs;
+mod array_concat_call_item_2249;
+mod compiled_method_member_array_compare;
+mod compiled_method_static_locals;
+mod static_local_init_once;
+mod class_param_default_scope;
+mod foreach_parameterized_class_scope;
+mod class_param_string_ref_formal_key_walk;
+mod class_queue_struct_prop_copy;
+mod class_property_x_default;
+mod issue320_harness_mwe;
+mod struct_member_assoc_bits;
+mod struct_member_cell_admission;
+mod struct_member_cell_store;
+mod vif_specialization_keys;
+mod package_scoped_type_args;
+mod x_default_neighbours;
+mod x_default_open;
+mod class_queue_struct_member_arrays;
+mod class_queue_struct_pattern_init;
+mod class_struct_collection_elements;
+mod class_time_field_neg_one;
+mod class_type_param_default_width;
+mod class_unpacked_struct_array_store;
+mod collection_of_handles_new;
+mod constraint_foreach_signed_indices;
+mod constructor_body_ports;
+mod ctor_bare_member_dynarray_size;
+mod explicit_param_static_coll_read;
+mod foreach_assoc_key_handle_write;
+mod foreach_cross_elem_whole_equality;
+mod foreach_modulo_constraint;
+mod foreach_packed_struct_member_inside;
+mod function_local_struct_return_shadow;
+mod implements_typedef_scope;
+mod inherited_local_member;
+mod integral_prop_named_like_struct;
+mod interface_class_inherited_names;
+mod memory_tasks_fixed_property;
+mod nested_same_named_ref_assoc_formal;
+mod nested_static_call_named_args;
+mod param_type_binding_resolves_enclosing_value_param;
+mod parameterized_class_scope;
+mod pre_randomize_mode_changes;
+mod pure_constraint_implemented;
+mod pure_constraint_nonvirtual;
+mod rand_array_elem_signedness;
+mod rand_obj_array_elem_constraints;
+mod rand_package_struct_enum_member;
+mod randomize_args_name_object_members;
+mod randomize_assoc_joint_solve;
+mod randomize_assoc_keys_joint_solve;
+mod randomize_failure_diag;
+mod randomize_signed_struct_members;
+mod randomize_scaled_wrapped_relation;
+mod randomize_unsigned_reads_and_products;
+mod static_fixed_array_storage;
+mod static_param_class_collection_reuse;
+mod package_param_spec_args;
+mod struct_member_bitselect_frame_local;
+mod struct_member_class_handle_new;
+mod subroutine_formal_frame_type;
+mod task_static_one_cell_per_declaration;
+mod this_collection_struct_members;
+mod this_path_state_soft_randomize;
+mod this_super_member;
+mod type_param_base_class;
+mod type_param_base_named_forward;
+mod type_param_base_typedef_arg;
+mod type_param_default_implicit_extends;
+mod type_param_formal_stale_local;
+mod type_param_property_member_write;
+mod typename_p_subroutine_locals;
+mod typename_type_param_resolves_concrete;
+mod vif_output_actual_property;
+mod virtual_method_in_binary_is_evaluated_once;
+mod wait_level_sensitive_inactive_delta;
+#[path = "owner_qualified_operand_width_559.rs"]
+mod owner_qualified_operand_width;
+
+mod bare_parameterless_method_call;
+#[path = "bytecode_wider_formal_width_557.rs"]
+mod bytecode_wider_formal_width;
+mod blocking_method_keyed_method_local_base;
+mod chained_member_element_access;
+mod class_field_named_event;
+mod class_handle_return_preservation;
+mod compiled_method_class_return;
+mod compiled_method_fast_call;
+mod compiled_method_step6_surface;
+mod compiled_method_string_forms;
+
+mod compiled_method_coll_elems;
+mod compiled_method_coll_shadow;
+mod compiled_method_collection_calls;
+mod compiled_method_enum_formals;
+mod compiled_method_ref_formals;
+mod class_member_ref_alias;
+mod ref_formal_array_of_collections_row;
+mod ref_formal_local_collection_row;
+mod compiled_method_string_members;
+
+mod compiled_method_foreach;
+mod compiled_method_local_colls;
+mod compiled_method_regs_across_settle;
+mod typedef_static_call_actual;
+mod compiled_method_string_coll_member_assign;
+mod compiled_method_queue_literal_arg;
+mod compiled_method_coll_formal_actual;
+mod static_collection_through_handle;
+
+mod compiled_method_void;
+
+mod class_local_typedef_aa;
+mod class_local_typedef_resolution;
+mod class_method_dispatch;
+mod class_name_method_shadow;
+mod class_output_handle_copyback;
+mod class_packed_and_type_params;
+mod class_param_property_widths;
+mod class_param_siblings;
+mod class_program_test;
+mod class_property_edge_operands_993;
+mod class_property_packed_selects;
+mod class_property_param_width;
+mod class_scoped_enum;
+mod class_type_param_properties;
+mod class_unpacked_struct_properties;
+mod class_value_params;
+mod class_width_copy_fork;
+mod compiled_method_accessors;
+mod compiled_method_output_formals;
+mod compiled_method_static_local_vars;
+mod compiled_nonvirtual_dispatch;
+mod compiled_pkg_fn_scope;
+mod compiled_pkg_param_scope;
+mod compiled_pkg_scope_names;
+mod bare_name_scopes_1273;
+mod compiled_task_wait_analysis;
+mod compiled_method_type_param_members;
+mod compiled_method_free_fn_caller_locals;
+mod compiled_method_array_members;
+mod compiled_method_cast;
+mod compiled_method_pcache;
+mod compiled_method_static_scope;
+mod compiled_method_statics;
+mod compiled_method_string_loop;
+mod compiled_method_super;
+mod compiled_method_tiering;
+mod compiled_method_writeback_actual_once;
+mod constraint_algebra_inherit;
+mod constraint_array_sum;
+mod constraint_arrays_ordering;
+mod constraint_dyn_size_pinned_scalar;
+mod constraint_foreach_and_casts;
+mod constraint_foreach_conditional;
+mod constraint_funcs_aggregates;
+mod constraint_inline_caller_scope;
+mod multi_dim_element_wide_compare;
+mod constraint_inline_enclosing_scope;
+mod constraint_inside_rand_bound;
+mod constraint_logical_or;
+mod constraint_prefixed_inline_with;
+mod constraint_randc_soft_local;
+mod constraint_reversed_range;
+mod cov_covergroup_basic;
+mod coverage_auto_bins;
+mod covergroup_at_least;
+mod covergroup_bins;
+mod covergroup_coverage_query;
+mod covergroup_cross_bins;
+mod covergroup_iff_unparenthesized;
+mod covergroup_illegal_bins;
+mod covergroup_implicit_names;
+mod covergroup_cross_implicit_points;
+mod covergroup_cross_with_warning;
+mod covergroup_options;
+mod covergroup_class_options;
+mod covergroup_placement;
+mod covergroup_queries;
+mod covergroup_real_bin_intervals;
+mod covergroup_real_bins;
+mod covergroup_sample_args;
+mod covergroup_sampling_event;
+mod factory_run_test;
+mod factory_typedef_chain;
+mod foreach_member_elem_packed_dims;
+mod foreach_member_multidim;
+mod foreach_member_subarray_elem_bits;
+mod foreach_packed_member_param_range;
+mod foreach_packed_member_single_dim;
+mod generate_and_class_parameters;
+mod inherited_static_shared;
+mod inspect_class;
+mod instance_class_comb_and_constraint_scope;
+mod instance_struct_member_and_class_param;
+mod issue35_mixed_sign_constraints;
+mod issue4_coupled_constraints;
+mod issue944;
+mod issue944_ref;
+mod ivtest_class_struct_cluster;
+mod local_shadows_sig;
+mod scalar_local_shadows_collection;
+mod scalar_local_shadows_module_collection;
+mod localparam_class_not_parameterized;
+mod method_default_this_call;
+mod method_output_assoc_writeback;
+mod method_output_class_property_writeback;
+mod module_scope_derived_constraints;
+mod nba_region_event_same_slot;
+mod nd_array_properties_and_foreach_constraints;
+mod nested_seq_method_dispatch;
+mod nonvirtual_dispatch_fscanf_process;
+mod oor_packed_index_2state;
+mod out_of_class_method_shadow;
+mod param_typedef_ctor_resolution;
+mod process_class_9_7;
+mod program_class_task_this_across_delay;
+mod pure_sv_phase_objection;
+mod randomize_countones_count;
+mod randomize_countones_wide;
+mod randomize_dist_weights;
+mod randomize_dist_default;
+mod randomize_foreach_accept;
+mod randomize_issues_295_297;
+mod randomize_issues_298_299;
+mod randomize_issue_302;
+mod randomize_issues_303_305;
+mod randomize_issue_301_wide2d;
+mod randomize_wide_sets;
+mod randomize_wide_open;
+mod randomize_shift_mask_wide_peer;
+mod rand_masked_eq_variable_mask;
+mod randomize_inside_range;
+mod rand_inline_bitand_bool;
+mod rand_logequiv_decode_table;
+mod review_one_bit_logic;
+mod randomize_std_failed_restores_arrays;
+mod randomize_object_arrays;
+mod unique_multi_dyn_array;
+mod unique_scalar_and_fixed_array;
+mod randomize_issue_255_full;
+mod randomize_issue_255_shapes;
+mod randomize_issue_261_wide;
+mod randomize_with_receiver_qualified_element;
+mod randomize_with_receiver_scope;
+mod randomize_with_receiver_size;
+mod randomize_member_subset;
+mod randomize_nonrand_members;
+mod randomize_soft_solver_gave_up;
+mod randomize_soft_sub_object_pushdown;
+mod randomize_solve_before;
+mod randomize_sub_object_array_method;
+mod randomize_with_this_and_subset;
+#[path = "null_receiver_static_spec_544.rs"]
+mod null_receiver_static_spec;
+mod randomize_work_budget;
+mod edge_event_on_non_signal_operand;
+#[path = "enum_string_valued_scope_546.rs"]
+mod enum_string_valued_scope;
+mod scope_randomize_dist_and_foreach;
+mod shadowed_property_storage;
+mod shadowed_collection_storage;
+#[path = "spec_key_class_spelling_542.rs"]
+mod spec_key_class_spelling;
+mod same_named_class_typedef_spec;
+mod static_member_method_collision;
+mod std_randomize_struct;
+mod string_method_shadows_class_method;
+mod struct_formal_and_config_foreach;
+mod struct_output_inout_ref_formal;
+mod struct_with_class_handle;
+mod subroutine_local_unpacked_structs;
+mod super_property_access;
+mod class_qualified_property_access;
+mod this_chain_edge_sensitivity;
+mod type_param_struct_formal;
+mod struct_formal_pattern_actual;
+mod typedef_extends_cast;
+mod typedef_param_base_inherits_spec_arg;
+mod typename_param_class;
+
+mod factory_vif_type_param_specialization;
+
+mod type_param_member_resolves_to_own_spec;
+
+mod process_kill_via_member_handle;
+
+mod forward_declared_class_formal_member_write;
+
+mod forward_class_formal_vs_caller_struct_collision;
+
+mod forward_class_string_member_compare;
+
+mod pkg_assoc_elem_read_neq;
+mod queue_elem_receiver_splice;
+mod queue_eq_construction_path;
+mod reg_field_byte_shift_stream_cast;
+mod sibling_type_param_default_cast;
+mod unpacked_struct_class_property_whole_value;
+mod uvm_config_db_tests;
+mod uvm_dpi_library;
+mod uvm_factory_linkage;
+mod uvm_genuine_2017;
+mod uvm_integration_tests;
+mod uvm_objection_bridge;
+mod uvm_printer_fixes;
+mod uvm_resource_db_raw_type_roundtrip;
+mod virtual_iface_this_binding;
+
+mod class_init_cast_copy;
+
+mod fixed_member_pattern_write;
+
+mod nested_and_extends_spec;
+
+mod blocking_task_on_call_result;
+mod class_property_over_module_signal;
+mod concurrent_method_local_arrays;
+mod concurrent_method_local_queues;
+mod module_auto_task_local_array;
+mod default_automatic_task_locals;
+mod method_output_multidim_and_chain_property;
+mod instance_class_handles_start_null;
+mod interface_array_handle_new;
+mod nested_rand_inline_constraints;
+mod nested_rand_joint_solve;
+mod cast_defaulted_extends_type_argument;
+mod null_deref_fatal;
+mod null_this_nonvirtual_read;
+mod shadowed_property_initializers;
+mod std_randomize_object_member;
+mod rand_unread_sub_object_joint_solve;
+mod two_state_property_writes;
+mod typedef_param_class_construction;
+mod typename_class_operands;
+
+mod ctor_dispatch_and_p_format;
+
+mod assoc_enum_key_class_property;
+mod foreach_key_type_member_chain;
+
+mod array_of_collections_property;
+mod class_scoped_param_dimension;
+mod array_query_handle_qualified_member;
+mod assoc_wide_packed_struct_key;
+mod caller_local_shadows_this_cast;
+mod cast_dest_specialization;
+mod cast_scoped_class_names;
+mod class_array_property_select;
+mod class_covergroups;
+mod class_localparam_array;
+mod class_method_sibling_instance_oomr;
+mod class_randomize_multidim;
+mod cls_agg_members_in_struct;
+mod cls_agg_members_matrix;
+mod class_scope_call_implicit_this;
+mod class_scope_specialization_members;
+mod compiled_task_suspension_analysis;
+mod compiled_method_admission_regression;
+mod compiled_task_and_free_fn_chain;
+mod compiled_collection_return_store;
+mod compiled_string_local_byte;
+mod compiled_string_formal_byte;
+mod compiled_member_redeclared;
+mod compiled_string_member_shadow_store;
+mod compiled_member_operand_width;
+
+mod compiled_member_operand_signedness;
+
+mod compiled_unpacked_formal;
+
+mod compiled_bare_member_store_width;
+
+mod compiled_short_circuit;
+mod conditional_x_class_null;
+mod stale_enum_local_name;
+mod compiled_method_stmt_fallback;
+mod compiled_method_handle_carry;
+mod compiled_fallback_member_named_local;
+mod compiled_type_param_formals;
+mod compiled_coll_elem_signed_compare;
+mod compiled_foreach_handle_member;
+
+mod compiled_string_member_methods;
+
+mod compiled_coll_elem_store_width;
+mod formal_shadowing_member_array_element_store;
+mod compiled_ctor_decl_init;
+
+mod compiled_fallback_nested_handle;
+
+mod compiled_method_loop_tier;
+mod int_property_named_like_struct_property;
+mod compiled_method_test_env;
+mod concurrent_function_struct_local_shadow;
+mod condition_waiter_yields_to_inactive;
+mod constraint_shift_bounds;
+mod covergroup_bin_arithmetic;
+mod dyn_array_struct_copy;
+mod enum_local_shadows_flat_maps;
+mod field_init_once_in_order;
+mod formal_class_type_frame_scoped;
+mod formal_meta_displaces_local_type;
+mod handle_chain_read_in_instance_task;
+mod heap_id_collision_member_access;
+mod iff_guard_parked_context;
+mod id_collision_in_heap;
+mod implication_joint_distribution;
+mod interface_class_extends_type_param;
+mod issue_246_struct_member_randomize;
+mod issue_249_rand_mode_receiver;
+mod rand_mode_element_769;
+mod dist_zero_weights_770;
+mod class_param_sized_formals_768;
+mod rand_mode_handle_element;
+mod rand_mode_handle_property;
+mod lrm_chained_handle_writes;
+mod lrm_class_queue_locator_in_expr;
+mod lrm_param_sized_array_member;
+mod lrm_property_vs_struct_member_name;
+mod lrm_shadowed_property_static_type;
+mod lrm_signed_class_collection_elements;
+mod lrm_static_method_via_handle;
+mod member_collection_runtime_class;
+mod member_visibility_local_protected;
+mod method_call_plans;
+mod method_int_formal_zero_extends;
+mod method_local_base_per_process;
+mod module_scope_handle_access;
+mod named_base_forward_matrix;
+mod nopack_member_array;
+mod package_class_nested_class;
+mod parked_task_local_vif_alias;
+mod pkg_class_scope_types;
+mod rand_collection_element_signedness;
+mod rand_width_overflow;
+mod randomize_joint_constraints;
+mod randomize_obj_array_property;
+mod receiver_call_evaluated_once;
+mod ref_formal_shadows_property;
+mod soft_constraint_compatibility;
+mod soft_constraint_matrix;
+mod sqr_zero_time_loop;
+mod static_assoc_struct_pool;
+mod static_collection_qualified_access;
+mod class_scoped_static_queue_copy;
+mod static_instance_assoc_object;
+mod static_property_through_handle;
+mod struct_array_field_read;
+mod struct_prop_whole_copy;
+mod struct_prop_nested_member_copy;
+mod type_param_inherited_member_write;
+mod type_param_prop_member_write;
+mod type_param_replication_localparam;
+mod typedef_receiver_static_task;
+mod uvm_feature_coverage;
+mod uvm_ral_coverage;
+mod uvm_tlm_coverage;
+mod uvm_groups;
+mod vif_member_read_nested_receiver;
+mod vif_null_compare_this_receiver;
+mod vif_clocking_bare_event;
+mod vif_inherited_type_param;
+mod class_event_bare_triggered;
+mod class_event_assign_alias;
+mod class_event_forever_wait;
+mod string_local_name_leak;
+mod vif_null_compare_indexed_receiver;
+mod vif_return_own_definition_name;
+mod vif_property_event_controls_988;
+mod vif_property_named_like_instance;
+mod vif_receiver_neighbor_shapes;
+mod vif_receiver_operation_matrix;
+mod vif_resource_db_shape;
+mod vif_static_roundtrip;
+mod class_member_named_like_instance;
+mod covergroup_class_param_bins;
+mod covergroup_array_element_new;
+mod class_method_scalar_formal_width;
+mod typedef_packed_return_prototype;
+mod inherited_type_param_create;
+mod dynamic_array_property_new_init;
+mod dynamic_array_new_in_method;
+mod spec_args_module_params;
+mod spec_type_name_module_instance;
+mod null_receiver_nonvirtual_call;
+mod builtin_class_typedef_handles;
+mod type_param_handle_not_struct;
+mod compiled_method_packed_elem_select;
+
+mod class_packed_elem_store;
+
+mod nonstatic_method_class_scope_fatal;
+
+mod struct_class_prop_patterns;
+mod class_in_module_instance;
+mod static_task_bare_call;
+mod static_class_event;
+mod static_new_initializer_once;
+mod static_actual_caller_spec;
+mod member_shadows_package_var;
+
+mod parameterized_static_constructor;
+
+mod dynamic_outer_assoc;
+
+mod constraint_inside_cast_union;
+
+mod string_frame_teardown;
+
+mod property_seed_order;
+
+mod static_select_346;
+
+#[path = "method_types_378.rs"]
+mod next_rest_method_types_378;
+
+mod randomize_hook_signatures;
+
+mod static_class_members_382;
+
+mod foreach_array_of_collections_elem;
+
+mod class_assignment_types_499;
+
+mod class_param_array_reads_503;
+
+#[path = "randomize_std_static_subroutine_locals_513.rs"]
+mod randomize_std_static_subroutine_locals;
+
+mod class_field_dependency_order;
+mod hier_class_member_access;
+
+mod review_array_constants;
+
+mod review_randomize_rollback;
+mod bare_self_reference_typedef_spec;
+
+mod compiled_call_actual_width;
+
+mod null_handle_method_call_532;
+
+mod null_handle_static_method_call;
+
+mod alias_spec_array_const_535;
+
+mod local_shadows_class_array_const_534;
+
+mod class_lparam_chain_76;
+
+mod extern_unsigned_method_scope_541;
+
+mod class_handle_operand_width_564;
+
+mod subroutine_lhs_operand_width_565;
+
+mod nba_member_target_object_569;
+
+mod randomize_nd_arrays_519;
+
+mod method_array_write_shadows_module_array;
+
+mod constructor_default_args_2023;
+mod randomize_type_param_576;
+mod nested_dyn_members;
+mod randomize_fill_literal;
+mod randomize_nested_dyn_scope;
+mod shadowed_member_same_named_formal;
+mod member_multidim_copy;
+#[path = "packed_struct_pattern_class_vif_dest_587.rs"]
+mod packed_struct_pattern_class_vif_dest;
+#[path = "rand_wide_elem_draw_sum_588.rs"]
+mod rand_wide_elem_draw_sum;
+mod member_new_owner_spec_596;
+mod super_call_formal_widths_593;
+mod randomize_foreach_empty_dyn_599;
+mod nested_class_out_of_block_617;
+mod nba_member_root_613;
+mod relax_static_out_of_block_621;
+mod class_event_array_element;
+mod local_event_wait;
+mod static_spec_actual_lexical;
+mod virtual_named_class_param;
+mod vif_type_param_module_var;
+mod queue_last_member;
+mod package_constructor_scope;
+mod class_ref_signature;
+mod package_class_constraint;
+
+mod nonrand_handle_constraint_state;
+
+mod conditional_enum_exclusions;
+
+mod default_argument_width;
+
+mod inline_collection_caller_handle;
+
+mod enum_collection_domains;
+
+mod state_array_size_bound;
+
+mod argument_binding_selected_and_output;
+
+mod compiled_method_scope_and_member_stores;
+
+mod randomize_no_parentheses;
+
+mod inside_shift_width;
+
+mod random_mode_reenable;
+
+mod parenthesized_collection_return;
+
+mod class_concat_unpack;
+
+mod compiled_member_store_carry;
+mod review_pr720_followups;
+mod class_param_local_width_681;
+mod class_param_sized_method_widths;
+mod class_param_struct_member;
+mod class_param_formal_width_per_spec;
+mod class_param_typedef_chain;
+mod member_new_specialization;
+mod class_param_width_paths;
+mod randc_wide_699;
+mod type_param_elem_new_binding_cbc10;
+mod static_routine_handle_array_s3;
+mod randc_joint_solve_s4;
+
+mod class_string_queue_concatenation;
+
+mod class_queue_empty_pattern_through_handle;
+
+mod package_type_identity_roundtrip;
+
+mod review_collection_pattern_gaps;
+
+mod review_compiled_method_shapes;
+
+mod review_event_and_frame_routing;
+
+mod cast_to_interface_class_806;
+
+mod concurrent_local_type_metadata;
+
+mod renamed_local_member_reads;
+
+mod randomize_size_dist_redraw;
+
+mod randomize_array_reductions;
+
+mod randomize_elem_dist_weights;
+
+mod property_hides_module_variable;
+
+mod unit_class_out_of_block_members_843;
+
+mod recent_846_854_856_858;
+
+mod nested_extern_methods_842;
+
+mod recent_constraints_848_850_852_860_862;
+
+mod module_parameter_specialization_874;
+
+mod rand_bijective_eq;
+
+mod packed_struct_array_property_928;
+mod review_940_constraint_memos;
+mod review_940_process_status;
+mod review_951_edge_table;
+mod review_954_static_dispatch;
+mod review_955_compiled_check_signedness;
+mod review_973_atom_struct_selects;
+mod review_979_modulo_bounds;
+mod static_shadow_write_944;
+mod vif_collection_formals_925;
+
+mod randomize_scope_chunked_dist_bounds;
+
+mod concat_write_through_handle_member;
+
+mod rand_typedef_handle;
+
+mod randomize_countones_concat;
+
+mod collection_call_actual_1001;
+mod constraint_inline_caller_foreach;
+mod rand_specialized_handle_1034;
+
+mod rand_dyn_array_of_unpacked_structs;
+
+mod class_scoped_assoc_queue_element;
+
+mod rand_sub_object_array_back_handle;
+
+mod rand_sub_object_back_handle;
+
+mod rand_sub_object_back_handle_edges;
+
+mod rand_solver_sparse_1003;
+
+mod rand_concat_field_equality;
+
+mod rand_solver_bound_order;
+
+mod typed_constructor_call;
+
+mod typed_constructor_scope;
+
+mod gc_large_payload_reclamation_1054;
+mod gc_handle_reuse_churn;
+mod shadowed_prop_compiled_access;
+mod class_property_nba_real_targets;
+mod static_packed_member_reads;
+mod type_param_struct_members_1082;
+mod redeclared_property_base_scope_1064;
+mod static_packed_member_writes_1046;
+mod builtin_class_struct_members_1161;
+mod null_receiver_builtin_names_1139;
+mod static_call_in_param_initializer_1130;
+mod back_reference_completion;
+
+mod part_select_index_once;
+
+mod undeclared_type_name;
+mod duplicate_class_definition;
+
+mod virtual_type_specialization_231;
+mod property_shadowed_by_outer_name;
+
+mod method_cache_local_shadow;
+
+mod randomize_size_from_sub_object;
+mod randomize_size_from_sub_object_ipv4;
+mod randomize_size_sub_object_forms;
+mod rand_mode_sub_object_member;
+mod named_param_typedef_spec;
+mod scoped_vif_typedef_local;
+mod subroutine_actual_width_1256;
+mod packed_member_foreach_1192;
+mod unpacked_struct_packed_member_1192;
+mod class_scope_type_widths_1273;
+mod struct_handle_member_1192;
+mod vif_formal_name_clash_1297;
+mod review_writeback_actual_forms;
+mod class_constraint_sharing_721;
+mod class_struct_array_member_patterns;
+mod multidim_property_pattern_init;
+mod static_string_queue_percent_p;
+mod typename_specialized_property;
+mod queue_row_name_collision;
+mod rand_srandom_reseed_repeats;
+mod review_rand_srandom_streams;
+mod class_row_replication_once;
+mod randomize_signed_modulo_elements;
+
+mod inherited_packed_typedef_width;
+
+mod waiting_vif_formal_name_reuse_1478;
+
+mod blocking_task_super_nested_module;
+
+mod static_collection_initializers;
+
+mod nested_member_elem_write;
+
+mod imported_enum_over_unit_parameter;
+
+mod property_pattern_element_context;
+
+mod factory_specialization_in_child;
+
+mod class_collection_member_index_write;
+
+mod class_scoped_blocking_task;
+mod class_array_packed_member_select;
+
+mod param_static_collections;
+
+mod inherited_packed_typedef_cousins;
+
+mod indexed_compare_dispatch;
+mod static_collection_member_scope;
+mod undeclared_class_member;
+mod review_undeclared_class_member;
+mod null_handle_value_param;
+mod ctor_derived_init_after_super_new;
+mod ctor_legality;
+mod shallow_copy_rand_and_vif;
+mod shallow_copy_cg_and_arrays;
+mod shallow_copy_type_check;
+mod this_legality;
+mod static_member_access;
+mod typed_new_legality;
+mod ch8_legality_checks;
+mod lrm_ch8_inheritance_ctor_cast;
+mod super_new_in_begin_block;
+mod lrm_ch8_encap_virtual_scope;
+mod lrm_ch8_vtable_cast_perf;
+mod interface_class_method_default_1713;
+mod interface_class_multi_extends_1713;
+mod interface_class_typedef_1713;
+mod interface_class_unqualified_typedef_1713;
+mod extern_method_validation_1713;
+mod interface_class_legality_1713;
+mod param_class_scope_17b_1713;
+mod param_class_required_17a_1713;
+mod param_class_extends_type_17d_1713;
+mod param_class_distinct_spec_17c_1713;
+mod spec_width_paths;
+mod class_scope_arg_design_params;
+mod class_scope_typedef_alias;
+mod class_scope_arg_use_site;
+mod class_scope_typedef_property;
+mod class_scope_member_layout;
+mod class_scope_decl_dims;
+mod class_scope_const_bits;
+mod class_scope_port_pkg_var;
+mod class_struct_array_property_members;
+mod class_static_package_ordering;
+mod class_static_struct_fill;
+mod class_struct_formal_width;
+mod class_in_module_specialization;
+mod class_type_bits;
+mod class_handle_stream;
+mod class_struct_element_push_conditional;
+mod class_struct_prop_string_member_text;
+mod compiled_method_struct_property_copy;
+mod compiled_method_string_local_shadowed_name;
+mod class_typedef_struct_member_width;
+mod class_own_scope_spec_args;
+mod class_local_collection_struct_member;
+mod foreach_string_property;
+mod typedef_string_prop;
+mod class_struct_element_nba;
+mod static_fixed_array_struct_push;
+mod class_struct_element_array_member_copy;
+mod typed_value_param_declared_type;
+mod struct_class_param_member_1704;
+mod compiled_method_string_output_writeback;
+mod class_static_struct_array_element_push;
+mod class_nested_struct_member_pattern_call;
+mod reproducer_paths;
+mod issue_1763_reproducers;
+mod issue_1766_reproducers;
+mod issue_1769_reproducers;
+mod issue_1772_reproducers;
+mod compiled_method_class_scope_namesake;
+mod issue_1704_reproducers;
+mod class_member_select_chain_namesake;
+mod static_multidim_class_array;
+mod class_packed_member_select_namesake;
+mod method_bits_property;
+mod class_packed_member_write_namesake;
+mod static_multidim_struct_member;
+mod static_multidim_param_sized;
+mod static_nd_through_specialization;
+mod vif_key_folded_defaults;
+mod extends_spec_scoped_type_arg;
+mod local_class_bits_scope;
+mod sibling_foreach_fixes;
+mod sibling_class_value_params;
+mod sibling_struct_nba_fixes;
+mod sibling_string_and_repeat_fixes;
+mod weak_reference;
+mod static_array_elem_type_fit;
+mod class_param_struct_collections;
+mod class_typedef_nested_struct_layout;
+mod class_typedef_packed_array_local;
+mod batch21_class_struct_foreach_fixes;
+mod batch22_class_and_cg_fixes;
+mod fixed_outer_coll;
+mod multi_dyn_queue_coll;
+mod fixed_scalar_nd;
+mod implicit_return_null;
+
+mod class_type_param_return_null;
+mod property_named_like_class_receiver;
+
+mod rand_sub_object_dist_weight_scope;
+
+mod type_param_struct_formal_forward;
+
+mod covergroup_item_options;
+
+mod constraint_unique_slice_row;
+
+mod rand_object_array_variable_index;
+mod callee_property_hides_caller_local_collection;
+
+mod class_scope_const_spec_arg;
+
+mod constraint_function_call_state_value;
+
+mod soft_dropped_with_conditional_bound;
+
+mod struct_formal_hides_same_named_property;
+
+mod static_call_null_property_two_tops;
+
+mod new_into_array_of_instance_typedef;
+
+mod class_param_shadows_module_param_width;
+
+mod rand_disjunction_unrelated_block;
+
+mod typedef_spec_design_param_arg;
+mod typedef_spec_bits_arg;
+mod typedef_spec_time_arg;
+mod compiled_method_local_coll_compare;
+mod compiled_super_hidden_method_width;
+mod randomize_empty_dyn_foreach;
+mod inout_handle_new_assoc_element;
+
+mod new_of_own_class_handle;
+
+mod recycled_handle_property_shape;
+
+mod class_param_hides_module_constant;
+
+mod anon_enum_class_property;
+
+mod extern_method_class_only;
+
+mod bare_param_class_scope_default_spec;
+
+mod abstract_factory_registration;
+mod property_specialization_width;
+
+mod class_element_stores;
+mod class_typedef_cast;
+
+mod static_callee_same_type_param;
+mod type_param_return_width;

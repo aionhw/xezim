@@ -5,7 +5,7 @@ name: VHDL
 on:
   push:
     paths:
-      - "tests/vhdl.rs"
+      - "tests/misc/main.rs"
       - "tests/vhdl/**"
       - "tests/misc/vhdl_opt_in.rs"
       - "src/main.rs"
@@ -17,7 +17,7 @@ on:
       - ".github/workflows/vhdl.yml"
   pull_request:
     paths:
-      - "tests/vhdl.rs"
+      - "tests/misc/main.rs"
       - "tests/vhdl/**"
       - "tests/misc/vhdl_opt_in.rs"
       - "src/main.rs"
