@@ -748,5 +748,5 @@ flows. Portable code should not rely on them.
   a real driver on a net overrides a deposit on its next update.
 * Gate-level-simulation CLI flags — `+nospecify`, `+notimingcheck`,
   `+no_notifier`/`+no_tchk_msg`, `+delay_mode_zero`/`+delay_mode_unit`,
-  `+mindelays`/`+typdelays`/`+maxdelays`, `+pathpulse`, and the `-v`/`-y`/`+libext+` library
+  `+mindelays`/`+typdelays`/`+maxdelays`, `+pathpulse`, `+neg_tchk`, and the `-v`/`-y`/`+libext+` library
   flags — mirror the commercial spellings.

@@ -102,7 +102,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §30.7.3: PathRt::pulse_percent.
 // §4.9.1, §10.3.3: CombItem::ContAssign records whether the source gives a delay.
 // §4.4.2.2: Simulator::late_dirty, the nets a zero-delay loop left stopped.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x56";
+// §31.4.3: TcKind::FullSkew::remain_active. §31.9: TimingCheckRt::neg, TcCold::delayed and
+// Simulator::neg_timing.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x57";
 
 #[derive(Default)]
 struct Session {
@@ -1792,6 +1794,7 @@ checkpoint_state!(
     modclass_colls,
     modclass_insts,
     module_paths,
+    neg_timing,
     monitor,
     monitor_arg_prev,
     monitor_m_suffix,

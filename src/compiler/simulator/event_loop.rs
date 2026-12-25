@@ -1981,6 +1981,7 @@ impl Simulator {
             && self.clock_generators.is_empty()
             && self.cg_tree_roots_buf.is_empty()
             && self.timing_timers.is_empty()
+            && self.next_neg_event().is_none()
             && self.delayed_updates.is_empty()
             && self.clocking_meta.is_empty()
             && self.sva_sites.is_empty()
@@ -2054,6 +2055,7 @@ impl Simulator {
             && self.vpi_cb_mask == 0
             && self.vpi_puts.is_empty()
             && self.timing_timers.is_empty()
+            && self.next_neg_event().is_none()
             && self.delayed_updates.is_empty()
             && self.clocking_meta.is_empty()
             && self.sva_sites.is_empty()
@@ -2377,6 +2379,7 @@ impl Simulator {
                     self.settle_combinatorial();
                     non_clock_change = true;
                 }
+                self.run_neg_events();
             }
 
             // Clock generators fire at their FIFO rank inside the first wheel

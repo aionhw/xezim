@@ -407,6 +407,7 @@ impl Simulator {
             // edge triggers so always_ff blocks fire within this delay
             // window, then re-snapshot for the next iter.
             self.fire_timing_timers();
+            self.run_neg_events();
             vpi_fired |= self.fire_due_after_delay_cbs();
             if vpi_fired {
                 self.dirty_any = true;

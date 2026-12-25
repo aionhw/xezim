@@ -180,6 +180,13 @@ impl Simulator {
         self.comb_dep_edges.clear();
         self.apply_sdf_path_delays();
         self.apply_sdf_timing_limits();
+        self.apply_negative_timing();
+        self.demote_delayed_copies();
+    }
+
+    /// Turn the direct copies onto delayed nets into ones that look the
+    /// delay up.
+    pub(super) fn demote_delayed_copies(&mut self) {
         for e in self.comb_entries.iter_mut() {
             if let CombItem::FastDirectCopy { dst_id, src_id } = e.item {
                 if self.sdf_delays.get(dst_id).copied().unwrap_or(0) > 0 {
