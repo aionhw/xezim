@@ -1035,6 +1035,7 @@ mod evcd;
 mod delay_mode_directives;
 mod neg_timing;
 mod pla;
+mod session_files;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -2778,6 +2779,9 @@ pub struct Simulator {
     /// §20.16: the `$async$` calls whose arrays are watched, by the scope they
     /// run in and their place in the source.
     pla_calls: std::collections::BTreeSet<(String, u32)>,
+    /// Annex D.7: the log file of `$log`.
+    #[serde(skip)]
+    session_log: Option<Box<session_files::SessionLog>>,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

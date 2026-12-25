@@ -6048,6 +6048,7 @@ impl Simulator {
             port_dump_time: None,
             instance_delay_modes: Default::default(),
             pla_calls: Default::default(),
+            session_log: None,
             code_cov_toggle_names,
             this_stack: vec![],
             local_stack: vec![],

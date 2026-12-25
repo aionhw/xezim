@@ -7013,6 +7013,11 @@ impl Simulator {
             // retained `comb_writer_counts`), populates optional output args,
             // and returns 1 when more than one active 0/1/x driver exists.
             "$countdrivers" => self.eval_countdrivers(args),
+            // Annex D.3: the pattern in a memory element.
+            "$getpattern" => match args.as_slice() {
+                [element] => self.eval_expr(element),
+                _ => Value::new(1),
+            },
             // §20.15 `$q_full(q_id, status)`: system FUNCTION returning 0/1
             // and writing the status code to its second argument.
             "$q_full" => {
