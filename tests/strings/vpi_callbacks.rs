@@ -8,14 +8,14 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-fn scratch(tag: &str) -> PathBuf {
+pub(super) fn scratch(tag: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("xezim_vpicb_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
     d
 }
 
-fn shared_lib(dir: &Path, src: &str) -> PathBuf {
+pub(super) fn shared_lib(dir: &Path, src: &str) -> PathBuf {
     let c = dir.join("cb.c");
     let so = dir.join("cb.so");
     std::fs::write(&c, src).unwrap();
@@ -34,7 +34,7 @@ fn shared_lib(dir: &Path, src: &str) -> PathBuf {
 }
 
 /// Run `sv` with the VPI module built from `c`; returns the combined output.
-fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
+pub(super) fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
     let dir = scratch(tag);
     let so = shared_lib(&dir, c);
     std::fs::write(dir.join("top.sv"), sv).unwrap();
@@ -57,7 +57,7 @@ fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
 }
 
 /// The lines of `text` that start with one of `prefixes`, in order.
-fn lines_with<'a>(text: &'a str, prefixes: &[&str]) -> Vec<&'a str> {
+pub(super) fn lines_with<'a>(text: &'a str, prefixes: &[&str]) -> Vec<&'a str> {
     text.lines()
         .map(|l| l.trim_end())
         .filter(|l| prefixes.iter().any(|p| l.starts_with(p)))
@@ -704,7 +704,7 @@ static PLI_INT32 start(p_cb_data cb) {
     d.time = &tm;
     h_stmt = vpi_register_cb(&d);
     vpi_printf("stmt on top.u: %s\n", h_stmt ? "ok" : "NULL");
-    /* No statement objects: a net is not a scope. */
+    /* A net is neither a scope nor a statement. */
     d.obj = vpi_handle_by_name("top.j", NULL);
     vpi_printf("stmt on a net: %s\n", vpi_register_cb(&d) ? "ok" : "NULL");
     vpi_chk_error(NULL);

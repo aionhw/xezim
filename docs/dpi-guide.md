@@ -584,7 +584,9 @@ before a callback runs appears before the routine's `vpi_printf` output.
 | `cbForce` / `cbAssign` | after `force` / `assign`, or `vpi_put_value(vpiForceFlag)` | obj = the object, or NULL for all |
 | `cbRelease` / `cbDeassign` | once the released object has been re-driven | `value` = the value after release |
 | `cbDisable` | after a `disable` terminates the named block, fork or task around a `$systf` call | obj = that call's `vpiSysTfCall` handle |
-| `cbStmt` | before each interpreted statement a process of the given module instance runs | obj = a module handle |
+| `cbStmt` | before each interpreted run of the given statement, or of every statement of the given module instance's processes | obj = a statement or module handle; the callback for a block comes before its first statement |
+| `cbStartOfThread` | when a process or a `fork` branch starts | obj NULL at registration; the new thread in the callback |
+| `cbEndOfThread` | when a thread has ended | obj = one thread, or NULL for all |
 | `cbEndOfCompile`, `cbStartOfSimulation` | before time 0, in that order | |
 | `cbEndOfSimulation` | after the last time step and all `final` blocks | |
 | `cbError` | after each run-time error: `$error`, `$fatal`, a reported timing violation, an illegal bin | `vpi_chk_error` reports it inside the routine |
@@ -594,7 +596,10 @@ before a callback runs appears before the routine's `vpi_printf` output.
 | `cbUnresolvedSystf` | the first time an unknown `$name` is called | `value->value.str` = the name; registering it with `vpi_register_systf` in the routine makes the call go to it |
 | `cbEnterInteractive` | when `$stop` or `vpi_control(vpiStop)` ends the run, before `cbEndOfSimulation` | xezim has no interactive mode: `$stop` ends the run like `$finish` |
 | `cbInteractiveScopeChange` | on `vpi_control(vpiSetInteractiveScope, scope)` | obj = the scope |
-| `cbExitInteractive`, `cbStartOfSave`, `cbEndOfSave`, `cbStartOfRestart`, `cbEndOfRestart`, `cbStartOfReset`, `cbEndOfReset` | never | accepted; xezim has no interactive mode, save/restart or `$reset` |
+| `cbStartOfSave`, `cbEndOfSave` | around the write of a checkpoint (`$save`, `$incsave`, `--save-at`) | `vpi_put_data` works in both |
+| `cbStartOfRestart`, `cbEndOfRestart` | around a restore (`$restart`, `--restore`) | `vpi_get_data` works in both; every other callback is removed |
+| `cbAssertionSysInitialized`, `cbAssertionSysOn`, `cbAssertionSysOff`, `cbAssertionSysKill`, `cbAssertionSysEnd`, `cbAssertionSysReset` and the lock and action reasons | on the system-wide assertion controls (§39.4.1) | obj NULL |
+| `cbExitInteractive`, `cbStartOfReset`, `cbEndOfReset` | never | accepted; xezim has no interactive mode or `$reset` |
 
 Within one time step the simulation-time reasons run in the order of the
 table. A value written from any of them except `cbReadOnlySynch` opens a
@@ -632,12 +637,17 @@ writes signals from such a thread. Once the routine has returned, a call from
 another thread fails with a message. With several simulators running in one
 process, only their own threads can call VPI.
 
-xezim has no statement objects, so `cbStmt` takes a scope and reports that
-scope as `obj`, and `cbForce`/`cbRelease`/`cbAssign`/`cbDeassign` registered
+`vpi_handle(vpiStmt, process)` is the statement of a process,
+`vpi_iterate(vpiStmt, block)` the statements of a block (and of the items of a
+`case`), and `vpiStmt` / `vpiElseStmt` the statements a condition, a loop or a
+timing control runs. The statements of tasks, functions and assertion action
+blocks have no handles. A `cbStmt` on a module reports the module as `obj`, and
+`cbForce`/`cbRelease`/`cbAssign`/`cbDeassign` registered
 with a NULL `obj` report the affected net or variable (a handle valid only
 during the routine) where the standard names the statement. `cbStmt` covers
 statements the interpreter runs; statements of processes compiled to
-bytecode or native code (most `always` blocks) are not reported. A run with
+bytecode or native code (most `always` blocks) are not reported, and such a
+process is no thread either. A run with
 no callback registered pays nothing for any of this beyond one flag test per
 hook.
 
@@ -706,9 +716,12 @@ hook.
   list.
 - `vpi_get_data` / `vpi_put_data` may only be called while a restart / save
   is in progress (from `cbStartOfRestart`/`cbEndOfRestart` /
-  `cbStartOfSave`/`cbEndOfSave`). xezim has no `$save`/`$restart`, so neither
-  is ever in progress: both return 0 and report the error through
-  `vpi_chk_error`.
+  `cbStartOfSave`/`cbEndOfSave`); elsewhere both return 0 and report the error
+  through `vpi_chk_error`. `vpi_get(vpiSaveRestartID, NULL)` gives a new id for
+  the data and `vpi_get_str(vpiSaveRestartLocation, NULL)` the checkpoint's
+  name. A `cbStartOfRestart` or `cbEndOfRestart` callback registered before the
+  save is saved with its `user_data` and called again after a restore in a new
+  process, when the same library is loaded there.
 
 **Not implemented:** every routine of IEEE 1800-2017 clause 38 is declared in
 `include/vpi_user.h` and implemented as described above. The Clause 39
@@ -719,10 +732,10 @@ enable/disable/reset/kill/step/system operations of `vpi_control`, and the
 `vpiAssert*Covered` counts in `vpi_get` (see "Assertions" below;
 `detail.failExpr` and `detail.step` are NULL, and attempt metadata is not
 checkpointed so after `$restart` attempts in flight report the restore time
-as their start). System assertion callbacks (`cbAssertionSys*`), action/lock
+as their start). Per-assertion action/lock
 controls, immediate/deferred assertions, `vpi_get_assertion_info`, and the
-SystemVerilog thread, frame and class-object callback reasons of
-`sv_vpi_user.h` (`cbStartOfThread` … `cbEndOfObject`) are not implemented.
+SystemVerilog frame and class-object callback reasons of
+`sv_vpi_user.h` (up to `cbEndOfObject`) are not implemented.
 
 The six IEEE 1800 §40.5.3 coverage control operations (`vpiCoverageStart`,
 `vpiCoverageStop`, `vpiCoverageReset`, `vpiCoverageCheck`, `vpiCoverageMerge`,

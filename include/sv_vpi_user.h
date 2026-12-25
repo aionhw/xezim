@@ -240,6 +240,12 @@
 #define vpiCoverageMerge 754
 #define vpiCoverageSave  755
 
+/* Threads (§37.44, §38.36.1): vpi_iterate(vpiThread, frame or process scope),
+ * and the callbacks at a thread's start and end. */
+#define vpiThread        647
+#define cbStartOfThread  600
+#define cbEndOfThread    601
+
 #ifdef __cplusplus
 extern "C" {
 #endif

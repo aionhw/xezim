@@ -64,15 +64,60 @@ pub(super) const CB_PLI_ERROR: c_int = 28;
 pub(super) const CB_SIGNAL: c_int = 29;
 pub(super) const CB_NBA_SYNCH: c_int = 30;
 pub(super) const CB_AT_END_OF_SIM_TIME: c_int = 31;
+// Thread and assertion system reasons (Annex M, sv_vpi_user.h).
+pub(super) const CB_START_OF_THREAD: c_int = 600;
+pub(super) const CB_END_OF_THREAD: c_int = 601;
+pub(super) const CB_ASSERT_SYS_INITIALIZED: c_int = 615;
+pub(super) const CB_ASSERT_SYS_ON: c_int = 616;
+pub(super) const CB_ASSERT_SYS_OFF: c_int = 617;
+pub(super) const CB_ASSERT_SYS_END: c_int = 618;
+pub(super) const CB_ASSERT_SYS_RESET: c_int = 619;
+pub(super) const CB_ASSERT_SYS_KILL: c_int = 631;
+pub(super) const CB_ASSERT_SYS_ENABLE_PASS: c_int = 651;
+pub(super) const CB_ASSERT_SYS_ENABLE_FAIL: c_int = 652;
+pub(super) const CB_ASSERT_SYS_DISABLE_PASS: c_int = 653;
+pub(super) const CB_ASSERT_SYS_DISABLE_FAIL: c_int = 654;
+pub(super) const CB_ASSERT_SYS_ENABLE_NONVACUOUS: c_int = 655;
+pub(super) const CB_ASSERT_SYS_DISABLE_VACUOUS: c_int = 656;
+pub(super) const CB_ASSERT_SYS_LOCK: c_int = 659;
+pub(super) const CB_ASSERT_SYS_UNLOCK: c_int = 660;
 
 /// `vpi_get(vpiType)` of a callback handle.
 pub(super) const VPI_CALLBACK: c_int = 107;
 /// `vpi_control` operation (§38.14) beyond the three in `vpi::`.
 const SET_INTERACTIVE_SCOPE: c_int = 69;
 
+/// Number of `VpiCbState::counts` slots.
+const SLOTS: usize = 35;
+
+/// Whether `r` is an assertion system callback (§39.4.1).
+const fn is_assert_sys(r: c_int) -> bool {
+    matches!(
+        r,
+        CB_ASSERT_SYS_INITIALIZED
+            ..=CB_ASSERT_SYS_RESET
+                | CB_ASSERT_SYS_KILL
+                | CB_ASSERT_SYS_ENABLE_PASS
+                ..=CB_ASSERT_SYS_DISABLE_VACUOUS
+                | CB_ASSERT_SYS_LOCK
+                | CB_ASSERT_SYS_UNLOCK
+    )
+}
+
+/// The `counts` index and mask bit of reason `r`: the reasons of vpi_user.h
+/// (1 to 31) have their own, the assertion system reasons share one.
+const fn slot(r: c_int) -> usize {
+    match r {
+        CB_START_OF_THREAD => 33,
+        CB_END_OF_THREAD => 34,
+        r if is_assert_sys(r) => 32,
+        r => r as usize,
+    }
+}
+
 /// `vpi_cb_mask` bit for reason `r`.
 pub(super) const fn m(r: c_int) -> u64 {
-    1u64 << r
+    1u64 << slot(r)
 }
 /// Release / deassign / disable notifications waiting for the next checkpoint.
 pub(super) const MASK_PENDING: u64 = 1u64 << 63;
@@ -130,6 +175,10 @@ enum CbTarget {
     /// cbStmt: statements executed by processes of this instance
     /// (design-relative path, "" for the top).
     Scope(String),
+    /// cbStmt: one statement of a procedure.
+    Stmt(vpi_stmts::StmtTarget),
+    /// cbStartOfThread / cbEndOfThread: one thread, or every thread.
+    Thread(Option<usize>),
     /// cbDisable: fires when a `disable` names one of `names` (leaf names of
     /// the enclosing named blocks and subroutines) and, for a `$systf` call,
     /// affects the process `pid` that made the call.
@@ -268,6 +317,15 @@ enum Pending {
     Disable { ids: Vec<u64> },
 }
 
+/// Live callbacks by `slot`.
+struct ReasonCounts([u32; SLOTS]);
+
+impl Default for ReasonCounts {
+    fn default() -> Self {
+        ReasonCounts([0; SLOTS])
+    }
+}
+
 /// All VPI callback state. Boxed on the simulator: untouched unless a VPI
 /// client registers callbacks.
 #[derive(Default)]
@@ -275,7 +333,11 @@ pub(super) struct VpiCbState {
     entries: HashMap<u64, VpiCbEntry>,
     pub(super) worker_requests: Arc<VpiCbRequests>,
     /// Live callbacks per reason, which `vpi_cb_mask` mirrors.
-    counts: [u32; 32],
+    counts: ReasonCounts,
+    /// The handle of each thread a callback was given, by process id.
+    pub(super) thread_handles: HashMap<usize, usize>,
+    /// The save or restart in progress (see `vpi_save.rs`).
+    pub(super) save: Box<vpi_save::VpiSaveState>,
     at_start: BTreeSet<(u64, u64)>,
     after_delay: BTreeSet<(u64, u64)>,
     nba: BTreeSet<(u64, u64)>,
@@ -305,6 +367,9 @@ pub(super) struct VpiCbState {
 
 impl Drop for VpiCbState {
     fn drop(&mut self) {
+        for &raw in self.thread_handles.values() {
+            VpiHandle::take_raw(std::ptr::with_exposed_provenance_mut(raw));
+        }
         for entry in self.entries.values() {
             if let Some(registration) = &entry.registration {
                 registration.retire();
@@ -351,13 +416,17 @@ impl VpiCbState {
 
     fn mask(&self) -> u64 {
         let mut m = 0u64;
-        for (r, &n) in self.counts.iter().enumerate() {
+        for (r, &n) in self.counts.0.iter().enumerate() {
             if n > 0 {
                 m |= 1u64 << r;
             }
         }
         if !self.pending.is_empty() {
             m |= MASK_PENDING;
+        }
+        // The end of a thread also frees its handle.
+        if !self.thread_handles.is_empty() {
+            m |= 1u64 << slot(CB_END_OF_THREAD);
         }
         m
     }
@@ -653,7 +722,7 @@ fn value_format_supported(format: c_int) -> bool {
 
 impl Simulator {
     /// Recompute `vpi_cb_mask` from the per-reason counts.
-    fn vpi_cb_sync_mask(&mut self) {
+    pub(super) fn vpi_cb_sync_mask(&mut self) {
         let previous = self.vpi_cb_mask;
         self.vpi_cb_mask = self.vpi_cb.mask();
         let pli_error = m(CB_PLI_ERROR);
@@ -666,7 +735,7 @@ impl Simulator {
     }
 
     fn vpi_cb_uncount(&mut self, reason: c_int) {
-        if let Some(n) = self.vpi_cb.counts.get_mut(reason as usize) {
+        if let Some(n) = self.vpi_cb.counts.0.get_mut(slot(reason)) {
             *n = n.saturating_sub(1);
         }
         self.vpi_cb_sync_mask();
@@ -691,7 +760,7 @@ impl Simulator {
             }
         }
         self.vpi_cb.entries.insert(id, e);
-        if let Some(n) = self.vpi_cb.counts.get_mut(reason as usize) {
+        if let Some(n) = self.vpi_cb.counts.0.get_mut(slot(reason)) {
             *n += 1;
         }
         self.vpi_cb_sync_mask();
@@ -725,7 +794,7 @@ impl Simulator {
             }
         }
         if e.live {
-            if let Some(n) = self.vpi_cb.counts.get_mut(e.reason as usize) {
+            if let Some(n) = self.vpi_cb.counts.0.get_mut(slot(e.reason)) {
                 *n = n.saturating_sub(1);
             }
         }
@@ -1505,10 +1574,15 @@ impl Simulator {
         }
         let sp = self as *mut Simulator;
         for id in self.vpi_cb.list(CB_STMT) {
-            let hit = matches!(
-                self.vpi_cb.entries.get(&id).map(|e| &e.target),
-                Some(CbTarget::Scope(s)) if *s == self.current_scope
-            );
+            let hit = match self.vpi_cb.entries.get(&id).map(|e| &e.target) {
+                Some(CbTarget::Scope(s)) => *s == self.current_scope,
+                // A subroutine's statements are none of a procedure's.
+                Some(CbTarget::Stmt(t)) => {
+                    t.is(stmt, &self.current_scope)
+                        && !self.m_scope_stack.iter().any(|s| s.starts_with(M_SUBR_MARK))
+                }
+                _ => false,
+            };
             if hit {
                 vpi_cb_invoke(sp, id, &Fire::NONE);
             }
@@ -1539,9 +1613,113 @@ impl Simulator {
     }
 
     /// cbEndOfCompile then cbStartOfSimulation, at the start of `simulate()`.
+    /// The assertion system initializes before cbStartOfSimulation and is on
+    /// from the start (§39.4.1), unless a routine called before then turned
+    /// it off.
     pub(super) fn vpi_start_of_simulation(&mut self) {
         self.vpi_fire_action(CB_END_OF_COMPILE, &Fire::NONE);
+        self.vpi_fire_assert_sys(CB_ASSERT_SYS_INITIALIZED);
+        if self.assert_ctl_system_on() {
+            self.vpi_fire_assert_sys(CB_ASSERT_SYS_ON);
+        }
         self.vpi_fire_action(CB_START_OF_SIMULATION, &Fire::NONE);
+        if self.vpi_cb_mask & m(CB_START_OF_THREAD) != 0 {
+            self.vpi_static_threads_started();
+        }
+    }
+
+    /// Fire the callbacks of a reason that carries no data.
+    pub(super) fn vpi_fire_plain(&mut self, reason: c_int) {
+        self.vpi_fire_action(reason, &Fire::NONE);
+    }
+
+    /// The registered restart callbacks as (reason, routine, user_data).
+    pub(super) fn vpi_restart_cbs(&self) -> Vec<(c_int, usize, usize)> {
+        [CB_START_OF_RESTART, CB_END_OF_RESTART]
+            .into_iter()
+            .flat_map(|reason| self.vpi_cb.list(reason))
+            .filter_map(|id| self.vpi_cb.entries.get(&id))
+            .filter(|e| e.registration.as_ref().is_none_or(|r| r.active()))
+            .map(|e| (e.reason, e.rtn, e.user_data))
+            .collect()
+    }
+
+    /// Register a restart callback a checkpoint holds.
+    pub(super) fn vpi_add_restart_cb(&mut self, reason: c_int, rtn: usize, user_data: usize) {
+        let id = self.vpi_cb.worker_requests.next_id();
+        self.vpi_cb_insert(
+            id,
+            VpiCbEntry {
+                reason,
+                rtn,
+                user_data,
+                obj: 0,
+                reg_time: None,
+                reg_value_format: None,
+                reg_index: 0,
+                time_type: vpi::SIM_TIME,
+                value_format: vpi::SUPPRESS_VAL,
+                ticks_per_unit: 1.0,
+                due: 0,
+                target: CbTarget::None,
+                live: true,
+                one_shot: false,
+                internal: false,
+                handle: 0,
+                registration: None,
+            },
+        );
+    }
+
+    /// §38.36.3: a restart removes every callback except cbStartOfRestart
+    /// and cbEndOfRestart.
+    pub(super) fn vpi_remove_cbs_for_restart(&mut self) {
+        self.vpi_drain_worker_cb_requests();
+        let mut ids: Vec<u64> = self
+            .vpi_cb
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                !e.internal && !matches!(e.reason, CB_START_OF_RESTART | CB_END_OF_RESTART)
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        ids.sort_unstable();
+        for id in ids {
+            self.vpi_cb_delete(id);
+        }
+        self.vpi_cb.pending.clear();
+        self.vpi_cb_sync_mask();
+        self.vpi_assert_remove_all_cbs();
+    }
+
+    /// An assertion system callback (§39.4.1). None follows
+    /// cbAssertionSysEnd.
+    pub(super) fn vpi_fire_assert_sys(&mut self, reason: c_int) {
+        if !self.vpi_assert_ended() {
+            self.vpi_fire_action(reason, &Fire::NONE);
+        }
+    }
+
+    /// Whether a callback of the thread reason `reason` applies to `pid`.
+    pub(super) fn vpi_cb_wants_thread(&mut self, reason: c_int, pid: usize) -> bool {
+        self.vpi_drain_worker_cb_requests();
+        self.vpi_cb.list(reason).iter().any(|id| {
+            matches!(self.vpi_cb.entries.get(id).map(|e| &e.target),
+                Some(CbTarget::Thread(t)) if t.is_none_or(|t| t == pid))
+        })
+    }
+
+    /// Run the callbacks of `reason` that apply to thread `pid`.
+    pub(super) fn vpi_fire_thread(&mut self, reason: c_int, pid: usize, obj: *mut c_void) {
+        let sp = self as *mut Simulator;
+        for id in self.vpi_cb.list(reason) {
+            let hit = matches!(self.vpi_cb.entries.get(&id).map(|e| &e.target),
+                Some(CbTarget::Thread(t)) if t.is_none_or(|t| t == pid));
+            if hit {
+                vpi_cb_invoke(sp, id, &Fire { obj, ..Fire::NONE });
+            }
+        }
     }
 
     /// After the event loop: cbEnterInteractive when `$stop` ended the run,
@@ -1551,6 +1729,7 @@ impl Simulator {
             self.vpi_fire_action(CB_ENTER_INTERACTIVE, &Fire::NONE);
         }
         self.vpi_fire_action(CB_END_OF_SIMULATION, &Fire::NONE);
+        self.vpi_fire_assert_sys(CB_ASSERT_SYS_END);
     }
 
     /// `$stop` (or `vpi_control(vpiStop)`) executed.
@@ -1852,6 +2031,25 @@ fn prepare_callback(
             }
             entry.value_format = format;
         }
+        CB_START_OF_THREAD | CB_END_OF_THREAD => {
+            entry.target = match object {
+                None => CbTarget::Thread(None),
+                Some(h) if h.kind == VpiKind::Thread && reason == CB_END_OF_THREAD => {
+                    CbTarget::Thread(Some(h.signal_id))
+                }
+                Some(_) if reason == CB_END_OF_THREAD => {
+                    return Err("obj must be a thread, or NULL for every thread".into());
+                }
+                Some(_) => return Err("obj must be NULL: it reports every new thread".into()),
+            };
+            entry.time_type = callback_event_time_type(time)?;
+        }
+        r if is_assert_sys(r) => {
+            entry.time_type = match time.map(|t| t.type_) {
+                Some(vpi::SCALED_REAL_TIME) => vpi::SCALED_REAL_TIME,
+                _ => vpi::SIM_TIME,
+            };
+        }
         CB_END_OF_COMPILE
         | CB_START_OF_SIMULATION
         | CB_END_OF_SIMULATION
@@ -1984,22 +2182,24 @@ pub unsafe extern "C" fn vpi_register_cb(cb_p: *mut s_cb_data) -> *mut c_void {
                     e.value_format = fmt;
                 }
                 CB_STMT => {
-                    let h = obj_h.as_deref().ok_or("cbStmt needs a scope obj")?;
-                    if h.kind != VpiKind::Module {
-                        return Err(
-                            "cbStmt needs a module (scope) obj; xezim has no statement objects".into(),
-                        );
-                    }
-                    let scope = if h.inst_idx < 0 {
-                        String::new()
+                    let h = obj_h
+                        .as_deref()
+                        .ok_or("cbStmt needs a statement or module obj")?;
+                    e.target = if h.kind != VpiKind::Module {
+                        vpi_stmts::stmt_target(sim, h)
+                            .map(CbTarget::Stmt)
+                            .ok_or("cbStmt needs a statement or module obj")?
+                    } else if h.inst_idx < 0 {
+                        CbTarget::Scope(String::new())
                     } else {
-                        sim.module
-                            .instances
-                            .get(h.inst_idx as usize)
-                            .map(|i| i.path.to_string())
-                            .unwrap_or_default()
+                        CbTarget::Scope(
+                            sim.module
+                                .instances
+                                .get(h.inst_idx as usize)
+                                .map(|i| i.path.to_string())
+                                .unwrap_or_default(),
+                        )
                     };
-                    e.target = CbTarget::Scope(scope);
                     e.time_type = callback_event_time_type(reg_time)?;
                 }
                 CB_DISABLE => {

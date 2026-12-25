@@ -137,3 +137,6 @@ mod vpi_put_through_assign;
 mod vpi_put_batch;
 
 mod ch6_strings;
+mod vpi_save_restart;
+mod vpi_statements;
+mod vpi_thread_callbacks;

@@ -1046,6 +1046,9 @@ pub use vpi_value::{vpi_get_value, vpi_put_value};
 mod vpi_assert;
 mod vpi_cb;
 mod vpi_model;
+mod vpi_save;
+mod vpi_stmts;
+mod vpi_threads;
 use assert_ctl::{AssertCtl, CtlIdent, CtlSite};
 pub use control::set_control;
 pub use checkpoint::{

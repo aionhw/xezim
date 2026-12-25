@@ -189,6 +189,9 @@ impl Simulator {
         let mut to_kill: HashSet<usize> = HashSet::default();
         to_kill.insert(pid);
         to_kill.extend(self.collect_fork_descendants(pid));
+        if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_END_OF_THREAD) != 0 {
+            self.vpi_threads_ended(to_kill.iter().copied());
+        }
         for &p in &to_kill {
             if !self.finished_pids.contains(&p) {
                 self.killed_pids.insert(p);
@@ -801,6 +804,9 @@ impl Simulator {
     pub(super) fn child_finished(&mut self, child_pid: usize) {
         if is_intra_nba_pid(child_pid) {
             return;
+        }
+        if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_END_OF_THREAD) != 0 {
+            self.vpi_threads_ended([child_pid]);
         }
         self.release_fork_process_metadata(child_pid);
         self.release_resume_markers(child_pid);

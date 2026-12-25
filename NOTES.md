@@ -136,6 +136,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (part-select assignments and gates): they changed at once (§30.4).
 - Use the larger of a module path delay and the distributed delays inside the
   module, instead of their sum (§30.6).
+- Call VPI callbacks at the start and end of a thread, for the assertion system
+  controls, and around a save and a restart, with `vpi_put_data` and
+  `vpi_get_data` (§38.36, §39.4.1, §37.44). `vpi_iterate(vpiStmt, ...)` gives
+  statement handles, which `cbStmt` accepts (§37.60, §38.36.1.1).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

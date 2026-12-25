@@ -200,7 +200,7 @@ fn sim_time(t: u64) -> s_vpi_time {
 
 impl Simulator {
     /// The instance-relative path the control log names `r`'s scope by.
-    fn vpi_assert_rel_scope(&self, r: &AssertRef) -> String {
+    pub(super) fn vpi_assert_rel_scope(&self, r: &AssertRef) -> String {
         if self.root_is_multi_top() {
             r.scope.clone()
         } else {
@@ -531,6 +531,19 @@ impl Simulator {
         found
     }
 
+    /// Remove every assertion callback (a restart keeps none, §38.36.3).
+    pub(super) fn vpi_assert_remove_all_cbs(&mut self) {
+        for t in &mut self.vpi_assert.targets {
+            t.cbs.clear();
+        }
+        self.vpi_assert_on = false;
+    }
+
+    /// Whether vpiAssertionSysEnd has ended the assertion system.
+    pub(super) fn vpi_assert_ended(&self) -> bool {
+        self.vpi_assert.ended
+    }
+
     fn vpi_assert_control(
         &mut self,
         op: c_int,
@@ -577,6 +590,7 @@ impl Simulator {
                 // Clause 39.5: the step callbacks are removed.
                 self.vpi_assert.step_enabled.clear();
                 self.vpi_assert.step_any = false;
+                self.vpi_fire_assert_sys(vpi_cb::CB_ASSERT_SYS_RESET);
                 return Ok(());
             }
             // §39.5.1: kill pending attempts and disable new attempts,
@@ -587,7 +601,7 @@ impl Simulator {
             }
             OP_SYS_END => {
                 // §39.5.1: ending the system discards every pending attempt.
-                self.assert_ctl_vpi(assert_ctl::CTL_UNLOCK, None, 15, 7);
+                self.assert_ctl_quiet(assert_ctl::CTL_UNLOCK);
                 for i in 0..self.sva_sites.len() {
                     // §16.13.6: a sequence's end-point site is no assertion.
                     if self.sva_sites[i].seq_endpoint.is_some()
@@ -597,7 +611,8 @@ impl Simulator {
                     }
                     self.vpi_assert_kill_site(i, None);
                 }
-                self.assert_ctl_vpi(assert_ctl::CTL_OFF, None, 15, 7);
+                self.assert_ctl_quiet(assert_ctl::CTL_OFF);
+                self.vpi_fire_assert_sys(vpi_cb::CB_ASSERT_SYS_END);
                 // Clause 39.5: all the callbacks are removed.
                 for t in &mut self.vpi_assert.targets {
                     t.cbs.clear();

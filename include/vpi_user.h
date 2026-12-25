@@ -14,10 +14,9 @@
  * declared here: a call to one is a compile error, which is the loud
  * failure we want, rather than a link-time surprise or a stub that
  * silently returns nothing. Every routine of IEEE 1800-2017 clause 38 is
- * declared; vpi_get_data / vpi_put_data are defined but always fail,
- * because xezim has no $save / $restart (see their declarations). The
- * SystemVerilog thread, frame and class-object callback reasons
- * (cbStartOfThread..cbEndOfObject) are rejected by vpi_register_cb.
+ * declared. Of the SystemVerilog callback reasons cbStartOfThread ..
+ * cbEndOfObject (sv_vpi_user.h) vpi_register_cb accepts the start and the
+ * end of a thread, and rejects the frame and class-object ones.
  *
  * A VPI module is loaded with `--vpi-lib <so>` (or `-m`), after which its
  * `vlog_startup_routines` run once, before simulation. VPI is also callable
@@ -62,6 +61,7 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiRealVar            47   /* real variable */
 #define vpiReg                48   /* scalar or vector reg (4-state) */
 #define vpiRegBit             49
+#define vpiActive             49   /* property: a thread is still running */
 #define vpiSchedEvent         53   /* a vpi_put_value event */
 #define vpiTimeVar            63
 
@@ -204,7 +204,32 @@ typedef PLI_UINT32 *vpiHandle;
 #define vpiTchkNotifier       87
 #define vpiTchkRefTerm        88
 #define vpiExpr              102
-#define vpiStmt              104   /* a process's statement, when it is a named block */
+#define vpiStmt              104   /* the statement of a process, loop, if or timing control;
+                                    * iterated, the statements of a block */
+#define vpiElseStmt           73
+/* Statement types (§37.60); vpiSysTaskCall, vpiNamedBegin and vpiNamedFork
+ * are with the object types above. */
+#define vpiAssignStmt          2
+#define vpiAssignment          3
+#define vpiBegin               4
+#define vpiCase                5
+#define vpiDeassign            9
+#define vpiDelayControl       11
+#define vpiDisable            12
+#define vpiEventControl       13
+#define vpiEventStmt          14
+#define vpiFor                15
+#define vpiForce              16
+#define vpiForever            17
+#define vpiFork               18
+#define vpiIf                 22
+#define vpiIfElse             23
+#define vpiNullStmt           38
+#define vpiRelease            50
+#define vpiRepeat             51
+#define vpiTaskCall           60
+#define vpiWait               69
+#define vpiWhile              70
 
 /* One-to-many relations (vpi_iterate). */
 #define vpiBit                90   /* bits of a vector port, net or variable */
@@ -406,14 +431,14 @@ typedef PLI_UINT32 *vpiHandle;
 #define cbEndOfSimulation     12
 #define cbError               13
 #define cbTchkViolation       14
-#define cbStartOfSave         15   /* accepted, never fires: no save/restart */
-#define cbEndOfSave           16   /* accepted, never fires */
-#define cbStartOfRestart      17   /* accepted, never fires */
-#define cbEndOfRestart        18   /* accepted, never fires */
+#define cbStartOfSave         15   /* $save, or a checkpoint of the command line */
+#define cbEndOfSave           16
+#define cbStartOfRestart      17
+#define cbEndOfRestart        18
 #define cbStartOfReset        19   /* accepted, never fires: no $reset */
-#define cbEndOfReset          20   /* accepted, never fires */
+#define cbEndOfReset          20
 #define cbEnterInteractive    21   /* $stop / vpi_control(vpiStop) */
-#define cbExitInteractive     22   /* accepted, never fires */
+#define cbExitInteractive     22
 #define cbInteractiveScopeChange 23 /* vpi_control(vpiSetInteractiveScope) */
 #define cbUnresolvedSystf     24
 #define cbAssign              25
@@ -904,11 +929,15 @@ void vpi_put_delays(vpiHandle object, p_vpi_delay delay_p);
 
 /* --- Save / restart (IEEE 1800-2017 sections 38.9, 38.31) -------------- */
 
-/* The standard allows these only from cbStartOfSave / cbEndOfSave (put) and
- * cbStartOfRestart / cbEndOfRestart (get) callbacks. xezim has no $save or
- * $restart, so those callbacks never fire and both routines always fail:
- * they return 0 (no bytes transferred) and report the error through
- * vpi_chk_error. */
+/* Data kept in the file $save writes. vpi_get(vpiSaveRestartID, NULL) gives a
+ * new id; vpi_put_data appends to an id's data from cbStartOfSave and
+ * cbEndOfSave callbacks, and vpi_get_data reads it back in order from
+ * cbStartOfRestart and cbEndOfRestart callbacks. A restart removes every
+ * other callback. vpi_get_str(vpiSaveRestartLocation, NULL) names the file
+ * during a save or restart. Elsewhere both routines return 0 (no bytes
+ * transferred) and report the error through vpi_chk_error. */
+#define vpiSaveRestartID        62
+#define vpiSaveRestartLocation  63
 PLI_INT32 vpi_get_data(PLI_INT32 id, PLI_BYTE8 *dataLoc, PLI_INT32 numOfBytes);
 PLI_INT32 vpi_put_data(PLI_INT32 id, PLI_BYTE8 *dataLoc, PLI_INT32 numOfBytes);
 

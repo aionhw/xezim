@@ -302,6 +302,8 @@ impl Simulator {
         if !self.forced_signals.is_empty()
             || !self.forced_names.is_empty()
             || !self.active_force_exprs.is_empty()
+            // §38.36.1: a compiled loop reports none of its statements.
+            || self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_STMT) != 0
         {
             return false;
         }

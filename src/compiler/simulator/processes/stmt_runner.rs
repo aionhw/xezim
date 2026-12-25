@@ -2174,6 +2174,9 @@ impl Simulator {
                 if let Some(nm) = block_name {
                     self.register_named_fork(&nm.name, &child_pids);
                 }
+                if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_START_OF_THREAD) != 0 {
+                    self.vpi_threads_started(child_pids.iter().copied());
+                }
 
                 // An empty fork (or one whose only items were declarations)
                 // has nothing to wait for and completes at once, whatever the
