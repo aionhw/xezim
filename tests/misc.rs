@@ -110,6 +110,8 @@ mod compiled_delayed_nba;
 mod jit_real_blocks;
 #[path = "misc/jit_shared_bodies.rs"]
 mod jit_shared_bodies;
+#[path = "misc/ts_native_bodies.rs"]
+mod ts_native_bodies;
 #[path = "misc/compiled_realtime_expr.rs"]
 mod compiled_realtime_expr;
 #[path = "misc/compiled_timed_loop.rs"]

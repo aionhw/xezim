@@ -40,6 +40,7 @@ fn run(src: &str, env: &[(&str, &str)]) -> (String, String) {
         "XEZIM_AOT",
         "XEZIM_JIT_VERBOSE",
         "XEZIM_JIT_HOT",
+        "XEZIM_TS_JIT",
     ] {
         cmd.env_remove(v);
     }
@@ -662,7 +663,10 @@ endmodule
             assert!(last.is_none(), "no block wakes 64 times:\n{log}");
         } else {
             let last = last.unwrap_or_else(|| panic!("no batch:\n{log}"));
-            assert!(last.contains("(total 2 of 3 in "), "{log}");
+            // The edge block with the real NBA compiles and the 128-bit one
+            // is refused. The real comb entry runs on the two-state executor
+            // (real arithmetic lowers there), so it never reaches the queue.
+            assert!(last.contains("(total 1 of 2 in "), "{log}");
         }
     }
 }

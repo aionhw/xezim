@@ -93,6 +93,7 @@ fn run(env: &[(&str, &str)]) -> (String, String) {
         "XEZIM_JIT_SHARE",
         "XEZIM_JIT_VERBOSE",
         "XEZIM_AOT",
+        "XEZIM_TS_JIT",
     ] {
         cmd.env_remove(v);
     }
