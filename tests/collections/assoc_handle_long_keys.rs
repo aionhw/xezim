@@ -3,8 +3,7 @@
 //! key's size. The key was first taken as an array index, so the store was
 //! dropped when the key did not fit 64 bits: a string over 8 characters, or a
 //! wide integral value (issue #2657). An index that does not fit still selects
-//! nothing in an array that has an index (§7.4.5, §11.5.1). the reference run
-//! prints the expected lines of the keyed stores.
+//! nothing in an array that has an index (§7.4.5, §11.5.1).
 
 use std::process::Command;
 

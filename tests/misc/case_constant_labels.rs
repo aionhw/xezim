@@ -4,7 +4,7 @@
 //! A `case` of constant labels reads a lookup table when every arm assigns a
 //! constant to one variable, and otherwise jumps through a table. The lookup
 //! kept the last of two items with one label and 64 bits of the selector, and
-//! both read `'1` as 1. the reference run prints the same values.
+//! both read `'1` as 1.
 
 use xezim::simulate;
 

@@ -242,8 +242,8 @@ impl Simulator {
     /// is tiny, so the trials ran out on a set with solutions. Each randc
     /// variable is held to the values still unused in its cycle (an `inside`
     /// item in a synthesized block, which also keeps the solve out of the CSP
-    /// cache) and the set goes to the joint solver; without a solution so,
-    /// the cycles start again and the set is solved over the full domains.
+    /// cache). If those restrictions conflict, retain each one compatible
+    /// with the previously retained limits.
     /// The values found are recorded in their cycles as a draw would record
     /// them. Returns whether the solve succeeded; on failure every cycle is
     /// as it was.
@@ -301,47 +301,52 @@ impl Simulator {
             return false;
         }
         self.randc_rollback_all();
-        for restart in [false, true] {
-            let mut items: Vec<ConstraintItem> = Vec::new();
-            if !restart {
-                for ((n, _, _), dom) in randc.iter().zip(&domains) {
-                    let used = self.randc_used.get(&(handle, n.clone()));
-                    let avail: Vec<u64> = dom
-                        .iter()
-                        .copied()
-                        .filter(|v| used.is_none_or(|u| !u.contains(v)))
-                        .collect();
-                    // An exhausted cycle starts again with this draw.
-                    if avail.is_empty() || avail.len() == dom.len() {
-                        continue;
-                    }
-                    let mut range: Vec<ConstraintRange> = Vec::new();
-                    let mut i = 0;
-                    while i < avail.len() {
-                        let mut j = i;
-                        while j + 1 < avail.len() && avail[j + 1] == avail[j] + 1 {
-                            j += 1;
-                        }
-                        range.push(if i == j {
-                            ConstraintRange::Value(lit(avail[i]))
-                        } else {
-                            ConstraintRange::Range {
-                                lo: lit(avail[i]),
-                                hi: lit(avail[j]),
-                            }
-                        });
-                        i = j + 1;
-                    }
-                    items.push(ConstraintItem::Inside {
-                        expr: ident(n),
-                        range,
-                        is_dist: false,
-                        dist_weights: Vec::new(),
-                        span,
-                    });
-                }
+        let mut limits = Vec::new();
+        for ((n, _, _), dom) in randc.iter().zip(&domains) {
+            let used = self.randc_used.get(&(handle, n.clone()));
+            let avail: Vec<u64> = dom
+                .iter()
+                .copied()
+                .filter(|v| used.is_none_or(|u| !u.contains(v)))
+                .collect();
+            // An exhausted cycle starts again with this draw.
+            if avail.is_empty() || avail.len() == dom.len() {
+                continue;
             }
-            let restricted = !items.is_empty();
+            let mut range: Vec<ConstraintRange> = Vec::new();
+            let mut i = 0;
+            while i < avail.len() {
+                let mut j = i;
+                while j + 1 < avail.len() && avail[j + 1] == avail[j] + 1 {
+                    j += 1;
+                }
+                range.push(if i == j {
+                    ConstraintRange::Value(lit(avail[i]))
+                } else {
+                    ConstraintRange::Range {
+                        lo: lit(avail[i]),
+                        hi: lit(avail[j]),
+                    }
+                });
+                i = j + 1;
+            }
+            limits.push(ConstraintItem::Inside {
+                expr: ident(n),
+                range,
+                is_dist: false,
+                dist_weights: Vec::new(),
+                span,
+            });
+        }
+        // Try all limits together first. If they conflict, rebuild a
+        // feasible set one limit at a time so independent fields keep
+        // their cycles. Each probe is rolled back before the next one.
+        let mut items = limits.clone();
+        for pass in 0..=limits.len() + 1 {
+            let probe = (1..=limits.len()).contains(&pass);
+            if probe {
+                items.push(limits[pass - 1].clone());
+            }
             let mut cons = constraints.to_vec();
             let mut depth = constraint_depth.to_vec();
             cons.push(ClassConstraint {
@@ -352,7 +357,7 @@ impl Simulator {
                     name: "__randc_cycle__".to_string(),
                     span,
                 },
-                items,
+                items: items.clone(),
                 span,
             });
             depth.push(0);
@@ -373,7 +378,8 @@ impl Simulator {
                 true,
                 &[],
             );
-            if matches!(out, rand_csp::CspOutcome::Sat) && !self.randomize_budget_exhausted {
+            let sat = matches!(out, rand_csp::CspOutcome::Sat);
+            if sat && !probe && !self.randomize_budget_exhausted {
                 for (n, w, _) in randc {
                     let Some(v) = self
                         .heap
@@ -399,9 +405,16 @@ impl Simulator {
             if let (Some(p), Some(Some(inst))) = (saved.as_ref(), self.heap.get_mut(handle)) {
                 inst.restore_props(p);
             }
-            // Unrestricted already: starting the cycles again changes nothing.
-            if !restricted || matches!(out, rand_csp::CspOutcome::NotApplicable) {
+            if self.randomize_budget_exhausted || matches!(out, rand_csp::CspOutcome::NotApplicable) {
                 return false;
+            }
+            if pass == 0 {
+                if limits.is_empty() {
+                    return false;
+                }
+                items.clear();
+            } else if probe && !sat {
+                items.pop();
             }
         }
         false

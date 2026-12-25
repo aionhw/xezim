@@ -183,7 +183,7 @@ impl<'a> BytecodeCompiler<'a> {
         qual: Option<QualKind>,
         stmt_span: crate::ast::Span,
     ) -> bool {
-        if self.expr_signedness(expr) != Some(false) || self.expr_max_width(expr) > 64 {
+        if self.expr_signedness(expr) != Some(false) || !(1..=64).contains(&self.expr_max_width(expr)) {
             return false;
         }
         // Bisect knobs (mirrors XEZIM_CAST_COMPILE_LIMIT): OFF disables the

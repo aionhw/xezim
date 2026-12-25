@@ -41,3 +41,27 @@ endmodule
     .collect();
     assert_eq!(out, ["R 0 0 0 3"]);
 }
+
+#[test]
+fn a_short_coupled_cycle_preserves_independent_values() {
+    let sim = simulate(r#"
+class K;
+  randc bit [2:0] a, b;
+  randc bit [3:0] c;
+  constraint rule1 { a == b; b < 3; }
+endclass
+module top;
+  initial begin
+    K k = new;
+    bit seen[int];
+    for (int i=0; i<16; i++) begin
+      if (!k.randomize() || k.a != k.b || k.b >= 3) $display("bad");
+      seen[k.c] = 1;
+    end
+    $display("distinct %0d", seen.num());
+  end
+endmodule
+"#, 1000).expect("simulate");
+    let lines: Vec<_> = sim.output.iter().map(|l| l.message.as_str()).collect();
+    assert_eq!(lines, ["distinct 16"]);
+}

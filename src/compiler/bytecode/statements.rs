@@ -1521,7 +1521,7 @@ impl<'a> BytecodeCompiler<'a> {
                 // The lookup reads 64 bits of the selector.
                 if sel_w.is_none() && matches!(kind, crate::ast::stmt::CaseKind::Case) {
                     if case_unsigned
-                        && self.expr_max_width(expr) <= 64
+                        && (1..=64).contains(&self.expr_max_width(expr))
                         && !matches!(qual, Some(QualKind::Unique | QualKind::Unique0))
                         && let Some((lhs, table, default, res_w)) = self.case_lut_shape(items)
                     {

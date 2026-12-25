@@ -1,8 +1,7 @@
 //! §6.11.3, §7.4.2, §11.8.1: an element of a signed array is signed, so it is
 //! sign-extended in a wider signed expression. The cells started without their
 //! sign, which a store in the two-state executor leaves as it is, so `m[1] * b`
-//! was unsigned until another kind of write reached `m[1]`. Icarus Verilog 13.0
-//! and the reference run print the same values.
+//! was unsigned until another kind of write reached `m[1]`.
 
 use xezim::simulate;
 

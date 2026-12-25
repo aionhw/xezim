@@ -86,3 +86,20 @@ endmodule
         ]
     );
 }
+
+#[test]
+fn reject_a_partial_selected_row() {
+    let src = r#"
+module top;
+  int q[$][4];
+  task automatic setval(inout int a[2]); a[0]=9; endtask
+  initial begin
+    int row[4] = '{1,2,3,4};
+    q.push_back(row);
+    setval(q[0]);
+  end
+endmodule
+"#;
+    let err = simulate(src, 100).err().expect("reject unequal row lengths");
+    assert!(err.contains("incompatible"), "{err}");
+}

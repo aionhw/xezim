@@ -3267,7 +3267,7 @@ impl Simulator {
         }
         let declared = self.declared_fixed_dims(dims)?;
         let cells = declared.iter().try_fold(1usize, |acc, &(l, r)| {
-            acc.checked_mul(usize::try_from((l - r).abs() + 1).ok()?)
+            acc.checked_mul(usize::try_from(l.abs_diff(r).checked_add(1)?).ok()?)
         })?;
         if cells > 1 << 20 {
             return None;
@@ -3282,10 +3282,15 @@ impl Simulator {
         let frozen = self.freeze_conditional_path(&chain, true);
         let elem_su = self.unpacked_struct_of(&port.data_type);
         for base in self.selected_actual_bases(&frozen) {
-            let actual_suffixes = self
-                .selected_actual_suffixes(&base, declared.len())
-                .filter(|s| s.len() == formal_suffixes.len())
-                .unwrap_or_else(|| formal_suffixes.clone());
+            let actual_suffixes = match self.selected_actual_suffixes(&base, &declared) {
+                Some(s) if s.is_empty() => {
+                    self.emit_severity_text("Error", &format!("incompatible unpacked dimensions for {base}"));
+                    self.abort_run();
+                    return None;
+                }
+                Some(s) => s,
+                None => formal_suffixes.clone(),
+            };
             // The candidate is the actual's storage only if every element
             // is there; a same-spelled name in another scope, or a partial
             // overlap, is not.
@@ -3412,11 +3417,15 @@ impl Simulator {
     /// row's fixed dimensions, or a struct member's declared dimensions.
     /// `None` when they are not, and the formal's own order is used (the
     /// actual and formal then share bounds, as in the common case).
-    fn selected_actual_suffixes(&mut self, base: &str, rank: usize) -> Option<Vec<String>> {
+    /// An empty list denotes a known mismatch (fixed dimensions are nonempty).
+    fn selected_actual_suffixes(&mut self, base: &str, formal: &[(i64, i64)]) -> Option<Vec<String>> {
+        let rank = formal.len();
+        let compatible = |bounds: &[(i64, i64)]| {
+            bounds.len() == rank && bounds.iter().zip(formal).all(|(&(a,b), &(l,r))| a.abs_diff(b) == l.abs_diff(r))
+        };
         if let Some((shape, depth)) = self.coll_shape_at(base) {
             let row = shape.dims.get(depth..)?;
-            if row.len() == rank
-                && row.iter().all(|d| matches!(d, Dim::Fixed(Some(_))))
+            if row.iter().all(|d| matches!(d, Dim::Fixed(Some(_))))
             {
                 let bounds: Vec<(i64, i64)> = row
                     .iter()
@@ -3425,6 +3434,9 @@ impl Simulator {
                         _ => unreachable!(),
                     })
                     .collect();
+                if !compatible(&bounds) {
+                    return Some(Vec::new());
+                }
                 // Direction lives on the root's declared dimensions.
                 let root = base.split('[').next().unwrap_or(base);
                 let descending = match self.unpacked_decl_dims_of(root) {
@@ -3438,8 +3450,11 @@ impl Simulator {
         }
         if let Some((_, member_dims, applied)) = self.struct_member_path_decl(base) {
             let rest = member_dims.get(applied..)?;
-            if rest.len() == rank {
+            {
                 let declared = self.declared_fixed_dims(rest)?;
+                if !compatible(&declared) {
+                    return Some(Vec::new());
+                }
                 let bounds: Vec<(i64, i64)> = declared
                     .iter()
                     .map(|&(l, r)| (l.min(r), l.max(r)))
