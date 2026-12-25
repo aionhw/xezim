@@ -203,6 +203,33 @@ pub fn check(name: &str, src: &str, top: &str, order: Order, expected: &[&str], 
     compare(name, actual, order, expected, skip);
 }
 
+/// Like `check`, but also require that the run reported no errors: a
+/// fixture whose expected lines are right while a spurious diagnostic is
+/// counted (a fatal that clamps and continues) must still fail.
+pub fn check_no_error(
+    name: &str,
+    src: &str,
+    top: &str,
+    order: Order,
+    expected: &[&str],
+    skip: &[&str],
+) {
+    let sim = simulate(src, top).unwrap_or_else(|e| panic!("{name}: simulate failed: {e}"));
+    let text = sim
+        .output
+        .iter()
+        .map(|o| o.message.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        sim.error_count, 0,
+        "{name}: expected no run-time errors, got {}\n{text}",
+        sim.error_count
+    );
+    let actual = extract(sim.output.iter().map(|o| o.message.as_str()));
+    compare(name, actual, order, expected, skip);
+}
+
 /// Run `src` through the command-line binary in a fresh temporary
 /// directory, as the DPI/VPI tests in `tests/strings/` do. `setup` prepares
 /// the directory and returns extra command-line arguments.

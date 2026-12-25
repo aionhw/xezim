@@ -4071,7 +4071,7 @@ impl Simulator {
                 if !self.module.classes.contains_key(&base) {
                     return None;
                 }
-                let saved = self.current_spec.replace((base.clone(), sig));
+                let saved = self.current_spec.replace((base.clone(), sig.clone()));
                 let bound = self.class_spec_value_params().unwrap_or_default();
                 self.current_spec = saved;
                 super::elaborate::class_scope_typedef_width(
@@ -4081,6 +4081,19 @@ impl Simulator {
                     leaf,
                     &self.module,
                 )
+                .or_else(|| {
+                    // §8.25: `C#(bit[7:0])::T` — the leaf is a TYPE
+                    // parameter of the specialized class, sized by
+                    // its binding in this specialization.
+                    if !links.is_empty() {
+                        return None;
+                    }
+                    let concrete =
+                        self.resolve_type_param_with(leaf, &Some((base, sig)))?;
+                    atom_type_keyword_width(&concrete)
+                        .or_else(|| vector_fragment_width(&concrete))
+                        .or_else(|| self.module.typedefs.get(&concrete).copied())
+                })
             }
             ExprKind::Ident(h)
                 if h.path.len() == 1

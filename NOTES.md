@@ -19,6 +19,12 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A streaming concatenation whose slice size is a type (`{<<bit{a}}`,
+  `{<<bit[3:0]{a}}`, `{<<nib_t{a}}`) slices at the number of bits in that
+  type (§11.4.14). It was read as the value 0, so each use reported "Zero or
+  negative slice size is not allowed" and clamped to a 1-bit slice — one
+  spurious error per `uvm_field_int` field on UVM pack/unpack, and silently
+  bit-reversed results for wider types.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as

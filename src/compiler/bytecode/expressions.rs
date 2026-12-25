@@ -2604,8 +2604,44 @@ impl<'a> BytecodeCompiler<'a> {
                     return Some(src);
                 }
                 // `{<<N{…}}`: N must be a constant to know the chunking.
+                // §11.4.14: N may instead be a simple_type, sized by
+                // the type's bit width — and a member/qualified name
+                // (`obj.N`, `p::N`) may be a value that shares its
+                // leaf with a typedef, which the constant folder
+                // would size as that typedef. Only a plain constant
+                // expression folds here; every other spelling keeps
+                // the AST path, which resolves type vs value.
+                fn slice_foldable(e: &Expression) -> bool {
+                    match &e.kind {
+                        ExprKind::Number(_) => true,
+                        ExprKind::Ident(h) => {
+                            h.root.is_none()
+                                && h.path.len() == 1
+                                && h.path[0].selects.is_empty()
+                        }
+                        ExprKind::Paren(inner) => slice_foldable(inner),
+                        ExprKind::Unary { operand, .. } => slice_foldable(operand),
+                        ExprKind::Binary { left, right, .. } => {
+                            slice_foldable(left) && slice_foldable(right)
+                        }
+                        ExprKind::Conditional {
+                            condition,
+                            then_expr,
+                            else_expr,
+                        } => {
+                            slice_foldable(condition)
+                                && slice_foldable(then_expr)
+                                && slice_foldable(else_expr)
+                        }
+                        _ => false,
+                    }
+                }
                 let slice = match slice_size {
                     None => 1u32,
+                    Some(e) if !slice_foldable(e) => {
+                        self.bail("Stream_slice_nonconst");
+                        return None;
+                    }
                     Some(e) => match self.fold_select_i64(e) {
                         Some(n) if n > 0 && n <= i64::from(u32::MAX) => n as u32,
                         _ => {
