@@ -614,3 +614,55 @@ endmodule
         "const",
     );
 }
+
+#[test]
+fn multidim_and_type_param_elements_not_typed_as_element_class() {
+    // One index into a multi-dimensional collection still leaves a
+    // collection (§7.4.5), and a type-parameter element must not
+    // resolve to a global class of the same name (§8.25).
+    let o = out(r#"
+class fifo;
+  int id;
+  local function int size(); return 99; endfunction
+  function fifo pop_front(); return this; endfunction
+endclass
+class holder;
+  fifo qq[$][$];
+  function int n(); return qq[0].size(); endfunction
+  function int f();
+    fifo t;
+    t = new;
+    t.id = 7;
+    qq[0].push_back(t);
+    return qq[0].pop_front().id;
+  endfunction
+endclass
+class t; local int x; endclass
+class p; int x; endclass
+class box #(type t = p);
+  t items[$];
+  function int get(); return items[0].x; endfunction
+endclass
+class base #(type t = p); t item; endclass
+class ext #(type t = p) extends base #(t);
+  function int get(); return item.x; endfunction
+endclass
+module top;
+  initial begin
+    holder h;
+    box #(p) b;
+    ext #(p) e;
+    p v;
+    h = new;
+    b = new;
+    e = new;
+    v = new;
+    v.x = 5;
+    b.items.push_back(v);
+    e.item = v;
+    $display("A=%0d B=%0d C=%0d D=%0d", h.n(), h.f(), b.get(), e.get());
+  end
+endmodule
+"#);
+    assert!(o.contains("A=0 B=7 C=5 D=5"), "output:\n{o}");
+}
