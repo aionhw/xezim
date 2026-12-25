@@ -107,7 +107,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §38.36.3: CheckpointFile::vpi.
 // §20.16: Simulator::pla_calls.
 // §40.5.3: per-directive assertion coverage controls.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5a";
+// §40.5.3: assertion masks now override the enclosing scope in either direction.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5b";
 
 #[derive(Default)]
 struct Session {

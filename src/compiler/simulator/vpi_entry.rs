@@ -2543,9 +2543,12 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
         vpi_coverage::ASSERT_COVERAGE..=vpi_coverage::TOGGLE_COVERAGE
             | vpi_coverage::COVERED | vpi_coverage::COVERED_MAX | vpi_coverage::COVERED_COUNT
     ) {
-        let handle = vpi_lookup(handle);
+        let resolved = vpi_lookup(handle);
+        if !handle.is_null() && resolved.is_none() {
+            return vpi::UNDEFINED;
+        }
         return try_active_sim("vpi_get", |sim| {
-            vpi_coverage::vpi_get_property(sim, property, handle.as_deref())
+            vpi_coverage::vpi_get_property(sim, property, resolved.as_deref())
         })
         .flatten()
         .unwrap_or(vpi::UNDEFINED);

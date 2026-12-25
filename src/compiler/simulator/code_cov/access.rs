@@ -9,12 +9,22 @@ pub(in crate::compiler::simulator) struct Control {
     pub(super) toggles: BTreeSet<usize>,
     assertions: BTreeSet<String>,
     pub(super) loaded: BTreeMap<usize, Vec<super::database::Group>>,
-    stopped_sites: BTreeMap<String, BTreeSet<usize>>,
+    site_overrides: BTreeMap<String, BTreeSet<usize>>,
     // The report aggregates source sites. Retain each instance's share so
     // that resetting one cannot erase a sibling's results.
     pub(super) attempts: BTreeMap<String, BTreeMap<usize, [u64; 2]>>,
 }
 impl Control {
+    // A scope supplies the default. A later directive-level command may
+    // override either a stopped or a running scope until its next command.
+    fn assertion_stopped(&self, scope: &str, key: usize) -> bool {
+        self.assertions.contains(scope)
+            ^ self
+                .site_overrides
+                .get(scope)
+                .is_some_and(|s| s.contains(&key))
+    }
+
     pub(in crate::compiler::simulator) fn record(
         &mut self,
         scope: &str,
@@ -22,12 +32,7 @@ impl Control {
         pass: bool,
     ) -> bool {
         let scope = scope.trim_matches('.');
-        if self.assertions.contains(scope)
-            || self
-                .stopped_sites
-                .get(scope)
-                .is_some_and(|s| s.contains(&key))
-        {
+        if self.assertion_stopped(scope, key) {
             return false;
         }
         if !self.attempts.contains_key(scope) {
@@ -55,7 +60,7 @@ struct Selection {
 impl Simulator {
     // §27.6: a generate scope belongs to its containing module. Use the
     // module for file lookup and selection, and the full path for counters.
-    fn coverage_owner<'a>(&self, mut path: &'a str) -> &'a str {
+    pub(in crate::compiler::simulator) fn coverage_owner<'a>(&self, mut path: &'a str) -> &'a str {
         while !path.is_empty() && self.instance_by_path(path).is_none() {
             path = path.rsplit_once('.').map_or("", |(base, _)| base);
         }
@@ -124,25 +129,24 @@ impl Simulator {
         }
         let top = &self.module.name;
         let target = target.strip_prefix("$root.").unwrap_or(&target);
-        let relative = self.running_instance_scope().trim_matches('.');
-        let local = if relative.is_empty() {
-            target.to_owned()
-        } else {
-            format!("{relative}.{target}")
-        };
+        // VPI handles and SV instance expressions have already been
+        // resolved. Requalifying them in the caller can select a second
+        // instance with the same name.
         let mut roots = Vec::new();
         if target == top {
             roots.push("");
         }
-        for inst in &self.module.instances {
-            if (literal && inst.def_name == target)
-                || (!literal
-                    && (inst.path == target
-                        || inst.path == local
-                        || target.strip_prefix(top).and_then(|x| x.strip_prefix('.'))
-                            == Some(&inst.path)))
-            {
-                roots.push(inst.path.as_str());
+        if literal {
+            for inst in &self.module.instances {
+                if inst.def_name == target {
+                    roots.push(inst.path.as_str());
+                }
+            }
+        } else if self.instance_by_path(target).is_some() {
+            roots.push(target);
+        } else if let Some(path) = target.strip_prefix(top).and_then(|s| s.strip_prefix('.')) {
+            if self.instance_by_path(path).is_some() {
+                roots.push(path);
             }
         }
         if !all && roots.is_empty() {
@@ -240,13 +244,7 @@ impl Simulator {
         };
         let mode = self.cov_mode(mode);
         let (target, literal) = self.cov_target(name);
-        Self::cov_status(self.cov_control_raw(
-            cmd,
-            ty,
-            mode,
-            Some(&target),
-            literal,
-        ))
+        Self::cov_status(self.cov_control_raw(cmd, ty, mode, Some(&target), literal))
     }
 
     // §40.5.3: an assertion handle selects just one directive, even
@@ -259,24 +257,15 @@ impl Simulator {
     ) -> i64 {
         let control = &mut self.coverage_control;
         match cmd {
-            SV_COV_CHECK => {
-                return i64::from(
-                    !control.assertions.contains(scope)
-                        && !control
-                            .stopped_sites
-                            .get(scope)
-                            .is_some_and(|s| s.contains(&key)),
-                );
-            }
-            SV_COV_STOP => {
-                control
-                    .stopped_sites
-                    .entry(scope.to_owned())
-                    .or_default()
-                    .insert(key);
-            }
-            SV_COV_START => {
-                if let Some(sites) = control.stopped_sites.get_mut(scope) {
+            SV_COV_CHECK => return i64::from(!control.assertion_stopped(scope, key)),
+            SV_COV_START | SV_COV_STOP => {
+                if (cmd == SV_COV_STOP) != control.assertions.contains(scope) {
+                    control
+                        .site_overrides
+                        .entry(scope.to_owned())
+                        .or_default()
+                        .insert(key);
+                } else if let Some(sites) = control.site_overrides.get_mut(scope) {
                     sites.remove(&key);
                 }
             }
@@ -336,16 +325,19 @@ impl Simulator {
             }
         }
         for scope in sel.assertions {
-            if control.attempts.contains_key(&scope) {
-                enable(control.assertions.contains(&scope));
+            if let Some(rows) = control.attempts.get(&scope) {
+                for &key in rows.keys() {
+                    enable(control.assertion_stopped(&scope, key));
+                }
             }
             match cmd {
                 SV_COV_STOP => {
+                    control.site_overrides.remove(&scope);
                     control.assertions.insert(scope);
                 }
                 SV_COV_START => {
                     control.assertions.remove(&scope);
-                    control.stopped_sites.remove(&scope);
+                    control.site_overrides.remove(&scope);
                 }
                 SV_COV_RESET => {
                     if let Some(rows) = control.attempts.get_mut(&scope) {
@@ -495,11 +487,12 @@ impl Simulator {
     /// statements before compilation consumes them, without materializing
     /// deferred bodies or allocating counters in designs without queries.
     pub(in crate::compiler::simulator) fn register_assertion_coverage(&mut self) {
-        if !self
-            .module
-            .source_texts
-            .iter()
-            .any(|s| s.contains("$coverage_"))
+        if !vpi_libs_configured()
+            && !self
+                .module
+                .source_texts
+                .iter()
+                .any(|s| s.contains("$coverage_"))
         {
             return;
         }

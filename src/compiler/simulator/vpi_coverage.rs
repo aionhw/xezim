@@ -91,7 +91,7 @@ pub(super) unsafe extern "C" fn xezim_vpi_control_coverage(
                             .unwrap_or_else(|| {
                                 Simulator::assert_stat_key(
                                     assertion.span_key,
-                                    sim.scope_src_file(Some(scope)),
+                                    sim.scope_src_file(Some(sim.coverage_owner(scope))),
                                 )
                             });
                         Scope::Assertion(scope.to_owned(), key)
