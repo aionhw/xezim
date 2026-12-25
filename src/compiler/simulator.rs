@@ -4794,6 +4794,8 @@ pub struct Simulator {
     ts_asleep_edge: Vec<u32>,
     /// Set by `ts_guard_and_exec` when the failure was an x read.
     ts_last_xbail: bool,
+    /// Set by an executor that reached `TsInsn::Abort`.
+    ts_abort_hit: bool,
     ts_comb_abortn: Vec<u16>,
     comb_plan_abortn: Vec<u16>,
     /// XEZIM_PROFILE_REPORT=1: reference-style ranked profile (by design

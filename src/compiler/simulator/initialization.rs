@@ -6544,6 +6544,7 @@ impl Simulator {
             ts_asleep_comb: Vec::new(),
             ts_asleep_edge: Vec::new(),
             ts_last_xbail: false,
+            ts_abort_hit: false,
             ts_comb_abortn: Vec::new(),
             comb_plan_abortn: Vec::new(),
             profile_report: crate::profile_report_enabled(),

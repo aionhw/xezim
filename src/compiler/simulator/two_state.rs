@@ -750,6 +750,14 @@ impl Simulator {
         let save_base = self.ts_save_list.len();
         if !self.exec_two_state(ts) {
             self.ts_restore_saved(save_base);
+            if std::mem::take(&mut self.ts_abort_hit) {
+                // An x constant on the path taken: the re-run computes it.
+                // Counted as an x bail, so an entry that keeps taking that
+                // path sleeps and wakes like one (`ts_xbail_note`).
+                self.prof_ts_bail_abort += 1;
+                self.ts_last_xbail = true;
+                return false;
+            }
             if std::mem::take(&mut self.ts_xread_bail) {
                 // An x read: run the same stream on x-planes instead of
                 // handing the block to the four-state VM.
@@ -759,6 +767,10 @@ impl Simulator {
                     self.prof_ts_evals += 1;
                     return true;
                 }
+                // The x-plane run stops at a `TsInsn::Abort`. Nothing is stored before
+                // one (the lowering admits it only ahead of every side effect, and
+                // never in a loop), so only its coverage counts need taking back.
+                self.ts_restore_saved(save_base);
                 self.prof_ts_bail_xread += 1;
                 self.ts_last_xbail = true;
                 return false;
@@ -2110,6 +2122,11 @@ impl Simulator {
         };
         if !ok {
             self.ts_restore_saved(save_base);
+            if std::mem::take(&mut self.ts_abort_hit) {
+                self.prof_ts_bail_abort += 1;
+                self.ts_last_xbail = true;
+                return false;
+            }
             if std::mem::take(&mut self.ts_xread_bail) {
                 if self.tsx_on
                     && self.ts_hdr_tsx.get(eidx).copied().unwrap_or(0) != 0
@@ -2120,6 +2137,7 @@ impl Simulator {
                     self.prof_ts_evals += 1;
                     return true;
                 }
+                self.ts_restore_saved(save_base);
                 self.prof_ts_bail_xread += 1;
                 #[cfg(feature = "opcode-census")]
                 {
@@ -2164,6 +2182,12 @@ impl Simulator {
         let ok = self.exec_two_state_parts(insns, h.num_regs as u32, h.kind());
         if !ok {
             self.ts_restore_saved(save_base);
+            if std::mem::take(&mut self.ts_abort_hit) {
+                self.prof_ts_bail_abort += 1;
+                self.ts_last_xbail = true;
+                self.ts_xbail_note(2, block_idx);
+                return self.exec_bytecode_interp(block_idx);
+            }
             if std::mem::take(&mut self.ts_xread_bail) {
                 if self.tsx_on
                     && self.ts_edge_hdr_tsx.get(block_idx).copied().unwrap_or(0) != 0
@@ -2174,6 +2198,7 @@ impl Simulator {
                     self.prof_ts_evals += 1;
                     return true;
                 }
+                self.ts_restore_saved(save_base);
                 self.prof_ts_bail_xread += 1;
                 self.ts_last_xbail = true;
                 self.ts_xbail_note(2, block_idx);
@@ -2605,6 +2630,10 @@ impl Simulator {
                         let bit = regs[*s as usize] & 1;
                         self.ts_bit_store_nba(*sig as usize, idx as u32, bit);
                     }
+                }
+                TsInsn::Abort => {
+                    self.ts_abort_hit = true;
+                    return false;
                 }
                 TsInsn::BitDyn { d, s, i, w } => {
                     let idx = regs[*i as usize];
@@ -3762,6 +3791,10 @@ impl Simulator {
                             let bit = r!(*s) & 1;
                             self.ts_bit_store_nba(*sig as usize, idx as u32, bit);
                         }
+                    }
+                    TsInsn::Abort => {
+                        self.ts_abort_hit = true;
+                        return false;
                     }
                     TsInsn::BitDyn { d, s, i, w } => {
                         let idx = r!(*i);
@@ -5577,6 +5610,10 @@ impl Simulator {
                             let bit = (*rp.add(*s as usize)) & 1;
                             self.ts_bit_store_nba(*sig as usize, idx as u32, bit);
                         }
+                    }
+                    TsInsn::Abort => {
+                        self.ts_abort_hit = true;
+                        return false;
                     }
                     TsInsn::BitDyn { d, s, i, w } => {
                         let idx = *rp.add(*i as usize);
