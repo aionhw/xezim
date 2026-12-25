@@ -2437,6 +2437,15 @@ impl Simulator {
         Some(out)
     }
 
+    /// Whether `expr` names a whole associative array, so that a select of it
+    /// takes a key and not an index (§7.8).
+    pub(super) fn names_assoc_array(&mut self, expr: &Expression) -> bool {
+        self.has_any_assoc_arrays()
+            && self
+                .expr_assoc_name(expr)
+                .is_some_and(|name| self.is_associative_array(&name))
+    }
+
     /// Instance-scoped storage name for an associative-array access whose
     /// base expression is either a bare member (`m` — uses `this`) or a
     /// member of another object (`obj.m`). Returns `<handle>#<member>`.

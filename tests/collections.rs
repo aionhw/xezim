@@ -504,3 +504,6 @@ mod formal_shape_queries;
 
 #[path = "collections/assoc_struct_whole_write_entry.rs"]
 mod assoc_struct_whole_write_entry;
+
+#[path = "collections/assoc_handle_long_keys.rs"]
+mod assoc_handle_long_keys;

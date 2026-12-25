@@ -27,6 +27,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   an element select (`q[0]`, `ops[i].taken`) to a copy of that array; the
   callee read all zeros, and an `inout` formal wrote the zeros back
   (§7.5, §7.8, §7.10, §13.5.1).
+- A store to an associative array through a class handle (`h.a[k] = v`) in a
+  subroutine keeps its entry when the key does not fit in 64 bits, such as a
+  string of more than 8 characters (§7.8, §7.8.2). It was lost, so
+  `uvm_create_random_seed()` returned 0 on every call (#2657).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
