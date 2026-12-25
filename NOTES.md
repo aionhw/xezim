@@ -461,6 +461,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   fewer, and a clocked pipeline on a two-phase clock process 4% fewer per
   cycle (`XEZIM_LEAN_RESUME=0` turns the early end and the settle shortcut
   off for A/B checks).
+- Timed stimulus replay: an `initial` process that replays recorded
+  stimulus (`repeat (n) begin #d x = $bitstoreal(v[k]); $fwrite(fd, ...);
+  k++; end` runs, rows sharing one wait, a `for` over a table of real
+  delays) runs as a process state machine by default, in a design where no
+  gate or UDP reads what it writes. `$bitstoreal` and `$realtobits` compile
+  (§20.5), and a process's `$fwrite`/`$fdisplay` with a literal format of
+  `%e`/`%f`/`%g` (any flags, width and precision) and the integral
+  specifiers fills its text in compiled code (§21.3.1). `%g` converts its
+  value once, and `%e`/`%g` write in place. Such a replay logging two reals
+  per row runs about 9k instructions per row instead of 41k, and 12k instead
+  of 88k when its delays come from a table (the log is byte-identical).
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.
