@@ -1764,6 +1764,29 @@ fn ts_raw_hazard(
     let mut loads_ix: HashMap<AccKey, usize> = HashMap::default();
     let mut stores_ix: HashMap<AccKey, usize> = HashMap::default();
     let rng = |a: u32, b: u32| -> (u32, u32) { (a.min(b), a.max(b)) };
+    // §7.4: the lowering's copy folds a constant-index element store into a
+    // store on the element signal. A read of the same array at a run-time
+    // index may see that element, so such a store also counts as a store
+    // into the array (one that protects no later read).
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for insn in insns {
+        if let Insn::LoadArrayElem(d) = insn {
+            let t = match d.array.as_ref() {
+                ArrayOperand::Dense { first_id, lo, hi, .. } => Some((*first_id, *lo, *hi)),
+                ArrayOperand::Named(name) => array_first_id.get(name.as_str()).copied(),
+            };
+            if let Some((f, lo, hi)) = t {
+                let len = (hi - lo).unsigned_abs() as usize + 1;
+                if !spans.contains(&(f, len)) {
+                    spans.push((f, len));
+                }
+            }
+        }
+    }
+    let span_of = |sig: u32| -> Option<usize> {
+        let s = sig as usize;
+        spans.iter().find(|&&(f, len)| s >= f && s < f + len).map(|&(f, _)| f)
+    };
     for (i, insn) in insns.iter().enumerate() {
         let mut ld = |base: Base, r: (u32, u32)| {
             reads[i].push(intern(
@@ -1849,6 +1872,16 @@ fn ts_raw_hazard(
                 protects: false,
             }),
             _ => None,
+        };
+        // A folded element store (see `spans`) stores into its array.
+        let st = match st {
+            Some(Acc { base: Base::Sig(sg), .. }) if span_of(sg).is_some() => Some(Acc {
+                base: Base::Arr(span_of(sg).unwrap_or_default()),
+                lo: 0,
+                hi: u32::MAX,
+                protects: false,
+            }),
+            other => other,
         };
         if let Some(a) = st {
             writes[i] = Some(intern(&mut stores, &mut stores_ix, a));
