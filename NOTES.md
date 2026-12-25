@@ -399,6 +399,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a module-scope helper function that reads its own instance's
+  variables, or calls a child instance's function (`u.f(...)`), as bytecode
+  (§13.4, §23.8). Every such read declined the compiled body, so a helper
+  called on each event ran statement by statement through the interpreter,
+  about five times the instructions of the compiled body. A package
+  function's names, and those of a helper of a top-level module, still
+  decline.
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).

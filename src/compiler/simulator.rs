@@ -341,7 +341,8 @@ thread_local! {}
 // 31e9: a method result typed by a type parameter has the bound type's width (§8.25, §13.4.1).
 // §11.4.14.1: a stream operand naming an unpacked struct declines.
 // 31eb: static declaration initializers and deferred continuous assignments.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31eb;
+// 31ec: a module helper reads its own instance's variables as signals (§13.4, §23.6).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ec;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

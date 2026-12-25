@@ -1020,6 +1020,11 @@ pub struct BytecodeCompiler<'a> {
     /// variables, statics) are unresolvable storage for the compiled block
     /// — any read of one declines the whole body (see the Ident arm).
     free_function_mode: bool,
+    /// §13.4, §23.6: the instance scope of the module-scope helper being
+    /// compiled in free-function mode (`top.u` for `top.u.note`, `""` for a
+    /// helper of a top-level module or the compilation unit); `None` for a
+    /// package function or a class method.
+    pub module_helper_scope: Option<String>,
     /// Set while a trial lowering runs whose fallbacks may be rolled back
     /// (`compile_incdec_as_assign`): `XEZIM_FALLBACK_SITES` stays quiet.
     fallback_trace_muted: bool,
@@ -1519,6 +1524,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_result_is_string: false,
             method_ret_is_collection: false,
             free_function_mode: false,
+            module_helper_scope: None,
             fallback_trace_muted: false,
             method_pkg: None,
             method_pkg_imports: None,

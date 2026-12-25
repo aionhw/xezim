@@ -37,6 +37,24 @@ impl Simulator {
     /// AST at most once per name; every later call is a pointer copy. Returns
     /// `None` for a name this module does not declare, exactly like the map
     /// lookup it replaces.
+    /// Park the scope of a hierarchical call a compiled body delegates
+    /// (`CallFreeFunction` with a scope): names resolve and `$time` scales
+    /// in the callee's instance for the call, as in `exec_scoped_fn_call`.
+    pub(super) fn enter_scoped_free_call(
+        &mut self,
+        scope: &str,
+    ) -> (Option<String>, Option<String>) {
+        let hint = self.name_resolve_hint.replace(Some(scope.to_string()));
+        let ts = self.timescale_scope_override.replace(scope.to_string());
+        (hint, ts)
+    }
+
+    /// Restore what `enter_scoped_free_call` parked.
+    pub(super) fn exit_scoped_free_call(&mut self, saved: (Option<String>, Option<String>)) {
+        *self.name_resolve_hint.borrow_mut() = saved.0;
+        self.timescale_scope_override = saved.1;
+    }
+
     /// Execute a function dispatched under a hierarchical key (`mm.f()`,
     /// `pif.f()`): §23.4 keeps the body's name resolution in the CALLEE's
     /// lexical home — `name_resolve_hint` parked for the body's duration —

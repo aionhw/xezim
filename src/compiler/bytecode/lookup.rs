@@ -347,6 +347,112 @@ impl<'a> BytecodeCompiler<'a> {
     /// parameters: the innermost inlined callee's package, else the package
     /// of the method-mode body. `None` in module code and in a callee
     /// declared outside a package.
+    /// §13.4, §23.6: whether `name`, a bare name in the body of a module-scope
+    /// helper compiled in free-function mode, is a variable of the helper's
+    /// own instance (or of the instance of a helper inlined into it). The
+    /// elaborator materializes such a body with every name its module
+    /// declares spelled with the instance path (`top.u.cnt`), the spelling
+    /// the interpreter resolves too, so the exact signal-table key names the
+    /// very storage the interpreted body would use. Anything else -- a
+    /// package function's names, a package callee inlined into the helper, a
+    /// helper of a top-level module (left unqualified), a name the table
+    /// does not hold exactly -- keeps the free-function refusal: those names
+    /// can resolve to package variables kept outside the signal table.
+    pub(super) fn module_helper_owns(&self, name: &str) -> bool {
+        let Some(own) = self
+            .module_helper_scope
+            .as_deref()
+            .filter(|s| !s.is_empty())
+        else {
+            return false;
+        };
+        if self.method_class.as_deref() != Some("__free_fn__")
+            || name.contains("::")
+            || self.inline_pkg_stack.iter().any(Option::is_some)
+        {
+            return false;
+        }
+        let Some((scope, leaf)) = name.rsplit_once('.') else {
+            return false;
+        };
+        if leaf.is_empty() {
+            return false;
+        }
+        let owner = scope == own
+            || self
+                .inlining_stack
+                .iter()
+                .any(|callee| callee.rsplit_once('.').is_some_and(|(s, _)| s == scope));
+        owner && self.signal_name_to_id.get(name).is_some()
+    }
+
+    /// §23.8: the function-table key of a hierarchical call `u.f(...)` (or
+    /// `u.v.f(...)`) made directly in the body of a module-scope helper: a
+    /// subroutine of an instance below the helper's. Resolved in the order
+    /// the interpreter's scoped dispatch uses: the path as written, then
+    /// under the helper's scope and each enclosing one. A first segment
+    /// naming a local, a formal or a class handle stays with the interpreter.
+    pub(super) fn module_helper_callee(&self, func: &Expression) -> Option<String> {
+        fn segments<'e>(e: &'e Expression, out: &mut Vec<&'e str>) -> bool {
+            match &e.kind {
+                ExprKind::Ident(h) => {
+                    if h.root.is_some()
+                        || h.path
+                            .iter()
+                            .any(|s| !s.selects.is_empty() || s.name.name.contains("::"))
+                    {
+                        return false;
+                    }
+                    out.extend(h.path.iter().map(|s| s.name.name.as_str()));
+                    true
+                }
+                ExprKind::MemberAccess(m) => {
+                    if !segments(&m.expr, out) || m.member.name.contains("::") {
+                        return false;
+                    }
+                    out.push(m.member.name.as_str());
+                    true
+                }
+                _ => false,
+            }
+        }
+        let own = self.module_helper_scope.as_deref()?;
+        if !self.free_function_mode
+            || self.method_class.as_deref() != Some("__free_fn__")
+            || !self.inlining_stack.is_empty()
+        {
+            return None;
+        }
+        let mut path = Vec::new();
+        if !segments(func, &mut path) || path.len() < 2 {
+            return None;
+        }
+        let first = path[0];
+        if self.local_var_regs.contains_key(first)
+            || self.local_array_regs.contains_key(first)
+            || self.local_var_array.contains_key(first)
+            || self.method_bound_names.contains(first)
+            || self.method_handle_names.contains(first)
+            || self.string_formal_names.contains(first)
+        {
+            return None;
+        }
+        let functions = self.functions?;
+        let joined = path.join(".");
+        if functions.contains_key(joined.as_str()) {
+            return Some(joined);
+        }
+        let mut scope = own;
+        while !scope.is_empty() {
+            let key = format!("{scope}.{joined}");
+            if functions.contains_key(key.as_str()) {
+                return Some(key);
+            }
+            scope = scope.rsplit_once('.').map_or("", |(p, _)| p);
+        }
+        None
+    }
+
     fn own_pkg_scope(&self) -> Option<(&str, &'a HashMap<String, Value>)> {
         let params = match &self.method_pkg {
             Some((_, params)) => *params,

@@ -1292,6 +1292,12 @@ pub struct CallFreeFunctionData {
     pub func: Box<Name>,
     pub arg_start: RegId,
     pub n_args: u32,
+    /// §23.8, §20.3: for a hierarchical call (`u.f(...)`), the callee's
+    /// instance scope, which names resolve in and whose timescale `$time`
+    /// and delays use for the call, as the interpreter's scoped dispatch
+    /// arranges. `None` for every other call.
+    #[serde(default)]
+    pub scope: Option<Box<str>>,
 }
 impl CallFreeFunctionData {
     #[inline]
@@ -1301,6 +1307,7 @@ impl CallFreeFunctionData {
             func,
             arg_start,
             n_args,
+            scope: None,
         })
     }
 }
