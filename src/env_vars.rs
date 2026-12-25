@@ -1047,7 +1047,7 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TS_JIT",
-        "Two-state: compile straight-line streams to native code (jit feature; exploration)",
+        "Two-state: run hot edge-block and comb streams of the two-state executor as native code (jit feature; 1 enables)",
     ),
     (
         "XEZIM_TS_JIT_CLIF",
@@ -1055,11 +1055,15 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     (
         "XEZIM_TS_JIT_HOT",
-        "Two-state native code: compile a stream after this many evaluations (default 64)",
+        "Two-state native code: compile a stream after this many evaluations (default: 64, and at least 32 per instruction of the stream)",
     ),
     (
         "XEZIM_TS_JIT_RESERVE_MB",
         "Two-state native code: size of the reserved code region (default 256)",
+    ),
+    (
+        "XEZIM_TS_JIT_SHARE",
+        "Two-state native code: set to 0 to compile every stream separately instead of sharing one body between streams of the same shape",
     ),
     (
         "XEZIM_TS_MUX_STREAM",

@@ -5903,9 +5903,29 @@ impl Simulator {
             #[cfg(feature = "jit")]
             ts_jit_fns: Vec::new(),
             #[cfg(feature = "jit")]
-            ts_jit_on: std::env::var_os("XEZIM_TS_JIT").is_some(),
+            ts_native_edge: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_map: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_edge_evals: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_queue: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_edge_bails: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_comb_bails: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_native_ctx: Box::default(),
+            #[cfg(feature = "jit")]
+            prof_ts_native_evals: 0,
+            #[cfg(feature = "jit")]
+            prof_ts_native_bails: 0,
+            #[cfg(feature = "jit")]
+            ts_jit_on: std::env::var("XEZIM_TS_JIT").is_ok_and(|v| !v.is_empty() && v != "0"),
             #[cfg(feature = "jit")]
             ts_jit_evals: Vec::new(),
+            #[cfg(feature = "jit")]
+            ts_jit_hot_scaled: std::env::var_os("XEZIM_TS_JIT_HOT").is_none(),
             #[cfg(feature = "jit")]
             ts_jit_hot: std::env::var("XEZIM_TS_JIT_HOT")
                 .ok()

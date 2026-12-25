@@ -1284,7 +1284,6 @@ impl Simulator {
         #[cfg(feature = "jit")]
         let want_mirror = if want_mirror
             && std::env::var_os("XEZIM_INLINE_BITS").is_none()
-            && std::env::var_os("XEZIM_TS_JIT").is_none()
             && Self::jit_hot_threshold().is_some()
         {
             self.jit_mirror_deferred = true;

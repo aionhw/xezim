@@ -1878,6 +1878,19 @@ impl Simulator {
                 Some(scope.clone())
             };
         }
+        // Native two-state body first (XEZIM_TS_JIT=1): the executor's
+        // stream as machine code; a bail falls through to the paths below,
+        // which run this activation as they would without it.
+        #[cfg(feature = "jit")]
+        if self.ts_jit_on {
+            if let Some(Some((f, off))) = self.ts_native_edge.get(block_idx).copied() {
+                if self.ts_native_edge_run(block_idx, f, off) {
+                    return true;
+                }
+            } else {
+                self.ts_native_note_edge(block_idx);
+            }
+        }
         // Templated AOT slot first (same rc protocol as the JitFn path:
         // 0 = done, 1 = transient X/Z bail — interpreter runs this firing,
         // slot stays armed — >=2 = permanent, disarm).
@@ -1941,7 +1954,9 @@ impl Simulator {
             && *n > 0
         {
             *n -= 1;
-            if *n == 0 {
+            // A block native two-state code will take waits for it; it
+            // comes back here only if that refuses the stream.
+            if *n == 0 && !(self.ts_jit_on && self.ts_native_edge_eligible(block_idx)) {
                 self.jit_hot_queue.push(block_idx as u32);
             }
         }

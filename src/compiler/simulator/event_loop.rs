@@ -3099,6 +3099,10 @@ impl Simulator {
                 // ... and for compiling the blocks that became hot in it
                 // (`XEZIM_JIT_HOT`): none is running.
                 #[cfg(feature = "jit")]
+                if !self.ts_native_queue.is_empty() {
+                    self.ts_native_compile_hot();
+                }
+                #[cfg(feature = "jit")]
                 if !self.jit_hot_queue.is_empty() {
                     self.jit_compile_hot();
                 }
@@ -3728,11 +3732,13 @@ impl Simulator {
         #[cfg(feature = "jit")]
         if let Some(m) = self.ts_jit.as_ref() {
             chatter!(
-                "[PROF] ts_jit: compiled={} rejected={} code_bytes={} pending={}",
+                "[PROF] ts_jit: bodies={} blocks={} rejected={} code_bytes={} native_evals={} native_bails={}",
                 m.compiled,
+                m.blocks,
                 m.rejected,
                 m.code_bytes,
-                m.pending_len()
+                self.prof_ts_native_evals,
+                self.prof_ts_native_bails
             );
         }
         chatter!(

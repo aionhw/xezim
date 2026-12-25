@@ -2023,22 +2023,6 @@ impl Simulator {
         if !self.quiet_valid || self.quiet_bits.len() != self.signal_table.len().div_ceil(64) {
             self.build_quiet_bits();
         }
-        #[cfg(feature = "jit")]
-        if let Some(m) = self.ts_jit.as_mut() {
-            // Batch finalization: a whole group of streams lands in one
-            // contiguous code segment (per-function finalize cost a page
-            // per function). The threshold shrinks once lowering settles
-            // so late stragglers still get installed.
-            let thr = if self.settle_calls < 50_000 { 64 } else { 1 };
-            if m.pending_len() >= thr {
-                for (eidx, f) in m.flush() {
-                    if self.ts_jit_fns.len() <= eidx {
-                        self.ts_jit_fns.resize(eidx + 1, None);
-                    }
-                    self.ts_jit_fns[eidx] = Some(f);
-                }
-            }
-        }
         let entries = std::mem::take(&mut self.comb_entries);
         self.settle_entries_view = (entries.as_ptr(), entries.len());
         let dep_offsets = std::mem::take(&mut self.comb_dep_offsets);
@@ -3060,11 +3044,7 @@ impl Simulator {
                 // bail falls through to the ordinary path below, which
                 // re-dispatches (and demotes) exactly as before.
                 let mut ts_fast = false;
-                #[cfg(feature = "jit")]
-                let mut ts_native_bailed = false;
-                #[cfg(not(feature = "jit"))]
-                let ts_native_bailed = false;
-                // A native x-read bail keeps its write records: the stores it
+                // A native bail keeps its write records: the stores it
                 // made before the bail are already in the table, and the
                 // executor's re-run below finds them unchanged.
                 #[cfg(feature = "jit")]
@@ -3073,46 +3053,23 @@ impl Simulator {
                 let ts_keep_recs = false;
                 #[cfg(feature = "jit")]
                 if self.proc_depth == 0 && self.ts_jit_on {
-                    if let Some(Some(f)) = self.ts_jit_fns.get(eidx) {
-                        let f = *f;
-                        self.ts_exec_aborted = false;
-                        if !self.warn_x
-                            && (self.forced_signals.is_empty() || !self.ts_writes_forced_eidx(eidx))
-                        {
-                            let sp: *mut u8 = self as *mut Self as *mut u8;
-                            let tp: *const u8 = self.signal_table.as_ptr() as *const u8;
-                            self.ts_rec_n = 0;
-                            self.ts_direct_writes = true;
-                            let rc = unsafe { f(sp, tp) };
-                            self.ts_direct_writes = false;
-                            match rc {
-                                0 => {
-                                    ts_fast = true;
-                                    n_dc += 1;
-                                    self.prof_ts_evals += 1;
-                                    if self.trace_comb_paths {
-                                        self.note_comb_path(eidx, 0);
-                                    }
-                                }
-                                1 => {
-                                    // An x read: the executor below re-runs
-                                    // the stream and hands it to the x-plane
-                                    // executor, as for a stream with no native
-                                    // code, instead of the four-state VM. The
-                                    // native code has no `SaveSig`, so nothing
-                                    // needs restoring first.
-                                    ts_keep_recs = true;
-                                }
-                                _ => {
-                                    self.prof_ts_bail_abort += 1;
-                                    self.ts_exec_aborted = true;
-                                    ts_native_bailed = true;
-                                }
+                    if let Some(Some((f, off))) = self.ts_jit_fns.get(eidx).copied() {
+                        if self.ts_native_comb_run(eidx, f, off, &mut dep_edges) {
+                            ts_fast = true;
+                            n_dc += 1;
+                            if self.trace_comb_paths {
+                                self.note_comb_path(eidx, 0);
                             }
+                        } else {
+                            // The executor below runs the entry as it would
+                            // without native code (the hazard saves are
+                            // restored); the native stores' write records
+                            // stay, as for an x-read bail.
+                            ts_keep_recs = true;
                         }
                     }
                 }
-                if !ts_fast && !ts_native_bailed && self.proc_depth == 0 {
+                if !ts_fast && self.proc_depth == 0 {
                     let arena_hdr = self.ts_hdr.get(eidx).copied().unwrap_or_default();
                     if arena_hdr.kind() != 0 {
                         if !ts_keep_recs {
@@ -3126,35 +3083,7 @@ impl Simulator {
                         }
                         #[cfg(feature = "jit")]
                         if ok && self.ts_jit_on {
-                            if self.ts_jit_evals.len() <= eidx {
-                                self.ts_jit_evals.resize(eidx + 1, 0);
-                            }
-                            let c = self.ts_jit_evals[eidx].saturating_add(1);
-                            self.ts_jit_evals[eidx] = c;
-                            if c == self.ts_jit_hot {
-                                if self.ts_jit.is_none() {
-                                    self.ts_jit =
-                                        super::ts_jit::enabled::TsJitModule::new().map(Box::new);
-                                    if self.ts_jit.is_none() {
-                                        self.ts_jit_on = false;
-                                    }
-                                }
-                                if let (Some(TsSlot::Yes(ts)), Some(m)) =
-                                    (self.ts_comb.get(eidx), self.ts_jit.as_mut())
-                                {
-                                    if !ts.has_ctrl
-                                        && !ts.has_wide
-                                        && self
-                                            .ts_ctl_by_entry
-                                            .get(eidx)
-                                            .copied()
-                                            .unwrap_or(u32::MAX)
-                                            == u32::MAX
-                                    {
-                                        m.compile(eidx, &ts.insns, ts.num_regs);
-                                    }
-                                }
-                            }
+                            self.ts_native_note_comb(eidx);
                         }
                         if ok {
                             ts_fast = true;

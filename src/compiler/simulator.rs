@@ -10,7 +10,7 @@
 
 // Compiler modules shared by the implementation submodules.
 #[cfg(feature = "jit")]
-use super::{aot, ts_jit};
+use super::aot;
 use super::{
     bytecode, dispatch, elaborate, fst_sink, interrupt, jit, sdf, stdout_sink, value, vcd_sink,
 };
@@ -944,6 +944,8 @@ mod inline_constraints;
 mod inspection;
 mod isolated_gates;
 mod jit_runtime;
+#[cfg(feature = "jit")]
+mod ts_native;
 mod dist_default;
 mod sdf_args;
 mod mailbox_types;
@@ -2871,7 +2873,44 @@ pub struct Simulator {
     ts_jit: Option<Box<super::ts_jit::enabled::TsJitModule>>,
     #[cfg(feature = "jit")]
     #[serde(skip)]
-    ts_jit_fns: Vec<Option<super::ts_jit::enabled::TsJitFn>>,
+    ts_jit_fns: Vec<Option<(super::ts_jit::enabled::TsJitFn, u32)>>,
+    /// Per edge block: its native two-state body and the offset of its
+    /// operand map in `ts_native_map` (XEZIM_TS_JIT=1).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge: Vec<Option<(super::ts_jit::enabled::TsJitFn, u32)>>,
+    /// Operand maps of shared native two-state bodies (one run per block).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_map: Vec<u64>,
+    /// Per edge block: activations before it is queued for native code
+    /// (`u32::MAX` once queued).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_evals: Vec<u32>,
+    /// Blocks and entries (`ts_native::TS_NATIVE_COMB`) that became hot in
+    /// the current time slot; compiled at its end.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_queue: Vec<u32>,
+    /// Consecutive native bails per edge block and per comb entry.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_edge_bails: Vec<u8>,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_comb_bails: Vec<u8>,
+    /// What native two-state stores read (`ts_jit::enabled::TsNativeCtx`);
+    /// boxed, so the address native code bakes in stays put.
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_native_ctx: Box<super::ts_jit::enabled::TsNativeCtx>,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    prof_ts_native_evals: u64,
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    prof_ts_native_bails: u64,
     #[cfg(feature = "jit")]
     ts_jit_on: bool,
     /// Per comb entry: two-state evaluations so far (native path only);
@@ -2881,6 +2920,11 @@ pub struct Simulator {
     ts_jit_evals: Vec<u32>,
     #[cfg(feature = "jit")]
     ts_jit_hot: u32,
+    /// `XEZIM_TS_JIT_HOT` unset: a stream also waits in proportion to its
+    /// length (`ts_native_min_evals`).
+    #[cfg(feature = "jit")]
+    #[serde(skip)]
+    ts_jit_hot_scaled: bool,
     is_clock_tree_signal: Vec<bool>,
     prof_clock_tree_evals: u64,
     /// Instance scope of the comb/edge BLOCK currently being evaluated, for
