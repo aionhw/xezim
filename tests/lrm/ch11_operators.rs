@@ -561,16 +561,19 @@ module top;
     q = {<<p::nib_t{x}};
     e = {<<e_t{x}};
     l = {<<logic{x}};
-    $display("T|arr=%0d w=%h y=%h z=%h q=%h e=%h l=%h f1=%h f2=%h shadow=%h outer=%h qv=%h cv=%h sc=%h inh=%h mem=%h sctp=%h",
+    begin : unrelated
+      static int nib_t = 2;
+    end
+    $display("T|arr=%0d w=%h y=%h z=%h q=%h e=%h l=%h f1=%h f2=%h shadow=%h outer=%h qv=%h cv=%h sc=%h inh=%h mem=%h sctp=%h st=%h",
       arr.size(), w, y, z, q, e, l, c.f1(), c.f2(), shadow(), shadow_outer(),
       {<<p::N{x}}, d.f(), SC::f(x), e2.f(), {<<obj.N{x}},
-      {<<C#(.T(bit[7:0]))::T{x}});
+      {<<C#(.T(bit[7:0]))::T{x}}, {<<nib_t{x}});
   end
 endmodule
 "#,
         "top",
         Order::Exact,
-        &["T|arr=8 w=a5 y=dcba z=dcba q=dcba e=73ea l=b3d5 f1=dcba f2=dcba shadow=73ea outer=73ea qv=73ea cv=73ea sc=73ea inh=dcba mem=73ea sctp=cdab"],
+        &["T|arr=8 w=a5 y=dcba z=dcba q=dcba e=73ea l=b3d5 f1=dcba f2=dcba shadow=73ea outer=73ea qv=73ea cv=73ea sc=73ea inh=dcba mem=73ea sctp=cdab st=dcba"],
         &[],
     );
 }
