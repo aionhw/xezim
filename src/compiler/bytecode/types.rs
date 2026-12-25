@@ -327,6 +327,13 @@ impl<'a> BytecodeCompiler<'a> {
             // must never be resized to the 1024-bit placeholder width.
             return Value::from_string("");
         }
+        // §6.12, Table 6-7: a real variable (a function's result included,
+        // §13.4.1) starts at 0.0, a real value, not an integral zero: a
+        // block that assigns it a real on every path then reads it as a
+        // real wherever the paths meet.
+        if crate::compiler::elaborate::is_type_real(dt) {
+            return Value::from_f64(0.0);
+        }
         let w = if w > 0 { w } else { 32 };
         let mut value = if crate::compiler::elaborate::is_type_two_state(dt) {
             Value::zero(w)

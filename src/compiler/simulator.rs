@@ -341,7 +341,8 @@ thread_local! {}
 // 31e9: a method result typed by a type parameter has the bound type's width (§8.25, §13.4.1).
 // §11.4.14.1: a stream operand naming an unpacked struct declines.
 // 3261: §20.8.2, §13.4: a function calling real math functions is pure in its arguments and inlines.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3261;
+// 3262: §6.12, §13.4.1: a real local or function result starts at a real 0.0.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3262;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
