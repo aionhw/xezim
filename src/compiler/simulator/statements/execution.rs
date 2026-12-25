@@ -1107,6 +1107,9 @@ impl Simulator {
                 if let Some(nm) = block_name {
                     self.register_named_fork(&nm.name, &child_set);
                 }
+                if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_START_OF_THREAD) != 0 {
+                    self.vpi_threads_started(child_set.iter().copied());
+                }
                 match join_type {
                     // `join` waits for all, `join_any` for the first; both suspend
                     // the forking process via a JoinWaiter. `join_none` continues.
@@ -1746,6 +1749,9 @@ impl Simulator {
                     // or deeper descendant disabling its own fork block): it
                     // is terminated with its siblings and unwinds to its end.
                     let self_doomed = to_kill.contains(&self.current_pid);
+                    if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_END_OF_THREAD) != 0 {
+                        self.vpi_threads_ended(to_kill.iter().copied());
+                    }
                     {
                         for &pid in &to_kill {
                             self.killed_pids.insert(pid);
@@ -1900,6 +1906,9 @@ impl Simulator {
                 // calling process (children AND their descendants), then return.
                 let cur = self.current_pid;
                 let to_kill = self.collect_fork_descendants(cur);
+                if self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_END_OF_THREAD) != 0 {
+                    self.vpi_threads_ended(to_kill.iter().copied());
+                }
                 for &pid in &to_kill {
                     // Mark killed so any already-queued continuation is dropped
                     // at dispatch, and purge every place the process can be

@@ -426,7 +426,60 @@ impl Simulator {
             levels,
             targets: (!targets.is_empty()).then_some(targets),
         };
+        self.assert_ctl_push_notify(entry);
+    }
+
+    /// Append one control and report a design-wide one to the assertion
+    /// system callbacks (§20.11, Table 20-8): one with no scope list, that
+    /// covers every level and the assertions the control tasks select.
+    fn assert_ctl_push_notify(&mut self, entry: CtlEntry) {
+        let system = entry.targets.is_none()
+            && entry.levels == 0
+            && entry.atype & 15 == 15
+            && entry.dtype == 7;
+        let ctl = entry.ctl;
         self.assert_ctl_push(entry);
+        if system && self.vpi_cb_mask & vpi_cb::m(vpi_cb::CB_ASSERT_SYS_ON) != 0 {
+            self.vpi_fire_assert_sys(match ctl {
+                CTL_LOCK => vpi_cb::CB_ASSERT_SYS_LOCK,
+                CTL_UNLOCK => vpi_cb::CB_ASSERT_SYS_UNLOCK,
+                CTL_ON => vpi_cb::CB_ASSERT_SYS_ON,
+                CTL_OFF => vpi_cb::CB_ASSERT_SYS_OFF,
+                CTL_KILL => vpi_cb::CB_ASSERT_SYS_KILL,
+                CTL_PASS_ON => vpi_cb::CB_ASSERT_SYS_ENABLE_PASS,
+                CTL_PASS_OFF => vpi_cb::CB_ASSERT_SYS_DISABLE_PASS,
+                CTL_FAIL_ON => vpi_cb::CB_ASSERT_SYS_ENABLE_FAIL,
+                CTL_FAIL_OFF => vpi_cb::CB_ASSERT_SYS_DISABLE_FAIL,
+                CTL_NONVACUOUS_ON => vpi_cb::CB_ASSERT_SYS_ENABLE_NONVACUOUS,
+                _ => vpi_cb::CB_ASSERT_SYS_DISABLE_VACUOUS,
+            });
+        }
+    }
+
+    /// Whether no design-wide control has turned the assertions off.
+    pub(super) fn assert_ctl_system_on(&self) -> bool {
+        let Some(c) = &self.assert_ctl else {
+            return true;
+        };
+        let mut st = CtlState::default();
+        for e in &c.log {
+            if e.targets.is_none() && e.levels == 0 {
+                st.apply(e.ctl);
+            }
+        }
+        st.enabled()
+    }
+
+    /// A design-wide control that is part of another operation, which no
+    /// assertion system callback reports.
+    pub(super) fn assert_ctl_quiet(&mut self, ctl: u8) {
+        self.assert_ctl_push(CtlEntry {
+            ctl,
+            atype: 15,
+            dtype: 7,
+            levels: 0,
+            targets: None,
+        });
     }
 
     /// Append one control to the log, with its immediate effects.
@@ -464,7 +517,7 @@ impl Simulator {
     /// `target` is the instance-relative path of one assertion, `None` the
     /// design.
     pub(super) fn assert_ctl_vpi(&mut self, ctl: u8, target: Option<String>, atype: u8, dtype: u8) {
-        self.assert_ctl_push(CtlEntry {
+        self.assert_ctl_push_notify(CtlEntry {
             ctl,
             atype,
             dtype,
@@ -476,7 +529,7 @@ impl Simulator {
     /// The instance-relative path a list argument names: a scope (instance,
     /// generate or named block) or an assertion, resolved upward from the
     /// calling scope (§23.8) or from the top.
-    fn assert_ctl_target(&mut self, a: &Expression) -> Option<String> {
+    pub(super) fn assert_ctl_target(&mut self, a: &Expression) -> Option<String> {
         let ExprKind::Ident(h) = &a.kind else {
             return None;
         };

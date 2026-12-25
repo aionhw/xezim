@@ -196,6 +196,7 @@ pub(super) mod c {
     pub const TCHK_REF_TERM: c_int = 88;
     pub const EXPR: c_int = 102;
     pub const STMT: c_int = 104;
+    pub const ELSE_STMT: c_int = 73;
     pub const BASE_TYPESPEC: c_int = 703;
     pub const ELEM_TYPESPEC: c_int = 704;
     // One-to-many relations.
@@ -342,6 +343,11 @@ pub(super) mod c {
     pub const COVER: c_int = 688;
     pub const CONCURRENT_ASSERTION: c_int = 740;
     pub const ASSERTION: c_int = 744;
+}
+
+/// The name of an object's type, statements included.
+fn object_type_name(code: c_int) -> Option<&'static str> {
+    type_name(code).or_else(|| vpi_stmts::stmt_type_name(code))
 }
 
 /// `vpi_get_str(vpiType, h)`: the standard spelling of every type code the
@@ -639,7 +645,11 @@ pub(super) enum OData {
     Process {
         always_type: c_int,
         stmt: u32,
+        /// Its statement in `VpiModel::stmts`.
+        body: u32,
     },
+    /// A statement: its index in `VpiModel::stmts`.
+    Stmt(u32),
     ContAssign {
         lhs: u32,
         rhs: u32,
@@ -750,6 +760,10 @@ pub(super) struct VpiModel {
     /// Objects made on demand (typespecs, ranges), keyed by what they
     /// describe, so asking twice yields the same object.
     memo: HashMap<(u8, u32, u32), u32>,
+    /// The statements of the source's procedures (see `vpi_stmts`).
+    pub stmts: Vec<vpi_stmts::StmtDecl>,
+    /// The statement of each named block an application asked about.
+    pub block_stmts: HashMap<u32, u32>,
 }
 
 thread_local! {
@@ -954,7 +968,7 @@ impl VpiModel {
     }
 
     /// An on-demand object, made once per key.
-    fn memo_obj(&mut self, key: (u8, u32, u32), make: impl FnOnce(&mut Self) -> MObj) -> u32 {
+    pub(super) fn memo_obj(&mut self, key: (u8, u32, u32), make: impl FnOnce(&mut Self) -> MObj) -> u32 {
         if let Some(&i) = self.memo.get(&key) {
             return i;
         }
@@ -1265,6 +1279,9 @@ struct PortDecl {
 struct Builder<'a> {
     sim: &'a Simulator,
     m: VpiModel,
+    /// The table entry of each procedure's statement, by its address: the
+    /// instances of a module share it.
+    stmt_bodies: HashMap<usize, u32>,
     defs: HashMap<&'a str, (DefRef<'a>, u32)>,
     packages: Vec<(&'a PackageDeclaration, u32)>,
     /// §23.11 `bind` directives, with their source file.
@@ -1364,7 +1381,10 @@ impl<'a> Builder<'a> {
                 placeholders: HashSet::default(),
                 genvars: HashMap::default(),
                 memo: HashMap::default(),
+                stmts: Vec::new(),
+                block_stmts: HashMap::default(),
             },
+            stmt_bodies: HashMap::default(),
             defs: HashMap::default(),
             packages: Vec::new(),
             binds: Vec::new(),
@@ -3155,6 +3175,18 @@ impl<'a> Builder<'a> {
         ctx: &Ctx,
     ) {
         let (file, line) = self.loc(span, ctx.file);
+        let key = stmt as *const Statement as usize;
+        let body = match self.stmt_bodies.get(&key) {
+            Some(&b) => b,
+            None => {
+                let mut stmts = std::mem::take(&mut self.m.stmts);
+                let b =
+                    vpi_stmts::declare(stmt, &mut stmts, &mut |span| self.loc(span, ctx.file));
+                self.m.stmts = stmts;
+                self.stmt_bodies.insert(key, b);
+                b
+            }
+        };
         let p = self.m.add_obj(
             MObj {
                 type_code: ty,
@@ -3167,6 +3199,7 @@ impl<'a> Builder<'a> {
                 d: OData::Process {
                     always_type,
                     stmt: NONE,
+                    body,
                 },
             },
             false,
@@ -5749,7 +5782,15 @@ fn obj_rel(
                 },
                 OData::Process { stmt, .. } if rel == c::STMT => {
                     let s = *stmt;
-                    return out((s != NONE).then(|| scope_handle(m, s)));
+                    if s != NONE {
+                        return out(Some(scope_handle(m, s)));
+                    }
+                    let r = vpi_stmts::process_stmt(m, o);
+                    return out(r.map(|r| ref_handle(m, sim, r)));
+                }
+                OData::Stmt(_) if matches!(rel, c::STMT | c::ELSE_STMT) => {
+                    let r = vpi_stmts::inner_stmt(m, o, rel == c::ELSE_STMT);
+                    return out(r.map(|r| ref_handle(m, sim, r)));
                 }
                 OData::GenArray { .. } => None,
                 _ => None,
@@ -5890,6 +5931,10 @@ fn scope_iter(m: &mut VpiModel, sim: &mut Simulator, rel: c_int, s: u32) -> Opti
             v.into_iter().map(|o| obj_handle(m, sim, o)).collect()
         }
         c::PROCESS => objs_where(m, sim, &|_, ob| matches!(ob.d, OData::Process { .. })),
+        c::STMT => {
+            let found = vpi_stmts::scope_stmts(m, s);
+            found.into_iter().map(|r| ref_handle(m, sim, r)).collect()
+        }
         c::PRIMITIVE => objs_where(m, sim, &|_, ob| matches!(ob.d, OData::Prim { .. })),
         c::GATE | c::SWITCH | c::UDP => objs_where(m, sim, &|_, ob| {
             matches!(ob.d, OData::Prim { .. }) && ob.type_code == rel
@@ -5938,6 +5983,11 @@ fn obj_iter(
 ) -> Option<Vec<VpiHandle>> {
     let mut v: Vec<VpiHandle> = Vec::new();
     match rel {
+        c::STMT => {
+            for r in vpi_stmts::obj_stmts(m, o) {
+                v.push(ref_handle(m, sim, r));
+            }
+        }
         c::RANGE => {
             let td = match &m.objs[o as usize].d {
                 OData::Var(v) => v.td,
@@ -6935,7 +6985,7 @@ fn obj_get(
                 c::SIZE => *width as c_int,
                 _ => c::UNDEFINED,
             },
-            OData::Modport { .. } => c::UNDEFINED,
+            OData::Modport { .. } | OData::Stmt(_) => c::UNDEFINED,
             OData::ModportIo { dir, expr } => match prop {
                 c::DIRECTION => *dir,
                 c::SIZE => {
@@ -6969,7 +7019,7 @@ pub(super) fn get_str_static(prop: c_int, h: &VpiHandle) -> Option<Option<String
         return None;
     }
     match prop {
-        c::TYPE => Some(type_name(h.type_code).map(str::to_string)),
+        c::TYPE => Some(object_type_name(h.type_code).map(str::to_string)),
         c::FILE | c::DEF_FILE | c::DEF_NAME => Some(None),
         _ => None,
     }
@@ -6998,7 +7048,7 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
         return Some(match prop {
             c::NAME => Some(h.name.clone()),
             c::FULL_NAME => Some(h.full_name.clone()),
-            c::TYPE => type_name(code).map(str::to_string),
+            c::TYPE => object_type_name(code).map(str::to_string),
             _ => unreachable!(),
         });
     }
@@ -7011,7 +7061,7 @@ pub(super) fn get_str(sim: &mut Simulator, prop: c_int, h: &VpiHandle) -> Option
         })
         .flatten()
         .unwrap_or(h.type_code);
-        return Some(type_name(code).map(str::to_string));
+        return Some(object_type_name(code).map(str::to_string));
     }
     let owned = matches!(h.kind, VpiKind::Obj | VpiKind::Scope);
     let r = with_model(sim, |m, _| {

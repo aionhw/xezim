@@ -99,7 +99,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §12.4–12.6: compiled case checks, delayed violations and pattern types.
 // §40.3.2: per-instance coverage controls and assertion counts.
 // §16.14.6.1: per-attempt automatic locals and timing metadata.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x54";
+// §38.36.3: CheckpointFile::vpi.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x55";
 
 #[derive(Default)]
 struct Session {
@@ -586,6 +587,8 @@ struct CheckpointFile {
     /// Each state field in `checkpoint_state!` order, then the special ones.
     fields: Vec<(String, Vec<u8>)>,
     files: Vec<OpenFile>,
+    /// The data and restart callbacks of the VPI applications.
+    vpi: super::vpi_save::SavedVpi,
 }
 
 /// A file the design had open, to open again at the same position.
@@ -1080,6 +1083,13 @@ impl Simulator {
 
     /// Write a checkpoint of the state at the end of the current slot.
     pub(super) fn checkpoint_save(&mut self, path: &str) -> Result<(), String> {
+        self.vpi_save_start(path);
+        let saved = self.checkpoint_write(path);
+        self.vpi_save_end();
+        saved
+    }
+
+    fn checkpoint_write(&mut self, path: &str) -> Result<(), String> {
         use std::io::Write as _;
         self.checkpoint_requested = true;
         self.flush_file_writes();
@@ -1107,12 +1117,13 @@ impl Simulator {
             out.push(("code_cov.toggle".into(), enc(&toggle)?));
             Ok(out)
         })?;
-        let file = CheckpointFile {
+        let mut file = CheckpointFile {
             build: build_id(),
             design: self.design_digest(),
             time: self.time,
             fields,
             files,
+            vpi: self.vpi_save_state(),
         };
         // Written beside the target and renamed over it, so a failed save
         // leaves an earlier checkpoint of the same name intact.
@@ -1122,16 +1133,21 @@ impl Simulator {
         )
         .map_err(|e| e.to_string())?;
         let tmp = stage.path().join("checkpoint");
-        let write = || -> std::io::Result<()> {
+        let write = |file: &CheckpointFile| -> std::io::Result<()> {
             let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
             w.write_all(MAGIC)?;
             let mut z = zstd::stream::Encoder::new(w, 3)?;
-            bincode::serde::encode_into_std_write(&file, &mut z, xezim_core::xez_bincode_config())
+            bincode::serde::encode_into_std_write(file, &mut z, xezim_core::xez_bincode_config())
                 .map_err(std::io::Error::other)?;
             z.finish()?.flush()?;
             std::fs::rename(&tmp, path)
         };
-        write().map_err(|e| e.to_string())?;
+        write(&file).map_err(|e| e.to_string())?;
+        // cbEndOfSave runs once the file is there, and may add data to it.
+        if let Some(vpi) = self.vpi_save_written(&file.vpi) {
+            file.vpi = vpi;
+            write(&file).map_err(|e| e.to_string())?;
+        }
         audit::write_digests(self, &format!("{path}.save"));
         Ok(())
     }
@@ -1168,6 +1184,7 @@ impl Simulator {
         if file.design != self.design_digest() {
             return Err("taken from a different design".into());
         }
+        self.vpi_restart_start(path, file.vpi);
         // Open handles of a `$restart` close first.
         self.flush_file_writes();
         self.file_handles.clear();
@@ -1307,6 +1324,7 @@ impl Simulator {
         super::super::interrupt::publish_sim_time(self.time);
         self.checkpoint_restored = true;
         audit::write_digests(self, &format!("{path}.restore"));
+        self.vpi_restart_done();
         Ok(())
     }
 

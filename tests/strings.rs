@@ -155,6 +155,12 @@ mod vpi_interface_array;
 mod vpi_assertion_controls;
 #[path = "strings/vpi_callbacks.rs"]
 mod vpi_callbacks;
+#[path = "strings/vpi_save_restart.rs"]
+mod vpi_save_restart;
+#[path = "strings/vpi_statements.rs"]
+mod vpi_statements;
+#[path = "strings/vpi_thread_callbacks.rs"]
+mod vpi_thread_callbacks;
 #[path = "strings/vpi_deposit_unchanged_driver.rs"]
 mod vpi_deposit_unchanged_driver;
 #[path = "strings/vpi_deposit_sticky_net.rs"]

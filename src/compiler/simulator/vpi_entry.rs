@@ -738,6 +738,9 @@ pub(super) enum VpiKind {
     /// An intermodule path (`vpiInterModPath`): `signal_id` is the input
     /// port's signal, `inst_idx` the output port's.
     InterModPath,
+    /// A thread (`vpiThread`): `signal_id` is its process id (see
+    /// `vpi_threads.rs`).
+    Thread,
     /// A `vpi_register_cb` handle; `signal_id` holds the callback's id in
     /// `Simulator::vpi_cb` (see `vpi_cb.rs`).
     Callback,
@@ -1780,6 +1783,9 @@ pub extern "C" fn vpi_handle(type_: libc::c_int, refh: *mut libc::c_void) -> *mu
     if type_ == vpi_api::vc::USER_SYSTF {
         return vpi_api::user_systf_of_call(refh);
     }
+    if let Some(h) = vpi_lookup(refh).filter(|h| h.kind == VpiKind::Thread) {
+        return vpi_threads::relation(type_, &h);
+    }
     try_active_sim("vpi_handle", |sim| {
         let reference = vpi_lookup(refh);
         if type_ == vpi::SCOPE
@@ -1890,6 +1896,9 @@ pub extern "C" fn vpi_iterate(type_: libc::c_int, refh: *mut libc::c_void) -> *m
     // either kind of handle.
     const MOD_PATH: libc::c_int = 31;
     const TCHK: libc::c_int = 61;
+    if let Some(h) = vpi_lookup(refh).filter(|h| h.kind == VpiKind::Thread) {
+        return vpi_threads::iterate(type_, &h);
+    }
     if type_ == MOD_PATH || type_ == TCHK {
         if let Some(r) = try_active_sim("vpi_iterate", |sim| {
             vpi_model::iterate(sim, type_, vpi_lookup(refh).as_deref())
@@ -2113,10 +2122,20 @@ pub extern "C" fn vpi_get_str(
     property: libc::c_int,
     handle: *mut libc::c_void,
 ) -> *mut libc::c_char {
+    if handle.is_null() && property == vpi_save::SAVE_RESTART_LOCATION {
+        return vpi_save::location()
+            .map_or(std::ptr::null_mut(), |path| vpi_model::str_result(&path));
+    }
     let Some(h) = vpi_lookup(handle) else {
         return std::ptr::null_mut();
     };
     let h = h.as_ref();
+    if h.kind == VpiKind::Thread {
+        return match property {
+            vpi::TYPE => vpi_model::str_result("vpiThread"),
+            _ => std::ptr::null_mut(),
+        };
+    }
     // VPI object model (vpi_model.rs): names, files and type names.
     let model = match vpi_model::get_str_static(property, h) {
         Some(r) => Some(r),
@@ -2516,6 +2535,9 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
             .map(|(unit, prec)| if property == vpi::TIME_UNIT { unit } else { prec })
             .unwrap_or(vpi::UNDEFINED);
     }
+    if handle.is_null() && property == vpi_save::SAVE_RESTART_ID {
+        return vpi_save::new_id();
+    }
     let Some(h) = vpi_lookup(handle) else {
         return vpi::UNDEFINED;
     };
@@ -2531,6 +2553,9 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
             .unwrap_or(false) as libc::c_int,
             _ => vpi::UNDEFINED,
         };
+    }
+    if h.kind == VpiKind::Thread {
+        return vpi_threads::get(property, h);
     }
     // §37.3: this property is available for source and compiled designs.
     if property == vpi::DEF_NET_TYPE && h.kind == VpiKind::Module {

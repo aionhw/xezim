@@ -236,6 +236,7 @@ pub unsafe extern "C" fn vpi_get_value(handle: *mut libc::c_void, value_p: *mut 
             | VpiKind::ModPath
             | VpiKind::Tchk
             | VpiKind::InterModPath
+            | VpiKind::Thread
             | VpiKind::Callback
             | VpiKind::SchedEvent(_)
     ) {
@@ -725,7 +726,11 @@ pub unsafe extern "C" fn vpi_put_value(
         let sig_id = h.signal_id;
         if matches!(
             h.kind,
-            VpiKind::UserSystf | VpiKind::ModPath | VpiKind::Tchk | VpiKind::InterModPath
+            VpiKind::UserSystf
+                | VpiKind::ModPath
+                | VpiKind::Tchk
+                | VpiKind::InterModPath
+                | VpiKind::Thread
         ) {
             vpi_error(
                 vpi::ERROR,

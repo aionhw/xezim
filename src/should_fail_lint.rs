@@ -1534,13 +1534,13 @@ fn for_each_stmt_expr(stmt: &Statement, f: &mut dyn FnMut(&Expression)) {
 }
 
 /// Visit every statement node, recursing into blocks, loops and branches.
-fn for_each_stmt(stmt: &Statement, f: &mut dyn FnMut(&Statement)) {
+pub(crate) fn for_each_stmt(stmt: &Statement, f: &mut dyn FnMut(&Statement)) {
     f(stmt);
     for_each_child_stmt(stmt, &mut |s| for_each_stmt(s, f));
 }
 
 /// Visit the statements directly inside `stmt`.
-fn for_each_child_stmt<'a>(stmt: &'a Statement, f: &mut dyn FnMut(&'a Statement)) {
+pub(crate) fn for_each_child_stmt<'a>(stmt: &'a Statement, f: &mut dyn FnMut(&'a Statement)) {
     match &stmt.kind {
         StatementKind::If {
             then_stmt,

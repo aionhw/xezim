@@ -9,8 +9,6 @@
 //! * `vpi_get_value_array` / `vpi_put_value_array` (§38.16 / §38.35);
 //! * `vpi_get_delays` / `vpi_put_delays` (§38.10 / §38.32) on nets, module
 //!   paths, timing checks and intermodule paths;
-//! * `vpi_get_data` / `vpi_put_data` (§38.9 / §38.31), defined outside a
-//!   save or restart — the only state xezim, which has neither, is ever in;
 //! * the value formats `vpi_get_value` / `vpi_put_value` hand off here:
 //!   vpiStrengthVal, vpiShortIntVal, vpiLongIntVal, vpiShortRealVal,
 //!   vpiRawTwoStateVal and vpiRawFourStateVal.
@@ -2501,45 +2499,6 @@ pub extern "C" fn vpi_put_delays(obj: *mut c_void, delay_p: *mut s_vpi_delay) {
             format!("vpi_put_delays: {} (nothing written)", msg),
         );
     }
-}
-
-// ===========================================================================
-// Save / restart data
-// ===========================================================================
-
-/// §38.9: data from a save/restart location, callable only from a
-/// cbStartOfRestart / cbEndOfRestart callback. xezim has no `$save` /
-/// `$restart`, so no restart is ever in progress: the call fails, returning
-/// 0 (no bytes) and reporting the error through `vpi_chk_error`.
-#[unsafe(no_mangle)]
-pub extern "C" fn vpi_get_data(id: c_int, data_loc: *mut libc::c_char, num_bytes: c_int) -> c_int {
-    let _ = (data_loc, num_bytes);
-    vpi_error(
-        vpi::ERROR,
-        format!(
-            "vpi_get_data(id {}): only callable while a restart is in progress, and xezim has \
-             no $save/$restart",
-            id
-        ),
-    );
-    0
-}
-
-/// §38.31: data into a save/restart location, callable only from a
-/// cbStartOfSave / cbEndOfSave callback. Fails outside one — always, in
-/// xezim — returning 0 and reporting through `vpi_chk_error`.
-#[unsafe(no_mangle)]
-pub extern "C" fn vpi_put_data(id: c_int, data_loc: *mut libc::c_char, num_bytes: c_int) -> c_int {
-    let _ = (data_loc, num_bytes);
-    vpi_error(
-        vpi::ERROR,
-        format!(
-            "vpi_put_data(id {}): only callable while a save is in progress, and xezim has no \
-             $save/$restart",
-            id
-        ),
-    );
-    0
 }
 
 #[cfg(test)]
