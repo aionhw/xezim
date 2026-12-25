@@ -788,3 +788,27 @@ endmodule
     assert_eq!(o.matches("WHO u").count(), 2, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
 }
+
+#[test]
+fn covariant_return_through_interface_not_rejected() {
+    // An inherited covariant method wins over the interface
+    // prototype it implements (§8.14, §8.26).
+    let o = out(r#"
+class base; int a; endclass
+class sub extends base; int sub_only; endclass
+interface class i; pure virtual function base get(); endclass
+class b;
+  virtual function sub get();
+    sub s;
+    s = new;
+    s.sub_only = 7;
+    return s;
+  endfunction
+endclass
+class d extends b implements i; endclass
+module top;
+  initial begin d h; h = new; $display("V=%0d", h.get().sub_only); end
+endmodule
+"#);
+    assert!(o.contains("V=7"), "output:\n{o}");
+}
