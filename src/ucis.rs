@@ -254,6 +254,15 @@ fn render(root: &Value, test_name: &str) -> String {
     let user = std::env::var("USER")
         .or_else(|_| std::env::var("USERNAME"))
         .unwrap_or_else(|_| "unknown".to_string());
+    // The database records how the run ended (`test_status` is false after a
+    // `$fatal` or `$stop`). A database written before that field existed has
+    // no verdict, and the assertion counts are the only signal it carries, so
+    // they stay the fallback rather than a second opinion that could disagree
+    // with the run's own status.
+    let test_status = root
+        .get("test_status")
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| number(root, "assertion_fail_total") == 0);
     xml.empty(
         "historyNodes",
         &[
@@ -261,7 +270,7 @@ fn render(root: &Value, test_name: &str) -> String {
             ("logicalName", test_name.to_string()),
             ("physicalName", test_name.to_string()),
             ("kind", "UCIS_HISTORYNODE_TEST".to_string()),
-            ("testStatus", s(number(root, "assertion_fail_total") == 0)),
+            ("testStatus", s(test_status)),
             ("runCwd", cwd),
             ("cmd", command.clone()),
             ("args", command),
@@ -700,6 +709,28 @@ mod tests {
         assert!(xml.contains("nameComponent=\"failbin\""));
         assert!(xml.contains("nameComponent=\"attemptbin\""));
         assert!(xml.ends_with("</UCIS>\n"));
+    }
+
+    #[test]
+    fn test_status_follows_the_run_outcome() {
+        // A run that ended in $fatal reports a failed test even though no
+        // assertion failed anywhere.
+        let xml =
+            coverage_json_to_xml(r#"{"test_status": false, "assertion_fail_total": 0}"#, "fatal")
+                .unwrap();
+        assert!(xml.contains("testStatus=\"false\""), "{xml}");
+        // A database that carries the verdict decides, and the assertion
+        // counts do not overrule it.
+        let xml =
+            coverage_json_to_xml(r#"{"test_status": true, "assertion_fail_total": 3}"#, "pass")
+                .unwrap();
+        assert!(xml.contains("testStatus=\"true\""), "{xml}");
+        // A database written before the field existed keeps the assertion
+        // heuristic.
+        let xml = coverage_json_to_xml(r#"{"assertion_fail_total": 1}"#, "legacy").unwrap();
+        assert!(xml.contains("testStatus=\"false\""), "{xml}");
+        let xml = coverage_json_to_xml("{}", "empty").unwrap();
+        assert!(xml.contains("testStatus=\"true\""), "{xml}");
     }
 
     #[test]
