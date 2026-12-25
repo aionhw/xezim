@@ -2417,6 +2417,22 @@ impl Simulator {
     /// queue operation after a delayed NBA, and the schedule reads nothing
     /// else a later instruction can change.
     #[inline(never)]
+    /// Whether a delayed NBA's delay rounds to zero ticks in the executing
+    /// scope (`exec_compiled_delayed_nba` would queue it in this time step).
+    pub(super) fn ts_dnba_delay_is_zero(
+        &mut self,
+        d: &super::bytecode::NbaAssignDelayedRegData,
+        delay: &Value,
+    ) -> bool {
+        let saved = self.ts_fallback_enter();
+        let (_, prec_exp) = self.current_timescale_exp();
+        let precision_diff = prec_exp - Self::secs_to_exp(self.tick_s);
+        let span = crate::ast::Span::new(d.delay_span.0, d.delay_span.1);
+        let ticks = self.delay_value_to_ticks_at(delay, span, precision_diff);
+        self.ts_fallback_exit(saved);
+        ticks == 0
+    }
+
     pub(super) fn ts_finish_dnba(&mut self, ok: bool) {
         let pending = std::mem::take(&mut self.ts_dnba);
         if ok {
@@ -2937,6 +2953,12 @@ impl Simulator {
                 TsInsn::RedXor { d, s } => {
                     regs[*d as usize] = (regs[*s as usize].count_ones() & 1) as u64;
                 }
+                TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                    match super::bytecode::ts_divs(regs[*a as usize], regs[*b as usize], *sa, *sb, *rem, *mask) {
+                        Some(v) => regs[*d as usize] = v,
+                        None => bail!(),
+                    }
+                }
                 TsInsn::Mod { d, a, b, mask } => {
                     let rhs = regs[*b as usize];
                     if rhs == 0 {
@@ -3381,6 +3403,13 @@ impl Simulator {
                 }
                 TsInsn::FStore { sig, s } => {
                     self.ts_store_real(*sig as usize, regs[*s as usize]);
+                }
+                TsInsn::FElemStore(op) => {
+                    let i = regs[op.idx as usize] as i64;
+                    if i >= op.lo && i <= op.hi {
+                        let eid = op.first + (i - op.lo) as usize;
+                        self.ts_store_real(eid, regs[op.s as usize]);
+                    }
                 }
                 insn @ (TsInsn::FAdd { .. }
                 | TsInsn::FSub { .. }
@@ -4081,6 +4110,12 @@ impl Simulator {
                     TsInsn::RedXor { d, s } => {
                         r!(*d) = (r!(*s).count_ones() & 1) as u64;
                     }
+                    TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                        match super::bytecode::ts_divs(r!(*a), r!(*b), *sa, *sb, *rem, *mask) {
+                            Some(v) => r!(*d) = v,
+                            None => return false,
+                        }
+                    }
                     TsInsn::Mod { d, a, b, mask } => {
                         let rhs = r!(*b);
                         if rhs == 0 {
@@ -4373,6 +4408,13 @@ impl Simulator {
                     }
                     TsInsn::FStore { sig, s } => {
                         self.ts_store_real(*sig as usize, r!(*s));
+                    }
+                    TsInsn::FElemStore(op) => {
+                        let i = r!(op.idx) as i64;
+                        if i >= op.lo && i <= op.hi {
+                            let eid = op.first + (i - op.lo) as usize;
+                            self.ts_store_real(eid, r!(op.s));
+                        }
                     }
                     TsInsn::FAdd { .. }
                     | TsInsn::FSub { .. }
@@ -5358,6 +5400,9 @@ impl Simulator {
                         }
                     };
                     let (val, delay) = (mk(p.val), mk(p.delay));
+                    if p.strict && self.ts_dnba_delay_is_zero(&p.data, &delay) {
+                        return 1;
+                    }
                     self.ts_dnba.push((p.data.clone(), val, delay));
                     0
                 }
@@ -6034,6 +6079,19 @@ impl Simulator {
                     TsInsn::RedXor { d, s } => {
                         (*rp.add(*d as usize)) = ((*rp.add(*s as usize)).count_ones() & 1) as u64;
                     }
+                    TsInsn::DivS { d, a, b, sa, sb, rem, mask } => {
+                        match super::bytecode::ts_divs(
+                            *rp.add(*a as usize),
+                            *rp.add(*b as usize),
+                            *sa,
+                            *sb,
+                            *rem,
+                            *mask,
+                        ) {
+                            Some(v) => *rp.add(*d as usize) = v,
+                            None => return false,
+                        }
+                    }
                     TsInsn::Mod { d, a, b, mask } => {
                         let rhs = *rp.add(*b as usize);
                         if rhs == 0 {
@@ -6405,6 +6463,13 @@ impl Simulator {
                     }
                     TsInsn::FStore { sig, s } => {
                         self.ts_store_real(*sig as usize, *rp.add(*s as usize));
+                    }
+                    TsInsn::FElemStore(op) => {
+                        let i = (*rp.add(op.idx as usize)) as i64;
+                        if i >= op.lo && i <= op.hi {
+                            let eid = op.first + (i - op.lo) as usize;
+                            self.ts_store_real(eid, *rp.add(op.s as usize));
+                        }
                     }
                     // §6.12 real arithmetic, inline: this executor runs the
                     // event-driven real blocks (they branch).

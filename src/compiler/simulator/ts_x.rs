@@ -1081,6 +1081,7 @@ impl Simulator {
                     TsInsn::Fallback(..)
                     | TsInsn::QualViolation(..)
                     | TsInsn::QualCheck(..)
+                    | TsInsn::DivS { .. }
                     | TsInsn::WaitEdge { .. }
                     | TsInsn::WaitDelayRaw { .. }
                     | TsInsn::WRedOr { .. }
@@ -1127,6 +1128,7 @@ impl Simulator {
                     | TsInsn::TimeInt { .. }
                     | TsInsn::FStore { .. }
                     | TsInsn::FStoreNba { .. }
+                    | TsInsn::FElemStore(..)
                     | TsInsn::DelayNba(..) => return false,
                 }
             }

@@ -1138,6 +1138,23 @@ pub enum TsInsn {
         sig: u32,
         s: u16,
     },
+    /// Signed `/` (`rem` false) or `%` (`rem` true) when both operands are
+    /// signed (§11.4.2, §11.6.1): each operand sign-extends from its width
+    /// (`sa`/`sb` = 64 - width), the quotient truncates toward zero, the
+    /// remainder takes the dividend's sign; a zero divisor aborts (the
+    /// result is x).
+    DivS {
+        d: u16,
+        a: u16,
+        b: u16,
+        sa: u8,
+        sb: u8,
+        rem: bool,
+        mask: u64,
+    },
+    /// `arr[regs[idx]] = regs[s]` into an array of reals: `FStore` on the
+    /// element (§7.4.6: an out-of-range index writes nothing).
+    FElemStore(Box<TsElemOp>),
     /// `lhs <= #(d) rhs` (`Insn::NbaAssignDelayedReg`, §9.4.5): the value
     /// and delay are read here and scheduled, by the VM's own call, when
     /// the run completes (`ts_finish_dnba`); a bail drops it.
@@ -1146,6 +1163,10 @@ pub enum TsInsn {
     /// constant reaches an operation the two-state registers cannot carry,
     /// on a path a branch can skip and before any side effect, so the VM
     /// re-run computes the x (§5.7.1, §11.4.11) and nothing needs undoing.
+    /// Also lowered for a statement only the interpreter runs with the
+    /// block's register-backed locals, on a path (an error report) the
+    /// executors do not take; such a block stays off the x-plane executor
+    /// (`report_abort`), since stores may precede it.
     Abort,
 }
 
@@ -1158,6 +1179,12 @@ pub struct TsDelayNba {
     /// (register, width, signed, real) of the value and the delay.
     pub val: (u16, u32, bool, bool),
     pub delay: (u16, u32, bool, bool),
+    /// A later NBA of the same run can follow this one: the run aborts
+    /// when the delay is zero, since a zero-delay NBA joins this time
+    /// step's queue and its order there matters. Any other delay goes to
+    /// the delayed-NBA map, whose order a plain NBA does not touch.
+    #[serde(default)]
+    pub strict: bool,
 }
 
 /// The low 64 bits of `Value::from_real_wrapped(f, w)` for any `w <= 64`
@@ -1233,6 +1260,7 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
         TsInsn::Fallback(..)
         | TsInsn::QualViolation(..)
         | TsInsn::QualCheck(..)
+        | TsInsn::DivS { .. }
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
             | TsInsn::WRedOr { .. }
@@ -1278,6 +1306,7 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::TimeInt { .. }
             | TsInsn::FStore { .. }
             | TsInsn::FStoreNba { .. }
+            | TsInsn::FElemStore(..)
             | TsInsn::DelayNba(..)
     )
 }
@@ -1522,6 +1551,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::ElemStoreNbaFromSig(..)
             | TsInsn::ElemStore(..)
             | TsInsn::WElemStore(..)
+            | TsInsn::FElemStore(..)
             | TsInsn::NbaFromElem(..)
             | TsInsn::WNbaFromElem(..)
             | TsInsn::Fallback(..)
@@ -1579,6 +1609,7 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::RedXor { .. }
             | TsInsn::Mod { .. }
             | TsInsn::Div { .. }
+            | TsInsn::DivS { .. }
             | TsInsn::Negate { .. }
             | TsInsn::AShr { .. }
             | TsInsn::RangeSelW { .. }
@@ -1885,6 +1916,7 @@ fn ts_raw_hazard(
     let mut must_out: Vec<Vec<u64>> = vec![vec![u64::MAX; sw]; n];
     let mut unprot_out: Vec<Vec<u64>> = vec![vec![0; lw]; n];
     let mut hazards: Vec<u32> = Vec::new();
+    let mut arr_hazards: Vec<usize> = Vec::new();
     let mut changed = true;
     let mut sweeps = 0;
     while changed {
@@ -1910,7 +1942,14 @@ fn ts_raw_hazard(
                                 hazards.push(sg);
                             }
                         }
-                        _ => return Err(()),
+                        // A dense array the block reads and then stores at
+                        // a run-time index: every element is a hazard.
+                        Base::Arr(first) => {
+                            if !arr_hazards.contains(&first) {
+                                arr_hazards.push(first);
+                            }
+                        }
+                        Base::ArrName(_) => return Err(()),
                     }
                 }
                 mo[sidx >> 6] |= 1u64 << (sidx & 63);
@@ -1945,8 +1984,111 @@ fn ts_raw_hazard(
             }
         }
     }
+    // Expand array hazards to their elements (each saved and restored like
+    // a signal), for small dense arrays of unpacked cells.
+    let mut n_elems = 0usize;
+    for first in arr_hazards {
+        let span = insns.iter().find_map(|insn| {
+            let a = match insn {
+                Insn::LoadArrayElem(d) => &d.array,
+                Insn::BlockingAssignArray(d) => &d.array,
+                Insn::BlockingAssignArrayRange(d) => &d.array,
+                _ => return None,
+            };
+            let (f, lo, hi) = match a.as_ref() {
+                ArrayOperand::Dense { first_id, lo, hi, .. } => (*first_id, *lo, *hi),
+                ArrayOperand::Named(name) => *array_first_id.get(name.as_str())?,
+            };
+            (f == first).then_some((lo.min(hi), lo.max(hi)))
+        });
+        let Some((lo, hi)) = span else {
+            return Err(());
+        };
+        let len = (hi - lo) as usize + 1;
+        n_elems += len;
+        if n_elems > TS_ARRAY_HAZARD_MAX
+            || crate::compiler::simulator::is_packed_id(first + len)
+            || u32::try_from(first + len).is_err()
+        {
+            return Err(());
+        }
+        for e in first..first + len {
+            if !hazards.contains(&(e as u32)) {
+                hazards.push(e as u32);
+            }
+        }
+    }
     Ok(hazards)
 }
+
+/// The stream indices control can reach right after `ins` at index `i`
+/// (a process wait counts as falling through).
+fn ts_successors(ins: &TsInsn, i: usize) -> Vec<usize> {
+    use TsInsn as T;
+    match ins {
+        T::Jmp { t } | T::JmpPoll { t } => vec![*t as usize],
+        T::BrFalse { t, .. }
+        | T::BrNz { t, .. }
+        | T::BrSigFalse { t, .. }
+        | T::LoadSigBrNz { t, .. }
+        | T::BrFalseLoadSig { t, .. }
+        | T::EqBrFalse { t, .. }
+        | T::EqCBrFalse { t, .. } => vec![*t as usize, i + 1],
+        T::CaseJmp { cj, .. } => cj
+            .table
+            .iter()
+            .chain(std::iter::once(&cj.default))
+            .map(|&t| t as usize)
+            .collect(),
+        T::CaseMaskJmp { mj, .. } => mj.mj.table.iter().map(|&t| t as usize).collect(),
+        T::Abort => Vec::new(),
+        _ => vec![i + 1],
+    }
+}
+
+/// `TsInsn::DivS`: `Value::div`/`Value::modulo` on two signed operands of
+/// at most 64 bits, None for a zero divisor.
+#[inline]
+pub fn ts_divs(a: u64, b: u64, sa: u8, sb: u8, rem: bool, mask: u64) -> Option<u64> {
+    let x = ((a << sa) as i64) >> sa;
+    let y = ((b << sb) as i64) >> sb;
+    if y == 0 {
+        return None;
+    }
+    Some((if rem { x.wrapping_rem(y) } else { x.wrapping_div(y) }) as u64 & mask)
+}
+
+/// A statement that only reports (`$error`, `$warning`, `$display` and
+/// kin, possibly inside a named block): running it is the only effect.
+fn ts_is_report(st: &crate::ast::stmt::Statement) -> bool {
+    use crate::ast::stmt::StatementKind as K;
+    match &st.kind {
+        K::SeqBlock { stmts, .. } => stmts.iter().all(ts_is_report),
+        K::Expr(e) => matches!(&e.kind, ExprKind::SystemCall(c) if matches!(
+            c.name.as_str(),
+            "$error" | "$warning" | "$info" | "$fatal" | "$display" | "$write" | "$fwrite" | "$fdisplay"
+        )),
+        _ => false,
+    }
+}
+
+/// Every element of the dense array `first` over `[lo, hi]` is a 64-bit real.
+fn ts_real_array(
+    first: usize,
+    lo: i64,
+    hi: i64,
+    signal_widths: &[u32],
+    signal_real: &[bool],
+) -> bool {
+    let len = (hi - lo).unsigned_abs() as usize + 1;
+    hi >= lo
+        && len <= 1 << 16
+        && first + len <= signal_widths.len()
+        && (first..first + len).all(|e| signal_real[e] && signal_widths[e] == 64)
+}
+
+/// Most array elements a block saves for a bail (`ts_raw_hazard`).
+const TS_ARRAY_HAZARD_MAX: usize = 256;
 
 /// Peephole over a lowered stream: the eight adjacent opcode pairs that a
 /// c906 census put at 17% of all two-state instructions collapse into one
@@ -2457,6 +2599,8 @@ pub fn lower_two_state(
     // are exact only on an x-free selector; the x-plane executor does not
     // get such streams (a z selector bit is a wildcard there, not an x).
     let mut has_wild_case = false;
+    // A report path lowered to `TsInsn::Abort` (stores may precede it).
+    let mut report_abort = false;
     // `===` lowers to the same `Eq`/`EqC` as `==` (they agree on x-free
     // operands); only the x-plane executor would tell them apart, so a
     // stream with a case equality stays off it.
@@ -2783,6 +2927,7 @@ pub fn lower_two_state(
     // outside the fold set would see an unwritten slot -- the guard at the
     // top of the loop rejects the block instead.
     let mut xc: Vec<Option<(u64, u64)>> = vec![None; cb.num_regs as usize];
+    let mut xc_sg: Vec<bool> = vec![false; cb.num_regs as usize];
     let mut xc_live: Vec<RegId> = Vec::new();
     // A `{N{bit}}` replicate wider than the register banks is not
     // materialised: the register only remembers the bit, `rw` stays None so
@@ -2851,6 +2996,109 @@ pub fn lower_two_state(
         (0..c.len()).filter(|&r| c[r]).map(|r| r as RegId).collect()
     } else {
         Vec::new()
+    };
+    // Which candidates may hold a fold at each loop head, by a forward
+    // data flow over the block (a copy carries its source's fold, any other
+    // definition ends it, paths join by union): a candidate the walk sees
+    // redefined later in the loop, but only ever with a plain value, does
+    // not reach the head folded.
+    let um_head_taint: HashMap<usize, Vec<bool>> = if back_branch && !um_cand.is_empty() {
+        let n = insns.len();
+        let mut cix: Vec<Option<usize>> = vec![None; cb.num_regs as usize];
+        for (j, &r) in um_cand.iter().enumerate() {
+            cix[r as usize] = Some(j);
+        }
+        let nc = um_cand.len();
+        let mut inn: Vec<Option<Vec<bool>>> = vec![None; n + 1];
+        inn[0] = Some(vec![false; nc]);
+        let mut work: Vec<usize> = vec![0];
+        let mut guard = 0usize;
+        let mut ok = true;
+        while let Some(i) = work.pop() {
+            guard += 1;
+            if guard > 64 * (n + 1) {
+                ok = false;
+                break;
+            }
+            if i >= n {
+                continue;
+            }
+            let mut st = inn[i].clone().unwrap_or_else(|| vec![false; nc]);
+            let ins = &insns[i];
+            let src_t = |st: &Vec<bool>, r: RegId| cix[r as usize].is_some_and(|j| st[j]);
+            let t = match ins {
+                Insn::LoadConst(_, k) => k.has_xz() || k.is_fill,
+                Insn::Replicate(..) => true,
+                Insn::Move(_, src) => src_t(&st, *src),
+                _ => false,
+            };
+            ts_for_each_reg_def(ins, |d| {
+                if let Some(j) = cix[d as usize] {
+                    st[j] = t;
+                }
+            });
+            let succ: Vec<usize> = match ins {
+                Insn::Jump(t) => vec![*t as usize],
+                Insn::BranchIfFalse(_, t)
+                | Insn::BranchUnlessZero(_, t)
+                | Insn::BranchIfSignalFalse(_, t, _) => vec![i + 1, *t as usize],
+                Insn::CmpBranch(b) => vec![i + 1, b.target as usize],
+                Insn::CmpBranchConst(b) => vec![i + 1, b.target as usize],
+                Insn::CaseJump(_, cj) => cj
+                    .table
+                    .iter()
+                    .chain(std::iter::once(&cj.default))
+                    .map(|&t| t as usize)
+                    .collect(),
+                Insn::CaseMaskJump(_, mj) => mj
+                    .table
+                    .iter()
+                    .chain(std::iter::once(&mj.xz_path))
+                    .map(|&t| t as usize)
+                    .collect(),
+                _ => vec![i + 1],
+            };
+            for t in succ {
+                if t > n {
+                    continue;
+                }
+                match &mut inn[t] {
+                    Some(e) => {
+                        let mut ch = false;
+                        for (a, b) in e.iter_mut().zip(&st) {
+                            if *b && !*a {
+                                *a = true;
+                                ch = true;
+                            }
+                        }
+                        if ch {
+                            work.push(t);
+                        }
+                    }
+                    None => {
+                        inn[t] = Some(st.clone());
+                        work.push(t);
+                    }
+                }
+            }
+        }
+        let mut m: HashMap<usize, Vec<bool>> = HashMap::default();
+        if ok {
+            for i in 0..n {
+                if is_tgt[i] {
+                    let mut v = vec![false; cb.num_regs as usize];
+                    if let Some(e) = &inn[i] {
+                        for (j, &r) in um_cand.iter().enumerate() {
+                            v[r as usize] = e[j];
+                        }
+                    }
+                    m.insert(i, v);
+                }
+            }
+        }
+        m
+    } else {
+        HashMap::default()
     };
     macro_rules! um_poison {
         ($r:expr) => {{
@@ -3026,7 +3274,11 @@ pub fn lower_two_state(
         }
         if back_branch && is_tgt[ins_i] {
             for &r in &um_cand {
-                if last_def[r as usize] >= ins_i {
+                let reaches = match um_head_taint.get(&ins_i) {
+                    Some(t) => t[r as usize],
+                    None => last_def[r as usize] >= ins_i,
+                };
+                if reaches {
                     um_poison!(r);
                 }
             }
@@ -3083,9 +3335,8 @@ pub fn lower_two_state(
             }
         }
         if !wconf_list.is_empty() {
-            if back_branch {
-                gate!("reg width phi (back edge)");
-            }
+            // With a back edge, the check after the walk also covers reads
+            // a later definition reaches around the loop.
             let tc = tcount[cur_i];
             if wconf_list
                 .iter()
@@ -3095,9 +3346,21 @@ pub fn lower_two_state(
             }
         }
         if !xc_live.is_empty()
+            && !matches!(insn, Insn::SetSigned(..) | Insn::ClearSigned(..))
+            && xc_live.iter().any(|&r| {
+                xc[r as usize].is_some()
+                    && xc_sg[r as usize]
+                    && BytecodeCompiler::insn_reads_reg(insn, r)
+            })
+        {
+            gate!("x-const signed consumed");
+        }
+        if !xc_live.is_empty()
             && !matches!(
                 insn,
-                Insn::Replicate(..)
+                Insn::SetSigned(..)
+                    | Insn::ClearSigned(..)
+                    | Insn::Replicate(..)
                     | Insn::Move(..)
                     | Insn::BlockingAssign(..)
                     | Insn::BlockingAssignDelayed(..)
@@ -3438,6 +3701,30 @@ pub fn lower_two_state(
                         m: u64::MAX,
                     });
                 }
+                // `resize_for_assign(w)` of a real (an inlined function's
+                // result, an argument bound to its formal): 64 keeps the
+                // real, a narrower width converts it (§6.12.2).
+                Insn::MoveResize(d, src, w) if rr[*src as usize] => {
+                    if *w == 64 {
+                        defr!(*d);
+                        out.push(TsInsn::Range {
+                            d: *d as u16,
+                            s: *src as u16,
+                            lo: 0,
+                            mask: u64::MAX,
+                        });
+                    } else if *w >= 1 && *w < 64 {
+                        let s16 = *src as u16;
+                        def!(rw, *d, *w);
+                        out.push(TsInsn::FToI {
+                            d: *d as u16,
+                            s: s16,
+                            mask: ts_mask(*w),
+                        });
+                    } else {
+                        gate!("real resize width");
+                    }
+                }
                 // A real stays real at 64 bits (`Value::resize`); any other
                 // width converts it (`from_real_wrapped`).
                 Insn::Resize(r, w) => {
@@ -3727,6 +4014,7 @@ pub fn lower_two_state(
                         data: (**dn).clone(),
                         val,
                         delay,
+                        strict: false,
                     })));
                 }
                 // §7.4: a constant-index element of a real array is its own
@@ -3742,12 +4030,30 @@ pub fn lower_two_state(
                         },
                     };
                     let ir = b.index_reg as usize;
-                    let Some(k) = rc[ir] else {
-                        gate!("real array element at a run-time index");
+                    let const_ix = rc[ir].filter(|_| !mn!(ir) && !back_branch);
+                    let Some(k) = const_ix else {
+                        // §7.4.6: a run-time index reads the element, or
+                        // aborts (x index, out of range: the four-state
+                        // re-run supplies the value the VM gives).
+                        // `ts_raw_hazard` saved every element of an array
+                        // the block also stores after reading it.
+                        if !ts_real_array(first, lo, hi, signal_widths, signal_real) {
+                            gate!("real array element shape");
+                        }
+                        narrow_reg!(rw, ir, "wide array index");
+                        defr!(b.dest);
+                        out.push(TsInsn::ElemLoad(Box::new(TsElemOp {
+                            first,
+                            lo,
+                            hi,
+                            idx: ir as u16,
+                            s: b.dest as u16,
+                            w: 64,
+                            mask: 0,
+                            two_state: false,
+                        })));
+                        continue;
                     };
-                    if mn!(ir) || back_branch {
-                        gate!("real array element index shape");
-                    }
                     let ki = k as i64;
                     if ki < lo || ki > hi {
                         gate!("real array element out of range");
@@ -3795,6 +4101,42 @@ pub fn lower_two_state(
                         d: b.dest as u16,
                         sig: e32,
                     });
+                }
+                // `arr[i] = r` into an array of reals.
+                Insn::BlockingAssignArray(d) => {
+                    let (first, lo, hi) = match &*d.array {
+                        ArrayOperand::Dense { first_id, lo, hi, .. } => (*first_id, *lo, *hi),
+                        ArrayOperand::Named(name) => match array_first_id.get(name.as_str()) {
+                            Some(&t) => t,
+                            None => gate!("real array unknown"),
+                        },
+                    };
+                    if d.width != 64 || !ts_real_array(first, lo, hi, signal_widths, signal_real) {
+                        gate!("real array store shape");
+                    }
+                    let src = fsrc!(d.value_reg, s0);
+                    side_effects = true;
+                    let ir = d.index_reg as usize;
+                    if let Some(k) = rc[ir].filter(|_| !mn!(ir)) {
+                        let ki = k as i64;
+                        if ki >= lo && ki <= hi {
+                            let eid = (first + (ki - lo) as usize) as u32;
+                            stored.push(eid);
+                            out.push(TsInsn::FStore { sig: eid, s: src });
+                        }
+                    } else {
+                        narrow_reg!(rw, ir, "wide array index");
+                        out.push(TsInsn::FElemStore(Box::new(TsElemOp {
+                            first,
+                            lo,
+                            hi,
+                            idx: ir as u16,
+                            s: src,
+                            w: 64,
+                            mask: 0,
+                            two_state: false,
+                        })));
+                    }
                 }
                 _ => gate!("real operand"),
             }
@@ -3978,7 +4320,7 @@ pub fn lower_two_state(
                 } else if k.has_xz() {
                     // Fold rather than reject: admitted only while it stays
                     // a constant all the way to a store (see the loop guard).
-                    if k.is_signed || k.is_real || k.is_fill {
+                    if k.is_real || k.is_fill {
                         gate!("x-const signed/real");
                     }
                     let Some((v, x)) = k.inline_bits() else {
@@ -3987,9 +4329,27 @@ pub fn lower_two_state(
                     def!(rw, *d, k.width);
                     let m = ts_mask(k.width);
                     xc[*d as usize] = Some((v & m, x & m));
+                    // A signed one (an `integer` local's x start value,
+                    // §6.8) is admitted only while nothing but a
+                    // redefinition or a signedness flag touches it.
+                    xc_sg[*d as usize] = k.is_signed;
                     xc_live.push(*d);
                 } else {
-                    let v = clean_const(k)?;
+                    // A negative signed constant (`-7`, §5.7.1) is admitted
+                    // as its bit pattern tagged signed: `mn!` sees it, so
+                    // every widening consumer sign-extends or gates, as for
+                    // a signed variable.
+                    let v = match clean_const(k) {
+                        Some(v) => v,
+                        None if k.is_signed && k.width <= 64 && !k.is_real && !k.is_fill => {
+                            let (v, x) = k.raw_bits();
+                            if x != 0 {
+                                gate!("x const");
+                            }
+                            v & ts_mask(k.width)
+                        }
+                        None => gate!("const shape"),
+                    };
                     def!(rw, *d, k.width);
                     rc[*d as usize] = Some(v);
                     sg[*d as usize] = k.is_signed;
@@ -5012,9 +5372,6 @@ pub fn lower_two_state(
                     | BinOpConstKind::Or
                     | BinOpConstKind::Mul
                     | BinOpConstKind::Sub => {
-                        if d == s {
-                            gate!("in-place binop-const");
-                        }
                         if k.width > 64 {
                             gate!("bare bail at bytecode.rs:15625");
                         }
@@ -5022,20 +5379,28 @@ pub fn lower_two_state(
                         def!(rw, *d, wr);
                         sg[*d as usize] = both_sg;
                         let (d, s) = (*d as u16, *s as u16);
-                        out.push(TsInsn::Const { d, v });
+                        // In place (`d == s`, an index scaled in place):
+                        // the constant goes to the scratch register.
+                        let kr = if d == s {
+                            scratch_used = true;
+                            s0
+                        } else {
+                            d
+                        };
+                        out.push(TsInsn::Const { d: kr, v });
                         out.push(match kind {
-                            BinOpConstKind::And => TsInsn::And { d, a: s, b: d },
-                            BinOpConstKind::Or => TsInsn::Or { d, a: s, b: d },
+                            BinOpConstKind::And => TsInsn::And { d, a: s, b: kr },
+                            BinOpConstKind::Or => TsInsn::Or { d, a: s, b: kr },
                             BinOpConstKind::Sub => TsInsn::Sub {
                                 d,
                                 a: s,
-                                b: d,
+                                b: kr,
                                 mask: ts_mask(wr),
                             },
                             _ => TsInsn::Mul {
                                 d,
                                 a: s,
-                                b: d,
+                                b: kr,
                                 mask: ts_mask(wr),
                             },
                         });
@@ -5348,10 +5713,24 @@ pub fn lower_two_state(
                     narrow_reg!(rw, *a, "wide operand (mod)"),
                     narrow_reg!(rw, *b, "wide operand (mod)"),
                 );
-                if sg[*a as usize] && sg[*b as usize] {
-                    gate!("signed mod");
-                }
                 let w = wa.max(wb);
+                if sg[*a as usize] && sg[*b as usize] {
+                    if wa == 0 || wb == 0 {
+                        gate!("signed mod");
+                    }
+                    def!(rw, *d, w);
+                    sg[*d as usize] = true;
+                    out.push(TsInsn::DivS {
+                        d: *d as u16,
+                        a: *a as u16,
+                        b: *b as u16,
+                        sa: (64 - wa) as u8,
+                        sb: (64 - wb) as u8,
+                        rem: true,
+                        mask: ts_mask(w),
+                    });
+                    continue;
+                }
                 def!(rw, *d, w);
                 out.push(TsInsn::Mod {
                     d: *d as u16,
@@ -5368,10 +5747,24 @@ pub fn lower_two_state(
                     narrow_reg!(rw, *a, "wide operand (div)"),
                     narrow_reg!(rw, *b, "wide operand (div)"),
                 );
-                if sg[*a as usize] && sg[*b as usize] {
-                    gate!("signed div");
-                }
                 let w = wa.max(wb);
+                if sg[*a as usize] && sg[*b as usize] {
+                    if wa == 0 || wb == 0 {
+                        gate!("signed div");
+                    }
+                    def!(rw, *d, w);
+                    sg[*d as usize] = true;
+                    out.push(TsInsn::DivS {
+                        d: *d as u16,
+                        a: *a as u16,
+                        b: *b as u16,
+                        sa: (64 - wa) as u8,
+                        sb: (64 - wb) as u8,
+                        rem: false,
+                        mask: ts_mask(w),
+                    });
+                    continue;
+                }
                 if sg[*a as usize] && sg[*b as usize] && wa != wb
                     && (if wa < wb { mn!(*a) } else { mn!(*b) })
                 {
@@ -5394,7 +5787,11 @@ pub fn lower_two_state(
                 if w > 64 {
                     gate!("wide signed");
                 }
-                sg[*r as usize] = true;
+                // A folded x constant is never materialized; its flag
+                // means nothing to the folded value.
+                if xc[*r as usize].is_none() {
+                    sg[*r as usize] = true;
+                }
             }
             // Two-state registers hold no X/Z: nothing to drop there, but
             // emit `TsInsn::DropXz` so the x-plane executor (`tsx`) scrubs
@@ -5428,17 +5825,45 @@ pub fn lower_two_state(
                 if xc[*s as usize].is_some() || wfill[*s as usize].is_some() {
                     gate!("x-const move-resize");
                 }
-                if *w > cur && mn!(*s) {
+                let widen_signed = *w > cur && mn!(*s);
+                if widen_signed && cur == 0 {
                     gate!("signed widening (move-resize)");
                 }
                 let src_sg = sg[*s as usize];
                 let src_rc = rc[*s as usize];
+                let s16 = *s as u16;
                 def!(rw, *d, *w);
                 sg[*d as usize] = src_sg;
+                if widen_signed {
+                    // §11.8.2: a signed operand sign-extends to the wider
+                    // width: shift its sign bit to bit 63, shift it back
+                    // arithmetically, truncate.
+                    scratch_used = true;
+                    let sh = (64 - cur) as u64;
+                    out.push(TsInsn::Const { d: s0, v: sh });
+                    out.push(TsInsn::Shl {
+                        d: s0 + 1,
+                        a: s16,
+                        b: s0,
+                        w: 64,
+                        mask: u64::MAX,
+                    });
+                    out.push(TsInsn::AShr {
+                        d: *d as u16,
+                        s: s0 + 1,
+                        amt: s0,
+                        w: 64,
+                    });
+                    out.push(TsInsn::Mask {
+                        d: *d as u16,
+                        mask: ts_mask(*w),
+                    });
+                    continue;
+                }
                 rc[*d as usize] = src_rc.map(|k| k & ts_mask(*w));
                 out.push(TsInsn::Range {
                     d: *d as u16,
-                    s: *s as u16,
+                    s: s16,
                     lo: 0,
                     mask: ts_mask(*w),
                 });
@@ -6520,10 +6945,36 @@ pub fn lower_two_state(
                 // register model to know about it — unless it carries
                 // register-backed locals, which live in the 4-state file.
                 if !payload.2.is_empty() {
-                    gate!("fallback carries locals");
+                    // A report on an error path (`$error` with the
+                    // values of locals) leaves the run to the four-state
+                    // re-run, when it is reached at all; any other
+                    // statement keeps the block off the executors.
+                    if !ts_is_report(&payload.0) {
+                        gate!("fallback carries locals");
+                    }
+                    report_abort = true;
+                    out.push(TsInsn::Abort);
+                    continue;
                 }
                 side_effects = true;
                 out.push(TsInsn::Fallback(payload.0.clone()));
+            }
+            // A task called for its effects (`t();`, the value unused) with
+            // no register-backed locals: run in place like a statement
+            // fallback.
+            Insn::EvalExprFallback(b)
+                if b.fallback.2.is_empty()
+                    && matches!(b.fallback.0.kind, ExprKind::Call(..))
+                    && !insns
+                        .iter()
+                        .any(|i| BytecodeCompiler::insn_reads_reg(i, b.dest)) =>
+            {
+                side_effects = true;
+                let e = (*b.fallback.0).clone();
+                let sp = e.span;
+                out.push(TsInsn::Fallback(std::sync::Arc::new(
+                    crate::ast::stmt::Statement::new(crate::ast::stmt::StatementKind::Expr(e), sp),
+                )));
             }
             Insn::AssertImm(_, data) => {
                 // #1920: the site tally and the failure report are
@@ -6598,6 +7049,7 @@ pub fn lower_two_state(
                     data: (**dn).clone(),
                     val,
                     delay,
+                    strict: false,
                 })));
             }
             _ => return None,
@@ -6656,17 +7108,43 @@ pub fn lower_two_state(
     // (a bail drops them; the four-state re-run makes them), so nothing
     // after the first one in the stream may use the NBA queue. A loop
     // running one several times records them in order.
-    if let Some(p) = out.iter().position(|i| matches!(i, TsInsn::DelayNba(..))) {
-        let back = out.iter().enumerate().any(|(i, ins)| match ins {
-            TsInsn::Jmp { t } | TsInsn::BrFalse { t, .. } | TsInsn::BrNz { t, .. } => {
-                (*t as usize) <= i
+    // Only what a delayed NBA can reach counts: `if (d > 0) v <= #d x;
+    // else v <= x;` queues on the other path.
+    if out.iter().any(|i| matches!(i, TsInsn::DelayNba(..))) {
+        let n = out.len();
+        let mut seen = vec![false; n + 1];
+        let mut work: Vec<usize> = Vec::new();
+        let mut strict = vec![false; n];
+        for start in 0..n {
+            if !matches!(out[start], TsInsn::DelayNba(..)) {
+                continue;
             }
-            TsInsn::BrSigFalse { t, .. } => (*t as usize) <= i,
-            _ => false,
-        });
-        let after = if back { &out[..] } else { &out[p + 1..] };
-        if after.iter().any(ts_insn_queues_nba) {
-            gate!("nba queue use after a delayed nba");
+            seen.iter_mut().for_each(|x| *x = false);
+            work.push(start + 1);
+            while let Some(i) = work.pop() {
+                if i >= n || seen[i] {
+                    continue;
+                }
+                seen[i] = true;
+                if ts_insn_queues_nba(&out[i]) {
+                    // A plain NBA: the delayed one aborts the run at a zero
+                    // delay. An AST fallback or a wait may use the queue in
+                    // ways this cannot see.
+                    if matches!(
+                        out[i],
+                        TsInsn::Fallback(..) | TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. }
+                    ) {
+                        gate!("nba queue use after a delayed nba");
+                    }
+                    strict[start] = true;
+                }
+                work.extend(ts_successors(&out[i], i));
+            }
+        }
+        for (i, ins) in out.iter_mut().enumerate() {
+            if let TsInsn::DelayNba(p) = ins {
+                p.strict = strict[i];
+            }
         }
     }
     // A block that stores nothing is useless to run in 2-state.
@@ -6718,6 +7196,7 @@ pub fn lower_two_state(
                 | TsInsn::WStoreNba { .. }
                 | TsInsn::FStore { .. }
                 | TsInsn::FStoreNba { .. }
+                | TsInsn::FElemStore(..)
                 | TsInsn::DelayNba(..)
         )
     }) {
@@ -6838,7 +7317,8 @@ pub fn lower_two_state(
             TsInsn::ElemStore(op)
             | TsInsn::ElemStoreNba(op)
             | TsInsn::WElemStore(op)
-            | TsInsn::WElemStoreNba(op) => {
+            | TsInsn::WElemStoreNba(op)
+            | TsInsn::FElemStore(op) => {
                 if op.hi >= op.lo {
                     writes_span.push((op.first, (op.hi - op.lo + 1) as u32));
                 }
@@ -6868,6 +7348,33 @@ pub fn lower_two_state(
             }
         }
     }
+    // A register defined with two widths or kinds (a real converted in
+    // place, a reused temporary) in a block with a loop: every read must
+    // follow a definition of that register in its own basic block, so it
+    // sees that definition whatever path, around the loop or not, led
+    // there. The walk above checked only the definitions before each read
+    // in stream order.
+    if back_branch && !wconf_list.is_empty() {
+        let mut leader = is_tgt.clone();
+        leader[0] = true;
+        for (i, ins) in insns.iter().enumerate() {
+            if ins.is_branch() {
+                leader[i + 1] = true;
+            }
+        }
+        for &r in &wconf_list {
+            let mut have_def = false;
+            for (i, ins) in insns.iter().enumerate() {
+                if leader[i] {
+                    have_def = false;
+                }
+                if !have_def && BytecodeCompiler::insn_reads_reg(ins, r) {
+                    gate!("reg width phi (back edge)");
+                }
+                ts_for_each_reg_def(ins, |d| have_def |= d == r);
+            }
+        }
+    }
     if track && std::env::var_os("XEZIM_TS_DUMP").is_some() {
         eprintln!("[TS-DUMP] {} insns:", out.len());
         for (i, ti) in out.iter().enumerate() {
@@ -6882,6 +7389,7 @@ pub fn lower_two_state(
         && !has_wait
         && !has_wild_case
         && !has_case_eq
+        && !report_abort
         && out.iter().all(tsx_insn_ok);
     Some(TwoStateBlock {
         insns: out,
