@@ -3633,7 +3633,15 @@ impl Simulator {
     pub(super) fn elem_class_of_arr(&self, arr: &str) -> Option<String> {
         let leaf = arr.rsplit('.').next().unwrap_or(arr);
         let leaf = leaf.split('[').next().unwrap_or(leaf);
-        self.collection_element_class_named(leaf)
+        self.collection_element_class_named(leaf).or_else(|| {
+            // §13.3.1: a local of a static task or function is declared
+            // under its scoped name (`t.a`), which the leaf misses, so a
+            // write `a[0].m = v` through a local handle array was dropped.
+            let scoped = arr.split('[').next().unwrap_or(arr);
+            (scoped.len() > leaf.len())
+                .then(|| self.collection_element_class_named(scoped))
+                .flatten()
+        })
     }
 
     /// The named key type of associative array `arr` in scope: a local's
