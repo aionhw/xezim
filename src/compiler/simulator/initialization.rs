@@ -4962,6 +4962,13 @@ impl Simulator {
                 }
             }
         }
+        // §6.11.3: the cell of a signed element holds a signed value. Stores in
+        // place change its bits only.
+        for (v, &signed) in signal_table.iter_mut().zip(&signal_signed_vec) {
+            if signed && !v.is_real {
+                v.is_signed = true;
+            }
+        }
         let arrays_other_ms = phase_arrays_other.elapsed().as_secs_f64() * 1000.0;
         crate::rss_trace("sim::new arrays 2d/nd");
         // num_signals = total signal_id count. id_to_name may be SHORTER
