@@ -1017,7 +1017,9 @@ pub(crate) use code_cov::{
 pub use code_cov::{
     CodeCoverage, KIND_BRANCH, KIND_CONDITION, KIND_EXPRESSION, KIND_FSM_STATE,
     KIND_FSM_TRANSITION, KIND_STATEMENT, KIND_TOGGLE, parse_kinds as parse_code_coverage_kinds,
-    set_code_coverage, set_coverage_db_path,
+    set_code_coverage, set_coverage_db_path, SV_COV_ASSERTION, SV_COV_CHECK, SV_COV_ERROR,
+    SV_COV_FSM_STATE, SV_COV_NOCOV, SV_COV_OK, SV_COV_PARTIAL, SV_COV_RESET, SV_COV_START,
+    SV_COV_STATEMENT, SV_COV_STOP, SV_COV_TOGGLE,
 };
 use event_stamps::{EventId, EventStampStore, NamedEventPlan, NamedEventTarget};
 pub(crate) use names::{IdNames, NameMap};
@@ -2596,6 +2598,10 @@ pub struct Simulator {
     /// Code coverage counters, indexed by the id a `$__xz_cov` marker or an
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
+    /// Whether runtime counting currently runs: START enables, STOP suspends
+    /// (`$coverage_control`). The coverage entry points check it before
+    /// touching `code_cov_hits` or toggle state.
+    code_cov_enabled: bool,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

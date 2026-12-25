@@ -5966,6 +5966,7 @@ impl Simulator {
             assert_wrap_label: None,
             code_cov: None,
             code_cov_hits: Vec::new(),
+            code_cov_enabled: true,
             code_cov_toggle_names,
             this_stack: vec![],
             local_stack: vec![],

@@ -4612,7 +4612,19 @@ impl Simulator {
     /// writable AND there is data to record), writes a native JSON coverage
     /// database, or UCIS 1.0 XML for a `.xml` / `.ucis` path, with per-site
     /// assertion counts and per-coverpoint / per-cross hit sets + sample totals.
+    /// Write the assertion/code-coverage database to the default coverage DB
+    /// path (`XEZIM_COV_DB`, then `set_coverage_db_path`, then
+    /// `xezim_cov.json`). End-of-sim entry point.
     pub(super) fn emit_coverage_summary(&self) {
+        let db_path = super::code_cov::coverage_db_path();
+        self.write_coverage_database(&db_path);
+    }
+
+    /// Serialize the current assertion/code-coverage report and write it to
+    /// the explicit `db_path` (JSON, or UCIS XML when the extension is
+    /// `.xml`/`.ucis`). Reused by `$coverage_save(<type>, <name>)`; the
+    /// serialization below is shared, not duplicated.
+    pub(super) fn write_coverage_database(&self, db_path: &std::path::Path) {
         let n_assert_sites = self.assertion_stats.len();
         let mut tot_pass = 0u64;
         let mut tot_fail = 0u64;
@@ -4669,9 +4681,8 @@ impl Simulator {
             n_cross_tuples_hit
         );
 
-        // Coverage DB: skip if no data; default path used only when there IS
-        // data (so unrelated runs don't drop files).
-        let db_path = super::code_cov::coverage_db_path();
+        // Coverage DB: skip if no data; the default path is used only when
+        // there IS data (so unrelated runs don't drop files).
         let mut json = String::new();
         json.push_str("{\n");
         json.push_str(&format!("  \"sim_time\": {},\n", self.time));

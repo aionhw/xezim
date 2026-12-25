@@ -1554,6 +1554,7 @@ checkpoint_state!(
     clocking_snapshots,
     clocking_tick_cache,
     code_cov_hits,
+    code_cov_enabled,
     coll_member_names,
     collection_dim_cache,
     comb_dep_edges,

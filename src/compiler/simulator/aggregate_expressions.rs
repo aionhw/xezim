@@ -4798,6 +4798,22 @@ impl Simulator {
         }
         match name.as_str() {
             COV_COND_FN => return self.cov_cond(args),
+            // §38.36 coverage queries and control (expression position).
+            "$coverage_control" => return self.cov_control(args),
+            "$coverage_get" => return self.cov_get(args),
+            "$coverage_get_max" => return self.cov_get_max(args),
+            "$coverage_merge" => return self.cov_merge_stub(name),
+            "$load_coverage_db" => return self.cov_merge_stub(name),
+            // Void tasks reached in expression position: evaluate for side
+            // effects and yield zero.
+            "$set_coverage_db_name" => {
+                self.cov_set_db_name(args);
+                return Value::zero(32);
+            }
+            "$coverage_save" => {
+                self.cov_save(args);
+                return Value::zero(32);
+            }
             // §9.4.5: retrieve a pre-evaluated intra-assignment RHS
             // (stashed by the suspend path; see make_intra_saved_expr).
             INTRA_SAVED_MARKER => {
