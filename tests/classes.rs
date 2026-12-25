@@ -1236,6 +1236,8 @@ mod randc_wide_699;
 mod type_param_elem_new_binding_cbc10;
 #[path = "classes/static_routine_handle_array_s3.rs"]
 mod static_routine_handle_array_s3;
+#[path = "classes/randc_joint_solve_s4.rs"]
+mod randc_joint_solve_s4;
 
 #[path = "classes/class_string_queue_concatenation.rs"]
 mod class_string_queue_concatenation;
