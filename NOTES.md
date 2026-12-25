@@ -510,6 +510,10 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
   type arguments of another scope's variable of the same name; the element got
   the wrong type binding and the class-object collector freed objects it still
   held (§8.25, §8.7).
+- Stream an unpacked struct member by member in a streaming concatenation,
+  as an operand (`d = {>> {st}}`), as an operand of a streaming target
+  (`{>> {st}} = v`) and as the target of a stream (`st = {>> {v}}`); each gave
+  zeros (§11.4.14.1, §11.4.14.3).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of

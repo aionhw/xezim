@@ -4823,6 +4823,21 @@ impl Simulator {
         //   queue_of_packed = {<<slice {a, b, c, ...}};
         // Distribute the streamed bits element-by-element (MSB first).
         if let ExprKind::StreamOp(_bx_stream_op) = &rvalue.kind {
+            // §11.4.14.3: an unpacked struct target takes the stream member by
+            // member, first member from the leftmost bits.
+            if let Some((sname, su)) = self.stream_struct_operand(lvalue) {
+                let w: u32 =
+                    self.struct_leaf_layout(&sname, &su).iter().map(|(_, _, w, _)| *w).sum();
+                if w > 0 {
+                    let mut sv = self.eval_expr_ctx(rvalue, w);
+                    if sv.width > w {
+                        sv = sv.range_select(sv.width as usize - 1, (sv.width - w) as usize);
+                    }
+                    self.spread_into_unpacked_struct(&sname, &su, &sv.resize(w));
+                    self.settle_after_proc_write();
+                    return;
+                }
+            }
             if let ExprKind::Ident(lh) = &lvalue.kind {
                 let lname = self.resolve_hier_name(lh).to_string();
                 // §11.4.14.3: a FIXED-size target fills its elements in
@@ -5173,6 +5188,25 @@ impl Simulator {
                         self.set_signal_value_by_name(&nb, piece.resize(ew));
                     }
                     msb = msb.saturating_sub(taken);
+                } else if let Some((sname, su)) = self.stream_struct_operand(e) {
+                    // §11.4.14.3: an unpacked struct target takes its share
+                    // member by member.
+                    let w: usize = self
+                        .struct_leaf_layout(&sname, &su)
+                        .iter()
+                        .map(|(_, _, w, _)| *w as usize)
+                        .sum();
+                    if w == 0 {
+                        continue;
+                    }
+                    let lo = msb.saturating_sub(w);
+                    let mut slice_v = Value::zero(w as u32);
+                    if msb > lo {
+                        let got = ordered.range_select(msb - 1, lo);
+                        slice_v.copy_bits_from(w - (msb - lo), &got, 0, msb - lo);
+                    }
+                    self.spread_into_unpacked_struct(&sname, &su, &slice_v);
+                    msb = lo;
                 } else {
                     let w = self.infer_lhs_width(e) as usize;
                     if w == 0 {
