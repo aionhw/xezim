@@ -479,6 +479,9 @@ mod push_back_function_queue_into_queue_of_queues;
 #[path = "collections/local_queue_of_queues_row_argument.rs"]
 mod local_queue_of_queues_row_argument;
 
+#[path = "collections/fixed_array_arg_selected_actual.rs"]
+mod fixed_array_arg_selected_actual;
+
 #[path = "collections/struct_formal_array_member_to_dynamic.rs"]
 mod struct_formal_array_member_to_dynamic;
 
