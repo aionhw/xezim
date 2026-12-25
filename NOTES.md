@@ -106,6 +106,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   pulse filtering on for those paths. `SCOND` and `CCOND` of a two-port timing
   check must match the conditions of its data and reference events (§30.7.3,
   §32.4.1, §32.4.2).
+- Run every interleaving of a `rand join`, weighted by its expression, and let
+  a production recurse 256 levels deep, with an error past that (§18.17.5,
+  §18.17).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
