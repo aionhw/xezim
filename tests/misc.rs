@@ -112,6 +112,8 @@ mod jit_real_blocks;
 mod jit_shared_bodies;
 #[path = "misc/ts_native_bodies.rs"]
 mod ts_native_bodies;
+#[path = "misc/ts_journaled_arrays.rs"]
+mod ts_journaled_arrays;
 #[path = "misc/compiled_realtime_expr.rs"]
 mod compiled_realtime_expr;
 #[path = "misc/compiled_timed_loop.rs"]
