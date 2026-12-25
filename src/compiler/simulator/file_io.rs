@@ -886,7 +886,12 @@ impl Simulator {
             } else if let Some(f) = self.file_handles.get_mut(&k) {
                 // Byte-exact (Latin-1) so `%c` round-trips every byte value
                 // through a file — see `sv_payload_bytes`.
-                let result = f.write_all(&Self::sv_payload_bytes(payload));
+                // ASCII text is its own byte form.
+                let result = if payload.is_ascii() {
+                    f.write_all(payload.as_bytes())
+                } else {
+                    f.write_all(&Self::sv_payload_bytes(payload))
+                };
                 self.file_writes_pending |= f.has_pending();
                 self.file_io_result(k, result);
             } else if ku == 0x8000_0000 {

@@ -432,7 +432,8 @@ fn instruction<const COUNT: bool>(
         | QueuePop(..)
         | TimeRead(..)
         | RealMath(..)
-        | NbaAssignDelayedReg(..) => return Err(Reason::ObservableOrStateful),
+        | NbaAssignDelayedReg(..)
+        | FormatWrite(..) => return Err(Reason::ObservableOrStateful),
         LoadConst(..) | Resize(..) | Add(..) | Sub(..) | Mul(..) | Div(..) | Mod(..)
         | BitAnd(..) | BitOr(..) | BitXor(..) | BitXnor(..) | LogAnd(..) | LogOr(..) | Eq(..)
         | Neq(..) | CaseEq(..) | CaseLut(..) | CaseJump(..) | CaseMaskJump(..) | CmpBranch(..)

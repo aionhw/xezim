@@ -1811,6 +1811,7 @@ impl Simulator {
                     | Insn::TimeRead(..)
                     | Insn::RealMath(..)
                     | Insn::NbaAssignDelayedReg(..)
+                    | Insn::FormatWrite(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
                     | Insn::StoreDynElem(..)

@@ -2969,6 +2969,7 @@ impl Simulator {
                             | Insn::TimeRead(..)
                             | Insn::RealMath(..)
                             | Insn::NbaAssignDelayedReg(..)
+                            | Insn::FormatWrite(..)
                             | Insn::CallMethod(..)
                             | Insn::CallScopedMethod(..)
                             | Insn::CallFreeFunction(..)
@@ -5029,6 +5030,7 @@ impl Simulator {
             Insn::TimeRead(..) => "TimeRead",
             Insn::RealMath(..) => "RealMath",
             Insn::NbaAssignDelayedReg(..) => "NbaAssignDelayedReg",
+            Insn::FormatWrite(..) => "FormatWrite",
             Insn::StoreDynElem(..) => "StoreDynElem",
             Insn::ClearSigned(..) => "ClearSigned",
             Insn::Pow(..) => "Pow",

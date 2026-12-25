@@ -8430,6 +8430,7 @@ impl Simulator {
                         | BcInsn::TimeRead(..)
                         | BcInsn::RealMath(..)
                         | BcInsn::NbaAssignDelayedReg(..)
+                        | BcInsn::FormatWrite(..)
                         | BcInsn::LoadStaticLocal(..)
                         | BcInsn::StoreStaticLocal(..)
                         | BcInsn::MethodStaticUnset(..)
@@ -8578,6 +8579,7 @@ impl Simulator {
                         | Insn::TimeRead(..)
                         | Insn::RealMath(..)
                         | Insn::NbaAssignDelayedReg(..)
+                        | Insn::FormatWrite(..)
                         | Insn::LoadDynElem(..)
                         | Insn::QueuePop(..)
                         | Insn::StoreDynElem(..) => 0,
@@ -8668,6 +8670,7 @@ impl Simulator {
                             | Insn::TimeRead(..)
                             | Insn::RealMath(..)
                             | Insn::NbaAssignDelayedReg(..)
+                            | Insn::FormatWrite(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
                             | Insn::StoreDynElem(..)

@@ -978,6 +978,7 @@ impl Simulator {
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
                 | Insn::NbaAssignDelayedReg(..)
+                | Insn::FormatWrite(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -1616,6 +1617,7 @@ impl Simulator {
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
                 | Insn::NbaAssignDelayedReg(..)
+                | Insn::FormatWrite(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -4142,6 +4144,15 @@ impl Simulator {
                 Insn::Format(dst, f) => {
                     self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
                 }
+                // §21.3.1: `write_file_handle_named` on register values.
+                Insn::FormatWrite(d) => {
+                    let raw = self.vm_regs[d.fd as usize].to_i64().unwrap_or(0) as i32;
+                    let mut text = Self::exec_format_text(&d.fmt, self.vm_regs.as_slice());
+                    if d.newline {
+                        text.push('\n');
+                    }
+                    self.write_channels(raw, &text);
+                }
                 Insn::StrOp(b_str_op1) => {let (dst, kind, args) = (&b_str_op1.dest, &b_str_op1.kind, &b_str_op1.args);
                     self.vm_regs[*dst as usize] =
                         Self::exec_str_op(*kind, args, self.vm_regs.as_slice());
@@ -4523,9 +4534,16 @@ impl Simulator {
                 // §20.8.2: the interpreter's real math function arm, on the
                 // operands' self-determined values.
                 Insn::RealMath(dest, a, b, op) => {
-                    let x = self.vm_regs[*a as usize].to_f64();
-                    let y = self.vm_regs[*b as usize].to_f64();
-                    self.vm_regs[*dest as usize] = Value::from_f64(op.apply(x, y));
+                    // §20.5: the bit conversions read the operand's bits.
+                    let v = match op.bit_cast(&self.vm_regs[*a as usize]) {
+                        Some(v) => v,
+                        None => {
+                            let x = self.vm_regs[*a as usize].to_f64();
+                            let y = self.vm_regs[*b as usize].to_f64();
+                            Value::from_f64(op.apply(x, y))
+                        }
+                    };
+                    self.vm_regs[*dest as usize] = v;
                 }
                 // §9.4.5, §10.4.2: `lhs <= #(d) rhs` to a whole variable,
                 // scheduled as `exec_nba_value_assign` schedules it.

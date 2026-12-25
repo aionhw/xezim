@@ -340,7 +340,8 @@ thread_local! {}
 // 31e7: a loop counter that is a class property is stepped as one (§8.10, §12.7.1).
 // 31e9: a method result typed by a type parameter has the bound type's width (§8.25, §13.4.1).
 // §11.4.14.1: a stream operand naming an unpacked struct declines.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31ea;
+// 3271: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath` (§20.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3271;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -882,7 +883,8 @@ macro_rules! write_sig {
 // §7.4.1, §7.4.5, §11.6.1: a select into an element of a local array, or of an array of packed
 // arrays, takes the element's declared width and range.
 // §11.5.1, §12.7.1: loops with constant part-select stores compile with a register loop variable.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB134";
+// §20.5: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath`.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB171";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
