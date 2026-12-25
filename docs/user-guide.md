@@ -66,6 +66,24 @@ loaded, and an `-s` that names no module (`--no-strict-top` falls back to
 finding tops automatically). `$error` exits 0 unless `--error-exit` is given.
 A run that Ctrl-C or SIGTERM stopped exits 130 or 143.
 
+## VHDL designs
+
+Use `--ena-vhd` for VHDL or mixed designs. By default xezim accepts Verilog and SystemVerilog.
+VHDL sources (`.vhd`, `.vhdl`) go on the command line with the
+SystemVerilog ones; xezim analyses, elaborates and simulates them in the
+same run, VHDL-2008 by default and VHDL-2019 with `--std=19`:
+
+```bash
+xezim --ena-vhd tb.vhd                                  # VHDL-2008
+xezim --ena-vhd --std=19 tb.vhd                         # VHDL-2019
+xezim --ena-vhd --work=mylib pkg.vhd --work=work top.vhd  # design libraries
+xezim --ena-vhd top.sv counter.vhd                      # mixed: SV instantiating VHDL
+```
+
+Output, report and assertion messages and the exit status follow GHDL. The
+[VHDL guide](vhdl-guide.md) lists what is supported, the VHDL-2019
+additions, mixed-language designs and how the results are verified.
+
 Since 0.11.7, a type name that is neither declared nor imported is an error,
 and so are two class definitions of one name in a scope (a forward class
 typedef is not a second definition), two packages of one name, and two

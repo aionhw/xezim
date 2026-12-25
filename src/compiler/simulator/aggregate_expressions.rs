@@ -5055,6 +5055,30 @@ impl Simulator {
                 let s = self.format_args(args, "$display");
                 Value::from_string(&s)
             }
+            // VHDL REAL'IMAGE in GHDL's format, for designs lowered from
+            // VHDL by xezim-core (IEEE 1076-2008 §16.2.2).
+            "$__vh_real_image" if xezim_core::vhdl::enabled() => {
+                let r = args.first().map(|a| self.eval_expr(a).to_f64()).unwrap_or(0.0);
+                Value::from_string(&xezim_core::vhdl::real_image(r))
+            }
+            // The operating-system services of VHDL's STD.ENV (IEEE
+            // 1076-2019 §16.5) for designs lowered from VHDL: GETENV, the
+            // time, the file system (xezim_core::vhdl::os_call).
+            "$__vh_os" if xezim_core::vhdl::enabled() => {
+                let op = args.first().map(|a| self.eval_expr(a).to_sv_string()).unwrap_or_default();
+                let arg = args.get(1).map(|a| self.eval_expr(a).to_sv_string()).unwrap_or_default();
+                Value::from_string(&xezim_core::vhdl::os_call(&op, &arg))
+            }
+            // A REAL with DIGITS decimals (TEXTIO WRITE, IEEE 1076-2008
+            // §16.4).
+            "$__vh_real_fixed" if xezim_core::vhdl::enabled() => {
+                let r = args.first().map(|a| self.eval_expr(a).to_f64()).unwrap_or(0.0);
+                let d = args
+                    .get(1)
+                    .and_then(|a| self.eval_expr(a).to_u64())
+                    .unwrap_or(0) as usize;
+                Value::from_string(&format!("{:.*}", d, r))
+            }
             "$cast" => {
                 // `$cast(dest, src)` as a function: succeeds (returns 1 and
                 // assigns) iff src's object is assignment-compatible with

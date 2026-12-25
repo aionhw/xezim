@@ -1419,6 +1419,20 @@ impl Simulator {
                     // Recognize the collection before falling back to a
                     // scalar Value (which would turn an empty queue into {0}).
                     let e = Self::unparen(e);
+                    // §11.4.11/§13.4.1: `return c ? a : b` of unpacked structs
+                    // returns the selected operand, dynamic members included.
+                    let e = if xezim_core::vhdl::enabled() && Self::is_conditional(e) {
+                        self.struct_cond_operand(e).unwrap_or(e)
+                    } else {
+                        e
+                    };
+                    // §10.9.2/§13.4.1: `return '{...}` of an unpacked struct
+                    // with dynamic members returns the return variable the
+                    // pattern was assigned to.
+                    let ret_var = (xezim_core::vhdl::enabled() && matches!(e.kind, ExprKind::AssignmentPattern(_)))
+                        .then(|| self.struct_pattern_return_var(e))
+                        .flatten();
+                    let e = ret_var.as_ref().unwrap_or(e);
                     // One call for a receiver call in the returned chain
                     // (`return me().o.x;`), shared by the probes below.
                     let pinned = Self::recv_chain_call(e)
@@ -1676,10 +1690,28 @@ impl Simulator {
                                     .or_else(|| self.ret_pattern_value(e))
                                 {
                                     Some(v) => v,
-                                    None => match self.fn_ret_ctx_stack.last() {
-                                        Some(&w) if w > 0 => self.eval_expr_ctx(e, w),
-                                        _ => self.eval_expr(e),
-                                    },
+                                    None => {
+                                        let storage = if xezim_core::vhdl::enabled() && matches!(
+                                            e.kind,
+                                            ExprKind::Ident(_)
+                                                | ExprKind::MemberAccess { .. }
+                                                | ExprKind::Index { .. }
+                                        ) && self.root_may_hold_struct(e)
+                                        {
+                                            self.struct_storage_of(e)
+                                        } else {
+                                            None
+                                        };
+                                        match storage.and_then(|(name, su)| {
+                                            self.pack_unpacked_struct(&name, &su)
+                                        }) {
+                                            Some(v) => v,
+                                            None => match self.fn_ret_ctx_stack.last() {
+                                                Some(&w) if w > 0 => self.eval_expr_ctx(e, w),
+                                                _ => self.eval_expr(e),
+                                            },
+                                        }
+                                    }
                                 },
                             },
                         }

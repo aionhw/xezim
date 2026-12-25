@@ -1433,6 +1433,11 @@ impl Simulator {
             let is_real = self.dt_is_real(&m.data_type);
             let nested = self.unpacked_struct_of(&m.data_type);
             for md in &m.declarators {
+                // §7.5/§7.10: a dynamic / queue / associative member is a
+                // collection of its own (`struct_coll_members`), not a leaf.
+                if xezim_core::vhdl::enabled() && Self::has_coll_dim(&md.dimensions) {
+                    continue;
+                }
                 let mkey = format!("{}.{}", key_prefix, md.name.name);
                 let dims = self.member_dims(&m.data_type, &md.dimensions);
                 let mexpr = mk_member(base, &md.name.name);
@@ -1529,6 +1534,11 @@ impl Simulator {
             }
             let nested = self.unpacked_struct_of(&m.data_type);
             for md in &m.declarators {
+                // Same keys as `unpacked_struct_leaves`: a collection member
+                // has no leaf.
+                if xezim_core::vhdl::enabled() && Self::has_coll_dim(&md.dimensions) {
+                    continue;
+                }
                 let mkey = format!("{}.{}", key_prefix, md.name.name);
                 let dims = self.member_dims(&m.data_type, &md.dimensions);
                 // Same keys as `unpacked_struct_leaves`.
@@ -1832,6 +1842,8 @@ impl Simulator {
         if !matches!(e.kind, ExprKind::Call(_)) {
             return None;
         }
+        // Only this call's `return` may leave dynamic members staged.
+        if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
         let v = self.eval_expr(e);
         Some(self.split_packed_struct(base, su, &v).into_iter().collect())
     }
@@ -1931,14 +1943,31 @@ impl Simulator {
                 )
             })
             .count();
+        // §10.9.2: a pattern actual of a struct with dynamic members is
+        // assigned to a staging struct, which then binds like a struct
+        // variable actual: leaf values cannot carry a dynamic member.
+        let stage_members = xezim_core::vhdl::enabled();
+        let dyn_members = stage_members && !self.struct_coll_members(&su).is_empty();
+        let mut pattern_tmp = if dyn_members && matches!(dir, PortDirection::Input) {
+            self.stage_struct_pattern_arg(port_name, &su, arg)
+        } else {
+            None
+        };
         let widths: Vec<_> = leaves.iter().map(|l| l.2).collect();
-        let pattern_vals = self
-            .eval_flat_struct_pattern(&su, arg, leaf_count, &widths)
-            .or_else(|| {
-                let keys: Vec<_> = leaves.iter().map(|l| (l.0.clone(), l.2, l.3)).collect();
-                self.struct_pattern_leaf_values(port_name, &su, arg, &keys)
-            });
-        let call_vals = if copies_in && pattern_vals.is_none() {
+        let pattern_vals = if pattern_tmp.is_some() {
+            None
+        } else {
+            self.eval_flat_struct_pattern(&su, arg, leaf_count, &widths)
+                .or_else(|| {
+                    let keys: Vec<_> = leaves.iter().map(|l| (l.0.clone(), l.2, l.3)).collect();
+                    self.struct_pattern_leaf_values(port_name, &su, arg, &keys)
+                })
+        };
+        // Any other pattern actual the leaf values do not take.
+        if stage_members && pattern_tmp.is_none() && pattern_vals.is_none() && matches!(dir, PortDirection::Input) {
+            pattern_tmp = self.stage_struct_pattern_arg(port_name, &su, arg);
+        }
+        let call_vals = if copies_in && pattern_vals.is_none() && pattern_tmp.is_none() {
             self.call_struct_leaf_values(port_name, &su, arg)
         } else {
             None
@@ -1951,8 +1980,25 @@ impl Simulator {
         // An actual that IS the same-named variable (a formal handed on to a
         // callee whose formal has its name) shares the storage for
         // output/inout/ref and keeps its contents for an input.
+        // §13.4.1: an actual that is a CALL returning the struct hands its
+        // dynamic members over through the return staging
+        // (`stage_ret_struct_colls`), as `dst = f()` receives them.
+        // The formal's member is named like a caller variable's (`x.q`), so
+        // the actual's contents are staged and installed only once every
+        // actual is evaluated (`install_struct_formal_colls`): installing
+        // here would clobber a caller variable a later actual still reads.
         if self.struct_colls_possible() {
-            let caller_base = self.flat_member_name(arg);
+            let caller_base = pattern_tmp.clone().or_else(|| self.flat_member_name(arg));
+            let ret_staged = if stage_members && caller_base.is_none() && call_vals.is_some() {
+                self.pending_ret_struct.take()
+            } else {
+                None
+            };
+            let stage_root = format!(
+                "__xz_arg_struct__{}.{}",
+                self.queue_frame_saves.len(),
+                port_name
+            );
             for (sfx, kind, dt, sk) in self.struct_coll_members(&su) {
                 let local = format!("{}.{}", port_name, sfx);
                 let caller = caller_base
@@ -1960,24 +2006,48 @@ impl Simulator {
                     .map(|b| format!("{}.{}", b, sfx))
                     .filter(|c| self.ensure_struct_member_coll(c));
                 let same = caller.as_deref() == Some(local.as_str());
-                if !(same && copies_out) {
-                    self.snapshot_queue_local(&local);
-                }
-                self.register_struct_member_coll_as(&local, kind, &dt, sk);
-                if same {
-                    if !copies_in {
+                if same || !stage_members {
+                    if !(same && copies_out) {
+                        self.snapshot_queue_local(&local);
+                    }
+                    self.register_struct_member_coll_as(&local, kind, &dt, sk);
+                    if !same || !copies_in {
                         self.clear_coll(&local, kind);
+                    }
+                    if same { continue; }
+                    if let Some(caller) = caller {
+                        if copies_in { self.copy_coll(&local, &caller, kind); }
+                        if copies_out && kind != StructCollKind::Assoc {
+                            self.pending_struct_coll_wb.push((local, caller));
+                        }
                     }
                     continue;
                 }
-                self.clear_coll(&local, kind);
-                let Some(caller) = caller else {
-                    continue;
+                let source = caller.clone().or_else(|| {
+                    ret_staged
+                        .as_ref()
+                        .map(|r| format!("{}.{}", r, sfx))
+                        .filter(|r| {
+                            self.module.dynamic_arrays.contains(r)
+                                || self.module.associative_arrays.contains_key(r)
+                        })
+                });
+                let staged = match source {
+                    Some(src) if copies_in => {
+                        let tmp = format!("{}.{}", stage_root, sfx);
+                        self.register_struct_member_coll_as(&tmp, kind, &dt, sk);
+                        self.clear_coll(&tmp, kind);
+                        self.copy_coll_typed(&tmp, &src, kind, &dt);
+                        Some(tmp)
+                    }
+                    _ => None,
                 };
-                if copies_in {
-                    self.copy_coll(&local, &caller, kind);
-                }
-                if copies_out && kind != StructCollKind::Assoc {
+                self.pending_struct_coll_in
+                    .push((local.clone(), kind, dt, sk, staged));
+                if let Some(caller) = caller
+                    && copies_out
+                    && kind != StructCollKind::Assoc
+                {
                     self.pending_struct_coll_wb.push((local, caller));
                 }
             }
@@ -1998,6 +2068,9 @@ impl Simulator {
             if copies_in {
                 let v = if let Some(pv) = &pattern_vals {
                     pv[leaf_pos].clone()
+                } else if let Some(t) = &pattern_tmp {
+                    self.get_signal_value_by_name(&format!("{}{}", t, &key[port_name.len()..]))
+                        .unwrap_or_else(|| Value::new(w))
                 } else if let Some(cv) = &call_vals {
                     cv.get(&key).cloned().unwrap_or_else(|| Value::new(w))
                 } else {
@@ -2018,6 +2091,70 @@ impl Simulator {
             }
         }
         Some(backs)
+    }
+
+    /// §10.9.2/§13.5.1: assign the assignment-pattern actual `arg` of the
+    /// unpacked-struct input formal `port_name` to a fresh staging struct —
+    /// leaves at their declared defaults, dynamic members empty — so its
+    /// struct-valued items (variables, calls) bring their dynamic members
+    /// along. Returns the staging struct's name; `None` for a non-pattern.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn stage_struct_pattern_arg(
+        &mut self,
+        port_name: &str,
+        su: &crate::ast::types::StructUnionType,
+        arg: &Expression,
+    ) -> Option<String> {
+        let ExprKind::AssignmentPattern(items) = &arg.kind else {
+            return None;
+        };
+        if items.is_empty() {
+            return None;
+        }
+        let tmp = format!(
+            "__xz_arg_pat_{}_{}",
+            self.queue_frame_saves.len(),
+            port_name
+        );
+        let mut leaves = Vec::new();
+        self.unpacked_struct_leaf_defaults(&tmp, su, 0, &mut leaves);
+        for (k, dv, _) in leaves {
+            if dv.is_signed {
+                self.signed_signals.insert(k.clone());
+            } else {
+                self.signed_signals.remove(&k);
+            }
+            self.signals.insert(k, dv);
+        }
+        for (sfx, kind, dt, sk) in self.struct_coll_members(su) {
+            let d = format!("{}.{}", tmp, sfx);
+            self.register_struct_member_coll_as(&d, kind, &dt, sk);
+            self.clear_coll(&d, kind);
+        }
+        self.assign_pattern_into_struct(&tmp, su, items);
+        Some(tmp)
+    }
+
+    /// §13.5: install the dynamic members of the struct formals bound since
+    /// `base` (see `bind_unpacked_struct_formal`) — each fresh for the call,
+    /// holding the staged copy of its actual's member when it copies in. Run
+    /// once all of the call's actuals are evaluated; the caller's same-named
+    /// storage is snapshotted for restore when the callee returns.
+    pub(super) fn install_struct_formal_colls(&mut self, base: usize) {
+        if self.pending_struct_coll_in.len() <= base {
+            return;
+        }
+        let pending: Vec<_> = self.pending_struct_coll_in.drain(base..).collect();
+        for (local, kind, dt, sk, staged) in pending {
+            self.snapshot_queue_local(&local);
+            self.register_struct_member_coll_as(&local, kind, &dt, sk);
+            self.clear_coll(&local, kind);
+            if let Some(tmp) = staged {
+                self.copy_coll_typed(&local, &tmp, kind, &dt);
+                self.clear_coll(&tmp, kind);
+            }
+        }
     }
 
     /// The frame key for a struct-member reference of ANY depth — `s.a`,

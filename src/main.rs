@@ -299,6 +299,19 @@ fn print_usage() {
         "  --upf-top <path>         Instance the UPF scope applies to (default: first instance of"
     );
     eprintln!("                           the set_design_top module)");
+    eprintln!("  --ena-vhd                Enable VHDL and mixed-language designs (default off)");
+    eprintln!(
+        "  --work=<lib>             VHDL library for the .vhd/.vhdl files that follow (default work)"
+    );
+    eprintln!("  --std=08|19              VHDL revision: VHDL-2008 (the default) or VHDL-2019");
+    eprintln!(
+        "  --ieee-asserts=<m>       VHDL assertions of the IEEE packages: enable (default), disable,"
+    );
+    eprintln!("                           disable-at-0 (as GHDL)");
+    eprintln!(
+        "  --assert-level=<s>       VHDL severity that stops the simulation: note, warning, error,"
+    );
+    eprintln!("                           failure (default), none (as GHDL)");
     eprintln!("  --dump-merged-sv <file>  Write the sources, fully preprocessed (`ifdef");
     eprintln!("                     resolved, macros expanded, `includes inlined), into one");
     eprintln!("                     self-contained .sv file — a standalone repro for");
@@ -2555,6 +2568,12 @@ fn run_main() -> i32 {
     let mut dump_files_list = false;
     let mut dump_merged_sv: Option<String> = None;
     let mut upf_files: Vec<String> = Vec::new();
+    // VHDL design library of the VHDL files that follow (`--work=<lib>`).
+    let mut ena_vhd = false;
+    let mut vhdl_option = false;
+    let mut vhdl_work = String::from("work");
+    let mut vhdl_options = xezim_core::vhdl::VhdlOptions::default();
+    let mut vhdl_file_libs: Vec<(String, String)> = Vec::new();
     let mut dpi_libs: Vec<String> = Vec::new();
     let mut vpi_libs: Vec<String> = Vec::new();
     let mut vpi_net_drivers = false;
@@ -2595,6 +2614,7 @@ fn run_main() -> i32 {
             }
         }
         match arg.as_str() {
+            "--ena-vhd" => ena_vhd = true,
             "-h" | "--help" => {
                 print_usage();
                 std::process::exit(0);
@@ -3344,6 +3364,60 @@ fn run_main() -> i32 {
                     std::process::exit(1);
                 }
             }
+            _ if arg.starts_with("--work=") => {
+                vhdl_option = true;
+                vhdl_work = arg["--work=".len()..].to_ascii_lowercase();
+                if vhdl_work.is_empty() {
+                    eprintln!("Error: --work= requires a VHDL library name");
+                    std::process::exit(1);
+                }
+            }
+            _ if arg.starts_with("--ieee-asserts=") => {
+                vhdl_option = true;
+                vhdl_options.ieee_asserts = match &arg["--ieee-asserts=".len()..] {
+                    "enable" => 0,
+                    "disable" => 1,
+                    "disable-at-0" => 2,
+                    v => {
+                        eprintln!(
+                            "Error: --ieee-asserts={}: expected enable, disable or disable-at-0",
+                            v
+                        );
+                        std::process::exit(1);
+                    }
+                };
+            }
+            _ if arg.starts_with("--assert-level=") => {
+                vhdl_option = true;
+                vhdl_options.assert_level = match &arg["--assert-level=".len()..] {
+                    "note" => 0,
+                    "warning" => 1,
+                    "error" => 2,
+                    "failure" => 3,
+                    "none" => 4,
+                    v => {
+                        eprintln!(
+                            "Error: --assert-level={}: expected note, warning, error, failure or none",
+                            v
+                        );
+                        std::process::exit(1);
+                    }
+                };
+            }
+            _ if arg.starts_with("--std=") => {
+                vhdl_option = true;
+                let v = &arg["--std=".len()..];
+                match xezim_core::vhdl::VhdlStd::from_arg(v) {
+                    Some(s) => vhdl_options.std = s,
+                    None => {
+                        eprintln!(
+                            "Error: --std={}: only VHDL-2008 (--std=08) and VHDL-2019 (--std=19) are supported",
+                            v
+                        );
+                        std::process::exit(1);
+                    }
+                }
+            }
             "--upf-top" => {
                 i += 1;
                 if i < args.len() {
@@ -3578,11 +3652,21 @@ fn run_main() -> i32 {
                 Some(top) => {
                     top_modules.push(top);
                 }
-                None => source_files.push(arg.clone()),
+                None => {
+                    if xezim_core::vhdl::is_vhdl_path(arg) {
+                        vhdl_file_libs.push((arg.clone(), vhdl_work.clone()));
+                    }
+                    source_files.push(arg.clone())
+                }
             },
         }
         i += 1;
     }
+    if !ena_vhd && (vhdl_option || source_files.iter().chain(&lib_files).any(|p| xezim_core::vhdl::is_vhdl_path(p))) {
+        eprintln!("Error: VHDL inputs and options require --ena-vhd");
+        return 1;
+    }
+    xezim_core::vhdl::set_enabled(ena_vhd);
     // `--compat` (or XEZIM_COMPAT=1): other simulators' defaults, so a flow
     // written for one runs with one flag. The run goes until `$finish` or
     // no events remain (an explicit `--max-time` or a `-do "run <time>"`
@@ -3863,6 +3947,34 @@ fn run_main() -> i32 {
         print_usage();
         std::process::exit(1);
     }
+    if ena_vhd && source_files.iter().any(|p| xezim_core::vhdl::is_vhdl_path(p)) {
+        // VHDL sources go to the VHDL front end, each into the library the
+        // last `--work=` before it named (args-file entries: `work`).
+        let (vhdl_sources, sv_sources): (Vec<String>, Vec<String>) = std::mem::take(&mut source_files)
+            .into_iter()
+            .partition(|f| xezim_core::vhdl::is_vhdl_path(f));
+        source_files = sv_sources;
+        // A VPI library (a cocotb testbench) drives the VHDL top's ports.
+        vhdl_options.expose_ports = !vpi_libs.is_empty();
+        xezim_core::vhdl::configure_with(
+            vhdl_sources
+                .into_iter()
+                .map(|path| {
+                    let library = vhdl_file_libs
+                        .iter()
+                        .find(|(p, _)| *p == path)
+                        .map_or_else(|| "work".to_string(), |(_, l)| l.clone());
+                    xezim_core::vhdl::VhdlFile { path, library }
+                })
+                .collect(),
+            vhdl_options,
+        );
+        // A VHDL simulation runs until no events are left (IEEE 1076-2008
+        // §14.7.5), as GHDL does: no default run-length limit.
+        if xezim_core::vhdl::configured() && !max_time_explicit {
+            max_time = RUN_ALL_NS;
+        }
+    }
 
     // XTrace option validation. Every one of these degrades to what we really
     // emit and SAYS SO — the header must never claim a level, a format or a
@@ -3989,7 +4101,7 @@ suppressed but the explicit SDF annotation still applies."
             .clone()
             .unwrap_or_else(default_design_cache_dir);
         let dependency_files = design_dependency_files(&lib_files, &lib_dirs, lib_exts.as_deref());
-        let semantic_salt = format!(
+        let mut semantic_salt = format!(
             "sv2023={};strict={};delay_select={};module_timescale={:?};lib_dirs={:?};lib_files={:?};lib_exts={:?};nospecify={};param_overrides={:?}",
             sv2023_mode,
             strict_checks,
@@ -4001,6 +4113,9 @@ suppressed but the explicit SDF annotation still applies."
             nospecify,
             compat.param_overrides,
         );
+        if ena_vhd {
+            semantic_salt.push_str(&format!(";vhdl={:?}", xezim_core::vhdl::cache_digest()));
+        }
         // Set cache compression settings before cache is used
         if let Some(level) = cache_compression_level {
             xezim_core::set_zstd_level(level);

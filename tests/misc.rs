@@ -846,3 +846,6 @@ mod scope_and_array_regressions;
 
 #[path = "misc/comb_qualified_branches.rs"]
 mod comb_qualified_branches;
+
+#[path = "misc/vhdl_opt_in.rs"]
+mod vhdl_opt_in;

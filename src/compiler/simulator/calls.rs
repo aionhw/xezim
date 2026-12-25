@@ -384,6 +384,15 @@ impl Simulator {
                 return v;
             }
         }
+        // §13.4.1/§7.5.1: a method of a dynamic member of a returned struct
+        // (`f(x).d.size()`) runs on the member the call staged.
+        if xezim_core::vhdl::enabled() && let ExprKind::MemberAccess(m) = &func.kind
+            && Self::chain_has_call_base(&m.expr)
+            && let Some(cn) = self.call_result_coll_name(&m.expr)
+            && let Some(v) = self.eval_builtin_method(&cn, &m.member.name, args)
+        {
+            return v;
+        }
         // §7.12.1, §7.10.2: a method on a locator call's result queue.
         if let Some((tmp, mname)) = self.locator_result_temp(func) {
             let value = self.eval_builtin_method(&tmp, mname, args);

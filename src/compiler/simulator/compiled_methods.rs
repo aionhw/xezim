@@ -2180,6 +2180,13 @@ impl Simulator {
         fd: &crate::ast::decl::FunctionDeclaration,
         pkg_scope: Option<&str>,
     ) -> Option<Value> {
+        // Generated helpers pass array bounds and dynamic storage together.
+        // The scalar method compiler can lose the bounds of a nested slice.
+        // Use the normal interpreter for these bodies only. SV helpers in
+        // the same design remain eligible for tiering.
+        if xezim_core::vhdl::enabled() && xezim_core::vhdl::is_generated_span(fd.name.name.span) {
+            return None;
+        }
         if !self.hoisted_static_subroutines.is_empty()
             && self.hoisted_static_subroutines.contains(&fd.name.name.name)
         {

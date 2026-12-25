@@ -223,6 +223,7 @@ impl Simulator {
         let mut frame_types = self.take_pooled_types();
         self.push_queue_frame();
         let formal_dyn = self.begin_formal_dyn();
+        let struct_coll_in_base = self.pending_struct_coll_in.len();
         // `output`/`inout`/`ref` formals copy back to the caller's actual on
         // return (e.g. `get_int_arg_value(string s, ref int val)`).
         let mut output_bindings: Vec<(String, Expression)> = Vec::new();
@@ -829,6 +830,7 @@ impl Simulator {
             self.ref_binding_stack.push(HashMap::default());
             self.refresh_ref_redirect_hot();
         }
+        self.install_struct_formal_colls(struct_coll_in_base);
         self.commit_formal_dyn(formal_dyn);
         self.push_local_frame_typed(locals, frame_types);
         // §6.21, §13.4.2: the caller's task lifetime governs the actuals,
@@ -1104,7 +1106,12 @@ impl Simulator {
             // Reading the bare name yielded x, so a function assigning
             // `f.a = ...` or `f = '{...}` returned nothing at all. Collapse the
             // leaves into the packed form while the frame is still live; the
-            // caller's assignment scatters them back.
+            // caller's assignment scatters them back. Its dynamic members are
+            // staged for the caller as `return f;` stages them.
+            if xezim_core::vhdl::enabled() && self.struct_colls_possible() && !self.struct_coll_members(&su).is_empty() {
+                let ret_var = Self::bare_ident_expr(ret_name.clone(), fd.name.name.span);
+                self.stage_ret_struct_colls(&ret_var);
+            }
             self.pack_unpacked_struct(&ret_name, &su)
                 .unwrap_or_else(|| Value::new(32))
         } else {
@@ -3647,6 +3654,7 @@ impl Simulator {
         let mut identity_formals: Vec<String> = Vec::new(); // ref aggregates bound by identity
         self.push_queue_frame();
         let formal_dyn = self.begin_formal_dyn();
+        let struct_coll_in_base = self.pending_struct_coll_in.len();
         let mut array_writebacks: Vec<(String, String, i64, i64)> = Vec::new();
         let mut queue_writebacks: Vec<(String, String)> = Vec::new();
         let static_task =
@@ -4128,6 +4136,7 @@ impl Simulator {
                 bound_vifs.push((i, bound));
             }
         }
+        self.install_struct_formal_colls(struct_coll_in_base);
         // The select metadata of this activation's formals (see
         // `TaskCleanup::struct_formal_meta`).
         let mut struct_formal_meta: Vec<(String, FormalMetaParts)> = Vec::new();

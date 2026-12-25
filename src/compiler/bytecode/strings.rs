@@ -47,6 +47,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Paren(inner) => self.expr_is_string_static(inner),
             ExprKind::SystemCall(bx_system_call) => { let (name, args) = (&bx_system_call.name, &bx_system_call.args); match name.as_str() {
                 "$sformatf" | "$psprintf" => true,
+                "$__vh_real_image" | "$__vh_real_fixed" | "$__vh_os" => xezim_core::vhdl::enabled(),
                 // §6.24.3: `string'(x)` compiles to a string value (ToStr).
                 "$__xz_type_cast" | "$__xz_named_cast" => self.cast_arg_targets_string(args),
                 _ => false,

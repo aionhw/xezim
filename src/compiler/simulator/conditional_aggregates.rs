@@ -398,6 +398,14 @@ impl Simulator {
         {
             return Some(self.freeze_conditional_path(selected, true));
         }
+        // §11.4.11, §13.4.1: a selected call returning an unpacked struct is
+        // the value itself — the call's return hands its dynamic members
+        // over, which a snapshot of the leaves does not carry.
+        if xezim_core::vhdl::enabled() && let Some(selected) = selected
+            && self.expr_is_unpacked_struct(selected)
+        {
+            return Some(selected.clone());
+        }
         // Snapshot the arms in order: either one may call a function or
         // alias storage changed by the other. The predicate runs once.
         let snapshot = if let Some(selected) = selected {

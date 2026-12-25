@@ -51,6 +51,7 @@
 - Event-driven simulation with the full IEEE 1800 scheduling regions
 - UDPs, drive strengths, specify-block delays and timing checks
 - SDF back-annotation through `--sdf` and `$sdf_annotate`
+- Opt-in [VHDL and mixed-language simulation](docs/vhdl-guide.md) with `--ena-vhd`
 - IEEE 1801 [power intent](docs/upf-guide.md), including supply switching,
   isolation, retention and collection corruption
 

@@ -81,6 +81,14 @@ opcode-census = []
 elide-audit = []
 jit = ["dep:cranelift", "dep:cranelift-jit", "dep:cranelift-module", "dep:cranelift-native", "xezim-core/native-layout"]
 
+# Only the regression group requires a Cargo feature. The CLI is opt-in.
+vhdl-tests = []
+
+[[test]]
+name = "vhdl"
+path = "tests/vhdl.rs"
+required-features = ["vhdl-tests"]
+
 [[bin]]
 name = "xezim"
 path = "src/main.rs"

@@ -3829,6 +3829,7 @@ pub struct Simulator {
     /// `(callee member, caller member)` collection copy-backs of the dynamic
     /// members of an output/inout/ref struct formal, drained into the call's
     /// queue writebacks (see `bind_unpacked_struct_formal`).
+    pending_struct_coll_in: Vec<(String, StructCollKind, DataType, bool, Option<String>)>,
     pending_struct_coll_wb: Vec<(String, String)>,
     /// The staged dynamic members of a struct a `return` handed back (see
     /// `stage_ret_struct_colls`), for the caller's assignment to copy.

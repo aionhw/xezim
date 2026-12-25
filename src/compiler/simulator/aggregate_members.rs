@@ -1451,7 +1451,87 @@ impl Simulator {
     /// sliced out of the packed form the return produced, using the very leaf
     /// layout that produced it. The packed-aggregate path cannot serve this:
     /// it declines member-wise structs, so these reads returned 0.
+    /// §13.4.1/§7.2: the storage of a dynamic member of a call result —
+    /// `f(x).d` or `f(x).s.d` — which the packed return value cannot carry.
+    /// Evaluates the call once and names the member it staged
+    /// (`stage_ret_struct_colls`). `None` when `e` is not a dynamic member of
+    /// a call returning an unpacked struct.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn call_result_coll_name(&mut self, e: &Expression) -> Option<String> {
+        let ExprKind::MemberAccess(m) = &e.kind else {
+            return None;
+        };
+        let (base, member) = (&m.expr, &m.member);
+        if !self.struct_coll_member_possible(&member.name) {
+            return None;
+        }
+        let mut path = vec![member.name.as_str()];
+        let mut cur = &**base;
+        let func = loop {
+            match &cur.kind {
+                ExprKind::MemberAccess(m) => {
+                    let (expr, member) = (&m.expr, &m.member);
+                    path.push(member.name.as_str());
+                    cur = expr;
+                }
+                ExprKind::Call(c) => break &c.func,
+                _ => return None,
+            }
+        };
+        let ret = self.call_return_type(func)?;
+        let su = self.unpacked_struct_of(&ret)?;
+        path.reverse();
+        let sfx = path.join(".");
+        if !self
+            .struct_coll_members(&su)
+            .iter()
+            .any(|(s, ..)| *s == sfx)
+        {
+            return None;
+        }
+        // A receiver call held for this evaluation (`recv_call_once_eval`)
+        // has run already, and staged its members then.
+        if self.recv_call_memo.is_empty() || self.recv_call_memo_hit(cur).is_none() {
+            self.pending_ret_struct = None;
+            self.eval_expr(cur);
+        }
+        let staged = self.pending_ret_struct.clone()?;
+        Some(format!("{}.{}", staged, sfx))
+    }
+
+    /// Whether `e` reads a member or element of a call result that is an
+    /// unpacked struct (`f().v`, `q.pop_front().v`), as
+    /// `eval_unpacked_call_member` reads it.
+    pub(super) fn unpacked_call_member(&mut self, e: &Expression) -> bool {
+        let mut cur = e;
+        let func = loop {
+            match &cur.kind {
+                ExprKind::MemberAccess(m) => cur = &m.expr,
+                ExprKind::Index { expr, .. } => cur = expr,
+                ExprKind::Call(c) => break &c.func,
+                _ => return false,
+            }
+        };
+        if std::ptr::eq(cur, e) {
+            return false;
+        }
+        if let Some(ret) = self.call_return_type(func) {
+            return self.unpacked_struct_of(&ret).is_some();
+        }
+        matches!(self.collection_method_of(func),
+            Some((obj, m)) if (m == "pop_front" || m == "pop_back") && self.queue_elem_struct(&obj).is_some())
+    }
+
     pub(super) fn eval_unpacked_call_member(&mut self, e: &Expression) -> Option<Value> {
+        // §7.5.1: an element of a dynamic member of the result (`f(x).d[i]`).
+        if xezim_core::vhdl::enabled()
+            && let ExprKind::Index { expr: base, index } = &e.kind
+            && let Some(cn) = self.call_result_coll_name(base)
+        {
+            let i = self.eval_expr(index).to_i64()?;
+            return self.get_signal_value_by_name(&format!("{}[{}]", cn, i));
+        }
         let mut suffix: Vec<String> = Vec::new();
         let mut cur = e;
         let call = loop {
@@ -4355,6 +4435,15 @@ impl Simulator {
         }
     }
 
+    /// Whether a member declarator's unpacked dimensions include a dynamic,
+    /// queue or associative one (§7.5/§7.8/§7.10): such a member is a
+    /// collection (or a fixed array of them) with element storage of its
+    /// own, never a scalar leaf of the struct.
+    pub(super) fn has_coll_dim(dims: &[crate::ast::types::UnpackedDimension]) -> bool {
+        dims.iter()
+            .any(|d| Self::coll_kind_of(std::slice::from_ref(d)).is_some())
+    }
+
     /// Instance-scoped storage name of a COLLECTION member of a struct
     /// class property — `<handle>#<prop>.<member>` — registering the
     /// collection on first sight so the §7.8 machinery (element cells at
@@ -5490,6 +5579,16 @@ impl Simulator {
             StructCollKind::Fixed | StructCollKind::FixedScalar => return,
         };
         if known {
+            // A reused staging name (`__xz_ret_struct__.d`, the members of
+            // every struct return) takes the element type of its new use:
+            // kept, the first registration's `byte` elements truncated a
+            // later return's `bit [31:0]` ones.
+            if xezim_core::vhdl::enabled() && elem_w > 0 && self.module.assoc_elem_widths.get(&name) != Some(&elem_w) {
+                if let Some(e) = self.module.arrays.get_mut(&name) {
+                    e.2 = elem_w;
+                }
+                self.module.assoc_elem_widths.insert(name, elem_w);
+            }
             return;
         }
         match kind {

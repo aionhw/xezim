@@ -21,6 +21,11 @@ how to use them together, see the [user guide](user-guide.md).
 | `--no-strict-top` | When an `-s` names no module, warn and find the tops automatically instead of exiting 1 |
 | `--sv2017` | Parse with the IEEE 1800-2017 grammar instead of the default 1800-2023 |
 | `--no-strict` (`--lenient`) | Accept some LRM-illegal constructs that are errors by default, among them a hierarchical name that does not resolve (§23.8), which is then left unchecked |
+| `--ena-vhd` | Enable VHDL inputs, mixed designs, VHDL options and compiled VHDL artifacts. Off by default. |
+| `--std=08`, `--std=19` | VHDL revision of the `.vhd`/`.vhdl` sources: VHDL-2008 (the default) or VHDL-2019 (also `2008`, `2019`). See the [VHDL guide](vhdl-guide.md#vhdl-2019) |
+| `--work=<lib>` | VHDL design library the `.vhd`/`.vhdl` files that follow are analysed into (default `work`). Repeatable |
+| `--ieee-asserts=<enable\|disable\|disable-at-0>` | VHDL assertions of the IEEE packages, as GHDL's option (default `enable`) |
+| `--assert-level=<note\|warning\|error\|failure\|none>` | VHDL severity that stops the simulation, as GHDL's option (default `failure`) |
 | `--dpi-lib <path>` | Load a DPI-C shared library (`.so`/`.dylib`/`.dll`). Repeatable. See the [DPI and VPI guide](dpi-guide.md) |
 | `<file>.c`, `.cc`, `.cpp`, `.cxx`, `.c++`, `.C` | A DPI-C source, on the command line or in a `-f`/`-F` file. The C/C++ sources of a run are compiled with `$CC`/`$CXX` (else `clang`/`clang++`, else `cc`/`c++`), with xezim's `svdpi.h`, `vpi_user.h`, `sv_vpi_user.h` and `veriuser.h` on the include path, linked with any `.o`/`.a` files named the same way into one shared library, and loaded like `--dpi-lib`. The build is cached under `xezim/dpi` in `$XEZIM_CACHE_DIR`, `$XDG_CACHE_HOME` or `~/.cache` (else in a private `xezim-<uid>` in the temporary directory), keyed by the preprocessed sources and the commands, so an unchanged build is not recompiled; with `-LDFLAGS` the library is linked again every run. A `.so`/`.dylib`/`.dll` named among the files is loaded as `--dpi-lib`. See the [DPI and VPI guide](dpi-guide.md#c-and-c-sources-in-the-file-list) |
 | `--vpi-lib <path>` (`-m`) | Load a VPI module and run its `vlog_startup_routines`. Repeatable. See the [DPI and VPI guide](dpi-guide.md) |

@@ -817,6 +817,195 @@ impl Simulator {
         !su.packed && !matches!(su.kind, crate::ast::types::StructUnionKind::Union)
     }
 
+    /// Whether the unpacked structs `a` and `b` have the same members — names,
+    /// unpacked dimensions and widths in order — as two uses of one type do.
+    pub(super) fn same_struct_shape(
+        &self,
+        a: &crate::ast::types::StructUnionType,
+        b: &crate::ast::types::StructUnionType,
+    ) -> bool {
+        let width = |dt: &DataType| {
+            super::elaborate::resolve_type_width(
+                dt,
+                Some(&self.module.parameters),
+                Some(&self.module.typedefs),
+            )
+        };
+        a.members.len() == b.members.len()
+            && a.members.iter().zip(&b.members).all(|(ma, mb)| {
+                ma.declarators.len() == mb.declarators.len()
+                    && width(&ma.data_type) == width(&mb.data_type)
+                    && ma.declarators.iter().zip(&mb.declarators).all(|(da, db)| {
+                        da.name.name == db.name.name && da.dimensions.len() == db.dimensions.len()
+                    })
+            })
+    }
+
+    /// Whether `e` is a conditional expression, possibly parenthesized.
+    pub(super) fn is_conditional(mut e: &Expression) -> bool {
+        while let ExprKind::Paren(i) = &e.kind {
+            e = i;
+        }
+        matches!(e.kind, ExprKind::Conditional { .. })
+    }
+
+    /// §11.4.11: the operand a conditional expression of unpacked-struct or
+    /// unpacked-array type selects (through nested conditionals and
+    /// parentheses), its conditions evaluated once. Neither has a single
+    /// packed value (a struct's dynamic members, an array's elements), so a
+    /// consumer treats the selected operand as the source itself. `None` when
+    /// `e` is no conditional, its operands are neither, or the first
+    /// condition is x/z (the caller's general path then evaluates it).
+    pub(super) fn struct_cond_operand<'e>(&mut self, e: &'e Expression) -> Option<&'e Expression> {
+        if !xezim_core::vhdl::enabled() {
+            return None;
+        }
+        let mut leaf = e;
+        loop {
+            match &leaf.kind {
+                ExprKind::Paren(i) => leaf = i,
+                ExprKind::Conditional { then_expr, .. } => leaf = then_expr,
+                _ => break,
+            }
+        }
+        if std::ptr::eq(leaf, e)
+            || !(self.expr_is_unpacked_struct(leaf) || self.expr_is_unpacked_coll(leaf))
+        {
+            return None;
+        }
+        let mut cur = e;
+        let mut selected = false;
+        loop {
+            match &cur.kind {
+                ExprKind::Paren(i) => cur = i,
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    let c = self.eval_expr(condition);
+                    if c.has_unknown() {
+                        return selected.then_some(cur);
+                    }
+                    cur = if c.is_true() { then_expr } else { else_expr };
+                    selected = true;
+                }
+                _ => return selected.then_some(cur),
+            }
+        }
+    }
+
+    /// Whether `e` is a whole unpacked array or collection by its
+    /// declaration: a call of a function returning one, or array storage
+    /// named by an identifier. Evaluates nothing.
+    pub(super) fn expr_is_unpacked_coll(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Call(call) => {
+                let func = &call.func;
+                let ExprKind::Ident(h) = &func.kind else {
+                    return false;
+                };
+                h.path.len() == 1
+                    && self
+                        .module
+                        .functions
+                        .get(&h.path[0].name.name)
+                        .map(|fd| fd.return_type.clone())
+                        .is_some_and(|dt| self.type_is_unpacked_collection(&dt))
+            }
+            ExprKind::Ident(h) => {
+                let name = self.resolve_hier_name(h);
+                self.is_unpacked_array_storage(&name)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether `e` is an unpacked struct by its declaration: a call of a
+    /// function returning one, or struct storage (a variable, formal, local,
+    /// element or member). Evaluates nothing.
+    pub(super) fn expr_is_unpacked_struct(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Call(call) => {
+                let func = &call.func;
+                let ExprKind::Ident(h) = &func.kind else {
+                    return false;
+                };
+                h.path.len() == 1
+                    && self
+                        .module
+                        .functions
+                        .get(&h.path[0].name.name)
+                        .map(|fd| fd.return_type.clone())
+                        .is_some_and(|dt| self.unpacked_struct_of(&dt).is_some())
+            }
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. } => {
+                self.root_may_hold_struct(e) && self.struct_storage_of(e).is_some()
+            }
+            _ => false,
+        }
+    }
+
+    /// §7.2/§10.9.2: assign the struct-valued expression `e` — a struct
+    /// variable, formal, local, element or member, or a call returning one —
+    /// to the unpacked struct `target` of type `su`, member by member
+    /// (dynamic members included). `false`, writing nothing, when `e` is not
+    /// a struct of that type.
+    pub(super) fn assign_struct_value_to(
+        &mut self,
+        target: &str,
+        su: &crate::ast::types::StructUnionType,
+        e: &Expression,
+    ) -> bool {
+        let mut inner = self.struct_cond_operand(e).unwrap_or(e);
+        while let ExprKind::Paren(i) = &inner.kind {
+            inner = i;
+        }
+        if let ExprKind::Call(call) = &inner.kind {
+            let func = &call.func;
+            let ExprKind::Ident(h) = &func.kind else {
+                return false;
+            };
+            let ret = h
+                .path
+                .last()
+                .and_then(|seg| self.module.functions.get(&seg.name.name))
+                .map(|fd| fd.return_type.clone());
+            let Some(rsu) = ret.and_then(|dt| self.unpacked_struct_of(&dt)) else {
+                return false;
+            };
+            if !self.same_struct_shape(&rsu, su) {
+                return false;
+            }
+            self.pending_ret_struct = None;
+            let v = self.eval_expr(inner);
+            if !self.spread_into_unpacked_struct(target, su, &v) {
+                return false;
+            }
+            if self.pending_ret_struct.is_some() {
+                self.copy_ret_struct_colls(target, su);
+            }
+            return true;
+        }
+        if !matches!(
+            inner.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess { .. } | ExprKind::Index { .. }
+        ) {
+            return false;
+        }
+        let Some((src, ssu)) = self.struct_storage_of(inner) else {
+            return false;
+        };
+        if src == target
+            || !self.same_struct_shape(&ssu, su)
+            || !self.struct_storage_exists(&src, su)
+        {
+            return false;
+        }
+        self.copy_unpacked_struct(target, &src, su);
+        true
+    }
+
     /// Assign `e` to the flattened target `target` of declared type `dt`. When
     /// `e` is itself an assignment pattern and `dt` an unpacked struct, recurse
     /// member-wise; otherwise evaluate and write the leaf.
@@ -882,6 +1071,9 @@ impl Simulator {
             // member values survived an assignment that should overwrite
             // everything. Re-enter the spread with a synthetic default item.
             if Self::spreads_member_wise(&su) {
+                if xezim_core::vhdl::enabled() && capture.is_none() && self.assign_struct_value_to(target, &su, e) {
+                    return;
+                }
                 self.pattern_nba_leaves = capture;
                 // §7.2, §10.9.2: a whole struct of this type (a variable, an
                 // element of an array of them) is the element's value: its
@@ -2461,11 +2653,13 @@ impl Simulator {
                 }
                 // §6.6.7, §7.2.2, §10.9.2: an explicit struct-valued item
                 // (including a resolver driver's nested member) supplies its
-                // own leaves. Only a scalar default broadcasts to every leaf.
+                // own leaves. A struct with dynamic members needs the whole
+                // value copy below, which also carries the collections.
                 if explicit
                     && let ExprKind::Ident(h) = &e.kind
                     && h.path.iter().all(|seg| seg.selects.is_empty())
                     && let Some(inner) = self.unpacked_struct_of(&mdt)
+                    && (!xezim_core::vhdl::enabled() || self.struct_coll_members(&inner).is_empty())
                     && let Some(src) = self.flat_member_name(e)
                     && self.struct_storage_exists(&src, &inner)
                 {
@@ -4166,6 +4360,13 @@ impl Simulator {
                     if !self.ensure_struct_member_coll(&d) {
                         class_metadata!(self.module.dynamic_arrays, insert(d.clone()));
                     }
+                    // §7.5: elements that are unpacked structs copy member by
+                    // member, their own dynamic members included.
+                    if xezim_core::vhdl::enabled() && let Some(esu) = self.unpacked_struct_of(&m.data_type) {
+                        self.ensure_struct_member_coll(&sname);
+                        self.copy_struct_elems(&d, &sname, &esu);
+                        continue;
+                    }
                     let n = self.get_queue_size(&sname);
                     for j in 0..n {
                         if let Some(v) = self.get_signal_value_by_name(&format!("{}[{}]", sname, j))
@@ -5730,6 +5931,44 @@ impl Simulator {
         }
     }
 
+    /// `copy_coll` for a collection whose element type `elem_dt` is known.
+    /// §7.2/§7.5: an element that is an unpacked struct has no value of its
+    /// own — it is its members, dynamic ones included — so each element is
+    /// copied member by member. Composed storage names (a struct formal's or
+    /// return's staged members) carry no declared type to recover this from.
+    pub(super) fn copy_coll_typed(
+        &mut self,
+        dst: &str,
+        src: &str,
+        kind: StructCollKind,
+        elem_dt: &DataType,
+    ) {
+        if xezim_core::vhdl::enabled() && dst != src
+            && kind != StructCollKind::Assoc
+            && let Some(esu) = self.unpacked_struct_of(elem_dt)
+        {
+            self.copy_struct_elems(dst, src, &esu);
+            return;
+        }
+        self.copy_coll(dst, src, kind);
+    }
+
+    /// Copy the queue / dynamic array of unpacked structs `src` onto `dst`
+    /// element by element, member by member, and set its size.
+    pub(super) fn copy_struct_elems(
+        &mut self,
+        dst: &str,
+        src: &str,
+        esu: &crate::ast::types::StructUnionType,
+    ) {
+        let n = self.get_queue_size(src);
+        for j in 0..n {
+            let (d, s) = (format!("{}[{}]", dst, j), format!("{}[{}]", src, j));
+            self.copy_unpacked_struct(&d, &s, esu);
+        }
+        self.set_queue_size(dst, n);
+    }
+
     /// §6.21/§7.2.1: a fresh automatic struct variable `base` of type `su`
     /// starts with EMPTY dynamic members of its own. They are named by the
     /// variable's path (`v.q`), so the enclosing frame's same-named storage
@@ -5788,10 +6027,51 @@ impl Simulator {
                 || self.has_assoc_entry(&src)
                 || self.ensure_struct_member_coll(&src)
             {
-                self.copy_coll(&dst, &src, kind);
+                self.copy_coll_typed(&dst, &src, kind, &dt);
             }
         }
         self.pending_ret_struct = Some(RET_STRUCT.to_string());
+    }
+
+    /// §10.9.2/§13.4.1: `return '{...}` from a function returning an
+    /// unpacked struct with dynamic members. The packed value of the pattern
+    /// cannot carry those members, so the pattern is assigned to the return
+    /// variable, and that variable is what gets returned (and staged by
+    /// `stage_ret_struct_colls`), exactly as for `f = '{...}; return f;`.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn struct_pattern_return_var(&mut self, e: &Expression) -> Option<Expression> {
+        let ExprKind::AssignmentPattern(items) = &e.kind else {
+            return None;
+        };
+        if items.is_empty() || !self.struct_colls_possible() {
+            return None;
+        }
+        let fname = self.func_call_stack.last()?.clone();
+        let rt = self.module.functions.get(&fname)?.return_type.clone();
+        let su = self.unpacked_struct_of(&rt)?;
+        if self.struct_coll_members(&su).is_empty() {
+            return None;
+        }
+        let lvalue = Self::bare_ident_expr(fname, e.span);
+        let assign = crate::ast::stmt::Statement::new(
+            crate::ast::stmt::StatementKind::BlockingAssign {
+                lvalue: lvalue.clone(),
+                rvalue: e.clone(),
+            },
+            e.span,
+        );
+        self.exec_statement(&assign);
+        Some(lvalue)
+    }
+
+    /// The expression naming the variable `name` (a one-segment identifier).
+    pub(super) fn bare_ident_expr(name: String, span: crate::ast::Span) -> Expression {
+        Self::hier_ident_expr(vec![crate::ast::expr::HierPathSegment {
+            name: crate::ast::Identifier { name, span },
+            selects: Vec::new(),
+            scoped: false,
+        }], span)
     }
 
     /// The caller half of `stage_ret_struct_colls`: `dst = f(...)` gets the
@@ -5810,7 +6090,7 @@ impl Simulator {
                 self.register_struct_member_coll_as(&d, kind, &dt, sk);
             }
             self.clear_coll(&d, kind);
-            self.copy_coll(&d, &format!("{}.{}", src, sfx), kind);
+            self.copy_coll_typed(&d, &format!("{}.{}", src, sfx), kind, &dt);
         }
     }
 
@@ -6509,6 +6789,8 @@ impl Simulator {
         }
         if let Some(su) = self.queue_elem_struct(obj_name) {
             if Self::spreads_member_wise(&su) {
+                // §11.4.11: a conditional stores its selected operand.
+                let arg = self.struct_cond_operand(arg).unwrap_or(arg);
                 if let ExprKind::AssignmentPattern(items) = &self.unpacked_pattern(arg).kind {
                     if !items.is_empty() {
                         self.assign_pattern_into_struct(elem, &su, items);
@@ -6579,8 +6861,14 @@ impl Simulator {
                 // queue copies (`q2 = q`) and foreach loops with its string
                 // members intact. Storing only the packed scalar left every
                 // leaf-based consumer reading "".
+                // The result's dynamic members travel through the return
+                // staging, as for `r = make(...)`.
+                if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
                 let v = self.queue_eval_arg(obj_name, arg);
                 self.spread_into_unpacked_struct(elem, &su, &v);
+                if xezim_core::vhdl::enabled() && self.pending_ret_struct.is_some() {
+                    self.copy_ret_struct_colls(elem, &su);
+                }
                 // Keep the packed view even when no leaves can be laid out.
                 // The argument has already run; falling through would repeat
                 // its side effects (§13.5.1).

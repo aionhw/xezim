@@ -2381,9 +2381,17 @@ impl Simulator {
             // Rebuilt aggregate paths must retain the held receiver too;
             // cloning a call would give it a new memo key (§11.4.11).
             if self.is_unpacked_aggregate_operand(lvalue) || self.is_unpacked_aggregate_operand(rvalue) {
-                let rvalue = self.freeze_conditional_path(rvalue, true);
-                let lvalue = self.freeze_conditional_path(lvalue, true);
-                self.exec_stmt_blocking_assign_body(stmt, &lvalue, &rvalue);
+                // A member of an unpacked-struct call result (`f().v`,
+                // `q.pop_front().v`) is read from the held call by layout;
+                // a frozen copy would hold it as an untyped value.
+                if xezim_core::vhdl::enabled() && self.unpacked_call_member(rvalue) {
+                    let lvalue = self.freeze_conditional_path(lvalue, true);
+                    self.exec_stmt_blocking_assign_body(stmt, &lvalue, rvalue);
+                } else {
+                    let rvalue = self.freeze_conditional_path(rvalue, true);
+                    let lvalue = self.freeze_conditional_path(lvalue, true);
+                    self.exec_stmt_blocking_assign_body(stmt, &lvalue, &rvalue);
+                }
             } else {
                 self.exec_stmt_blocking_assign_body(stmt, lvalue, rvalue);
             }
@@ -3062,8 +3070,18 @@ impl Simulator {
         if self.any_events_possible() && self.try_event_handle_assign(lvalue, rvalue) {
             return;
         }
-        // §13.4.1, §7.2: `f = t;` in the function `f`, with `t` a whole
-        // unpacked struct, spreads `t` over the return variable's leaves.
+        // §11.4.11/§7.2/§7.6: `s = c ? a : b` of unpacked structs or arrays
+        // assigns the selected operand (dynamic members included; an array
+        // whole, not evaluated as one value).
+        if xezim_core::vhdl::enabled() && Self::is_conditional(rvalue)
+            && (self.root_may_hold_struct(lvalue) || self.expr_is_unpacked_coll(lvalue))
+            && let Some(sel) = self.struct_cond_operand(rvalue)
+        {
+            self.exec_stmt_blocking_assign_body(stmt, lvalue, sel);
+            return;
+        }
+        // §13.4.1: assign an unpacked struct to the function result
+        // by spreading it over the return variable's leaves.
         // The plain copy below stored it as one value nobody reads.
         if let ExprKind::Ident(h) = &lvalue.kind
             && let ExprKind::Ident(_) = &rvalue.kind
@@ -3688,8 +3706,14 @@ impl Simulator {
                                 self.settle_after_proc_write();
                                 return;
                             }
+                            // §13.4.1: a call's result carries its dynamic
+                            // members through the return staging.
+                            if xezim_core::vhdl::enabled() { self.pending_ret_struct = None; }
                             let v = self.eval_expr(rvalue);
                             if self.spread_into_unpacked_struct(&dst_s, &su, &v) {
+                                if xezim_core::vhdl::enabled() && self.pending_ret_struct.is_some() {
+                                    self.copy_ret_struct_colls(&dst_s, &su);
+                                }
                                 self.settle_after_proc_write();
                                 return;
                             }
