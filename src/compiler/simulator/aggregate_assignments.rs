@@ -310,17 +310,13 @@ impl Simulator {
     }
 
     /// `c.m[1]` / `c.m[1][2]` (either parse shape) as the unselected member
-    /// expression and its index selects, outermost first. Range selects and
-    /// anything else come back whole, with no selects.
+    /// expression and its index selects, outermost first. An index may be a
+    /// part-select itself (`c.m[k[3:0]]`, §7.4.5, §11.5.1). A slice of the
+    /// array (`c.m[3:0]`) and anything else come back whole, with no selects.
     pub(super) fn split_row_selects(e: &Expression) -> (Expression, Vec<Expression>) {
-        let is_range =
-            |x: &Expression| matches!(x.kind, ExprKind::Range(..) | ExprKind::RangeSelect(_));
         let mut sels: Vec<Expression> = Vec::new();
         let mut cur = e;
         while let ExprKind::Index { expr, index } = &cur.kind {
-            if is_range(index) {
-                return (e.clone(), Vec::new());
-            }
             sels.push((**index).clone());
             cur = expr;
         }
@@ -332,9 +328,6 @@ impl Simulator {
                 .iter()
                 .all(|s| s.selects.is_empty())
         {
-            if last.selects.iter().any(is_range) {
-                return (e.clone(), Vec::new());
-            }
             let mut bare = h.clone();
             let lsel = bare
                 .path

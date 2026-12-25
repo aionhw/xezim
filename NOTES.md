@@ -19,6 +19,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An array element can be written with an index that is itself a part-select
+  (`mem[addr[5:0]] = data`, `h.a[k[0 +: 4]] = v`) while a class object or a
+  static class variable exists. The run ended with a stack overflow (§7.4.5,
+  §11.5.1, #2659).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A block whose x or z constant is read only on a path that a branch can skip,

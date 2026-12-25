@@ -501,3 +501,6 @@ mod formal_shape_queries;
 
 #[path = "collections/assoc_struct_whole_write_entry.rs"]
 mod assoc_struct_whole_write_entry;
+
+#[path = "collections/part_select_element_index.rs"]
+mod part_select_element_index;
