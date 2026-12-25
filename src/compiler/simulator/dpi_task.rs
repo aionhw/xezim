@@ -46,6 +46,8 @@ pub(super) struct DpiTask {
     name: String,
     args: Vec<Expression>,
     via: Option<String>,
+    /// The call's source span, for `svGetCallerInfo` (§H.9.4).
+    span: crate::ast::Span,
     /// What the owner resumes with while the call is in progress: the
     /// resume marker, then the statements after the call.
     after: ProcCont,
@@ -280,6 +282,7 @@ impl Simulator {
             name,
             args,
             via,
+            span: e.span,
             after: pc.pushed(vec![resume], pc.start + i + 1),
             disabled: false,
             victim: None,
@@ -305,6 +308,7 @@ impl Simulator {
             let Some(t) = s.dpi_tasks.get(&id) else {
                 return;
             };
+            super::dpi_imports::set_dpi_call_span(t.span);
             (t.name.clone(), t.args.clone(), t.via.clone())
         };
         let _ = unsafe { &mut *sim }.exec_dpi_import_call_in(&name, &args, via.as_deref());

@@ -429,16 +429,16 @@ void *svGetUserData(const svScope scope, void *userKey) {
 }
 
 /* ---- H.9.4 / H.9.5 -------------------------------------------------------
- * svGetCallerInfo: the calling SV statement's file and line are not
- * tracked for DPI calls, so it reports "not available" (0), as the LRM
- * allows. The disable protocol (H.9.5): xezim does not interrupt an
- * imported task or function with `disable`, so a call is never in the
- * disabled state.                                                          */
+ * svGetCallerInfo: the file and line of the SystemVerilog call of the
+ * running import (src/compiler/simulator/dpi_imports.rs); 0, with both left
+ * untouched, when they are not known. The disable protocol (H.9.5): xezim
+ * does not interrupt an imported task or function with `disable`, so a call
+ * is never in the disabled state.                                          */
+
+extern int xezim_dpi_caller_info(const char **fileName, int *lineNumber);
 
 int svGetCallerInfo(const char **fileName, int *lineNumber) {
-    (void)fileName;
-    (void)lineNumber;
-    return 0;
+    return xezim_dpi_caller_info(fileName, lineNumber);
 }
 
 /* svIsDisabledState / svAckDisabledState live with the imported-task
