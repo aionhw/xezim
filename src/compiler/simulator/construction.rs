@@ -5774,6 +5774,38 @@ impl Simulator {
     /// holds a derived object still yields the base return type, not the
     /// covariant override's). `None` when it cannot be pinned.
     pub(super) fn declared_receiver_class(&mut self, expr: &Expression) -> Option<String> {
+        // A receiver reached through a struct member (`h.c`, `this.h.c`
+        // inside a class) has no class-typed intermediate property;
+        // the dotted-prefix walk resolves it (§7.2, §8.14).
+        fn flatten(e: &Expression, out: &mut Vec<String>) -> bool {
+            match &e.kind {
+                ExprKind::This => {
+                    out.push("this".to_string());
+                    true
+                }
+                ExprKind::Ident(h) => {
+                    if h.path.iter().any(|s| !s.selects.is_empty()) {
+                        return false;
+                    }
+                    out.extend(h.path.iter().map(|s| s.name.name.clone()));
+                    true
+                }
+                ExprKind::MemberAccess(bx) => {
+                    flatten(&bx.expr, out) && {
+                        out.push(bx.member.name.clone());
+                        true
+                    }
+                }
+                ExprKind::Paren(inner) => flatten(inner, out),
+                _ => false,
+            }
+        }
+        let mut segs = Vec::new();
+        if flatten(expr, &mut segs) && segs.len() >= 2 {
+            if let Some(c) = self.declared_class_of_dotted_prefix(&segs) {
+                return Some(c);
+            }
+        }
         match &expr.kind {
             ExprKind::Paren(inner) => self.declared_receiver_class(inner),
             ExprKind::This => self
@@ -5798,13 +5830,10 @@ impl Simulator {
                         .get(&ctx)
                         .and_then(|cd| cd.extends.clone());
                 }
-                self.class_of_var(name).or_else(|| {
-                    self.this_stack
-                        .last()
-                        .copied()
-                        .flatten()
-                        .and_then(|th| self.prop_class_type(th, name))
-                })
+                // No property fallback: a shadowing non-class local
+                // must not be re-typed as the property it shadows.
+                // `class_of_var` already resolves properties of `this`.
+                self.class_of_var(name)
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let mut cls = self.declared_receiver_class(&Expression::new(
@@ -5868,14 +5897,44 @@ impl Simulator {
             .class_context_stack
             .last()
             .and_then(|c| c.as_deref())
-            .map(str::to_string);
+            .map(str::to_string)
+            .or_else(|| {
+                self.this_stack
+                    .last()
+                    .copied()
+                    .flatten()
+                    .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                    .map(|i| i.class_name.to_string())
+            });
         // An anonymous struct variable at module scope may have no
         // whole-variable declared type, while its member does
         // (`h.c` -> `cnt` in the dotted declaration table).
+        // A property of `this`, own or inherited, possibly an
+        // anonymous struct. It shadows a same-name module variable,
+        // so it is resolved before the module tables below (§8.14).
+        let prop_walk = |this: &Self| -> Option<Walk> {
+            let ctx = ctx.as_deref()?;
+            let mut cur = Some(ctx);
+            while let Some(cname) = cur {
+                let cd = this.module.classes.get(cname)?;
+                if let Some(dt) = cd.property_types.get(root) {
+                    return walk_of(dt);
+                }
+                cur = cd.extends.as_deref();
+            }
+            None
+        };
         let mut skip = 0usize;
-        let mut walk = if segs.len() >= 2
-            && !matches!(root.as_str(), "this" | "super")
-            && self.class_of_var(root).is_none()
+        let mut walk = if root == "this" {
+            Walk::Named(ctx.clone()?)
+        } else if root == "super" {
+            let ctx = ctx?;
+            Walk::Named(self.module.classes.get(&ctx)?.extends.clone()?)
+        } else if let Some(tn) = self.class_of_var(root) {
+            Walk::Named(tn)
+        } else if let Some(w) = prop_walk(self) {
+            w
+        } else if segs.len() >= 2
             && !self.var_typedef_types.contains_key(root)
             && self.module.var_decl_types.get(root).is_none()
             && let Some(dt) = self
@@ -5883,15 +5942,11 @@ impl Simulator {
                 .var_decl_types
                 .get(&format!("{}.{}", root, segs[1]))
         {
+            // An anonymous struct variable at module scope may have no
+            // whole-variable declared type, while its member does
+            // (`h.c` -> `cnt` in the dotted declaration table).
             skip = 1;
             walk_of(dt)?
-        } else if root == "this" {
-            Walk::Named(ctx.clone()?)
-        } else if root == "super" {
-            let ctx = ctx?;
-            Walk::Named(self.module.classes.get(&ctx)?.extends.clone()?)
-        } else if let Some(tn) = self.class_of_var(root) {
-            Walk::Named(tn)
         } else if let Some(tn) = self.var_typedef_types.get(root) {
             Walk::Named(tn.clone())
         } else if let Some(dt) = self.module.var_decl_types.get(root) {
@@ -5906,20 +5961,7 @@ impl Simulator {
         {
             Walk::Named(tn.to_string())
         } else {
-            // A property of `this`, own or inherited, possibly an
-            // anonymous struct.
-            let ctx = ctx?;
-            let mut cur = Some(ctx.as_str());
-            let mut found = None;
-            while let Some(cname) = cur {
-                let cd = self.module.classes.get(cname)?;
-                if let Some(dt) = cd.property_types.get(root) {
-                    found = walk_of(dt);
-                    break;
-                }
-                cur = cd.extends.as_deref();
-            }
-            found?
+            return None;
         };
         for seg in &segs[1 + skip..] {
             // A named type may be a typedef chain ending at a struct;
