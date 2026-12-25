@@ -2121,6 +2121,7 @@ impl Simulator {
         // rewritten as `return Some(...)`.)
         Self::sva_stmt_names(&ab.stmt, false, &mut self.always_sva_names);
         Self::sva_stmt_clocks(&ab.stmt, &mut self.always_sva_clocks);
+        Self::collect_procedural_sampled(&ab.stmt, &ab.scope, &mut self.proc_sampled_args);
         // §9.4.2: a selected object's property can change on an object
         // write or when the receiver is replaced. The procedural waiter
         // follows both, including when the receiver starts out null.

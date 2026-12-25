@@ -847,3 +847,5 @@ mod event_double_trigger_wakeup;
 mod assertion_action_writes;
 #[path = "scheduling/procedural_assert_action_locals.rs"]
 mod procedural_assert_action_locals;
+#[path = "scheduling/sampled_procedural_preponed.rs"]
+mod sampled_procedural_preponed;

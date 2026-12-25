@@ -534,6 +534,9 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Give the action blocks of a procedural concurrent assertion the
   automatic variables it captured when its instance was queued, such as
   the variable of an enclosing `for` loop, instead of x (§16.14.6.1).
+- Return the Preponed-region value from `$sampled` in procedural code
+  (`initial` and `always` blocks, functions and tasks), not the value after
+  an update earlier in the time slot, as in assertions (§16.9.3, §16.5.1).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of

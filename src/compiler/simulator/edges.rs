@@ -1521,6 +1521,92 @@ impl Simulator {
         }
         self.sampled_registering = false;
         *self.activation_scope.borrow_mut() = saved_activation_scope;
+        self.register_procedural_sampled();
+    }
+
+    /// §16.9.3: the operand of each `$sampled` call in `st`, with `scope`.
+    pub(super) fn collect_procedural_sampled(
+        st: &Statement,
+        scope: &str,
+        out: &mut Vec<(Expression, String)>,
+    ) {
+        super::elaborate::for_each_stmt_expr(st, &mut |e| {
+            super::elaborate::for_each_sub_expr(e, &mut |x| {
+                if let ExprKind::SystemCall(sc) = &x.kind
+                    && sc.name == "$sampled"
+                    && let Some(a) = sc.args.first()
+                {
+                    out.push((a.clone(), scope.to_string()));
+                }
+            })
+        });
+    }
+
+    /// §16.9.3, §16.5.1: `$sampled` in procedural code reads its operand's
+    /// value in the Preponed region of the time slot, as it does in an
+    /// assertion. Give each cell of the operands of the procedural calls
+    /// (initial and always blocks, functions and tasks) a slot-entry sample
+    /// in `sva_preponed`, which `refresh_sva_preponed` then takes at the
+    /// start of every slot. A design with no such call is left as it was.
+    fn register_procedural_sampled(&mut self) {
+        let mut args = std::mem::take(&mut self.proc_sampled_args);
+        for ib in self.module.initial_blocks.iter().chain(&self.module.final_blocks) {
+            Self::collect_procedural_sampled(&ib.stmt, &ib.scope, &mut args);
+        }
+        let mut subrs: Vec<(&String, &crate::ast::shared_vec::SharedVec<Statement>)> = self
+            .module
+            .functions
+            .iter()
+            .map(|(k, f)| (k, &f.items))
+            .chain(self.module.tasks.iter().map(|(k, t)| (k, &t.items)))
+            .collect();
+        subrs.sort_by(|a, b| a.0.cmp(b.0));
+        for (key, items) in subrs {
+            let scope = key.rsplit_once('.').map(|(s, _)| s).unwrap_or("");
+            for st in items.iter() {
+                Self::collect_procedural_sampled(st, scope, &mut args);
+            }
+        }
+        if args.is_empty() {
+            return;
+        }
+        let saved_scope = self.activation_scope.borrow().clone();
+        let mut ids = Vec::new();
+        let mut names = Vec::new();
+        for (e, scope) in &args {
+            *self.activation_scope.borrow_mut() = Some(scope.clone());
+            let n0 = names.len();
+            self.collect_sva_signal_ids(e, &mut ids);
+            if let Some((_, cells)) = self.whole_array_cells(e) {
+                ids.extend(cells);
+            }
+            self.sva_all_cells_with_names(e, &mut ids, &mut names);
+            if names.len() > n0 {
+                self.proc_sampled_dyn.push((e.clone(), scope.clone()));
+            }
+        }
+        *self.activation_scope.borrow_mut() = saved_scope;
+        ids.sort_unstable();
+        ids.dedup();
+        for &id in &ids {
+            if !self.sva_preponed.contains_key(&id)
+                && let Some(v) = self.slot0_default(id).or_else(|| self.sva_cell_value(id))
+            {
+                self.sva_preponed.insert(id, v);
+            }
+        }
+        for name in &names {
+            if !self.sva_preponed_names.contains_key(name.as_str())
+                && let Some(v) = self.get_signal_value_by_name(name)
+            {
+                self.sva_preponed_names.insert(name.clone(), v);
+            }
+        }
+        // These are the samples of the slot registration runs in.
+        if self.sva_sites.is_empty() {
+            self.sva_preponed_slot = Some(self.time);
+        }
+        self.proc_sampled = true;
     }
 
     /// Tag every sampled-value call site inside `st` with the block's clock.
