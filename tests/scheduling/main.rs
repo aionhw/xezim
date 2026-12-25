@@ -21,6 +21,7 @@ mod always_comb_sensitivity_audit;
 mod always_iff_guard;
 #[path = "t0_comb_defer_start_batch_550.rs"]
 mod t0_comb_defer_start_batch;
+mod sva_event_actual_argument;
 mod always_level_delay;
 mod armed_array_element_inputs;
 mod assign_wake_order;
