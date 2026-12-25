@@ -3046,7 +3046,21 @@ impl Simulator {
                 return Some(bound);
             }
         }
-        let caller = self.array_actual_storage(arg)?;
+        // §7.5, §7.8, §7.10, §13.5.1: a fixed-size array reached through an
+        // element select — a queue, dynamic-array or associative-array
+        // element (`q[0]`), or a fixed-array member of such an element
+        // (`ops[i].taken`) — has no whole-array storage name for
+        // `array_actual_storage` to return, so the formal was bound to
+        // nothing and read as all zeros (and an `inout` wrote the zeros
+        // back). Copy its elements in by storage name instead.
+        // Only when no whole-array storage resolves: a member actual the
+        // whole-array paths own (`p.s`, `S::n`) keeps their pairing by
+        // declared position and, for a `ref` formal, their true alias
+        // (§13.5.2) — claiming it here copied by index label instead.
+        let caller = match self.array_actual_storage(arg) {
+            Some(caller) => caller,
+            None => return self.bind_selected_array_arg(port, arg, &dims, lo, hi),
+        };
         // §13.5.2: a `ref` formal is an ALIAS of the actual's storage: the
         // formal's name maps to the actual's key, so every read and write
         // goes to the caller's array while the call runs and nothing is
@@ -3209,6 +3223,233 @@ impl Simulator {
         // at its left bound, as for any other descending array.
         self.note_formal_direction(&param, descending);
         Some((param, caller.to_string(), lo, hi))
+    }
+
+    /// §13.5.1, §7.6: bind a fixed-size unpacked-array formal whose actual
+    /// is reached through an element select — `q[0]` of a queue, dynamic or
+    /// associative array of fixed-size arrays, `ops[i].taken` (a fixed-array
+    /// member of a struct element), `c.q[0]` — by copying the actual's
+    /// elements, paired left to right in declared order, into the formal's
+    /// element storage. An `output`, `inout` or `ref` formal copies back
+    /// through the slice-actual target table, as a slice actual does.
+    /// `None` when the actual carries no select (the whole-array paths own
+    /// it) or no candidate storage name holds its elements.
+    fn bind_selected_array_arg(
+        &mut self,
+        port: &crate::ast::decl::FunctionPort,
+        arg: &Expression,
+        dims: &[crate::ast::types::UnpackedDimension],
+        lo: i64,
+        hi: i64,
+    ) -> Option<(String, String, i64, i64)> {
+        fn carries_select(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Ident(h) => h.path.iter().any(|s| !s.selects.is_empty()),
+                ExprKind::Index { .. } => true,
+                ExprKind::MemberAccess(bx) => carries_select(&bx.expr),
+                ExprKind::Paren(inner) => carries_select(inner),
+                _ => false,
+            }
+        }
+        let arg = Self::unparen(arg);
+        // A struct-member actual (`cur.taken`) can reach here too: in a
+        // class method its whole-array storage name does not resolve, and
+        // the formal read zeros exactly as for a selected element. The
+        // candidate check below (every element present) keeps this from
+        // claiming an actual the whole-array paths already bind.
+        let member_actual = match &arg.kind {
+            ExprKind::Ident(h) => h.path.len() >= 2,
+            ExprKind::MemberAccess(_) => true,
+            _ => false,
+        };
+        if !carries_select(arg) && !member_actual {
+            return None;
+        }
+        let declared = self.declared_fixed_dims(dims)?;
+        let cells = declared.iter().try_fold(1usize, |acc, &(l, r)| {
+            acc.checked_mul(usize::try_from((l - r).abs() + 1).ok()?)
+        })?;
+        if cells > 1 << 20 {
+            return None;
+        }
+        let formal_suffixes = Self::nd_elem_suffixes(&declared);
+        // Evaluate each selector once, in the caller (§13.5.1); every name
+        // resolution below then works on literals.
+        let chain = match &arg.kind {
+            ExprKind::Ident(h) => Self::hier_select_chain(h, arg.span),
+            _ => arg.clone(),
+        };
+        let frozen = self.freeze_conditional_path(&chain, true);
+        let elem_su = self.unpacked_struct_of(&port.data_type);
+        for base in self.selected_actual_bases(&frozen) {
+            let actual_suffixes = self
+                .selected_actual_suffixes(&base, declared.len())
+                .filter(|s| s.len() == formal_suffixes.len())
+                .unwrap_or_else(|| formal_suffixes.clone());
+            // The candidate is the actual's storage only if every element
+            // is there; a same-spelled name in another scope, or a partial
+            // overlap, is not.
+            let present = actual_suffixes.iter().all(|sfx| {
+                let name = format!("{base}{sfx}");
+                self.get_signal_value_by_name(&name).is_some()
+                    || elem_su.as_ref().is_some_and(|su| {
+                        let mut leaves = Vec::new();
+                        self.unpacked_struct_leaf_defaults(&name, su, 0, &mut leaves);
+                        !leaves.is_empty()
+                            && leaves
+                                .iter()
+                                .all(|(k, _, _)| self.get_signal_value_by_name(k).is_some())
+                    })
+            });
+            if !present {
+                continue;
+            }
+            // §7.6: actual and formal element types are equivalent, so the
+            // formal's element width is the width to bind at.
+            let w = super::elaborate::resolve_type_width(
+                &port.data_type,
+                Some(&self.module.parameters),
+                Some(&self.module.typedefs),
+            )
+            .max(1);
+            let param = self.array_formal_key(port);
+            let out_default = self.output_formal_elem_default(port, w);
+            for (f_sfx, a_sfx) in formal_suffixes.iter().zip(&actual_suffixes) {
+                let dst = format!("{param}{f_sfx}");
+                if let Some(su) = &elem_su {
+                    if out_default.is_some() {
+                        let mut leaves = Vec::new();
+                        self.unpacked_struct_leaf_defaults(&dst, su, 0, &mut leaves);
+                        for (k, dv, _) in leaves {
+                            self.sig_insert(k, dv);
+                        }
+                    } else {
+                        let src = format!("{base}{a_sfx}");
+                        self.copy_unpacked_struct(&dst, &src, &su.clone());
+                    }
+                    continue;
+                }
+                let v = match &out_default {
+                    Some(d) => d.clone(),
+                    None => self
+                        .get_signal_value_by_name(&format!("{base}{a_sfx}"))
+                        .unwrap_or_else(|| Value::new(w)),
+                };
+                self.sig_insert(dst, v.resize(w));
+            }
+            if declared.len() == 1 {
+                class_metadata!(self.module.arrays, insert(param.clone(), (lo, hi, w)));
+                self.note_formal_direction(&param, declared[0].0 > declared[0].1);
+            } else {
+                let numeric: Vec<_> = declared
+                    .iter()
+                    .map(|&(l, r)| (l.min(r), l.max(r)))
+                    .collect();
+                if numeric.len() == 2 {
+                    class_metadata!(
+                        self.module.arrays_2d,
+                        insert(param.clone(), (numeric[0], numeric[1], w))
+                    );
+                } else {
+                    class_metadata!(self.module.arrays_nd, insert(param.clone(), (numeric, w)));
+                }
+                class_metadata!(
+                    self.module.unpacked_decl_dims,
+                    insert(param.clone(), declared)
+                );
+                class_metadata!(self.multi_dim_array_names, insert(param.clone()));
+            }
+            let copies_back = !matches!(port.direction, PortDirection::Input);
+            let caller = if copies_back {
+                self.slice_arg_seq += 1;
+                let key = format!(
+                    "{}{}",
+                    super::unpacked_slices::SLICE_ARG_MARKER,
+                    self.slice_arg_seq
+                );
+                let pairs = formal_suffixes
+                    .into_iter()
+                    .zip(actual_suffixes)
+                    .map(|(f, a)| (f, Some(format!("{base}{a}"))))
+                    .collect();
+                self.slice_arg_targets.insert(key.clone(), pairs);
+                key
+            } else {
+                String::new()
+            };
+            return Some((param, caller, lo, hi));
+        }
+        None
+    }
+
+    /// Candidate storage names of a selected fixed-array actual (`q[0]`,
+    /// `ops[i].taken`, `c.q[0]`), most specific first. The caller checks
+    /// that a candidate actually holds the elements before using it.
+    fn selected_actual_bases(&mut self, e: &Expression) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
+        let push = |out: &mut Vec<String>, name: Option<String>| {
+            if let Some(name) = name
+                && !out.contains(&name)
+            {
+                out.push(name);
+            }
+        };
+        if let ExprKind::MemberAccess(bx) = &e.kind {
+            // A member of a selected element: `ops[i].taken`, `c.ops[i].taken`.
+            for base in self.selected_actual_bases(&bx.expr) {
+                push(&mut out, Some(format!("{base}.{}", bx.member.name)));
+            }
+        }
+        push(&mut out, self.coll_elem_expr_key(e));
+        push(&mut out, self.indexed_coll_name(e));
+        push(&mut out, self.flat_member_name(e));
+        push(&mut out, self.expr_assoc_name(e));
+        out
+    }
+
+    /// The actual's element suffixes in declared order (§7.6), when its
+    /// remaining dimensions are known from its storage name: a collection
+    /// row's fixed dimensions, or a struct member's declared dimensions.
+    /// `None` when they are not, and the formal's own order is used (the
+    /// actual and formal then share bounds, as in the common case).
+    fn selected_actual_suffixes(&mut self, base: &str, rank: usize) -> Option<Vec<String>> {
+        if let Some((shape, depth)) = self.coll_shape_at(base) {
+            let row = shape.dims.get(depth..)?;
+            if row.len() == rank
+                && row.iter().all(|d| matches!(d, Dim::Fixed(Some(_))))
+            {
+                let bounds: Vec<(i64, i64)> = row
+                    .iter()
+                    .map(|d| match d {
+                        Dim::Fixed(Some(b)) => *b,
+                        _ => unreachable!(),
+                    })
+                    .collect();
+                // Direction lives on the root's declared dimensions.
+                let root = base.split('[').next().unwrap_or(base);
+                let descending = match self.unpacked_decl_dims_of(root) {
+                    Some(decl) if decl.len() == shape.dims.len() => {
+                        decl[depth..].iter().map(|&(l, r)| l > r).collect()
+                    }
+                    _ => vec![false; rank],
+                };
+                return Some(Self::fixed_row_suffixes(&bounds, &descending));
+            }
+        }
+        if let Some((_, member_dims, applied)) = self.struct_member_path_decl(base) {
+            let rest = member_dims.get(applied..)?;
+            if rest.len() == rank {
+                let declared = self.declared_fixed_dims(rest)?;
+                let bounds: Vec<(i64, i64)> = declared
+                    .iter()
+                    .map(|&(l, r)| (l.min(r), l.max(r)))
+                    .collect();
+                let descending: Vec<bool> =
+                    declared.iter().map(|&(l, r)| l > r).collect();
+                return Some(Self::fixed_row_suffixes(&bounds, &descending));
+            }
+        }
+        None
     }
 
     /// Record whether the one-dimensional array formal `param` is declared

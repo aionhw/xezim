@@ -3629,11 +3629,13 @@ pub struct Simulator {
     /// path clones `self.module.parameters`.
     #[serde(skip)]
     param_table_rows_copied: std::cell::Cell<u64>,
-    /// §13.5: the slice actuals of the `output`, `inout` and `ref` array
-    /// formals of the calls running now, by caller key (`bind_slice_array_arg`):
-    /// each formal index and the slice element it copies back to.
+    /// §13.5: the slice and selected-element actuals of the `output`,
+    /// `inout` and `ref` array formals of the calls running now, by caller
+    /// key (`bind_slice_array_arg`, `bind_selected_array_arg`): each formal
+    /// element suffix (`[i]`, `[i][j]`) and the actual element storage it
+    /// copies back to.
     #[serde(skip)]
-    slice_arg_targets: HashMap<String, Vec<(i64, Option<String>)>>,
+    slice_arg_targets: HashMap<String, Vec<(String, Option<String>)>>,
     /// Numbers the caller keys of `slice_arg_targets`.
     #[serde(skip)]
     slice_arg_seq: u64,
