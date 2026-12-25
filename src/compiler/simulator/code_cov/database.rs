@@ -19,9 +19,13 @@ struct Database {
     design: u64,
     groups: Vec<Group>,
     // Counter layout is checked before any observations are applied.
+    #[serde(skip_serializing_if = "Option::is_none")]
     statements: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     states: Option<Vec<u64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     toggles: Option<Vec<(u32, u32)>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     assertions: Option<BTreeMap<String, BTreeMap<usize, [u64; 2]>>>,
 }
 fn add<K: Eq + Hash>(to: &mut HashMap<K, u64>, key: K, n: u64) {
