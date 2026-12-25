@@ -541,3 +541,24 @@ endmodule
     assert_eq!(o.matches("WHO base").count(), 3, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO ext"), "output:\n{o}");
 }
+
+#[test]
+fn for_init_shadow_does_not_type_const_write() {
+    // A for-init declaration shadows the module name only in the loop;
+    // the write after it is typed by the module declaration (§8.19).
+    let o = out(r#"
+class cfg; int v; endclass
+class other; const int v = 1; other nxt; endclass
+module top;
+  cfg h;
+  initial begin
+    h = new;
+    for (other h = new; h != null; h = h.nxt) ;
+    h.v = 5;
+    $display("V=%0d", h.v);
+  end
+endmodule
+"#);
+    assert!(o.contains("V=5"), "output:\n{o}");
+}
+
