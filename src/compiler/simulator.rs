@@ -1689,6 +1689,11 @@ pub struct Simulator {
     /// step, not yet matured: `(site, process, captured slot values)`. A
     /// flush point of the process drops its own.
     sva_proc_pending: Vec<(usize, usize, Vec<Value>)>,
+    /// §16.14.6.1: the captured automatic variables of the procedural
+    /// assertion attempt whose outcome is being reported, which its action
+    /// block reads (set by `sva_report_outcomes`, taken by `fire_sva_action`).
+    #[serde(skip)]
+    sva_action_locals: Option<std::rc::Rc<Vec<(String, Value)>>>,
     /// §16.15 `default disable iff`, by the scope that declares it.
     sva_default_disable: HashMap<String, Expression>,
     /// LRM §16.9.3: index of the SVA site whose body is currently

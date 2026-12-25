@@ -453,12 +453,16 @@ pub(super) enum SvaNode {
 
 /// IEEE 1800-2017 Clause 39: the per-attempt data of the assertion API
 /// (`s_vpi_attempt_info`), kept beside the attempt's evaluation state.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub(super) struct SvaAttemptMeta {
     /// Simulation time (ticks) of the clock tick that started the attempt.
     pub(super) start_time: u64,
     /// Clock ticks the attempt has been evaluated at.
     pub(super) clock_steps: u32,
+    /// §16.14.6.1: for an instance of a procedural concurrent assertion,
+    /// the automatic variables it captured when it was queued, with their
+    /// values: its action blocks read these.
+    pub(super) locals: Option<std::rc::Rc<Vec<(String, Value)>>>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
