@@ -292,3 +292,36 @@ endmodule
     let (_, out) = lines(src, 1_000, "TM ");
     assert_eq!(out, ["TM triggered=15", "TM calls=1 events=1"], "{out:?}");
 }
+
+/// §16.13.6: the methods of a sequence declared in an instantiated module,
+/// read inside that module, by a property on the sequence's clock, by one on
+/// another clock and by a procedure. The inlined instance names the
+/// sequence by its prefixed key (`u.s`), which the read's check against the
+/// tracked sequence names turned away, so none of them ever saw a match.
+#[test]
+fn methods_of_a_sequence_in_an_instance() {
+    let src = r#"
+module m(input bit clk, a, b);
+  sequence s; @(posedge clk) a ##1 b; endsequence
+  ct: cover property (@(posedge clk) s.triggered) $display("TM %0t triggered", $time);
+  cm: cover property (@(negedge clk) s.matched) $display("TM %0t matched", $time);
+  initial begin wait (s.triggered); $display("TM %0t wait", $time); end
+endmodule
+module t;
+  bit clk = 0, a = 0, b = 0;
+  m u(.*);
+  always #5 clk = ~clk;
+  initial begin
+    #2 a = 1; #10 a = 0; b = 1; #10 b = 0;
+    #10 a = 1; #10 a = 0; b = 1; #10 b = 0;
+  end
+  initial #60 $finish;
+endmodule
+"#;
+    let (_, out) = lines(src, 1_000, "TM ");
+    assert_eq!(
+        out,
+        ["TM 15 triggered", "TM 15 wait", "TM 20 matched", "TM 45 triggered", "TM 50 matched"],
+        "{out:?}"
+    );
+}

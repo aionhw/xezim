@@ -1013,8 +1013,7 @@ impl Simulator {
                     && last.selects.is_empty()
                     && matches!(last.name.name.as_str(), "triggered" | "matched")
                     && self
-                        .seq_endpoint_leaves
-                        .contains(hier.path[hier.path.len() - 2].name.name.as_str())
+                        .seq_endpoint_leaf_listed(&hier.path[hier.path.len() - 2].name.name)
                 {
                     let head = Expression::new(ExprKind::Ident(Box::new(hier_prefix(hier))), expr.span);
                     if let Some(v) = self.seq_method_value(&head, &last.name.name) {
