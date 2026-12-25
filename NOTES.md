@@ -462,10 +462,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   cycle (`XEZIM_LEAN_RESUME=0` turns the early end and the settle shortcut
   off for A/B checks).
 - Timed stimulus replay: an `initial` process that replays recorded
-  stimulus (`repeat (n) begin #d x = $bitstoreal(v[k]); $fwrite(fd, ...);
-  k++; end` runs, rows sharing one wait, a `for` over a table of real
-  delays) runs as a process state machine by default, in a design where no
-  gate or UDP reads what it writes. `$bitstoreal` and `$realtobits` compile
+  real-valued stimulus (`repeat (n) begin #d x = $bitstoreal(v[k]);
+  $fwrite(fd, ...); k++; end` runs, rows sharing one wait, a `for` over a
+  table of real delays), with a delay loop that writes a real variable,
+  runs as a process state machine by default, in a design where no gate or
+  UDP reads what it writes. `$bitstoreal` and `$realtobits` compile
   (§20.5), and a process's `$fwrite`/`$fdisplay` with a literal format of
   `%e`/`%f`/`%g` (any flags, width and precision) and the integral
   specifiers fills its text in compiled code (§21.3.1). `%g` converts its

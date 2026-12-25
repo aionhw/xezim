@@ -280,8 +280,8 @@ fn replay_keeps_its_place_in_the_time_step() {
     let (text, _) = run(ORDER, &[("XEZIM_PROC_LOOP_STATS", "1")]);
     assert_eq!(
         registered(&text).len(),
-        4,
-        "the model loop, the waiter, the replay and the late loop are process FSMs:\n{text}"
+        2,
+        "the waiter and the replay are process FSMs; the model and late loops, which write no real, stay AST processes:\n{text}"
     );
     assert_eq!(checks(&text), expected, "compiled\n{text}");
     let (text, _) = run(ORDER, &[("XEZIM_PROC_FSM", "0")]);
@@ -297,6 +297,7 @@ module top;
   reg b = 0;
   wire nb, ub, ab;
   int k = 0;
+  real level = 0.0;
   reg [7:0] V [0:7];
   not g1(nb, b);
   inv_u u1(ub, b);
@@ -306,6 +307,7 @@ module top;
     for (int i = 0; i < 8; i++) V[i] = 8'(i * 37);
     repeat (6) begin
       #5 b = V[k][0];
+      level = k * 0.5;
       $display("CHECK %0t replay b=%b nb=%b ub=%b ab=%b", $time, b, nb, ub, ab);
       b = V[k][1];
       $fwrite(32'h8000_0001, "CHECK %0d replay2 b=%b nb=%b ub=%b ab=%b\n", $time, b, nb, ub, ab);
