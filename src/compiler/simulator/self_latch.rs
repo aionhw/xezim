@@ -245,7 +245,7 @@ impl BodyScan {
     /// `None` for a statement whose second run could show.
     fn stmt(&mut self, st: &Statement, written: &mut Vec<Var>) -> Option<()> {
         match &st.kind {
-            StatementKind::Null => {}
+            StatementKind::Null | StatementKind::Import(_) => {}
             StatementKind::SeqBlock { stmts, .. } => {
                 for s in stmts.iter() {
                     self.stmt(s, written)?;
