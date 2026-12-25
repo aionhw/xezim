@@ -19,6 +19,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A rising edge on a net takes the rise delay of its SDF `INTERCONNECT` entry.
+  It took the fall delay when that was the larger one (§32.4.4).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
