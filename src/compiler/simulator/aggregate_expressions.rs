@@ -5877,7 +5877,7 @@ impl Simulator {
                     "$__xz_stime_at" => return Value::from_u64(self.rounded_time_in_unit(ue), 32),
                     _ => {}
                 }
-                let diff = ue - Self::secs_to_exp(self.tick_s);
+                let diff = ue - self.tick_exp();
                 let t = if diff >= 0 {
                     self.time as f64 / 10f64.powi(diff)
                 } else {

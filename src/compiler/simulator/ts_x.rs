@@ -1083,6 +1083,7 @@ impl Simulator {
                     | TsInsn::QualCheck(..)
                     | TsInsn::WaitEdge { .. }
                     | TsInsn::WaitDelayRaw { .. }
+                    | TsInsn::WaitDelayInt { .. }
                     | TsInsn::WRedOr { .. }
                     | TsInsn::WRedAnd { .. }
                     | TsInsn::WSel { .. }

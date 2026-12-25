@@ -347,6 +347,18 @@ impl<'a> BytecodeCompiler<'a> {
     /// t/p/m/u/z/e/f/g/v). The consumed-argument COUNT must be settled here
     /// so the compile arm can match it against the actual list.
     pub(super) fn parse_format_template(fmt: &str) -> Option<(Vec<FmtSeg>, usize)> {
+        Self::parse_format_template_with(fmt, false)
+    }
+
+    /// `parse_format_template`, and with `reals` also the real specs
+    /// e/f/g (either case) with the `+` flag and a precision, as
+    /// `FmtSeg::Real` (§21.2.1.2); the flags are then read as the AST
+    /// formatter reads them, any run of `-` and `+`, and `+` or a
+    /// precision on any other spec keeps the template interpreted.
+    pub(super) fn parse_format_template_with(
+        fmt: &str,
+        reals: bool,
+    ) -> Option<(Vec<FmtSeg>, usize)> {
         let mut segs: Vec<FmtSeg> = Vec::new();
         let mut lit = String::new();
         let mut nargs = 0usize;
@@ -357,21 +369,69 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             let mut left = false;
-            if chars.peek() == Some(&'-') {
-                left = true;
-                chars.next();
-            }
-            if chars.peek() == Some(&'+') {
-                return None;
+            let mut plus = false;
+            if reals {
+                loop {
+                    match chars.peek() {
+                        Some('-') => left = true,
+                        Some('+') => plus = true,
+                        _ => break,
+                    }
+                    chars.next();
+                }
+            } else {
+                if chars.peek() == Some(&'-') {
+                    left = true;
+                    chars.next();
+                }
+                if chars.peek() == Some(&'+') {
+                    return None;
+                }
             }
             let mut wstr = String::new();
             while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
                 wstr.push(chars.next().unwrap());
             }
+            let mut precision: Option<u32> = None;
             if chars.peek() == Some(&'.') {
-                return None;
+                if !reals {
+                    return None;
+                }
+                chars.next();
+                let mut p = String::new();
+                while chars.peek().is_some_and(|c| c.is_ascii_digit()) {
+                    p.push(chars.next().unwrap());
+                }
+                precision = Some(if p.is_empty() {
+                    0
+                } else {
+                    p.parse::<u32>().ok()?
+                });
             }
             let spec = chars.next()?;
+            let width = if wstr.is_empty() {
+                None
+            } else {
+                Some(wstr.parse::<u32>().ok()?)
+            };
+            if reals && matches!(spec, 'e' | 'E' | 'f' | 'F' | 'g' | 'G') {
+                if !lit.is_empty() {
+                    segs.push(FmtSeg::Lit(std::mem::take(&mut lit)));
+                }
+                segs.push(FmtSeg::Real {
+                    spec,
+                    width,
+                    left,
+                    zero: wstr.starts_with('0'),
+                    plus,
+                    precision,
+                });
+                nargs += 1;
+                continue;
+            }
+            if plus || precision.is_some() {
+                return None;
+            }
             if spec == '%' {
                 if left || !wstr.is_empty() {
                     return None;
@@ -383,11 +443,6 @@ impl<'a> BytecodeCompiler<'a> {
             if !matches!(spec_lc, 'd' | 'b' | 'h' | 'x' | 'o' | 's' | 'c') {
                 return None;
             }
-            let width = if wstr.is_empty() {
-                None
-            } else {
-                Some(wstr.parse::<u32>().ok()?)
-            };
             if !lit.is_empty() {
                 segs.push(FmtSeg::Lit(std::mem::take(&mut lit)));
             }
@@ -404,6 +459,65 @@ impl<'a> BytecodeCompiler<'a> {
             segs.push(FmtSeg::Lit(lit));
         }
         Some((segs, nargs))
+    }
+
+    /// §21.3.1, §21.2.1: `$fwrite(fd, "template", args...)` /
+    /// `$fdisplay(...)` as `Insn::FormatWrite` when the template is a
+    /// literal `parse_format_template_with` takes (real specs included), it
+    /// consumes exactly the arguments given, none of them is a string (the
+    /// interpreter decides `%s` and string operands by the expression) and
+    /// each compiles. The descriptor and the arguments are evaluated in
+    /// source order, as the interpreter evaluates them. False, with nothing
+    /// emitted, otherwise.
+    pub(super) fn compile_format_write(&mut self, name: &str, args: &[Expression]) -> bool {
+        let newline = match name {
+            "$fwrite" => false,
+            "$fdisplay" => true,
+            _ => return false,
+        };
+        let Some(ExprKind::StringLiteral(fmt)) = args.get(1).map(|a| &a.kind) else {
+            return false;
+        };
+        let Some((segs, nargs)) = Self::parse_format_template_with(fmt, true) else {
+            return false;
+        };
+        if nargs != args.len() - 2
+            || segs
+                .iter()
+                .any(|s| matches!(s, FmtSeg::Spec { spec: 's', .. }))
+            || args[2..].iter().any(|a| {
+                matches!(a.kind, ExprKind::StringLiteral(_) | ExprKind::Empty)
+                    || self.expr_is_string_static(a)
+            })
+        {
+            return false;
+        }
+        let start = self.insns.len();
+        let start_reg = self.next_reg;
+        let bail = self.bail_reason;
+        let regs = (|| {
+            let fd = self.compile_expr(&args[0], 0)?;
+            let mut arg_regs: Vec<RegId> = Vec::with_capacity(nargs);
+            for a in &args[2..] {
+                arg_regs.push(self.compile_expr(a, 0)?);
+            }
+            (!self.register_overflow).then_some((fd, arg_regs))
+        })();
+        let Some((fd, arg_regs)) = regs else {
+            self.truncate_insns(start);
+            self.next_reg = start_reg;
+            self.bail_reason = bail;
+            return false;
+        };
+        self.emit(Insn::FormatWrite(Box::new(FormatWriteData {
+            fd,
+            fmt: FormatData {
+                segs,
+                args: arg_regs,
+            },
+            newline,
+        })));
+        true
     }
 
     /// Step 8 (string formals): true if the expression mentions a

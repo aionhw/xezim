@@ -2242,12 +2242,18 @@ impl Simulator {
                                 // (§9.2.2.1) — and so is the task-called form:
                                 // the block enables a delay-only stimulus task
                                 // (`run_clocked()`), which inlines into the FSM
-                                // with its waits.
+                                // with its waits. So is a replay of timed
+                                // real-valued stimulus: delay loops that end
+                                // and write a real (`stmts_hold_delay_loops`),
+                                // in a design where no gate or UDP sees a
+                                // write before the process suspends.
                                 std::env::var_os("XEZIM_VALUE_TRACE").is_none()
                                     && block_label.is_none()
                                     && ((stmts.iter().any(Self::stmt_contains_event_control)
                                         && stmts.iter().all(|st| self.stmt_is_plain_stimulus(st)))
                                         || self.stmts_end_in_delay_loop(stmts)
+                                        || (self.stmts_hold_delay_loops(stmts, &scope)
+                                            && !self.proc_writes_settle_eagerly())
                                         || (calls_delay_task
                                             && stmts
                                                 .iter()

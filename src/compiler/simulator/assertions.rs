@@ -4421,7 +4421,17 @@ impl Simulator {
     /// regions run. `tick_clocking_blocks` reads these on a posedge so the
     /// `#1step` input skew samples pre-edge values. No-op with no clocking
     /// blocks.
+    #[inline]
     pub(super) fn refresh_clocking_preponed(&mut self) {
+        // Idle: the body below would return at once.
+        if self.clocking_meta.is_empty() || self.clocking_preponed_slot == Some(self.time) {
+            return;
+        }
+        self.refresh_clocking_preponed_slow()
+    }
+
+    #[inline(never)]
+    fn refresh_clocking_preponed_slow(&mut self) {
         if self.clocking_meta.is_empty() || self.clocking_preponed_slot == Some(self.time) {
             return;
         }
@@ -4513,7 +4523,19 @@ impl Simulator {
         h.init.clone()
     }
 
+    #[inline]
     pub(super) fn refresh_sva_preponed(&mut self) {
+        // Idle: the body below would return at once.
+        if (self.sva_sites.is_empty() && !self.proc_sampled)
+            || self.sva_preponed_slot == Some(self.time)
+        {
+            return;
+        }
+        self.refresh_sva_preponed_slow()
+    }
+
+    #[inline(never)]
+    fn refresh_sva_preponed_slow(&mut self) {
         // Once per slot (§4.4.2.1): a later delta of the slot keeps them.
         if (self.sva_sites.is_empty() && !self.proc_sampled)
             || self.sva_preponed_slot == Some(self.time)

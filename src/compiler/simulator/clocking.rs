@@ -81,7 +81,7 @@ impl Simulator {
             // The unified delayed-NBA map is ordered by (due_time, seq); only
             // the due-now window matters, and within it only partial entries
             // select bits (a whole write is handled as a plain whole drive).
-            for (&(t, seq), payload) in &self.delayed_nba_map {
+            for (&(t, seq), payload) in self.delayed_nba_map.iter() {
                 if t == when {
                     if let DelayedNba::Partial(e) = payload
                         && self.nba_entry_writes(e, id)
@@ -668,7 +668,17 @@ impl Simulator {
         }
     }
 
+    #[inline]
     pub(super) fn tick_clocking_blocks(&mut self) {
+        // Idle: the body below would return at once.
+        if self.clocking_meta.is_empty() {
+            return;
+        }
+        self.tick_clocking_blocks_slow()
+    }
+
+    #[inline(never)]
+    fn tick_clocking_blocks_slow(&mut self) {
         if self.clocking_meta.is_empty() {
             return;
         }
@@ -1059,7 +1069,17 @@ impl Simulator {
     /// Reactive region — after `apply_nba` + `tick_clocking_blocks` — so their
     /// continuations read post-edge design state and this cycle's `cb.<in>`
     /// samples (§14.13). Mirrors the Active-region waiter run loop.
+    #[inline]
     pub(super) fn drain_deferred_clocking_conts(&mut self) {
+        // Idle: the body below would return at once.
+        if self.deferred_clocking_guarded.is_empty() && self.deferred_clocking_conts.is_empty() {
+            return;
+        }
+        self.drain_deferred_clocking_conts_slow()
+    }
+
+    #[inline(never)]
+    fn drain_deferred_clocking_conts_slow(&mut self) {
         if !self.deferred_clocking_guarded.is_empty() {
             self.resolve_deferred_clocking_guards();
         }
@@ -1438,7 +1458,17 @@ impl Simulator {
     }
 
     /// Enter Observed only after pending work in the Active region set.
+    #[inline]
     pub(super) fn mature_deferred_observed_if_ready(&mut self) {
+        // Idle: the body below would return at once.
+        if self.deferred_asserts.is_empty() && self.pending_unique_violations.is_empty() {
+            return;
+        }
+        self.mature_deferred_observed_if_ready_slow()
+    }
+
+    #[inline(never)]
+    fn mature_deferred_observed_if_ready_slow(&mut self) {
         let ready = !self.dirty_any
             && !self.vpi_synch_due()
             && !self.vpi_put_due()
@@ -1648,7 +1678,17 @@ impl Simulator {
         }
     }
 
+    #[inline]
     pub(super) fn drain_observed_region(&mut self) {
+        // Idle: the body below would return at once.
+        if self.pending_observed.is_empty() && self.pending_unique_violations.is_empty() {
+            return;
+        }
+        self.drain_observed_region_slow()
+    }
+
+    #[inline(never)]
+    fn drain_observed_region_slow(&mut self) {
         // IEEE 1800-2023 §12.4.2.1 / §12.5.3.1: mature pending unique/priority
         // violation reports once the Active region set for this time step has
         // settled.

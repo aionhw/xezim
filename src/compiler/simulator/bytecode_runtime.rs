@@ -978,6 +978,7 @@ impl Simulator {
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
                 | Insn::NbaAssignDelayedReg(..)
+                | Insn::FormatWrite(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -1239,9 +1240,9 @@ impl Simulator {
                     let mut handled = false;
                     if w > 0 && w <= 64 && signal_widths[id] == w {
                         let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
-                        let (sv, sx) = vm_regs[*val_reg as usize].raw_bits();
+                        let (sv, sx) = vm_regs[*val_reg as usize].raw_bits_fast();
                         let (sv, sx) = (sv & mask, sx & mask);
-                        let (dv, dx) = view[id].raw_bits();
+                        let (dv, dx) = view[id].raw_bits_fast();
                         if sv == (dv & mask) && sx == (dx & mask) {
                             handled = true;
                         } else if view[id].set_inline_bits(sv, sx) {
@@ -1616,6 +1617,7 @@ impl Simulator {
                 | Insn::TimeRead(..)
                 | Insn::RealMath(..)
                 | Insn::NbaAssignDelayedReg(..)
+                | Insn::FormatWrite(..)
                 | Insn::LoadDynElem(..)
                 | Insn::QueuePop(..)
                 | Insn::StoreDynElem(..)
@@ -3194,7 +3196,7 @@ impl Simulator {
                     if s < soa_len && self.soa_read_ok[s] {
                         let [v, x] = self.signal_inline_bits[s];
                         if self.soa_shadow {
-                            let (cv, cx) = self.signal_table[s].raw_bits();
+                            let (cv, cx) = self.signal_table[s].raw_bits_fast();
                             if v != cv || x != cx {
                                 eprintln!(
                                     "[SOA-SHADOW] LoadSignal mismatch sid={} inline=({:#x},{:#x}) table=({:#x},{:#x}) — aborting",
@@ -3240,7 +3242,7 @@ impl Simulator {
                     if s < soa_len && self.soa_read_ok[s] {
                         let [v, x] = self.signal_inline_bits[s];
                         if self.soa_shadow {
-                            let (cv, cx) = self.signal_table[s].raw_bits();
+                            let (cv, cx) = self.signal_table[s].raw_bits_fast();
                             if v != cv || x != cx {
                                 eprintln!(
                                     "[SOA-SHADOW] LoadSignalSigned mismatch sid={} inline=({:#x},{:#x}) table=({:#x},{:#x}) — aborting",
@@ -3870,7 +3872,7 @@ impl Simulator {
                             if val.width == 0 {
                                 continue;
                             }
-                            let (v, x) = val.raw_bits();
+                            let (v, x) = val.raw_bits_fast();
                             let mask = vm_mask(val.width);
                             out_v |= (v & mask) << offset;
                             out_x |= (x & mask) << offset;
@@ -3932,7 +3934,7 @@ impl Simulator {
                                 if src.width == 1 && !src.is_fill && !src.is_real {
                                     // `{N{bit}}` over a wide bus: a word fill
                                     // written into the register in place.
-                                    let (v, x) = src.raw_bits();
+                                    let (v, x) = src.raw_bits_fast();
                                     let total = n as u32;
                                     self.vm_regs[d].assign_replicated_bit(v, x, total);
                                 } else {
@@ -4142,6 +4144,15 @@ impl Simulator {
                 Insn::Format(dst, f) => {
                     self.vm_regs[*dst as usize] = Self::exec_format(f, self.vm_regs.as_slice());
                 }
+                // §21.3.1: `write_file_handle_named` on register values.
+                Insn::FormatWrite(d) => {
+                    let raw = self.vm_regs[d.fd as usize].to_i64().unwrap_or(0) as i32;
+                    let mut text = Self::exec_format_text(&d.fmt, self.vm_regs.as_slice());
+                    if d.newline {
+                        text.push('\n');
+                    }
+                    self.write_channels(raw, &text);
+                }
                 Insn::StrOp(b_str_op1) => {let (dst, kind, args) = (&b_str_op1.dest, &b_str_op1.kind, &b_str_op1.args);
                     self.vm_regs[*dst as usize] =
                         Self::exec_str_op(*kind, args, self.vm_regs.as_slice());
@@ -4291,10 +4302,10 @@ impl Simulator {
                         val = val.to_two_state();
                     }
                     if self.signal_widths[id] <= 64 && !self.signal_real[id] {
-                        let (src_v, src_x) = val.raw_bits();
+                        let (src_v, src_x) = val.raw_bits_fast();
                         if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
-                            let (base_v, base_x) = target.raw_bits();
+                            let (base_v, base_x) = target.raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high,
                             );
@@ -4307,7 +4318,7 @@ impl Simulator {
                                 high as i64,
                             );
                         } else {
-                            let (base_v, base_x) = self.signal_table[id].raw_bits();
+                            let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high,
                             );
@@ -4406,10 +4417,10 @@ impl Simulator {
                             mask: None,
                         });
                     } else if self.signal_widths[id] <= 64 && !self.signal_real[id] {
-                        let (src_v, src_x) = val.raw_bits();
+                        let (src_v, src_x) = val.raw_bits_fast();
                         if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
-                            let (base_v, base_x) = target.raw_bits();
+                            let (base_v, base_x) = target.raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high_eff,
                             );
@@ -4419,7 +4430,7 @@ impl Simulator {
                                 &mut self.nba_fast[i], sig_w, low as i64, high_eff as i64,
                             );
                         } else {
-                            let (base_v, base_x) = self.signal_table[id].raw_bits();
+                            let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, low, high_eff,
                             );
@@ -4523,9 +4534,16 @@ impl Simulator {
                 // §20.8.2: the interpreter's real math function arm, on the
                 // operands' self-determined values.
                 Insn::RealMath(dest, a, b, op) => {
-                    let x = self.vm_regs[*a as usize].to_f64();
-                    let y = self.vm_regs[*b as usize].to_f64();
-                    self.vm_regs[*dest as usize] = Value::from_f64(op.apply(x, y));
+                    // §20.5: the bit conversions read the operand's bits.
+                    let v = match op.bit_cast(&self.vm_regs[*a as usize]) {
+                        Some(v) => v,
+                        None => {
+                            let x = self.vm_regs[*a as usize].to_f64();
+                            let y = self.vm_regs[*b as usize].to_f64();
+                            Value::from_f64(op.apply(x, y))
+                        }
+                    };
+                    self.vm_regs[*dest as usize] = v;
                 }
                 // §9.4.5, §10.4.2: `lhs <= #(d) rhs` to a whole variable,
                 // scheduled as `exec_nba_value_assign` schedules it.
@@ -4656,7 +4674,7 @@ impl Simulator {
                         } else {
                             (1u64 << src_ref.width) - 1
                         };
-                        let (mut src_v, mut src_x) = src_ref.raw_bits();
+                        let (mut src_v, mut src_x) = src_ref.raw_bits_fast();
                         let eff_mask = dst_mask & src_mask;
                         src_v &= eff_mask;
                         src_x &= eff_mask;
@@ -4665,7 +4683,7 @@ impl Simulator {
                             src_x = 0;
                         }
                         let dst_ref = &self.signal_table[id];
-                        let (dst_v, dst_x) = dst_ref.raw_bits();
+                        let (dst_v, dst_x) = dst_ref.raw_bits_fast();
                         let dst_shape_ok = dst_ref.width == *width
                             && !dst_ref.is_real
                             && !dst_ref.is_fill
@@ -4912,8 +4930,8 @@ impl Simulator {
                         // is correct; computing `high_eff - low` underflows,
                         // panicking in debug and silently corrupting
                         // neighbouring bits in release.
-                        let (src_v, src_x) = val.raw_bits();
-                        let (base_v, base_x) = self.signal_table[id].raw_bits();
+                        let (src_v, src_x) = val.raw_bits_fast();
+                        let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                         let (new_v, new_x) = Self::compose_inline_range_bits(
                             base_v, base_x, src_v, src_x, low, high_eff,
                         );
@@ -5019,8 +5037,8 @@ impl Simulator {
                         // is correct; computing `high_eff - low` underflows,
                         // panicking in debug and silently corrupting
                         // neighbouring bits in release.
-                        let (src_v, src_x) = val.raw_bits();
-                        let (base_v, base_x) = self.signal_table[id].raw_bits();
+                        let (src_v, src_x) = val.raw_bits_fast();
+                        let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                         let (new_v, new_x) = Self::compose_inline_range_bits(
                             base_v, base_x, src_v, src_x, low, high_eff,
                         );
@@ -5104,7 +5122,7 @@ impl Simulator {
                         } else if eid < soa_len && self.soa_read_ok[eid] {
                             let [v, x] = self.signal_inline_bits[eid];
                             if self.soa_shadow {
-                                let (cv, cx) = self.cell_read(eid).raw_bits();
+                                let (cv, cx) = self.cell_read(eid).raw_bits_fast();
                                 if v != cv || x != cx {
                                     eprintln!(
                                         "[SOA-SHADOW] LoadArrayElem mismatch eid={} inline=({:#x},{:#x}) table=({:#x},{:#x}) — aborting",
@@ -5193,7 +5211,7 @@ impl Simulator {
                             if self.packed.is_wide(eid) {
                                 self.queue_packed_wide_nba(eid, val);
                             } else {
-                                let (bv, bx) = val.raw_bits();
+                                let (bv, bx) = val.raw_bits_fast();
                                 self.queue_packed_nba(eid, bv, bx);
                             }
                         } else if let Some(i) = self.nba_slot(eid) {
@@ -5231,7 +5249,7 @@ impl Simulator {
                             if self.packed.is_wide(eid) {
                                 self.packed_store_value(eid, &val);
                             } else {
-                                let (bv, bx) = val.raw_bits();
+                                let (bv, bx) = val.raw_bits_fast();
                                 self.packed_store(eid, bv, bx);
                             }
                         } else {
@@ -5311,7 +5329,7 @@ impl Simulator {
                                             (v, x)
                                         }
                                     };
-                                let (sv, sx) = val.raw_bits();
+                                let (sv, sx) = val.raw_bits_fast();
                                 cv = splice_bits(cv, sv, low, high_eff);
                                 cx = splice_bits(cx, sx, low, high_eff);
                                 self.queue_packed_nba(eid, cv, cx);
@@ -5477,7 +5495,7 @@ impl Simulator {
                                 self.packed_store_value(eid, &cur);
                             } else {
                                 let (mut cv, mut cx, _) = self.packed.raw(eid);
-                                let (sv, sx) = val.raw_bits();
+                                let (sv, sx) = val.raw_bits_fast();
                                 cv = splice_bits(cv, sv, low, high_eff);
                                 cx = splice_bits(cx, sx, low, high_eff);
                                 self.packed_store(eid, cv, cx);

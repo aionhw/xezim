@@ -469,3 +469,5 @@ mod procedural_assert_action_locals;
 mod sampled_procedural_preponed;
 
 mod elaboration_runtime;
+mod lean_fsm_resume;
+mod compiled_stimulus_replay;

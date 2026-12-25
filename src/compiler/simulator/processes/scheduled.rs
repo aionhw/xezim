@@ -28,6 +28,16 @@ impl Simulator {
         }
     }
 
+    /// §21.3.1: `fd = $fopen(...)`, a blocking assignment of a file-open
+    /// call to a plain name. It neither waits nor reads the process's
+    /// frame, so a process FSM runs it as a statement fallback, as it runs
+    /// a system task.
+    pub(in crate::compiler::simulator) fn fallback_opens_file(stmt: &Statement) -> bool {
+        matches!(&stmt.kind, StatementKind::BlockingAssign { lvalue, rvalue }
+            if matches!(&lvalue.kind, ExprKind::Ident(_))
+                && matches!(&rvalue.kind, ExprKind::SystemCall(c) if c.name == "$fopen"))
+    }
+
     /// Remember that a procedural comb entry ran while a process was mid-flight,
     /// together with the outputs it produced. §4.5 puts such a block in the
     /// ACTIVE region — it should observe the process's FINAL state, not an
@@ -272,10 +282,13 @@ impl Simulator {
         // park it again on the way out. The single entry/exit here is why the
         // save/restore lives in the outer wrapper — `_inner` has several early
         // returns.
-        let outer_m_scope = std::mem::replace(
-            &mut self.m_scope_stack,
-            self.process_m_scope.remove(&pid).unwrap_or_default(),
-        );
+        // An empty table (no process parked mid-task) needs no hash probe.
+        let parked_m_scope = if self.process_m_scope.is_empty() {
+            Vec::new()
+        } else {
+            self.process_m_scope.remove(&pid).unwrap_or_default()
+        };
+        let outer_m_scope = std::mem::replace(&mut self.m_scope_stack, parked_m_scope);
         // §23.6: nested scheduled work must restore the caller's lexical
         // scope, including a task body currently suspended on this stack.
         let outer_scope = self.current_scope.clone();
@@ -337,7 +350,11 @@ impl Simulator {
         // assertion instances; a same-time trampoline entry of the running
         // activation (`continue_stmts_or_trampoline`) does not.
         if self.cont_pids.is_empty() || !self.cont_pids.remove(&pid) {
-            let delay_resume = self.delay_pids.remove(&pid);
+            let delay_resume = if self.delay_pids.is_empty() {
+                None
+            } else {
+                self.delay_pids.remove(&pid)
+            };
             if delay_resume.is_none() {
                 self.flush_deferred_asserts(pid);
             } else if !self.sva_proc_pending.is_empty() {
@@ -407,7 +424,10 @@ impl Simulator {
         // Isolate it from a caller task's locals by moving that context aside;
         // the generic path clones the entire context because arbitrary
         // continuations may suspend, which is unnecessary for this shape.
-        if stmts.is_empty() && self.fast_delay_always.contains_key(&pid) {
+        if stmts.is_empty()
+            && !self.fast_delay_always.is_empty()
+            && self.fast_delay_always.contains_key(&pid)
+        {
             let saved = self.take_process_context();
             self.run_fast_delay_always(pid);
             self.restore_process_context(saved);
@@ -913,7 +933,10 @@ impl Simulator {
                 self.break_flag = true;
             }
         }
-        if stmts.is_empty() && self.fast_delay_always.contains_key(&pid) {
+        if stmts.is_empty()
+            && !self.fast_delay_always.is_empty()
+            && self.fast_delay_always.contains_key(&pid)
+        {
             self.run_fast_delay_always(pid);
         } else if stmts.is_empty() && self.proc_fsm.contains_key(&pid) {
             self.run_proc_fsm(pid);

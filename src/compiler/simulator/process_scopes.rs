@@ -5451,7 +5451,17 @@ impl Simulator {
     /// does (the index is about to be wiped anyway).
     ///
     /// No-op when `jit_nba_side_len == 0` (default path / no JIT).
+    #[inline]
     pub(super) fn drain_jit_nba_side_queue(&mut self) {
+        // Idle: the body below would return at once.
+        if self.jit_nba_side_len == 0 {
+            return;
+        }
+        self.drain_jit_nba_side_queue_slow()
+    }
+
+    #[inline(never)]
+    fn drain_jit_nba_side_queue_slow(&mut self) {
         let n = self.jit_nba_side_len as usize;
         if n == 0 {
             return;
@@ -5526,14 +5536,18 @@ impl Simulator {
         // `a[0] <= #8 1; a <= #4 0;` would commit `a=1` instead of `a=0`.)
         if !self.delayed_nba_map.is_empty() {
             let now = self.time;
-            // Retain entries with `(due, seq) <= (now, u64::MAX)` — all
-            // due-at/before-`now` entries — and split the strictly-later
-            // suffix (every due > now, plus any normalized-overflow key)
-            // into `pending`. Overflow-safe: never computes `now + 1`.
-            let pending = self.delayed_nba_map.split_off(&(now, u64::MAX));
-            let matured = std::mem::take(&mut self.delayed_nba_map);
-            self.delayed_nba_map = pending;
-            for (_, payload) in matured {
+            // Take every entry due at or before `now` off the front, in key
+            // order, before committing any: the queue holds only the
+            // strictly-later ones while they commit. Popping allocates
+            // nothing when one update matures (the usual case).
+            let first = self.delayed_nba_map.pop_due(now);
+            let mut rest = Vec::new();
+            if first.is_some() {
+                while let Some(payload) = self.delayed_nba_map.pop_due(now) {
+                    rest.push(payload);
+                }
+            }
+            for payload in first.into_iter().chain(rest) {
                 match payload {
                     DelayedNba::Whole { id, mut val } => {
                         val.is_signed = self.signal_signed[id];
@@ -5543,7 +5557,20 @@ impl Simulator {
                             self.note_port_store(id, 0, &val, None);
                         }
                         if self.signal_table[id] != val {
-                            write_sig!(self, id, val);
+                            // A narrow integral value with nothing forced,
+                            // x-watched or traced: the same write without
+                            // the general macro's checks.
+                            match val.inline_planes() {
+                                Some((nv, nx))
+                                    if !val.is_real
+                                        && self.forced_signals.is_empty()
+                                        && !self.warn_x
+                                        && self.value_trace_ids.is_none() =>
+                                {
+                                    self.write_sig_changed_inline(id, val, nv, nx)
+                                }
+                                _ => write_sig!(self, id, val),
+                            }
                             self.mark_dirty_id(id);
                             self.table_modified = true;
                             // Clocks-only fast-path bookkeeping
@@ -5894,6 +5921,55 @@ impl Simulator {
             return;
         }
         let id = entry.signal_id;
+        // A whole-variable write of a narrow value already at the signal's
+        // width, with nothing forced, x-watched or value-traced: the common
+        // `q <= d` commit. It is exactly the path below for that case: the
+        // value moves into place with the signal's signedness (no fitting:
+        // not real, string, fill, or a two-state target taking x), an
+        // unchanged value is dropped, and a change does `write_sig!`'s
+        // bookkeeping in the same order, minus the branches that cannot
+        // apply (shortreal rounding, the force lookups, the `--warn-x` and
+        // value-trace checks, the second compare and the wide-value
+        // repack of the inline mirror).
+        if entry.mask.is_none()
+            && self.forced_signals.is_empty()
+            && !self.warn_x
+            && self.value_trace_ids.is_none()
+        {
+            let width = self.signal_widths[id];
+            let v = &entry.value;
+            if let Some((nv, nx)) = v.inline_planes()
+                && width != 0
+                && v.width == width
+                && !v.is_fill
+                && !v.is_real
+                && !self.signal_real[id]
+                && !self.signal_is_string.get(id).copied().unwrap_or(false)
+                && !(nx != 0 && self.signal_two_state.get(id).copied().unwrap_or(false))
+            {
+                let mut val = entry.value;
+                val.is_signed = self.signal_signed[id];
+                if self.signal_table[id] == val {
+                    return;
+                }
+                if !self.dirty_signals[id] {
+                    self.dirty_signals[id] = true;
+                    self.dirty_list.push(id);
+                }
+                self.dirty_any = true;
+                self.write_sig_changed_inline(id, val, nv, nx);
+                self.table_modified = true;
+                if self
+                    .is_edge_signal_non_clock
+                    .get(id)
+                    .copied()
+                    .unwrap_or(false)
+                {
+                    self.nba_touched_edge_non_clock = true;
+                }
+                return;
+            }
+        }
         let signed = self.signal_signed[id];
         // §10.7: fit the queued value to the destination type (real / 2-state /
         // width / signedness). A bare `resize` here dropped real conversions
@@ -5989,6 +6065,29 @@ impl Simulator {
         }
     }
 
+    /// `write_sig!(self, id, val)` for a value that differs from the stored
+    /// one and holds inline planes `(nv, nx)`, is not real and already
+    /// carries the signal's signedness, while nothing is forced, x-watched
+    /// (`--warn-x`) or value-traced (the caller checks all of these). The
+    /// macro's remaining steps, in its order: the x-plane byte and inline
+    /// mirror, the armed clocked readers, the store, `write_sig_done!`.
+    #[inline(always)]
+    fn write_sig_changed_inline(&mut self, id: usize, val: Value, nv: u64, nx: u64) {
+        if id < self.signal_has_xz.len() {
+            self.signal_has_xz[id] = u8::from(nx != 0);
+        }
+        if id < self.signal_inline_bits.len() {
+            self.signal_inline_bits[id] = [nv, nx];
+        }
+        arm_edge_readers!(
+            self,
+            id,
+            crate::compiler::simulator::Simulator::edge_input_delta(&self.signal_table[id], &val)
+        );
+        self.signal_table[id] = val;
+        write_sig_done!(self, id, true);
+    }
+
     /// Apply delayed signal updates that are due at or before the current time.
     /// Returns true if any updates were applied.
     pub(super) fn apply_delayed_updates(&mut self) -> bool {
@@ -6082,7 +6181,7 @@ impl Simulator {
         let a = self.delayed_updates.next_time();
         // The unified delayed-NBA map is ordered by due time, so the earliest
         // due is its first key — no linear scan (#1872 P2 item 2).
-        let b = self.delayed_nba_map.keys().next().map(|(t, _)| *t);
+        let b = self.delayed_nba_map.first_key().map(|(t, _)| t);
         match (a, b) {
             (Some(x), Some(y)) => Some(x.min(y)),
             (x, None) => x,
@@ -6118,9 +6217,8 @@ impl Simulator {
     /// Any future-time NBA matured at (or before) the current time?
     pub(super) fn delayed_nba_due(&self) -> bool {
         self.delayed_nba_map
-            .keys()
-            .next()
-            .is_some_and(|(t, _)| *t <= self.time)
+            .first_key()
+            .is_some_and(|(t, _)| t <= self.time)
     }
 
     /// Schedule a delayed signal update (inertial delay model).
@@ -6572,7 +6670,7 @@ impl Simulator {
             prev_xz: &mut [u64],
             prev_wide: &mut HashMap<usize, Value>,
         ) {
-            let (v, x) = signal_table[id].raw_bits();
+            let (v, x) = signal_table[id].raw_bits_fast();
             prev_val[id] = v;
             prev_xz[id] = x;
             if signal_widths[id] > 64 {
@@ -6608,7 +6706,7 @@ impl Simulator {
                 if id >= lim {
                     // Out of range for at least one table: keep the original
                     // (indexing, therefore panicking) behavior.
-                    let (v, x) = st[id].raw_bits();
+                    let (v, x) = st[id].raw_bits_fast();
                     pv[id] = v;
                     px[id] = x;
                     if widths[id] > 64 {
@@ -6618,7 +6716,7 @@ impl Simulator {
                 }
                 // SAFETY: `id < lim <= len` of each of the four slices.
                 let sv = unsafe { st.get_unchecked(id) };
-                let (v, x) = sv.raw_bits();
+                let (v, x) = sv.raw_bits_fast();
                 unsafe {
                     *pv.get_unchecked_mut(id) = v;
                     *px.get_unchecked_mut(id) = x;
@@ -6679,7 +6777,7 @@ impl Simulator {
         prev_x: u64,
         prev_wide: Option<&Value>,
     ) -> bool {
-        let (cur_v, cur_x) = self.signal_table[id].raw_bits();
+        let (cur_v, cur_x) = self.signal_table[id].raw_bits_fast();
         // LogicBit at bit 0: One iff v&1==1 && x&1==0; Zero iff v&1==0 && x&1==0.
         let cb_one = (cur_v & 1) == 1 && (cur_x & 1) == 0;
         let cb_zero = (cur_v & 1) == 0 && (cur_x & 1) == 0;
@@ -6861,6 +6959,24 @@ impl Simulator {
             return;
         }
         if self.dirty_edge && !self.dirty_edge_shadow {
+            // No edge signal was written and no clock toggled: the lean pass
+            // over an empty subset would detect and run nothing. With no
+            // event waiter or covergroup it would only count the edge phase
+            // and clear the triggered-event list, so do just that.
+            if self.changed_edge_pos.is_empty()
+                && self.toggled_clock_positions.is_empty()
+                && self.event_waiters.is_empty()
+                && self.event_waiters.early_woken.is_empty()
+                && self.cg_event_waiters.is_empty()
+                && self.small_edge_pass_ok(&[])
+            {
+                if self.edge_pass_depth < super::edges::EDGE_PASS_DEPTH_LIMIT && self.event_measure
+                {
+                    self.event_phase += 1;
+                }
+                self.event_waiters.toggled_events.clear();
+                return;
+            }
             // Dirty-driven detect: scan only edge positions that changed since
             // the last detect (written via write_sig!/after_signal_write hooks)
             // plus the clocks that toggled this iter. Merge the toggled clocks

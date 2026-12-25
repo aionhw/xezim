@@ -423,6 +423,68 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   sent the whole function to the interpreter at every call (§7.4.1, §11.5.1).
   A signed local, the function's result variable, an ascending or offset
   range and a run-time part-select base still do.
+- Lower the fixed cost of a process wake: skip the combinational settle
+  when no written signal has a continuous-assignment reader, go straight to
+  the waiter drain in an edge pass with no edge to detect, and commit matured
+  delayed nonblocking updates without splitting their queue. Event-floor
+  micro-benchmarks (`bench/event_floor/`) run 4–13% fewer instructions per
+  wake.
+- Lower it further: a lean edge pass for a detect over a few changed signals,
+  no call into an idle region drain, a FIFO for delayed nonblocking updates
+  scheduled in time order, and no Active-region pass over a time step that
+  only commits delayed updates. The event-floor micro-benchmarks run 10–32%
+  fewer instructions per wake (`XEZIM_EDGE_SMALL_PASS=0` and
+  `XEZIM_QUIET_TICK=0` turn the first and last off for A/B checks).
+- Lower it again: an edge block's compiled delayed write or time read takes
+  its scope's timescale from a lookup made once per block, with no `log10`,
+  and such a block skips the scope set-up an AST fallback needs; a process
+  resumes without probing its empty bookkeeping tables; and the hot paths
+  read an inline signal value's planes without a call. The event-floor
+  micro-benchmarks (`bench/event_floor/`) run 2–10% fewer instructions per
+  wake, and a clocked RTL pipeline and an NBA fan-out 3% fewer per cycle.
+- Digital RTL shapes: a negative signed constant (`v > 0 ? 1 : -1`,
+  `x + -8'sd1`) lowers to the two-state executor, sign-extended where the
+  expression is signed and wider (§11.8.2); a delay-loop process whose
+  delays are integral (`always begin #1 phi1 = 1; #4 phi1 = 0; ... end`)
+  resumes in two-state code; and a whole-variable nonblocking or matured
+  delayed update commits without the general write's conversion and force
+  checks. A clocked RTL pipeline runs 4% fewer instructions per cycle, an
+  NBA fan-out 5% fewer, and a clocked block of 64 nonblocking counters 13%
+  fewer.
+- Process resumes and quiet time steps: a process FSM the timing wheel wakes
+  resumes without the general process wrapper's bookkeeping, and installs
+  its name scope only when something reads it; an edge pass with nothing to
+  detect is skipped; and a time step whose only work is such a resume or a
+  clock generator toggle, and whose writes reach no edge-sensitive block in
+  their static fanout, ends without the time step's other regions (§4.4.2).
+  A clocked RTL pipeline on a two-phase clock process runs 10% fewer
+  instructions per cycle, the clock process alone 28% fewer, and an
+  `always #5 clk = ~clk` generator alone 30% fewer (`XEZIM_LEAN_RESUME=0`
+  turns the lean resume and the early end off for A/B checks).
+- Timed wakes: the timing wheel keeps each process's event count and event
+  locations in one record, hashed once when the process is scheduled and
+  once when it is popped (up to seven hash probes per delay-loop wake
+  before). A time step whose only work is a process the lean resume does not
+  take (a real-valued delay loop run on the bytecode VM, an AST process) also
+  ends early now when that process leaves every later region idle (§4.4.2),
+  and a process state machine's activation skips a settle with nothing to
+  evaluate. A real-valued `always begin #(d); ... end` loop runs 12% fewer
+  instructions per wake (17% with an empty body), a two-state delay loop 8%
+  fewer, and a clocked pipeline on a two-phase clock process 4% fewer per
+  cycle (`XEZIM_LEAN_RESUME=0` turns the early end and the settle shortcut
+  off for A/B checks).
+- Timed stimulus replay: an `initial` process that replays recorded
+  real-valued stimulus (`repeat (n) begin #d x = $bitstoreal(v[k]);
+  $fwrite(fd, ...); k++; end` runs, rows sharing one wait, a `for` over a
+  table of real delays), with a delay loop that writes a real variable,
+  runs as a process state machine by default, in a design where no gate or
+  UDP reads what it writes. `$bitstoreal` and `$realtobits` compile
+  (§20.5), and a process's `$fwrite`/`$fdisplay` with a literal format of
+  `%e`/`%f`/`%g` (any flags, width and precision) and the integral
+  specifiers fills its text in compiled code (§21.3.1). `%g` converts its
+  value once, and `%e`/`%g` write in place. Such a replay logging two reals
+  per row runs about 9k instructions per row instead of 41k, and 12k instead
+  of 88k when its delays come from a table (the log is byte-identical).
 - A `release` or `deassign` returns at once while no `force` and no procedural
   `assign` is active anywhere (§10.6.1, §10.6.2). A testbench that releases
   idle forces at every clock no longer resolves each target.

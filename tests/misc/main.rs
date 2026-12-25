@@ -444,3 +444,6 @@ mod scope_and_array_regressions;
 mod comb_qualified_branches;
 
 mod vhdl_opt_in;
+mod scoped_timescale_wakes;
+mod two_state_integer_delay_loop;
+mod two_state_negative_const;

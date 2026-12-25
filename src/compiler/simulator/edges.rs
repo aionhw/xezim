@@ -4,6 +4,24 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// The most edge positions a dirty-driven pass may have to take
+/// `Simulator::check_edges_small`.
+const EDGE_SMALL_PASS_MAX: usize = 8;
+
+/// Nesting bound of the lean edge pass (`check_edges_small`).
+pub(super) const EDGE_PASS_DEPTH_LIMIT: u32 = 8;
+
+/// `XEZIM_WAITERS_FIRST=1`: resume parked edge waiters before the edge's
+/// always blocks (the legacy order).
+fn edge_waiters_first() -> bool {
+    static WAITERS_FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *WAITERS_FIRST.get_or_init(|| {
+        std::env::var("XEZIM_WAITERS_FIRST")
+            .map(|v| v == "1")
+            .unwrap_or(false)
+    })
+}
+
 /// A clock fanout's membership in an eight-byte window of armed flags.
 /// One low bit per byte denotes a member. Windows and members follow the
 /// original block order, including when the last window overlaps its neighbor.
@@ -318,7 +336,7 @@ impl Simulator {
                 continue;
             }
             let lead = *slot;
-            if self.signal_table[sid].raw_bits() != self.signal_table[lead].raw_bits()
+            if self.signal_table[sid].raw_bits_fast() != self.signal_table[lead].raw_bits_fast()
                 || self.prev_val[sid] != self.prev_val[lead]
                 || self.prev_xz[sid] != self.prev_xz[lead]
             {
@@ -350,7 +368,17 @@ impl Simulator {
     /// §19.5 event-driven covergroup sampling for the edges fired this
     /// pass. Split out of check_edges_inner so waiters-first mode can run it
     /// before process continuations (and classic mode after edge blocks).
+    #[inline]
     pub(super) fn sample_edge_covergroups(&mut self) {
+        // Idle: the body below would return at once.
+        if self.cg_event_waiters.is_empty() && !self.profile_timing {
+            return;
+        }
+        self.sample_edge_covergroups_slow()
+    }
+
+    #[inline(never)]
+    fn sample_edge_covergroups_slow(&mut self) {
         let _t_cg = self.profile_timing.then(std::time::Instant::now);
         for i in 0..self.cg_event_waiters.len() {
             let handle = self.cg_event_waiters[i].0;
@@ -1943,7 +1971,7 @@ impl Simulator {
         if id >= self.signal_table.len() || id >= self.prev_val.len() || id >= self.prev_xz.len() {
             return;
         }
-        let (v, x) = self.signal_table[id].raw_bits();
+        let (v, x) = self.signal_table[id].raw_bits_fast();
         self.prev_val[id] = v;
         self.prev_xz[id] = x;
         if self.signal_widths.get(id).copied().unwrap_or(0) > 64 {
@@ -2366,7 +2394,402 @@ impl Simulator {
         }
     }
 
+    /// One edge pass: detect the edges of `detect_subset` (every edge
+    /// position when `None`), run the blocks they trigger, then the event
+    /// waiters they wake. A dirty-driven pass over a few positions in the
+    /// default configuration takes `check_edges_small`; everything else, and
+    /// every diagnostic mode, takes `check_edges_full`.
+    #[inline]
     pub(super) fn check_edges_inner(
+        &mut self,
+        detect_subset: Option<&[usize]>,
+        validate_coverage: bool,
+    ) {
+        if let Some(subset) = detect_subset
+            && !validate_coverage
+            && subset.len() <= EDGE_SMALL_PASS_MAX
+            && self.small_edge_pass_ok(subset)
+        {
+            self.check_edges_small(subset);
+        } else {
+            self.check_edges_full(detect_subset, validate_coverage);
+        }
+    }
+
+    /// The fixed conditions of `small_edge_pass_ok`: settings and design
+    /// features that do not change once the event loop runs.
+    /// `XEZIM_EDGE_SMALL_PASS=0` sends every pass to `check_edges_full`, for
+    /// A/B checks.
+    pub(super) fn edge_small_pass_config(&self) -> bool {
+        std::env::var("XEZIM_EDGE_SMALL_PASS").ok().as_deref() != Some("0")
+            && self.armed_edge
+            && !self.armed_edge_shadow
+            && !self.profile_timing
+            && !self.profile_report
+            && !self.edge_block_stats_enabled
+            && !self.edge_scan_stats
+            && !self.clktree_probe
+            && self.edge_fire_trace.is_none()
+            && self.edge_blocks_with_iff.is_empty()
+            && self.bitsel_edge_sens.is_empty()
+            && !edge_waiters_first()
+    }
+
+    /// Whether `check_edges_small` does exactly what `check_edges_full`
+    /// would for this pass: every per-pass feature it leaves out is idle.
+    #[inline]
+    pub(super) fn small_edge_pass_ok(&mut self, subset: &[usize]) -> bool {
+        // Flop gating as `check_edges_full` applies it: the armed mode
+        // (`edge_small_pass_cfg` checks it is the default one), or none.
+        let gating_ok = (self.event_skip && self.time >= self.event_after) || !self.event_measure;
+        if !self.edge_small_pass_cfg
+            || !gating_ok
+            || self.finished
+            || self.in_edge_rescan
+            || (self.stall_limit > 0 && self.stall_iters > 0)
+            || !self.sampled_watches.is_empty()
+            || !self.edge_forced_fire.is_empty()
+            || !self.edge_t0_pending.is_empty()
+        {
+            return false;
+        }
+        // A clock-tree group member reads its group's memo in the full pass;
+        // the memo's gate is evaluated (it tracks forces) either way.
+        if !self.edge_group_of.is_empty()
+            && self.edge_group_dedup_allowed()
+            && subset
+                .iter()
+                .any(|&p| self.edge_group_of.get(p).is_some_and(|&g| g != u32::MAX))
+        {
+            return false;
+        }
+        true
+    }
+
+    /// `check_edges_full` for a dirty-driven pass over a few positions when
+    /// `small_edge_pass_ok` holds: the same detection, dispatch order, armed
+    /// flop gating, block execution and waiter drain, without the set-up of
+    /// the modes that are idle (`iff` guards, clock-tree memo, bit-select
+    /// terms, statistics, traces, shadow checks).
+    #[inline(never)]
+    fn check_edges_small(&mut self, subset: &[usize]) {
+        if self.edge_pass_depth >= EDGE_PASS_DEPTH_LIMIT {
+            return;
+        }
+        self.edge_pass_depth += 1;
+        let outermost_pass = !self.in_edge_block;
+        if self.event_measure {
+            self.event_phase += 1;
+        }
+        let blocks = Arc::clone(&self.edge_blocks);
+        self.in_edge_block = true;
+        if self.edge_triggered_bitmap.len() < blocks.len() {
+            self.edge_triggered_bitmap.resize(blocks.len(), false);
+        }
+        let gating = self.event_skip && self.time >= self.event_after;
+        // `small_edge_pass_ok`: gating implies the armed, non-shadow mode.
+        let armed_prefilter = gating;
+        let mut triggered = std::mem::take(&mut self.edge_triggered_list);
+        triggered.clear();
+        let mut fired_snap = std::mem::take(&mut self.edge_fired_snap);
+        let mut fired_wide = std::mem::take(&mut self.edge_fired_wide);
+        fired_snap.clear();
+        fired_wide.clear();
+        let mut prefiltered = 0u64;
+        {
+            let triggered_bitmap = &mut self.edge_triggered_bitmap[..blocks.len()];
+            let blk_armed: &[u8] = &self.edge_block_armed;
+            for &pos in subset {
+                let fanout = match self.edge_blocks_by_sig.get(pos) {
+                    Some(e)
+                        if !e.posedge.is_empty()
+                            || !e.negedge.is_empty()
+                            || !e.anyedge.is_empty()
+                            || !e.lsbedge.is_empty() =>
+                    {
+                        e
+                    }
+                    _ => continue,
+                };
+                let Some(&sid) = self.edge_signal_ids.get(pos) else {
+                    continue;
+                };
+                let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
+                let prev_v = self.prev_val[sid];
+                let prev_x = self.prev_xz[sid];
+                let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {
+                    let changed = (cur_v ^ prev_v) & 1 != 0;
+                    (changed && cur_v & 1 != 0, changed && cur_v & 1 == 0)
+                } else {
+                    let cb_one = (cur_v & 1) == 1 && (cur_x & 1) == 0;
+                    let cb_zero = (cur_v & 1) == 0 && (cur_x & 1) == 0;
+                    let pb_one = (prev_v & 1) == 1 && (prev_x & 1) == 0;
+                    let pb_zero = (prev_v & 1) == 0 && (prev_x & 1) == 0;
+                    (
+                        (pb_zero && !cb_zero) || (!pb_one && cb_one),
+                        (pb_one && !cb_one) || (!pb_zero && cb_zero),
+                    )
+                };
+                let width = self.signal_widths[sid];
+                let fires_any = if width > 64 {
+                    self.signal_table[sid] != *Self::wide_edge_baseline(&self.prev_wide, sid, width)
+                } else {
+                    cur_v != prev_v || cur_x != prev_x
+                };
+                if !fires_pos && !fires_neg && !fires_any {
+                    continue;
+                }
+                fired_snap.push((sid, cur_v, cur_x));
+                if width > 64 {
+                    fired_wide.push((sid, self.signal_table[sid].clone()));
+                }
+                // The scalar dispatch of `check_edges_full` with no `iff`,
+                // bit-select or own-write filter: an unarmed gateable block
+                // is skipped, every other one triggers once, in fanout order.
+                let mut dispatch = |list: &[u32]| {
+                    for &b in list {
+                        let bi = b as usize;
+                        if bi >= triggered_bitmap.len() {
+                            continue;
+                        }
+                        if armed_prefilter && blk_armed[bi] == 0 {
+                            prefiltered += 1;
+                        } else if !triggered_bitmap[bi] {
+                            triggered_bitmap[bi] = true;
+                            triggered.push(bi);
+                        }
+                    }
+                };
+                if fires_pos {
+                    dispatch(&fanout.posedge);
+                }
+                if fires_neg {
+                    dispatch(&fanout.negedge);
+                }
+                if fires_any {
+                    dispatch(&fanout.anyedge);
+                }
+                if fires_pos || fires_neg {
+                    dispatch(&fanout.lsbedge);
+                }
+            }
+        }
+        self.event_gateable_total += prefiltered;
+        self.event_would_skip += prefiltered;
+        self.armed_fast_skips += prefiltered;
+        self.prof_edges_fired += triggered.len() as u64 + prefiltered;
+        if gating && !triggered.is_empty() {
+            self.gate_armed_edge_blocks(&mut triggered);
+        }
+        if !triggered.is_empty() {
+            self.run_triggered_edge_blocks(&blocks, &triggered);
+        }
+        for &bi in &triggered {
+            if bi < self.edge_triggered_bitmap.len() {
+                self.edge_triggered_bitmap[bi] = false;
+            }
+        }
+        triggered.clear();
+        self.edge_triggered_list = triggered;
+        self.sample_edge_covergroups();
+        let triggered_conts = self.drain_triggered_event_waiters();
+        for &(sid, v, x) in &fired_snap {
+            self.prev_val[sid] = v;
+            self.prev_xz[sid] = x;
+        }
+        for (sid, val) in fired_wide.drain(..) {
+            self.prev_wide.insert(sid, val);
+        }
+        self.edge_fired_snap = fired_snap;
+        self.edge_fired_wide = fired_wide;
+        drop(blocks);
+        self.edge_pass_depth -= 1;
+        self.in_edge_block = !outermost_pass;
+        // Part releases made in the pass are refreshed by the next settle.
+        if outermost_pass && !self.pending_repin_ids.is_empty() {
+            self.dirty_any = true;
+        }
+        self.run_edge_pass_conts(triggered_conts, false);
+    }
+
+    /// §9.4.2: the slot's edge pass when the static fanout of every written
+    /// edge signal and toggled clock holds no block for the edge it made
+    /// (`check_edges_pass` over `changed_edge_pos` and
+    /// `toggled_clock_positions`, which would then wake nothing): a signal
+    /// that changed takes its new baseline, both sets empty, the phase is
+    /// counted and the triggered-event list clears. Only for the
+    /// lean pass with no event waiter or covergroup (the caller checks) and
+    /// narrow signals; false, with nothing changed, when anything would wake
+    /// or the pass is not that one.
+    pub(super) fn quiet_edge_pass(&mut self) -> bool {
+        if self.edge_pass_depth >= EDGE_PASS_DEPTH_LIMIT {
+            return false;
+        }
+        // The toggled clocks join the changed set as `check_edges_pass`
+        // merges them.
+        let mut subset = std::mem::take(&mut self.changed_edge_pos);
+        let base = subset.len();
+        for &cp in &self.toggled_clock_positions {
+            if cp < self.edge_pos_seen.len()
+                && !self.edge_pos_seen[cp]
+                && !subset[base..].contains(&cp)
+            {
+                subset.push(cp);
+            }
+        }
+        let ok = subset.len() <= EDGE_SMALL_PASS_MAX
+            && self.small_edge_pass_ok(&subset)
+            && self.edge_subset_wakes_nothing(&subset);
+        if ok {
+            if self.event_measure {
+                self.event_phase += 1;
+            }
+            for &pos in &subset {
+                if let Some(e) = self.edge_blocks_by_sig.get(pos)
+                    && (!e.posedge.is_empty()
+                        || !e.negedge.is_empty()
+                        || !e.anyedge.is_empty()
+                        || !e.lsbedge.is_empty())
+                    && let Some(&sid) = self.edge_signal_ids.get(pos)
+                {
+                    let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
+                    if cur_v != self.prev_val[sid] || cur_x != self.prev_xz[sid] {
+                        self.prev_val[sid] = cur_v;
+                        self.prev_xz[sid] = cur_x;
+                    }
+                }
+                if pos < self.edge_pos_seen.len() {
+                    self.edge_pos_seen[pos] = false;
+                }
+            }
+            self.event_waiters.toggled_events.clear();
+            self.toggled_clock_positions.clear();
+            subset.clear();
+        } else {
+            subset.truncate(base);
+        }
+        self.changed_edge_pos = subset;
+        ok
+    }
+
+    /// Whether `check_edges_small` over `subset` would trigger no block:
+    /// each position whose signal moved has an empty fanout for every edge
+    /// kind the move makes (posedge, negedge, any change, `edge`).
+    pub(super) fn edge_subset_wakes_nothing(&self, subset: &[usize]) -> bool {
+        for &pos in subset {
+            let fanout = match self.edge_blocks_by_sig.get(pos) {
+                Some(e)
+                    if !e.posedge.is_empty()
+                        || !e.negedge.is_empty()
+                        || !e.anyedge.is_empty()
+                        || !e.lsbedge.is_empty() =>
+                {
+                    e
+                }
+                _ => continue,
+            };
+            let Some(&sid) = self.edge_signal_ids.get(pos) else {
+                continue;
+            };
+            if self.signal_widths[sid] > 64 {
+                return false;
+            }
+            let (cur_v, cur_x) = self.signal_table[sid].raw_bits_fast();
+            let prev_v = self.prev_val[sid];
+            let prev_x = self.prev_xz[sid];
+            let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {
+                let changed = (cur_v ^ prev_v) & 1 != 0;
+                (changed && cur_v & 1 != 0, changed && cur_v & 1 == 0)
+            } else {
+                let cb_one = (cur_v & 1) == 1 && (cur_x & 1) == 0;
+                let cb_zero = (cur_v & 1) == 0 && (cur_x & 1) == 0;
+                let pb_one = (prev_v & 1) == 1 && (prev_x & 1) == 0;
+                let pb_zero = (prev_v & 1) == 0 && (prev_x & 1) == 0;
+                (
+                    (pb_zero && !cb_zero) || (!pb_one && cb_one),
+                    (pb_one && !cb_one) || (!pb_zero && cb_zero),
+                )
+            };
+            let fires_any = cur_v != prev_v || cur_x != prev_x;
+            if (fires_pos && !fanout.posedge.is_empty())
+                || (fires_neg && !fanout.negedge.is_empty())
+                || (fires_any && !fanout.anyedge.is_empty())
+                || ((fires_pos || fires_neg) && !fanout.lsbedge.is_empty())
+            {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// The armed flop gate of `check_edges_full` (`armed_edge`, no shadow
+    /// check): a gateable block runs only when an input was written since
+    /// it last ran, or when the self-heal streak forces a run.
+    fn gate_armed_edge_blocks(&mut self, triggered: &mut Vec<usize>) {
+        let mut w = 0usize;
+        let mut gateable_delta = 0u64;
+        let mut would_skip_delta = 0u64;
+        let mut fast_skip_delta = 0u64;
+        for r in 0..triggered.len() {
+            let bi = triggered[r];
+            let gate = self.edge_block_gateable.get(bi).copied().unwrap_or(false);
+            let keep = if gate {
+                gateable_delta += 1;
+                let was_armed = self.edge_block_armed[bi] & EDGE_ARMED != 0;
+                self.edge_block_armed[bi] &= !EDGE_ARMED;
+                if !was_armed {
+                    fast_skip_delta += 1;
+                }
+                was_armed
+            } else {
+                true
+            };
+            let keep = if !keep && gate && self.event_heal != 0 {
+                let streak = self.edge_block_skip_streak[bi].saturating_add(1);
+                if streak >= self.event_heal {
+                    self.edge_block_skip_streak[bi] = 0;
+                    self.event_healed += 1;
+                    self.edge_block_snap_valid[bi] = false;
+                    if bi < self.edge_block_armed.len()
+                        && !self.edge_block_wide_read.get(bi).copied().unwrap_or(false)
+                    {
+                        self.edge_block_armed[bi] |= EDGE_HOLD;
+                    }
+                    true
+                } else {
+                    self.edge_block_skip_streak[bi] = streak;
+                    false
+                }
+            } else {
+                if keep && gate {
+                    self.edge_block_skip_streak[bi] = 0;
+                }
+                keep
+            };
+            if keep {
+                if gate {
+                    self.edge_block_snap_valid[bi] = true;
+                    if bi < self.edge_block_armed.len() {
+                        self.edge_block_armed[bi] &= !EDGE_HOLD;
+                    }
+                }
+                triggered[w] = bi;
+                w += 1;
+            } else {
+                would_skip_delta += 1;
+                if bi < self.edge_triggered_bitmap.len() {
+                    self.edge_triggered_bitmap[bi] = false;
+                }
+            }
+        }
+        self.event_gateable_total += gateable_delta;
+        self.event_would_skip += would_skip_delta;
+        self.armed_fast_skips += fast_skip_delta;
+        triggered.truncate(w);
+    }
+
+    #[inline(never)]
+    fn check_edges_full(
         &mut self,
         detect_subset: Option<&[usize]>,
         validate_coverage: bool,
@@ -2406,12 +2829,34 @@ impl Simulator {
         // delivery — and holds under blocks-first too (pinned by
         // waiter_edge_ordering::parked_waiter_reads_pre_edge_block_value).
         // XEZIM_WAITERS_FIRST=1 restores the legacy pre-block resumption.
-        static WAITERS_FIRST: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let waiters_first = *WAITERS_FIRST.get_or_init(|| {
-            std::env::var("XEZIM_WAITERS_FIRST")
-                .map(|v| v == "1")
-                .unwrap_or(false)
-        });
+        let waiters_first = edge_waiters_first();
+        // A dirty-driven pass over no edge position (no edge-sensitive
+        // signal was written since the last detect) triggers no block: of
+        // the pass, only the covergroup sampling and the event-waiter drain
+        // at its end have work, so go there directly. The detect set-up
+        // costs more than the rest of such a pass, and most passes of a
+        // time step are like this.
+        if !waiters_first
+            && detect_subset.is_some_and(|s| s.is_empty())
+            && self.edge_blocks_with_iff.is_empty()
+            && self.edge_forced_fire.is_empty()
+        {
+            self.in_edge_block = true;
+            self.sample_edge_covergroups();
+            let _t_w = self.profile_timing.then(std::time::Instant::now);
+            let triggered_conts = self.drain_triggered_event_waiters();
+            if let Some(t) = _t_w {
+                self.prof_edge_waiters += t.elapsed().as_nanos() as u64;
+            }
+            self.edge_pass_depth -= 1;
+            self.in_edge_block = !outermost_pass;
+            // Part releases made in the pass are refreshed by the next settle.
+            if outermost_pass && !self.pending_repin_ids.is_empty() {
+                self.dirty_any = true;
+            }
+            self.run_edge_pass_conts(triggered_conts, false);
+            return;
+        }
         if waiters_first {
             // §19.5: event-driven covergroups sample the values current at
             // the clocking event — BEFORE same-edge process continuations
@@ -2697,7 +3142,7 @@ impl Simulator {
                     };
                     // Compute edge-fired booleans for this signal using SoA u64
                     // pairs; falls back to full Value compare for wide signals.
-                    let (cur_v, cur_x) = signal_table[sid].raw_bits();
+                    let (cur_v, cur_x) = signal_table[sid].raw_bits_fast();
                     let prev_v = prev_val_t[sid];
                     let prev_x = prev_xz_t[sid];
                     let (fires_pos, fires_neg) = if (cur_x | prev_x) & 1 == 0 {
@@ -3404,500 +3849,7 @@ impl Simulator {
                     );
                 }
             }
-            let t1 = self.profile_timing.then(std::time::Instant::now);
-            if self.edge_block_stats_enabled {
-                for &bi in &triggered {
-                    if let Some(count) = self.edge_block_exec_counts.get_mut(bi) {
-                        *count += 1;
-                    }
-                }
-            }
-
-            // Separate into parallel-eligible and sequential blocks
-            const PAR_CAL_TICKS: u32 = 64;
-            let use_partition =
-                self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
-            // The serial executor preserves block order and avoids chunk allocation.
-            let parallel_disabled = parallel_disabled_by_env()
-                || (parallel_serialize_enabled()
-                    && !use_partition
-                    && !env_is_one_cached!("XEZIM_FORCE_PARALLEL"));
-            let mut parallel_blocks = std::mem::take(&mut self.edge_parallel_work);
-            let mut sequential_blocks = std::mem::take(&mut self.edge_sequential_work);
-            parallel_blocks.clear();
-            sequential_blocks.clear();
-            let mut parallel_insn_count = 0usize;
-            if parallel_disabled {
-                let par_len = self.edge_block_parallel.len();
-                for &bi in &triggered {
-                    if bi < par_len && self.edge_block_parallel[bi] {
-                        parallel_blocks.push(bi);
-                    } else {
-                        sequential_blocks.push(bi);
-                    }
-                }
-            } else {
-                for &bi in &triggered {
-                    if bi < self.edge_block_parallel.len() && self.edge_block_parallel[bi] {
-                        parallel_insn_count +=
-                            self.edge_block_insn_len.get(bi).copied().unwrap_or(0) as usize;
-                        parallel_blocks.push(bi);
-                    } else {
-                        sequential_blocks.push(bi);
-                    }
-                }
-            }
-
-            // Phase 2a: execute parallel-eligible blocks in isolated chunks.
-            //
-            // Whether threading pays is NOT a property of the instruction count
-            // alone — it depends on the machine (thread handoff + NBA merge cost
-            // vs core count) and on the block SHAPE: 512 blocks of 40 insns each
-            // clear a 10k total easily, yet each block is far too small to
-            // amortize a hand-off, and the old fixed gate made such designs ~6x
-            // SLOWER than sequential. So instead of guessing a constant, measure
-            // it on this machine: spend the first `PAR_CAL_TICKS` qualifying ticks
-            // sequential, the next `PAR_CAL_TICKS` parallel, compare ns/insn, and
-            // keep the winner for the rest of the run.
-            //
-            // XEZIM_NO_PARALLEL=1 forces the regular sequential executor;
-            // XEZIM_FORCE_PARALLEL=1 forces eligible isolated dispatch without
-            // waiting for calibration. Its chunks run serially by default.
-            let qualifies = parallel_blocks.len() >= 2 && parallel_insn_count >= 10_000;
-            let use_parallel = if parallel_disabled {
-                false
-            } else if !qualifies {
-                false
-            } else if env_is_one_cached!("XEZIM_FORCE_PARALLEL") {
-                true
-            } else {
-                match self.par_cal_phase {
-                    0 => false, // measuring the sequential baseline
-                    1 => true,  // measuring the parallel path
-                    _ => self.par_cal_use_parallel,
-                }
-            };
-            let cal_t0 = if qualifies && !parallel_disabled && self.par_cal_phase < 2 {
-                Some(std::time::Instant::now())
-            } else {
-                None
-            };
-            if use_parallel {
-                let signal_table = &self.signal_table;
-                let signal_signed = &self.signal_signed;
-                let signal_name_to_id = &self.signal_name_to_id;
-                let array_first_id = &self.array_first_id;
-                let packed = &self.packed;
-
-                // Phase-1 partition-aware grouping: if a partition file
-                // has been loaded (via --load-partition), bucket blocks
-                // by their partition id so each thread processes one
-                // partition worth of work. Falls back to the legacy
-                // chunk-by-range when no partition is present.
-                //
-                // The partition path REQUIRES parallel_blocks to be
-                // sorted by block_index — chunks bucket by partition id
-                // (independent of block index), and the post-dispatch
-                // k-way merge assumes each chunk's NBAs come out in
-                // block-index order. Sorting AFTER bucketing would still
-                // not satisfy that invariant. Without this sort, k=4 on
-                // c910 hangs after ~50K cycles.
-                //
-                // The chunk-by-range path must NOT sort: chunk-by-range
-                // chunks are contiguous slices of parallel_blocks, so
-                // flattening them back preserves whatever order
-                // `triggered` collected blocks in (sensitivity-fanout
-                // order). c910 sequential dispatch has block-order
-                // dependencies that break under index-sorted order
-                // (c910 t=1 k=0 hangs at iters=200040 if we sort here).
-                let use_partition =
-                    self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
-                if use_partition {
-                    parallel_blocks.sort_unstable();
-                }
-                let mut block_slices: Vec<(usize, ParallelBlockSlice)> =
-                    Vec::with_capacity(parallel_blocks.len());
-                for &bi in &parallel_blocks {
-                    if self.always_inactive_any
-                        && self.is_always_pid_inactive(self.edge_blocks[bi].pid)
-                    {
-                        continue;
-                    }
-                    if let Some(cb) = self.compiled_edge_blocks[bi].as_ref() {
-                        block_slices.push((
-                            bi,
-                            ParallelBlockSlice {
-                                ptr: cb.instructions.as_ptr(),
-                                len: cb.instructions.len(),
-                                num_regs: cb.num_regs as usize,
-                                nba_dup: cb.nba_dup_targets,
-                            },
-                        ));
-                    }
-                }
-
-                let mut chunks: Vec<Vec<(usize, ParallelBlockSlice)>>;
-                if use_partition {
-                    self.prof_par_dispatch_partition += 1;
-                    let k = self.edge_block_partition_count as usize;
-                    chunks = (0..k).map(|_| Vec::new()).collect();
-                    for (bi, bs) in block_slices.into_iter() {
-                        let p = self.edge_block_partition.get(bi).copied().unwrap_or(0) as usize;
-                        let p = p.min(k - 1);
-                        chunks[p].push((bi, bs));
-                    }
-                    chunks.retain(|c| !c.is_empty());
-                } else {
-                    self.prof_par_dispatch_legacy += 1;
-                    let num_threads = std::thread::available_parallelism()
-                        .map(|n| n.get().min(block_slices.len()).min(8))
-                        .unwrap_or(2);
-                    let chunk_size = block_slices.len().div_ceil(num_threads);
-                    chunks = block_slices
-                        .chunks(chunk_size)
-                        .map(|c| c.to_vec())
-                        .collect();
-                }
-
-                let mut all_nba: Vec<Vec<NbaFast>> = Vec::new();
-                // Execute isolated chunks serially by default, in spawn
-                // order. XEZIM_PARALLEL_SERIALIZE=0 enables worker threads.
-                let serialize = parallel_serialize_enabled();
-                if serialize {
-                    for chunk in chunks.iter() {
-                        let chunk = chunk.as_slice();
-                        let mut thread_nba: Vec<NbaFast> = Vec::new();
-                        let max_regs = chunk.iter().map(|(_, bs)| bs.num_regs).max().unwrap_or(0);
-                        let mut vm_regs = vec![Value::zero(1); max_regs];
-                        for (bi, bs) in chunk {
-                            if vm_regs.len() < bs.num_regs {
-                                vm_regs.resize(bs.num_regs, Value::zero(1));
-                            }
-                            let insns = unsafe { std::slice::from_raw_parts(bs.ptr, bs.len) };
-                            let mut nba = Self::exec_insns_isolated(
-                                insns,
-                                signal_table,
-                                signal_signed,
-                                signal_name_to_id,
-                                array_first_id,
-                                Some(packed),
-                                &mut vm_regs,
-                                *bi as u32,
-                                bs.nba_dup,
-                            );
-                            thread_nba.append(&mut nba);
-                        }
-                        all_nba.push(thread_nba);
-                    }
-                } else {
-                    std::thread::scope(|s| {
-                        let mut handles = Vec::new();
-                        for chunk in chunks.iter() {
-                            let chunk = chunk.as_slice();
-                            let handle = s.spawn(move || {
-                                let mut thread_nba: Vec<NbaFast> = Vec::new();
-                                let max_regs =
-                                    chunk.iter().map(|(_, bs)| bs.num_regs).max().unwrap_or(0);
-                                let mut vm_regs = vec![Value::zero(1); max_regs];
-                                for (bi, bs) in chunk {
-                                    if vm_regs.len() < bs.num_regs {
-                                        vm_regs.resize(bs.num_regs, Value::zero(1));
-                                    }
-                                    let insns =
-                                        unsafe { std::slice::from_raw_parts(bs.ptr, bs.len) };
-                                    let mut nba = Self::exec_insns_isolated(
-                                        insns,
-                                        signal_table,
-                                        signal_signed,
-                                        signal_name_to_id,
-                                        array_first_id,
-                                        Some(packed),
-                                        &mut vm_regs,
-                                        *bi as u32,
-                                        bs.nba_dup,
-                                    );
-                                    thread_nba.append(&mut nba);
-                                }
-                                thread_nba
-                            });
-                            handles.push(handle);
-                        }
-                        for h in handles {
-                            if let Ok(nba) = h.join() {
-                                all_nba.push(nba);
-                            }
-                        }
-                    });
-                }
-                // Apply NBAs.
-                //
-                // Chunk-by-range path: chunks are contiguous slices of
-                // parallel_blocks (which is in `triggered` order), so a
-                // simple flatten reproduces the order legacy sequential
-                // dispatch would have used. c910 sequential block-order
-                // dependencies require this exact order — k-way merging
-                // by block_index here would change behavior and hang.
-                //
-                // Partition path: chunks are bucketed by partition id
-                // (independent of block index), so flattening loses
-                // global ordering and picks the wrong "last writer" for
-                // signals written from different partitions. Each chunk
-                // is already block-index sorted (parallel_blocks sorted
-                // upstream when use_partition is true), so a k-way
-                // min-heap merge reconstructs global block-index order
-                // in O(N log k).
-                if use_partition {
-                    let total: usize = all_nba.iter().map(Vec::len).sum();
-                    if total > 0 {
-                        self.nba_fast.reserve(total);
-                        let mut iters: Vec<std::vec::IntoIter<NbaFast>> =
-                            all_nba.into_iter().map(|v| v.into_iter()).collect();
-                        let mut head: Vec<Option<NbaFast>> =
-                            (0..iters.len()).map(|_| None).collect();
-                        for (i, it) in iters.iter_mut().enumerate() {
-                            if let Some(n) = it.next() {
-                                head[i] = Some(n);
-                            }
-                        }
-                        use std::cmp::Reverse;
-                        use std::collections::BinaryHeap;
-                        let mut heap: BinaryHeap<(Reverse<u32>, usize)> =
-                            BinaryHeap::with_capacity(iters.len());
-                        for (ci, entry) in head.iter().enumerate() {
-                            if let Some(entry) = entry {
-                                heap.push((Reverse(entry.block_index), ci));
-                            }
-                        }
-                        while let Some((_, ci)) = heap.pop() {
-                            if let Some(entry) = head[ci].take() {
-                                self.nba_fast_index
-                                    .insert(entry.signal_id, self.nba_fast.len());
-                                self.note_own_nba(self.nba_fast.len(), entry.block_index);
-                                self.nba_fast.push(entry);
-                            }
-                            if let Some(n) = iters[ci].next() {
-                                heap.push((Reverse(n.block_index), ci));
-                                head[ci] = Some(n);
-                            }
-                        }
-                    }
-                } else {
-                    for nba_batch in all_nba {
-                        for entry in nba_batch {
-                            self.nba_fast_index
-                                .insert(entry.signal_id, self.nba_fast.len());
-                            self.note_own_nba(self.nba_fast.len(), entry.block_index);
-                            self.nba_fast.push(entry);
-                        }
-                    }
-                }
-            } else {
-                // Sequential: either the tick is too small to be worth threading,
-                // or calibration found threading to be a net loss on this machine.
-                for &bi in &parallel_blocks {
-                    let block_pid = blocks[bi].pid;
-                    if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
-                        continue;
-                    }
-                    let t = if self.edge_block_stats_enabled {
-                        Some(std::time::Instant::now())
-                    } else {
-                        None
-                    };
-                    if self.profile_report {
-                        self.prof_cur.store(
-                            crate::compiler::prof_sampler::KIND_EDGE | bi as u64,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                    }
-                    let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
-                    let own = self.begin_own_writes(bi);
-                    self.exec_bytecode(bi);
-                    self.end_own_writes(own);
-                    self.current_pid = saved_pid;
-                    if self.profile_report {
-                        self.prof_cur.store(
-                            crate::compiler::prof_sampler::KIND_OTHER,
-                            std::sync::atomic::Ordering::Relaxed,
-                        );
-                    }
-                    if let Some(t) = t {
-                        if let Some(slot) = self.edge_block_exec_ns.get_mut(bi) {
-                            *slot += t.elapsed().as_nanos() as u64;
-                        }
-                    }
-                }
-            }
-
-            // The parallel path executes bytecode on worker threads, which
-            // cannot touch `prof_insns_executed` — so `insns=0`/`ns_per_insn=0`
-            // used to be reported for the very path that was running, and a
-            // profile that reads zero is worse than one that reads nothing.
-            // The isolated executor's EXECUTED count is not recoverable without
-            // a counter through the whole dispatch protocol (and a block's static
-            // length is NOT its executed length — a `case` runs one arm), so
-            // record the dispatch itself and let the PROF line say so.
-            if use_parallel {
-                self.prof_par_ticks += 1;
-                self.prof_par_blocks += parallel_blocks.len() as u64;
-            }
-
-            // Calibration bookkeeping: fold this tick's cost into whichever
-            // phase we are measuring, and lock in the winner once both are
-            // sampled. ns/insn is the comparison metric so an uneven tick size
-            // between the two phases cannot skew the decision.
-            if let Some(t0) = cal_t0 {
-                let ns = t0.elapsed().as_nanos();
-                match self.par_cal_phase {
-                    0 => {
-                        self.par_cal_seq_ns += ns;
-                        self.par_cal_seq_insns += parallel_insn_count as u64;
-                    }
-                    1 => {
-                        self.par_cal_par_ns += ns;
-                        self.par_cal_par_insns += parallel_insn_count as u64;
-                    }
-                    _ => {}
-                }
-                self.par_cal_ticks += 1;
-                if self.par_cal_ticks >= PAR_CAL_TICKS {
-                    self.par_cal_ticks = 0;
-                    if self.par_cal_phase == 0 {
-                        self.par_cal_phase = 1;
-                    } else if self.par_cal_phase == 1 {
-                        let seq = if self.par_cal_seq_insns > 0 {
-                            self.par_cal_seq_ns as f64 / self.par_cal_seq_insns as f64
-                        } else {
-                            f64::INFINITY
-                        };
-                        let par = if self.par_cal_par_insns > 0 {
-                            self.par_cal_par_ns as f64 / self.par_cal_par_insns as f64
-                        } else {
-                            f64::INFINITY
-                        };
-                        // Require a real margin (>10%) before paying the
-                        // threading cost — a coin-flip difference is not worth
-                        // the nondeterminism.
-                        self.par_cal_use_parallel = par * 1.10 < seq;
-                        self.par_cal_phase = 2;
-                        sim_dbg_eprintln!(
-                            "[OPT] parallel edge dispatch calibrated: seq={:.1} ns/insn par={:.1} ns/insn -> {}",
-                            seq,
-                            par,
-                            if self.par_cal_use_parallel {
-                                "PARALLEL"
-                            } else {
-                                "SEQUENTIAL"
-                            }
-                        );
-                    }
-                }
-            }
-
-            // Phase 2b: execute sequential blocks on main thread.
-            // Skip the name_resolve_hint save/restore for blocks that have
-            // no StmtFallback insns (common case: 99%+ of edges don't fall
-            // back to AST exec, since bytecode pre-resolves signal IDs).
-            for &bi in &sequential_blocks {
-                if self.finished {
-                    break;
-                }
-                let block_pid = blocks[bi].pid;
-                if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
-                    continue;
-                }
-                let needs_hint =
-                    bi < self.edge_block_needs_hint.len() && self.edge_block_needs_hint[bi];
-                let t_seq = if self.edge_block_stats_enabled {
-                    Some(std::time::Instant::now())
-                } else {
-                    None
-                };
-                if self.profile_report {
-                    self.prof_cur.store(
-                        crate::compiler::prof_sampler::KIND_EDGE | bi as u64,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                }
-                let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
-                // §16.4.2 (#1997): an edge-triggered always block re-entering
-                // its body is a process RESUMPTION — a flush point. Pending
-                // deferred reports of THIS block from an earlier activation
-                // in the same time slot are dropped. (The edge-block
-                // executor bypasses run_scheduled_process_inner, where the
-                // flush otherwise lives; parallel-eligible blocks are pure —
-                // no StmtFallback — so they can never queue a deferred
-                // report and need no flush on their serial path above.)
-                // No-op on a first activation: nothing of THIS pid is
-                // pending yet, and pids are per-process.
-                self.flush_deferred_asserts(block_pid);
-                let own = self.begin_own_writes(bi);
-                if needs_hint {
-                    // §6.21: an AST fallback belongs to this always process,
-                    // not to a suspended task that caused edge dispatch.
-                    let saved_context = if self.process_context_is_default() {
-                        None
-                    } else {
-                        Some(self.take_process_context())
-                    };
-                    let saved_hint = self.name_resolve_hint.borrow().clone();
-                    // Same activation-scope install as run_process_stmts:
-                    // the fallback stmts execute as THIS block's activation
-                    // ("" for a top block — its own names are the
-                    // bare keys), ratchet-proof against a mid-block
-                    // hierarchical reference redirecting the block's bare
-                    // names downward into an instance.
-                    let saved_activation_scope = self.activation_scope.replace(Some(
-                        self.edge_block_scope
-                            .get(bi)
-                            .cloned()
-                            .flatten()
-                            .unwrap_or_default(),
-                    ));
-                    // $time/%t in the fallback body must scale to THIS
-                    // block's module timescale, and its assertions report
-                    // THIS block's source file (see current_module_def,
-                    // current_src_file): "" for a top block, so it does not
-                    // take the unit of whichever process ran last.
-                    let scope = self.edge_block_scope.get(bi).cloned().flatten();
-                    if let Some(scope) = &scope {
-                        *self.name_resolve_hint.borrow_mut() = Some(scope.clone());
-                    }
-                    self.timescale_scope_override = Some(scope.unwrap_or_default());
-                    if !self.exec_bytecode(bi) {
-                        self.exec_statement(&blocks[bi].stmt);
-                    }
-                    self.timescale_scope_override = None;
-                    *self.name_resolve_hint.borrow_mut() = saved_hint;
-                    *self.activation_scope.borrow_mut() = saved_activation_scope;
-                    if let Some(ctx) = saved_context {
-                        self.restore_process_context(ctx);
-                    }
-                } else {
-                    self.exec_bytecode(bi);
-                }
-                self.end_own_writes(own);
-                self.current_pid = saved_pid;
-                if self.profile_report {
-                    self.prof_cur.store(
-                        crate::compiler::prof_sampler::KIND_OTHER,
-                        std::sync::atomic::Ordering::Relaxed,
-                    );
-                }
-                if let Some(t) = t_seq {
-                    if let Some(slot) = self.edge_block_exec_ns.get_mut(bi) {
-                        *slot += t.elapsed().as_nanos() as u64;
-                    }
-                }
-            }
-
-            if let Some(t) = t1 {
-                self.prof_edge_exec += t.elapsed().as_nanos() as u64;
-            }
-            parallel_blocks.clear();
-            sequential_blocks.clear();
-            self.edge_parallel_work = parallel_blocks;
-            self.edge_sequential_work = sequential_blocks;
+            self.run_triggered_edge_blocks(&blocks, &triggered);
         }
 
         for &bi in &triggered {
@@ -3957,6 +3909,558 @@ impl Simulator {
             self.dirty_any = true;
         }
 
+        self.run_edge_pass_conts(triggered_conts, waiters_first);
+    }
+
+    /// Phase 2 of an edge pass: run the blocks it triggered, in `triggered`
+    /// order except that parallel-eligible blocks run first (on worker
+    /// threads when calibration found that to pay).
+    /// Whether `run_triggered_edge_blocks` runs the parallel-eligible blocks
+    /// on the serial executor, which preserves block order and allocates no
+    /// chunks: `XEZIM_NO_PARALLEL=1`, or isolated dispatch serialized
+    /// (the default) with no loaded partition and no `XEZIM_FORCE_PARALLEL=1`.
+    pub(super) fn edge_parallel_disabled_now(&self) -> bool {
+        let use_partition =
+            self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
+        parallel_disabled_by_env()
+            || (parallel_serialize_enabled()
+                && !use_partition
+                && !env_is_one_cached!("XEZIM_FORCE_PARALLEL"))
+    }
+
+    fn run_triggered_edge_blocks(&mut self, blocks: &[EdgeSensitiveBlock], triggered: &[usize]) {
+        let t1 = self.profile_timing.then(std::time::Instant::now);
+        if self.edge_block_stats_enabled {
+            for &bi in triggered {
+                if let Some(count) = self.edge_block_exec_counts.get_mut(bi) {
+                    *count += 1;
+                }
+            }
+        }
+
+        // Separate into parallel-eligible and sequential blocks
+        const PAR_CAL_TICKS: u32 = 64;
+        let parallel_disabled = match self.edge_parallel_disabled {
+            Some(disabled) => disabled,
+            None => self.edge_parallel_disabled_now(),
+        };
+        let mut parallel_blocks = std::mem::take(&mut self.edge_parallel_work);
+        let mut sequential_blocks = std::mem::take(&mut self.edge_sequential_work);
+        parallel_blocks.clear();
+        sequential_blocks.clear();
+        let mut parallel_insn_count = 0usize;
+        if parallel_disabled {
+            let par_len = self.edge_block_parallel.len();
+            for &bi in triggered {
+                if bi < par_len && self.edge_block_parallel[bi] {
+                    parallel_blocks.push(bi);
+                } else {
+                    sequential_blocks.push(bi);
+                }
+            }
+        } else {
+            for &bi in triggered {
+                if bi < self.edge_block_parallel.len() && self.edge_block_parallel[bi] {
+                    parallel_insn_count +=
+                        self.edge_block_insn_len.get(bi).copied().unwrap_or(0) as usize;
+                    parallel_blocks.push(bi);
+                } else {
+                    sequential_blocks.push(bi);
+                }
+            }
+        }
+
+        // Phase 2a: execute parallel-eligible blocks in isolated chunks.
+        //
+        // Whether threading pays is NOT a property of the instruction count
+        // alone — it depends on the machine (thread handoff + NBA merge cost
+        // vs core count) and on the block SHAPE: 512 blocks of 40 insns each
+        // clear a 10k total easily, yet each block is far too small to
+        // amortize a hand-off, and the old fixed gate made such designs ~6x
+        // SLOWER than sequential. So instead of guessing a constant, measure
+        // it on this machine: spend the first `PAR_CAL_TICKS` qualifying ticks
+        // sequential, the next `PAR_CAL_TICKS` parallel, compare ns/insn, and
+        // keep the winner for the rest of the run.
+        //
+        // XEZIM_NO_PARALLEL=1 forces the regular sequential executor;
+        // XEZIM_FORCE_PARALLEL=1 forces eligible isolated dispatch without
+        // waiting for calibration. Its chunks run serially by default.
+        let qualifies = parallel_blocks.len() >= 2 && parallel_insn_count >= 10_000;
+        let use_parallel = if parallel_disabled {
+            false
+        } else if !qualifies {
+            false
+        } else if env_is_one_cached!("XEZIM_FORCE_PARALLEL") {
+            true
+        } else {
+            match self.par_cal_phase {
+                0 => false, // measuring the sequential baseline
+                1 => true,  // measuring the parallel path
+                _ => self.par_cal_use_parallel,
+            }
+        };
+        let cal_t0 = if qualifies && !parallel_disabled && self.par_cal_phase < 2 {
+            Some(std::time::Instant::now())
+        } else {
+            None
+        };
+        if use_parallel {
+            let signal_table = &self.signal_table;
+            let signal_signed = &self.signal_signed;
+            let signal_name_to_id = &self.signal_name_to_id;
+            let array_first_id = &self.array_first_id;
+            let packed = &self.packed;
+
+            // Phase-1 partition-aware grouping: if a partition file
+            // has been loaded (via --load-partition), bucket blocks
+            // by their partition id so each thread processes one
+            // partition worth of work. Falls back to the legacy
+            // chunk-by-range when no partition is present.
+            //
+            // The partition path REQUIRES parallel_blocks to be
+            // sorted by block_index — chunks bucket by partition id
+            // (independent of block index), and the post-dispatch
+            // k-way merge assumes each chunk's NBAs come out in
+            // block-index order. Sorting AFTER bucketing would still
+            // not satisfy that invariant. Without this sort, k=4 on
+            // c910 hangs after ~50K cycles.
+            //
+            // The chunk-by-range path must NOT sort: chunk-by-range
+            // chunks are contiguous slices of parallel_blocks, so
+            // flattening them back preserves whatever order
+            // `triggered` collected blocks in (sensitivity-fanout
+            // order). c910 sequential dispatch has block-order
+            // dependencies that break under index-sorted order
+            // (c910 t=1 k=0 hangs at iters=200040 if we sort here).
+            let use_partition =
+                self.edge_block_partition_count > 0 && !self.edge_block_partition.is_empty();
+            if use_partition {
+                parallel_blocks.sort_unstable();
+            }
+            let mut block_slices: Vec<(usize, ParallelBlockSlice)> =
+                Vec::with_capacity(parallel_blocks.len());
+            for &bi in &parallel_blocks {
+                if self.always_inactive_any && self.is_always_pid_inactive(self.edge_blocks[bi].pid)
+                {
+                    continue;
+                }
+                if let Some(cb) = self.compiled_edge_blocks[bi].as_ref() {
+                    block_slices.push((
+                        bi,
+                        ParallelBlockSlice {
+                            ptr: cb.instructions.as_ptr(),
+                            len: cb.instructions.len(),
+                            num_regs: cb.num_regs as usize,
+                            nba_dup: cb.nba_dup_targets,
+                        },
+                    ));
+                }
+            }
+
+            let mut chunks: Vec<Vec<(usize, ParallelBlockSlice)>>;
+            if use_partition {
+                self.prof_par_dispatch_partition += 1;
+                let k = self.edge_block_partition_count as usize;
+                chunks = (0..k).map(|_| Vec::new()).collect();
+                for (bi, bs) in block_slices.into_iter() {
+                    let p = self.edge_block_partition.get(bi).copied().unwrap_or(0) as usize;
+                    let p = p.min(k - 1);
+                    chunks[p].push((bi, bs));
+                }
+                chunks.retain(|c| !c.is_empty());
+            } else {
+                self.prof_par_dispatch_legacy += 1;
+                let num_threads = std::thread::available_parallelism()
+                    .map(|n| n.get().min(block_slices.len()).min(8))
+                    .unwrap_or(2);
+                let chunk_size = block_slices.len().div_ceil(num_threads);
+                chunks = block_slices
+                    .chunks(chunk_size)
+                    .map(|c| c.to_vec())
+                    .collect();
+            }
+
+            let mut all_nba: Vec<Vec<NbaFast>> = Vec::new();
+            // Execute isolated chunks serially by default, in spawn
+            // order. XEZIM_PARALLEL_SERIALIZE=0 enables worker threads.
+            let serialize = parallel_serialize_enabled();
+            if serialize {
+                for chunk in chunks.iter() {
+                    let chunk = chunk.as_slice();
+                    let mut thread_nba: Vec<NbaFast> = Vec::new();
+                    let max_regs = chunk.iter().map(|(_, bs)| bs.num_regs).max().unwrap_or(0);
+                    let mut vm_regs = vec![Value::zero(1); max_regs];
+                    for (bi, bs) in chunk {
+                        if vm_regs.len() < bs.num_regs {
+                            vm_regs.resize(bs.num_regs, Value::zero(1));
+                        }
+                        let insns = unsafe { std::slice::from_raw_parts(bs.ptr, bs.len) };
+                        let mut nba = Self::exec_insns_isolated(
+                            insns,
+                            signal_table,
+                            signal_signed,
+                            signal_name_to_id,
+                            array_first_id,
+                            Some(packed),
+                            &mut vm_regs,
+                            *bi as u32,
+                            bs.nba_dup,
+                        );
+                        thread_nba.append(&mut nba);
+                    }
+                    all_nba.push(thread_nba);
+                }
+            } else {
+                std::thread::scope(|s| {
+                    let mut handles = Vec::new();
+                    for chunk in chunks.iter() {
+                        let chunk = chunk.as_slice();
+                        let handle = s.spawn(move || {
+                            let mut thread_nba: Vec<NbaFast> = Vec::new();
+                            let max_regs =
+                                chunk.iter().map(|(_, bs)| bs.num_regs).max().unwrap_or(0);
+                            let mut vm_regs = vec![Value::zero(1); max_regs];
+                            for (bi, bs) in chunk {
+                                if vm_regs.len() < bs.num_regs {
+                                    vm_regs.resize(bs.num_regs, Value::zero(1));
+                                }
+                                let insns = unsafe { std::slice::from_raw_parts(bs.ptr, bs.len) };
+                                let mut nba = Self::exec_insns_isolated(
+                                    insns,
+                                    signal_table,
+                                    signal_signed,
+                                    signal_name_to_id,
+                                    array_first_id,
+                                    Some(packed),
+                                    &mut vm_regs,
+                                    *bi as u32,
+                                    bs.nba_dup,
+                                );
+                                thread_nba.append(&mut nba);
+                            }
+                            thread_nba
+                        });
+                        handles.push(handle);
+                    }
+                    for h in handles {
+                        if let Ok(nba) = h.join() {
+                            all_nba.push(nba);
+                        }
+                    }
+                });
+            }
+            // Apply NBAs.
+            //
+            // Chunk-by-range path: chunks are contiguous slices of
+            // parallel_blocks (which is in `triggered` order), so a
+            // simple flatten reproduces the order legacy sequential
+            // dispatch would have used. c910 sequential block-order
+            // dependencies require this exact order — k-way merging
+            // by block_index here would change behavior and hang.
+            //
+            // Partition path: chunks are bucketed by partition id
+            // (independent of block index), so flattening loses
+            // global ordering and picks the wrong "last writer" for
+            // signals written from different partitions. Each chunk
+            // is already block-index sorted (parallel_blocks sorted
+            // upstream when use_partition is true), so a k-way
+            // min-heap merge reconstructs global block-index order
+            // in O(N log k).
+            if use_partition {
+                let total: usize = all_nba.iter().map(Vec::len).sum();
+                if total > 0 {
+                    self.nba_fast.reserve(total);
+                    let mut iters: Vec<std::vec::IntoIter<NbaFast>> =
+                        all_nba.into_iter().map(|v| v.into_iter()).collect();
+                    let mut head: Vec<Option<NbaFast>> = (0..iters.len()).map(|_| None).collect();
+                    for (i, it) in iters.iter_mut().enumerate() {
+                        if let Some(n) = it.next() {
+                            head[i] = Some(n);
+                        }
+                    }
+                    use std::cmp::Reverse;
+                    use std::collections::BinaryHeap;
+                    let mut heap: BinaryHeap<(Reverse<u32>, usize)> =
+                        BinaryHeap::with_capacity(iters.len());
+                    for (ci, entry) in head.iter().enumerate() {
+                        if let Some(entry) = entry {
+                            heap.push((Reverse(entry.block_index), ci));
+                        }
+                    }
+                    while let Some((_, ci)) = heap.pop() {
+                        if let Some(entry) = head[ci].take() {
+                            self.nba_fast_index
+                                .insert(entry.signal_id, self.nba_fast.len());
+                            self.note_own_nba(self.nba_fast.len(), entry.block_index);
+                            self.nba_fast.push(entry);
+                        }
+                        if let Some(n) = iters[ci].next() {
+                            heap.push((Reverse(n.block_index), ci));
+                            head[ci] = Some(n);
+                        }
+                    }
+                }
+            } else {
+                for nba_batch in all_nba {
+                    for entry in nba_batch {
+                        self.nba_fast_index
+                            .insert(entry.signal_id, self.nba_fast.len());
+                        self.note_own_nba(self.nba_fast.len(), entry.block_index);
+                        self.nba_fast.push(entry);
+                    }
+                }
+            }
+        } else {
+            // Sequential: either the tick is too small to be worth threading,
+            // or calibration found threading to be a net loss on this machine.
+            for &bi in &parallel_blocks {
+                let block_pid = blocks[bi].pid;
+                if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
+                    continue;
+                }
+                let t = if self.edge_block_stats_enabled {
+                    Some(std::time::Instant::now())
+                } else {
+                    None
+                };
+                if self.profile_report {
+                    self.prof_cur.store(
+                        crate::compiler::prof_sampler::KIND_EDGE | bi as u64,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
+                let own = self.begin_own_writes(bi);
+                self.exec_bytecode(bi);
+                self.end_own_writes(own);
+                self.current_pid = saved_pid;
+                if self.profile_report {
+                    self.prof_cur.store(
+                        crate::compiler::prof_sampler::KIND_OTHER,
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
+                if let Some(t) = t {
+                    if let Some(slot) = self.edge_block_exec_ns.get_mut(bi) {
+                        *slot += t.elapsed().as_nanos() as u64;
+                    }
+                }
+            }
+        }
+
+        // The parallel path executes bytecode on worker threads, which
+        // cannot touch `prof_insns_executed` — so `insns=0`/`ns_per_insn=0`
+        // used to be reported for the very path that was running, and a
+        // profile that reads zero is worse than one that reads nothing.
+        // The isolated executor's EXECUTED count is not recoverable without
+        // a counter through the whole dispatch protocol (and a block's static
+        // length is NOT its executed length — a `case` runs one arm), so
+        // record the dispatch itself and let the PROF line say so.
+        if use_parallel {
+            self.prof_par_ticks += 1;
+            self.prof_par_blocks += parallel_blocks.len() as u64;
+        }
+
+        // Calibration bookkeeping: fold this tick's cost into whichever
+        // phase we are measuring, and lock in the winner once both are
+        // sampled. ns/insn is the comparison metric so an uneven tick size
+        // between the two phases cannot skew the decision.
+        if let Some(t0) = cal_t0 {
+            let ns = t0.elapsed().as_nanos();
+            match self.par_cal_phase {
+                0 => {
+                    self.par_cal_seq_ns += ns;
+                    self.par_cal_seq_insns += parallel_insn_count as u64;
+                }
+                1 => {
+                    self.par_cal_par_ns += ns;
+                    self.par_cal_par_insns += parallel_insn_count as u64;
+                }
+                _ => {}
+            }
+            self.par_cal_ticks += 1;
+            if self.par_cal_ticks >= PAR_CAL_TICKS {
+                self.par_cal_ticks = 0;
+                if self.par_cal_phase == 0 {
+                    self.par_cal_phase = 1;
+                } else if self.par_cal_phase == 1 {
+                    let seq = if self.par_cal_seq_insns > 0 {
+                        self.par_cal_seq_ns as f64 / self.par_cal_seq_insns as f64
+                    } else {
+                        f64::INFINITY
+                    };
+                    let par = if self.par_cal_par_insns > 0 {
+                        self.par_cal_par_ns as f64 / self.par_cal_par_insns as f64
+                    } else {
+                        f64::INFINITY
+                    };
+                    // Require a real margin (>10%) before paying the
+                    // threading cost — a coin-flip difference is not worth
+                    // the nondeterminism.
+                    self.par_cal_use_parallel = par * 1.10 < seq;
+                    self.par_cal_phase = 2;
+                    sim_dbg_eprintln!(
+                        "[OPT] parallel edge dispatch calibrated: seq={:.1} ns/insn par={:.1} ns/insn -> {}",
+                        seq,
+                        par,
+                        if self.par_cal_use_parallel {
+                            "PARALLEL"
+                        } else {
+                            "SEQUENTIAL"
+                        }
+                    );
+                }
+            }
+        }
+
+        // Phase 2b: execute sequential blocks on main thread.
+        // Skip the name_resolve_hint save/restore for blocks that have
+        // no StmtFallback insns (common case: 99%+ of edges don't fall
+        // back to AST exec, since bytecode pre-resolves signal IDs).
+        for &bi in &sequential_blocks {
+            if self.finished {
+                break;
+            }
+            let block_pid = blocks[bi].pid;
+            if self.always_inactive_any && self.is_always_pid_inactive(block_pid) {
+                continue;
+            }
+            let needs_hint =
+                bi < self.edge_block_needs_hint.len() && self.edge_block_needs_hint[bi];
+            // A block whose compiled body is in place (it is taken out while
+            // it runs, so a re-entrant fire takes the fallback path below).
+            let ts_only = needs_hint
+                && self.edge_block_ts_only.get(bi).copied().unwrap_or(false)
+                && self
+                    .compiled_edge_blocks
+                    .get(bi)
+                    .is_some_and(Option::is_some);
+            let t_seq = if self.edge_block_stats_enabled {
+                Some(std::time::Instant::now())
+            } else {
+                None
+            };
+            if self.profile_report {
+                self.prof_cur.store(
+                    crate::compiler::prof_sampler::KIND_EDGE | bi as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            let saved_pid = std::mem::replace(&mut self.current_pid, block_pid);
+            // §16.4.2 (#1997): an edge-triggered always block re-entering
+            // its body is a process RESUMPTION — a flush point. Pending
+            // deferred reports of THIS block from an earlier activation
+            // in the same time slot are dropped. (The edge-block
+            // executor bypasses run_scheduled_process_inner, where the
+            // flush otherwise lives; parallel-eligible blocks are pure —
+            // no StmtFallback — so they can never queue a deferred
+            // report and need no flush on their serial path above.)
+            // No-op on a first activation: nothing of THIS pid is
+            // pending yet, and pids are per-process.
+            self.flush_deferred_asserts(block_pid);
+            let own = self.begin_own_writes(bi);
+            if ts_only {
+                // §3.14.2, §20.3: a compiled block whose only scope-dependent
+                // instructions read the timescale (`$time`, `lhs <= #d rhs`)
+                // needs the block's scope for them and nothing else: it runs
+                // no AST statement, so the activation scope, the process
+                // context and the hint the fallback branch below installs
+                // are never read. The hint is still saved and restored:
+                // `exec_bytecode` sets it for this block and the fallback
+                // branch leaves the caller's in place afterwards.
+                let scope = self.edge_block_scope.get(bi).and_then(|s| s.as_deref());
+                let ts_scope = Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                let saved_hint = self.name_resolve_hint.take();
+                self.timescale_scope_override = Some(ts_scope);
+                let saved_memo = self.enter_block_timescale(bi);
+                self.exec_bytecode(bi);
+                self.timescale_block_memo = saved_memo;
+                let pool = &mut self.hint_string_pool;
+                Self::recycle_string(pool, self.timescale_scope_override.take());
+                Self::recycle_string(pool, self.name_resolve_hint.replace(saved_hint));
+            } else if needs_hint {
+                // §6.21: an AST fallback belongs to this always process,
+                // not to a suspended task that caused edge dispatch.
+                let saved_context = if self.process_context_is_default() {
+                    None
+                } else {
+                    Some(self.take_process_context())
+                };
+                // Same activation-scope install as run_process_stmts:
+                // the fallback stmts execute as THIS block's activation
+                // ("" for a top block — its own names are the
+                // bare keys), ratchet-proof against a mid-block
+                // hierarchical reference redirecting the block's bare
+                // names downward into an instance.
+                //
+                // $time/%t in the fallback body must scale to THIS
+                // block's module timescale, and its assertions report
+                // THIS block's source file (see current_module_def,
+                // current_src_file): "" for a top block, so it does not
+                // take the unit of whichever process ran last.
+                //
+                // The three copies of the block's scope come from the
+                // hint string pool and go back to it afterwards, so a
+                // block in an instance allocates nothing per wake.
+                let scope = self.edge_block_scope.get(bi).and_then(|s| s.as_deref());
+                let activation =
+                    Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                let ts_scope = Self::pooled_string(&mut self.hint_string_pool, scope.unwrap_or(""));
+                let saved_hint = match scope {
+                    Some(scope) => {
+                        let hint = Self::pooled_string(&mut self.hint_string_pool, scope);
+                        self.name_resolve_hint.replace(Some(hint))
+                    }
+                    None => self.name_resolve_hint.borrow().clone(),
+                };
+                let saved_activation_scope = self.activation_scope.replace(Some(activation));
+                self.timescale_scope_override = Some(ts_scope);
+                let saved_memo = self.enter_block_timescale(bi);
+                if !self.exec_bytecode(bi) {
+                    self.exec_statement(&blocks[bi].stmt);
+                }
+                self.timescale_block_memo = saved_memo;
+                let pool = &mut self.hint_string_pool;
+                Self::recycle_string(pool, self.timescale_scope_override.take());
+                Self::recycle_string(pool, self.name_resolve_hint.replace(saved_hint));
+                Self::recycle_string(pool, self.activation_scope.replace(saved_activation_scope));
+                if let Some(ctx) = saved_context {
+                    self.restore_process_context(ctx);
+                }
+            } else {
+                self.exec_bytecode(bi);
+            }
+            self.end_own_writes(own);
+            self.current_pid = saved_pid;
+            if self.profile_report {
+                self.prof_cur.store(
+                    crate::compiler::prof_sampler::KIND_OTHER,
+                    std::sync::atomic::Ordering::Relaxed,
+                );
+            }
+            if let Some(t) = t_seq {
+                if let Some(slot) = self.edge_block_exec_ns.get_mut(bi) {
+                    *slot += t.elapsed().as_nanos() as u64;
+                }
+            }
+        }
+
+        if let Some(t) = t1 {
+            self.prof_edge_exec += t.elapsed().as_nanos() as u64;
+        }
+        parallel_blocks.clear();
+        sequential_blocks.clear();
+        self.edge_parallel_work = parallel_blocks;
+        self.edge_sequential_work = sequential_blocks;
+    }
+
+    /// The end of an edge pass: run the event-waiter continuations it woke,
+    /// then any waiter those (or the pass's blocks) woke in turn.
+    fn run_edge_pass_conts(
+        &mut self,
+        triggered_conts: Vec<(usize, ProcCont)>,
+        waiters_first: bool,
+    ) {
         // Run the triggered waiter continuations IMMEDIATELY (active
         // region of current time-step, before apply_nba commits) so
         // their NBA pushes join the same nba_fast queue as the

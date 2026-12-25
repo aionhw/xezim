@@ -218,7 +218,7 @@ impl Simulator {
             return self.fused_bit_commit(dst, new_bit, sdf_any);
         }
         let entry = &mut self.signal_table[id];
-        let (v, x) = entry.raw_bits();
+        let (v, x) = entry.raw_bits_fast();
         let bit = dst.bit as usize;
         let m = 1u64 << bit;
         let cur = ((((x >> bit) & 1) << 1) | ((v >> bit) & 1)) as u8;
@@ -1452,7 +1452,7 @@ impl Simulator {
         // Callers that already refreshed the mirror themselves use
         // `after_signal_write_premirrored` to skip this repack.
         if !premirrored && id < self.signal_inline_bits.len() {
-            let (new_v, new_x) = self.signal_table[id].raw_bits();
+            let (new_v, new_x) = self.signal_table[id].raw_bits_fast();
             self.signal_inline_bits[id] = [new_v, new_x];
         }
         // O1 measurement: stamp fast-path (set_inline_bits) writes too.
@@ -1479,7 +1479,7 @@ impl Simulator {
         let lo = lo as usize;
         let w = w as usize;
         if v.width as usize <= 64 {
-            let (rv, rx) = v.raw_bits();
+            let (rv, rx) = v.raw_bits_fast();
             let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
             ((rv >> lo) & mask, (rx >> lo) & mask)
         } else {
@@ -1811,6 +1811,7 @@ impl Simulator {
                     | Insn::TimeRead(..)
                     | Insn::RealMath(..)
                     | Insn::NbaAssignDelayedReg(..)
+                    | Insn::FormatWrite(..)
                     | Insn::LoadDynElem(..)
                     | Insn::QueuePop(..)
                     | Insn::StoreDynElem(..)
@@ -2514,7 +2515,7 @@ impl Simulator {
         let n = self.signal_inline_bits.len().min(self.signal_table.len());
         let mut mismatches = 0usize;
         for id in 0..n {
-            let (v, x) = self.signal_table[id].raw_bits();
+            let (v, x) = self.signal_table[id].raw_bits_fast();
             let [iv, ix] = self.signal_inline_bits[id];
             if iv != v || ix != x {
                 mismatches += 1;
@@ -2588,9 +2589,9 @@ impl Simulator {
         }
         let w = self.packed.width(id);
         let (v, x) = if val.width == w && !val.is_real && !val.is_fill {
-            val.raw_bits()
+            val.raw_bits_fast()
         } else {
-            val.resize(w).raw_bits()
+            val.resize(w).raw_bits_fast()
         };
         self.packed_store(id, v, x)
     }
@@ -2784,7 +2785,7 @@ impl Simulator {
 
     fn value_has_non_x(v: &Value) -> bool {
         if !v.is_real && v.width > 0 && v.width <= 64 {
-            let (vv, xx) = v.raw_bits();
+            let (vv, xx) = v.raw_bits_fast();
             let mask = if v.width >= 64 {
                 u64::MAX
             } else {
@@ -2863,7 +2864,7 @@ impl Simulator {
         let mask = if w >= 64 { u64::MAX } else { (1u64 << w) - 1 };
         match kind {
             2 => (0, 0),
-            3 => Value::all_z(w).raw_bits(),
+            3 => Value::all_z(w).raw_bits_fast(),
             _ => (0, mask),
         }
     }
@@ -3067,14 +3068,14 @@ impl Simulator {
                             return self.term_fires(s, pv, px, None);
                         }
                         let pw = Self::alias_t0_prev_wide(s.alias_t0, w);
-                        let (pv, px) = pw.raw_bits();
+                        let (pv, px) = pw.raw_bits_fast();
                         return self.term_fires(s, pv, px, Some(&pw));
                     }
                     if let Some(&(pv, px)) = narrow_port_prev.get(&(s.signal_id, scope)) {
                         return self.term_fires(s, pv, px, None);
                     }
                     if let Some(&pw) = wide_port_prev.get(&(s.signal_id, scope)) {
-                        let (pv, px) = pw.raw_bits();
+                        let (pv, px) = pw.raw_bits_fast();
                         return self.term_fires(s, pv, px, Some(pw));
                     }
                     false
@@ -3209,7 +3210,8 @@ impl Simulator {
             self.event_waiters.set_captured_prev(wi, k, prev);
         }
         for (wi, k, prev_w) in rearm_wide {
-            self.event_waiters.set_captured_prev(wi, k, prev_w.raw_bits());
+            self.event_waiters
+                .set_captured_prev(wi, k, prev_w.raw_bits_fast());
             self.event_waiters.set_captured_prev_wide(wi, k, prev_w);
         }
         self.edge_forced_fire = fire;
@@ -3833,7 +3835,7 @@ impl Simulator {
         // CaseEq, stores). Every 4-state op table computes known-1 as
         // `v & ~x`, and truthiness consumers mask the same way, so the raw
         // plane is the correct feed.
-        self.signal_table[id].raw_bits().0
+        self.signal_table[id].raw_bits_fast().0
     }
 
     /// Packed ELEMENT width of a declared type for the AST layer: direct
@@ -3872,7 +3874,7 @@ impl Simulator {
             return;
         }
         if let Some(slot) = self.signal_inline_bits.get_mut(id) {
-            let (v, x) = self.signal_table[id].raw_bits();
+            let (v, x) = self.signal_table[id].raw_bits_fast();
             *slot = [v, x];
             if let Some(hx) = self.signal_has_xz.get_mut(id) {
                 *hx = if self.signal_table[id].has_xz() { 1 } else { 0 };
@@ -3922,7 +3924,7 @@ impl Simulator {
         if id >= self.signal_table.len() {
             return (0, 0);
         }
-        self.signal_table[id].raw_bits()
+        self.signal_table[id].raw_bits_fast()
     }
 
     /// JIT bridge: read a bit-slice [lo +: w] of a signal of ANY width as

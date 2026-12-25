@@ -4229,6 +4229,11 @@ mod enabled {
                 st2(builder, pointer_type, regs, xz, *d, v, zero);
             }
             RealMath(d, a, b, op) => {
+                // The §20.5 bit conversions read and write raw bits, which
+                // this real-typed lowering does not model.
+                if matches!(op, M::BitsToReal | M::RealToBits) {
+                    return Err(());
+                }
                 let x = f(builder, *a)?;
                 let res = match op {
                     // IEEE 754 correctly rounded / exact operations: the

@@ -647,7 +647,7 @@ impl Simulator {
             .replace(scope.unwrap_or_default().to_owned());
         let (_, prec_exp) = self.current_timescale_exp();
         self.timescale_scope_override = saved;
-        prec_exp - Self::secs_to_exp(self.tick_s)
+        prec_exp - self.tick_exp()
     }
 
     fn exprs_structurally_eq(a: &Expression, b: &Expression) -> bool {
@@ -4950,6 +4950,7 @@ impl Simulator {
                                 | I::TimeRead(..)
                                 | I::RealMath(..)
                                 | I::NbaAssignDelayedReg(..)
+                                | I::FormatWrite(..)
                                 | I::LoadDynElem(..)
                                 | I::QueuePop(..)
                                 | I::StoreDynElem(..)
@@ -6734,6 +6735,7 @@ impl Simulator {
                             | RIns::TimeRead(..)
                             | RIns::RealMath(..)
                             | RIns::NbaAssignDelayedReg(..)
+                            | RIns::FormatWrite(..)
                             | RIns::LoadDynElem(..)
                             | RIns::QueuePop(..)
                             | RIns::StoreDynElem(..)

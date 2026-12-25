@@ -208,6 +208,7 @@ impl Simulator {
             fails: 0,
             resumes: 0,
             skip_until: 0,
+            scope_free: None,
         }))
     }
 
@@ -344,7 +345,7 @@ impl Simulator {
 
     pub(in crate::compiler::simulator) fn run_proc_fsm_inner(&mut self, pid: usize) {
         self.current_pid = pid;
-        if self.delay_pids.remove(&pid).is_none() {
+        if self.delay_pids.is_empty() || self.delay_pids.remove(&pid).is_none() {
             self.flush_deferred_asserts(pid);
         } else if !self.sva_proc_pending.is_empty() {
             self.sva_proc_pending.retain(|p| p.1 != pid);
@@ -382,7 +383,7 @@ impl Simulator {
                     .copied()
                     .unwrap_or((self.module.timeunit_exp, self.module.timeprecision_exp))
             };
-            prec_exp - Self::secs_to_exp(self.tick_s)
+            prec_exp - self.tick_exp()
         });
         self.fsm_precision_diff = pd;
         // Roadmap step 13: the native form suspends by RETURNING — no VM
@@ -465,25 +466,58 @@ impl Simulator {
             self.settle_combinatorial();
             return;
         }
+        self.run_proc_fsm_loop(pid, f, saved_fsm_regs, saved_hint, FsmLoopEntry::Start, 0);
+    }
+
+    /// The passes of a process FSM activation, from its first segment to
+    /// its next suspension (or the end of an `initial` body), and the
+    /// activation's epilogue: the register frame `saved_fsm_regs` returns,
+    /// the name hint goes back to `saved_hint`, the FSM is reinserted and
+    /// the writes settle. `entry` says how much of the first pass has run
+    /// already (`try_resume_proc_fsm_lean`). Inlined into both callers, so
+    /// the general path's activation keeps its single body.
+    #[inline(always)]
+    pub(in crate::compiler::simulator) fn run_proc_fsm_loop(
+        &mut self,
+        pid: usize,
+        mut f: Box<ProcFsm>,
+        saved_fsm_regs: Option<super::class_state::VmFrameToken>,
+        saved_hint: Option<String>,
+        mut entry: FsmLoopEntry,
+        mut passes: u32,
+    ) {
         // An `always` body that completes without suspending restarts at
         // pc 0; the guard bounds a wait-free pass count so a body whose
         // waits are all branched around cannot livelock the scheduler.
-        let mut passes = 0u32;
         loop {
-            self.fsm_start_pc = f.pc;
-            self.fsm_suspend = None;
-            if self.profile_report {
-                self.prof_cur.store(
-                    crate::compiler::prof_sampler::KIND_PROC | pid as u64,
-                    std::sync::atomic::Ordering::Relaxed,
-                );
-            }
-            self.cur_fsm_writes = f.writes.clone();
-            if !self.run_proc_fsm_ts_segment(&mut f) {
-                self.exec_insns(&f.compiled.instructions);
-                if let Some(ts) = f.ts.as_mut() {
-                    ts.valid = false;
+            match std::mem::replace(&mut entry, FsmLoopEntry::Start) {
+                FsmLoopEntry::Start => {
+                    self.fsm_start_pc = f.pc;
+                    self.fsm_suspend = None;
+                    if self.profile_report {
+                        self.prof_cur.store(
+                            crate::compiler::prof_sampler::KIND_PROC | pid as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                    self.cur_fsm_writes = f.writes.clone();
+                    if !self.run_proc_fsm_ts_segment(&mut f) {
+                        self.exec_insns(&f.compiled.instructions);
+                        if let Some(ts) = f.ts.as_mut() {
+                            ts.valid = false;
+                        }
+                    }
                 }
+                // The two-state segment of this pass bailed: the VM runs it.
+                FsmLoopEntry::AfterTsBail => {
+                    self.exec_insns(&f.compiled.instructions);
+                    if let Some(ts) = f.ts.as_mut() {
+                        ts.valid = false;
+                    }
+                }
+                // The two-state segment of this pass ran; `fsm_suspend`
+                // holds its suspension, if any.
+                FsmLoopEntry::AfterTsSegment => {}
             }
             if self.profile_report {
                 self.prof_cur.store(
@@ -564,8 +598,278 @@ impl Simulator {
         self.proc_fsm.insert(pid, f);
         // The comb entries this process's writes trigger run in this settle;
         // the write set stays visible to `note_comb_ran_in_process` until then.
-        self.settle_combinatorial();
+        // A settle with nothing to evaluate only counts its phase and
+        // consumes the dirty marks (`settle_is_trivial`), as the lean
+        // resume's epilogue takes it.
+        if self.lean_resume_cfg && self.settle_is_trivial() {
+            self.settle_trivially();
+        } else {
+            self.settle_combinatorial();
+        }
         self.cur_fsm_writes = None;
+    }
+
+    /// Whether pid `pid` carries none of the per-process continuation marks
+    /// `run_scheduled_process_inner` consumes: a trampolined or same-time
+    /// continuation, a delay resume (§16.4.2 flush points), or a kill
+    /// (§9.6.2).
+    #[inline]
+    fn proc_fsm_lean_unmarked(&self, pid: usize) -> bool {
+        (self.trampolined_pids.is_empty() || !self.trampolined_pids.contains(&pid))
+            && (self.cont_pids.is_empty() || !self.cont_pids.contains(&pid))
+            && (self.delay_pids.is_empty() || !self.delay_pids.contains_key(&pid))
+            && (self.delay_resumed.is_empty() || !self.delay_resumed.contains(&pid))
+            && !self.killed_pids.contains(&pid)
+    }
+
+    /// Whether the wrappers a scheduled process FSM runs under
+    /// (`run_scheduled_process`, `run_scheduled_process_inner`,
+    /// `run_proc_fsm_inner`) have nothing to do for a top-level wake beyond
+    /// what `try_resume_proc_fsm_lean` does: no program process (§24.3), no
+    /// parked `%m` chain, no deferred report or
+    /// pending procedural assertion to flush (§16.4.2), and an empty
+    /// process context.
+    #[inline]
+    fn proc_fsm_lean_idle(&self) -> bool {
+        self.proc_depth == 0
+            && !self.profile_report
+            && self.program_pids.is_empty()
+            && self.process_m_scope.is_empty()
+            && self.m_scope_stack.is_empty()
+            && self.deferred_asserts.is_empty()
+            && self.pending_unique_violations.is_empty()
+            && self.sva_proc_pending.is_empty()
+            && self.cur_fsm_writes.is_none()
+            && self.process_context_is_default()
+    }
+
+    /// Install the name scope `run_scheduled_process_inner` gives process
+    /// `pid` (its `%m` hint and `current_scope`), returning the caller's.
+    fn lean_enter_scope(&mut self, pid: usize) -> (Option<String>, String) {
+        let outer_hint = self.name_resolve_hint.borrow_mut().take();
+        let outer_scope = self.current_scope.clone();
+        if let Some(scope) = self.process_scope_hint.get(&pid) {
+            let hint = Self::pooled_string(&mut self.hint_string_pool, scope);
+            *self.name_resolve_hint.borrow_mut() = Some(hint);
+            self.current_scope.clone_from(scope);
+        } else {
+            self.current_scope.clear();
+        }
+        (outer_hint, outer_scope)
+    }
+
+    /// `run_scheduled_process`'s exit for a process FSM run under
+    /// `lean_enter_scope`: the caller's name scope returns, the context is
+    /// reset if the run left one, and the deferred comb re-runs and timing
+    /// roles drain; a `%m` chain the run left behind parks with the pid.
+    fn lean_leave_scope(
+        &mut self,
+        pid: usize,
+        saved: (Option<String>, String),
+        saved_auto_len: usize,
+        fallbacks_before: u64,
+        saved_in_edge_block: bool,
+    ) {
+        let (outer_hint, outer_scope) = saved;
+        if !self.process_context_is_default() {
+            self.restore_process_context(ProcessContext::default());
+        }
+        self.auto_loop_vars.truncate(saved_auto_len);
+        let mine = self.name_resolve_hint.replace(outer_hint);
+        Self::recycle_string(&mut self.hint_string_pool, mine);
+        self.prof_fallback_insns = fallbacks_before;
+        self.proc_depth -= 1;
+        self.in_edge_block = saved_in_edge_block;
+        self.drain_deferred_comb();
+        self.drain_timing_pending();
+        self.current_scope = outer_scope;
+        let mine = std::mem::take(&mut self.m_scope_stack);
+        if !mine.is_empty() {
+            self.process_m_scope.insert(pid, mine);
+        }
+    }
+
+    /// §4.4.2, §9.4.1: resume a process FSM the timing wheel woke at the
+    /// top level of the Active region, doing exactly what
+    /// `run_scheduled_process` does for it, minus the steps that are idle
+    /// for this wake (`proc_fsm_lean_idle`). On the common outcome (the
+    /// two-state segment runs to a later `#delay` and its writes leave the
+    /// settle nothing to evaluate) nothing reads the process's name scope,
+    /// so it is not installed. Any other outcome installs the scope at the
+    /// point the general path has it installed and finishes through
+    /// `run_proc_fsm_loop`, so the order of every observable step is the
+    /// general path's.
+    ///
+    /// None: not taken, nothing changed. Some(true): the process is
+    /// suspended in the timing wheel. Some(false): it ran; the caller
+    /// checks whether it is still suspended.
+    #[inline]
+    pub(in crate::compiler::simulator) fn try_resume_proc_fsm_lean(
+        &mut self,
+        pid: usize,
+        stmts: &ProcCont,
+    ) -> Option<bool> {
+        if !self.lean_resume_cfg
+            || !stmts.is_empty()
+            || stmts.pending_intra.is_some()
+            || is_intra_nba_pid(pid)
+            || self.lean_ineligible.contains(&pid)
+        {
+            return None;
+        }
+        self.resume_proc_fsm_lean(pid)
+    }
+
+    /// `try_resume_proc_fsm_lean` past its per-pid checks; kept out of line
+    /// so the Active loop around its call site keeps its code.
+    #[inline(never)]
+    fn resume_proc_fsm_lean(&mut self, pid: usize) -> Option<bool> {
+        if self.proc_depth != 0 {
+            return None;
+        }
+        // A pid's shape is fixed: whether it is a process FSM with a
+        // two-state form free of statement fallbacks (which read the
+        // process scope) and no native body. Asked once per pid.
+        if !self.lean_shape_ok.contains(&pid) {
+            let ok = (self.fast_delay_always.is_empty()
+                || !self.fast_delay_always.contains_key(&pid))
+                && self.proc_fsm.get_mut(&pid).is_some_and(|f| {
+                    #[cfg(feature = "jit")]
+                    if f.native.is_some() {
+                        return false;
+                    }
+                    f.ts.as_mut().is_some_and(|ts| {
+                        *ts.scope_free.get_or_insert_with(|| {
+                            !ts.block
+                                .insns
+                                .iter()
+                                .any(|i| matches!(i, super::bytecode::TsInsn::Fallback(_)))
+                        })
+                    })
+                });
+            if !ok {
+                self.lean_ineligible.insert(pid);
+                return None;
+            }
+            self.lean_shape_ok.insert(pid);
+        }
+        if !self.proc_fsm_lean_idle() || !self.proc_fsm_lean_unmarked(pid) {
+            return None;
+        }
+        let mut f = self.proc_fsm.remove(&pid)?;
+        // The first activation resolves the precision under the process
+        // scope.
+        let pd = f.precision_diff;
+        let Some(pd) = pd else {
+            self.proc_fsm.insert(pid, f);
+            return None;
+        };
+        // `stall_pid_tripped` below the limit: count the activation. At
+        // the limit its progress check reads the process state, so the
+        // general path takes the wake.
+        if self.stall_limit > 0 {
+            let hits = self.stall_pid_hits.entry(pid).or_insert(0);
+            if *hits >= self.stall_limit {
+                self.proc_fsm.insert(pid, f);
+                return None;
+            }
+            *hits += 1;
+        }
+        // run_scheduled_process / _inner / run_proc_fsm / _inner, in order.
+        let saved_in_edge_block = std::mem::replace(&mut self.in_edge_block, false);
+        self.proc_depth += 1;
+        self.break_flag = false;
+        self.return_flag = false;
+        self.continue_flag = false;
+        self.parked_from_exec = false;
+        self.disable_target = None;
+        self.disable_check_pending = false;
+        let saved_auto_len = self.auto_loop_vars.len();
+        self.m_block_scope.clear();
+        self.m_block_scope_id = u32::MAX;
+        self.m_block_active = false;
+        let fallbacks_before = self.prof_fallback_insns;
+        self.current_pid = pid;
+        let n = f.compiled.num_regs as usize;
+        if f.regs.len() < n {
+            f.regs.resize(n, Value::zero(1));
+        }
+        let saved_fsm_regs = self.vm_regs.push_vec_frame(&mut f.regs);
+        self.fsm_precision_diff = pd;
+        self.fsm_start_pc = f.pc;
+        self.fsm_suspend = None;
+        let mut ran = self.run_proc_fsm_ts_segment(&mut f);
+        // An `always` body that ends without a wait starts over at pc 0,
+        // as a pass of `run_proc_fsm_loop` does.
+        let mut passes = 0u32;
+        while ran && self.fsm_suspend.is_none() && !self.finished && f.is_always && passes < 1000 {
+            f.pc = 0;
+            passes += 1;
+            self.fsm_start_pc = 0;
+            ran = self.run_proc_fsm_ts_segment(&mut f);
+        }
+        let delay = match self.fsm_suspend {
+            Some((npc, FsmWait::Delay(t))) if ran && t > 0 && !self.finished => Some((npc, t)),
+            _ => None,
+        };
+        if let Some((npc, t)) = delay {
+            self.fsm_suspend = None;
+            f.pc = npc;
+            self.event_queue
+                .schedule(self.time.saturating_add(t), pid, ProcCont::empty());
+            self.vm_regs.pop_vec_frame(saved_fsm_regs, &mut f.regs);
+            if self.settle_is_trivial() {
+                self.proc_fsm.insert(pid, f);
+                self.settle_trivially();
+                self.prof_fallback_insns = fallbacks_before;
+                self.proc_depth -= 1;
+                self.in_edge_block = saved_in_edge_block;
+                self.drain_deferred_comb();
+                self.drain_timing_pending();
+                return Some(true);
+            }
+            // The settle evaluates logic: under the process's scope and
+            // write set, as in `run_proc_fsm_loop`'s epilogue.
+            let saved = self.lean_enter_scope(pid);
+            self.cur_fsm_writes = f.writes.clone();
+            self.proc_fsm.insert(pid, f);
+            self.settle_combinatorial();
+            self.cur_fsm_writes = None;
+            self.lean_leave_scope(
+                pid,
+                saved,
+                saved_auto_len,
+                fallbacks_before,
+                saved_in_edge_block,
+            );
+            return Some(true);
+        }
+        // Everything else (a VM re-run, an event wait, `#0`, the end of the
+        // body, `$finish`) continues on the general path from here, with
+        // the scope it would have installed.
+        let saved = self.lean_enter_scope(pid);
+        let saved_hint = self.name_resolve_hint.borrow_mut().take();
+        if !f.scope.is_empty() {
+            let hint = Self::pooled_string(&mut self.hint_string_pool, &f.scope);
+            *self.name_resolve_hint.borrow_mut() = Some(hint);
+        } else {
+            *self.name_resolve_hint.borrow_mut() = saved_hint.clone();
+        }
+        self.cur_fsm_writes = f.writes.clone();
+        let entry = if ran {
+            FsmLoopEntry::AfterTsSegment
+        } else {
+            FsmLoopEntry::AfterTsBail
+        };
+        self.run_proc_fsm_loop(pid, f, saved_fsm_regs, saved_hint, entry, passes);
+        self.lean_leave_scope(
+            pid,
+            saved,
+            saved_auto_len,
+            fallbacks_before,
+            saved_in_edge_block,
+        );
+        Some(false)
     }
 
     pub(in crate::compiler::simulator) fn run_fast_delay_always(&mut self, pid: usize) {
@@ -621,7 +925,7 @@ impl Simulator {
 
         let precision_diff = *fast.delay_precision_diff.get_or_insert_with(|| {
             let (_, prec_exp) = self.current_timescale_exp();
-            prec_exp - Self::secs_to_exp(self.tick_s)
+            prec_exp - self.tick_exp()
         });
         let delay = if let Some((compiled, result_reg)) = &fast.compiled_delay {
             let saved_len = self.vm_regs.len();

@@ -642,7 +642,17 @@ impl Simulator {
     /// Toggle the generators due now — with `ready_only`, only those whose
     /// FIFO rank (`ClockGen::ahead`) has been reached. Returns whether a due
     /// generator was left for later in this slot.
+    #[inline]
     pub(super) fn fire_due_clocks(&mut self, ready_only: bool) -> bool {
+        // Idle: the body below would return at once.
+        if self.finished || (self.clock_generators.is_empty() && self.cg_tree_roots_buf.is_empty()) {
+            return false;
+        }
+        self.fire_due_clocks_slow(ready_only)
+    }
+
+    #[inline(never)]
+    fn fire_due_clocks_slow(&mut self, ready_only: bool) -> bool {
         if self.finished {
             return false;
         }
@@ -1560,6 +1570,141 @@ impl Simulator {
             && setup
                 .iter()
                 .all(|st| Self::count_timing_controls(st) == 0 && self.stmt_is_plain_stimulus(st))
+    }
+
+    /// §9.2.2.1, §12.7: an initial body of plain-stimulus statements with
+    /// no `@` wait anywhere, at least one of them a loop around `#` waits
+    /// that writes a real variable (`repeat (n) begin #d x =
+    /// $bitstoreal(v[k]); ... end`): a replay of timed real-valued
+    /// stimulus, the delay loop that ends. A delay sequence without such a
+    /// loop (a reset script, an ordering probe, an integral clock or data
+    /// sequence) keeps the AST path its pinned traces rely on.
+    pub(super) fn stmts_hold_delay_loops(&self, stmts: &[Statement], scope: &str) -> bool {
+        stmts.iter().any(|st| self.stmt_holds_real_delay_loop(st, scope))
+            && stmts
+                .iter()
+                .all(|st| !Self::stmt_contains_event_control(st) && self.stmt_is_plain_stimulus(st))
+    }
+
+    /// `stmt_holds_delay_loop`, for a delay loop that assigns a real
+    /// variable of `scope` somewhere in its body.
+    fn stmt_holds_real_delay_loop(&self, stmt: &Statement, scope: &str) -> bool {
+        match &stmt.kind {
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body } => {
+                (self.stmt_is_delay_loop(stmt) && self.stmt_writes_real(body, scope))
+                    || self.stmt_holds_real_delay_loop(body, scope)
+            }
+            StatementKind::SeqBlock { name: None, stmts } => {
+                stmts.iter().any(|s| self.stmt_holds_real_delay_loop(s, scope))
+            }
+            StatementKind::TimingControl { stmt: body, .. } => {
+                self.stmt_holds_real_delay_loop(body, scope)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_holds_real_delay_loop(then_stmt, scope)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_holds_real_delay_loop(e, scope))
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .any(|it| self.stmt_holds_real_delay_loop(&it.stmt, scope)),
+            _ => false,
+        }
+    }
+
+    /// Does `stmt` (at any statement nesting) blocking-assign a plain name
+    /// that is a real variable of `scope`?
+    fn stmt_writes_real(&self, stmt: &Statement, scope: &str) -> bool {
+        match &stmt.kind {
+            StatementKind::BlockingAssign { lvalue, .. } => {
+                let ExprKind::Ident(h) = &lvalue.kind else {
+                    return false;
+                };
+                if h.path.iter().any(|seg| !seg.selects.is_empty()) {
+                    return false;
+                }
+                let raw = h
+                    .path
+                    .iter()
+                    .map(|seg| seg.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let scoped = (!scope.is_empty()).then(|| format!("{scope}.{raw}"));
+                scoped
+                    .as_deref()
+                    .and_then(|n| self.signal_name_to_id.get(n))
+                    .or_else(|| self.signal_name_to_id.get(raw.as_str()))
+                    .is_some_and(|&id| self.signal_real.get(id).copied().unwrap_or(false))
+            }
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().any(|s| self.stmt_writes_real(s, scope))
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_writes_real(then_stmt, scope)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_writes_real(e, scope))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| self.stmt_writes_real(&it.stmt, scope))
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::TimingControl { stmt: body, .. } => {
+                self.stmt_writes_real(body, scope)
+            }
+            _ => false,
+        }
+    }
+
+    /// §4.5: whether a write by an AST process can be seen by an evaluator
+    /// before the process's next statement: a gate, UDP, timing check or
+    /// net delay settles inside the writing statement
+    /// (`settle_after_proc_write`, or every evaluator under
+    /// `XEZIM_EAGER_PROC_SETTLE=1`), where a process FSM's writes settle
+    /// when it suspends. Continuous assignments and always blocks wait for
+    /// the suspension on both paths. A design with any such evaluator keeps
+    /// its timed-replay initial bodies (`stmts_hold_delay_loops`) on the
+    /// AST path, so a glitch through a gate stays observable as before.
+    pub(super) fn proc_writes_settle_eagerly(&self) -> bool {
+        if self.has_udp || std::env::var("XEZIM_EAGER_PROC_SETTLE").ok().as_deref() == Some("1") {
+            return true;
+        }
+        let deferred = |e: &CombEntry| {
+            matches!(
+                e.item,
+                CombItem::Noop
+                    | CombItem::ContAssign { .. }
+                    | CombItem::CompiledContAssign { .. }
+                    | CombItem::DirectCopy { .. }
+                    | CombItem::FastDirectCopy { .. }
+                    | CombItem::FastDirectFanout { .. }
+                    | CombItem::BulkArrayCopy { .. }
+                    | CombItem::FusedBufFanout { .. }
+                    | CombItem::FusedAndFanout { .. }
+                    | CombItem::AlwaysBlock { .. }
+                    | CombItem::CompiledAlwaysBlock { .. }
+            ) || self.gate_entry_is_assign_origin(e)
+        };
+        // Entries held until every process starts (`comb_time0_held`) are
+        // continuous assignments and always blocks only.
+        !self.comb_entries.iter().all(deferred)
     }
 
     /// Bare names of task enables in `stmt`, at any statement nesting: a
@@ -3067,6 +3212,11 @@ impl Simulator {
                 delayed_nba = true;
                 return false;
             }
+            // `fd = $fopen(...)` to a module variable: the interpreter runs
+            // it as the AST path does, and it names no compiled local.
+            if payload.2.is_empty() && Self::fallback_opens_file(&payload.0) {
+                return false;
+            }
             if Self::fallback_system_task(&payload.0).is_none() {
                 if dbg {
                     eprintln!(
@@ -3151,11 +3301,17 @@ impl Simulator {
         );
         if dbg || sim_debug_enabled() {
             eprintln!(
-                "[PROC-FSM] registered pid {} scope '{}' ({} insns, {} waits)",
+                "[PROC-FSM] registered pid {} scope '{}' ({} insns, {} waits, {} statement fallbacks)",
                 pid,
                 scope,
                 self.proc_fsm[&pid].compiled.instructions.len(),
-                self.proc_fsm[&pid].waits.len()
+                self.proc_fsm[&pid].waits.len(),
+                self.proc_fsm[&pid]
+                    .compiled
+                    .instructions
+                    .iter()
+                    .filter(|i| matches!(i, Insn::StmtFallback(..)))
+                    .count()
             );
         }
         self.event_queue.schedule(0, pid, Vec::new().into());

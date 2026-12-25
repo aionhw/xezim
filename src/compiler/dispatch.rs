@@ -201,7 +201,8 @@ impl Opcode {
             Insn::EvalExprFallback(..)
             | Insn::QueuePop(..)
             | Insn::StoreDynElem(..)
-            | Insn::TimeRead(..) => Self::StmtFallback,
+            | Insn::TimeRead(..)
+            | Insn::FormatWrite(..) => Self::StmtFallback,
             // Census classes only: a real math call is counted with `Pow`
             // (the other real-valued arithmetic opcode) and a delayed NBA
             // with `NbaAssign`; `insn_opcode_name` names them exactly.

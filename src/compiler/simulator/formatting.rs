@@ -71,12 +71,77 @@ impl Simulator {
     /// `parse_format_template` admits — each arm calls the SAME value-level
     /// cores the AST spec arms call.
     pub(super) fn exec_format(f: &super::bytecode::FormatData, regs: &[Value]) -> Value {
+        Value::from_string(&Self::exec_format_text(f, regs))
+    }
+
+    /// The text `exec_format` fills in.
+    pub(super) fn exec_format_text(f: &super::bytecode::FormatData, regs: &[Value]) -> String {
         use super::bytecode::FmtSeg;
         let mut out = String::new();
         let mut ai = 0usize;
         for seg in &f.segs {
             match seg {
                 FmtSeg::Lit(t) => out.push_str(t),
+                // §21.2.1.2: the AST formatter's real arm — the same cores
+                // and the same field rule (zeros after the sign; spaces
+                // only for infinity and NaN, as C does).
+                FmtSeg::Real {
+                    spec,
+                    width,
+                    left,
+                    zero,
+                    plus,
+                    precision,
+                } => {
+                    let x = regs[f.args[ai] as usize].to_f64();
+                    ai += 1;
+                    let upper = matches!(spec, 'F' | 'G' | 'E');
+                    let prec = precision.map_or(6, |p| p as usize);
+                    let w = width.map_or(0, |n| n as usize);
+                    // The common field: finite, no `+`, no wider than the
+                    // text — written straight into the output.
+                    if x.is_finite() && !*plus && w == 0 {
+                        match spec {
+                            'f' | 'F' => {
+                                use std::fmt::Write as _;
+                                let _ = write!(out, "{:.*}", prec, x);
+                            }
+                            'g' | 'G' => Self::push_format_g(&mut out, x, prec, upper),
+                            _ => Self::push_c_style_exp(&mut out, x, prec, upper),
+                        }
+                        continue;
+                    }
+                    let mut core = Self::nonfinite_float(x, upper).unwrap_or_else(|| match spec {
+                        'f' | 'F' => format!("{:.*}", prec, x),
+                        'g' | 'G' => Self::format_g(x, prec, upper),
+                        _ => Self::c_style_exp(x, prec, upper),
+                    });
+                    if *plus && !core.starts_with('-') {
+                        core.insert(0, '+');
+                    }
+                    let core_w = core.chars().count();
+                    if core_w >= w {
+                        out.push_str(&core);
+                    } else if *left {
+                        out.push_str(&core);
+                        out.extend(std::iter::repeat_n(' ', w - core_w));
+                    } else if *zero && x.is_finite() {
+                        match core.chars().next() {
+                            Some(sign @ ('-' | '+')) => {
+                                out.push(sign);
+                                out.extend(std::iter::repeat_n('0', w - core_w));
+                                out.push_str(&core[1..]);
+                            }
+                            _ => {
+                                out.extend(std::iter::repeat_n('0', w - core_w));
+                                out.push_str(&core);
+                            }
+                        }
+                    } else {
+                        out.extend(std::iter::repeat_n(' ', w - core_w));
+                        out.push_str(&core);
+                    }
+                }
                 FmtSeg::Spec {
                     spec,
                     width,
@@ -232,7 +297,7 @@ impl Simulator {
                 }
             }
         }
-        Value::from_string(&out)
+        out
     }
 
     pub(super) fn dec_default_width(bits: u32, signed: bool) -> usize {
@@ -311,23 +376,60 @@ impl Simulator {
     /// C-printf-style scientific notation: `1.0e+02` — sign always present,
     /// at least two exponent digits (Rust's `{:e}` writes `1.0e2`).
     pub(super) fn c_style_exp(x: f64, prec: usize, upper: bool) -> String {
-        let s = format!("{:.*e}", prec, x);
-        let Some(pos) = s.find(['e', 'E']) else {
-            return s;
+        let mut out = String::new();
+        Self::push_c_style_exp(&mut out, x, prec, upper);
+        out
+    }
+
+    /// `c_style_exp` appended to `out`.
+    pub(super) fn push_c_style_exp(out: &mut String, x: f64, prec: usize, upper: bool) {
+        use std::fmt::Write as _;
+        let start = out.len();
+        let _ = write!(out, "{:.*e}", prec, x);
+        Self::c_exponent_in_place(out, start, upper);
+    }
+
+    /// Rewrite the exponent of the `{:e}` text at `out[start..]` (`e2`,
+    /// `e-7`) in C's form (`e+02`, `e-07`, `E` when `upper`).
+    fn c_exponent_in_place(out: &mut String, start: usize, upper: bool) {
+        let Some(rel) = out[start..].find(['e', 'E']) else {
+            return;
         };
-        let (mantissa, exp) = s.split_at(pos);
-        let exp = &exp[1..];
+        let pos = start + rel;
+        let mut digits = [0u8; 8];
+        let mut n = 0usize;
+        let mut neg = false;
+        for (i, b) in out.as_bytes()[pos + 1..].iter().enumerate() {
+            match b {
+                b'-' if i == 0 => neg = true,
+                b'+' if i == 0 => {}
+                _ if n < digits.len() => {
+                    digits[n] = *b;
+                    n += 1;
+                }
+                _ => return Self::c_exponent_in_place_slow(out, pos, upper),
+            }
+        }
+        out.truncate(pos);
+        out.push(if upper { 'E' } else { 'e' });
+        out.push(if neg { '-' } else { '+' });
+        if n < 2 {
+            out.push('0');
+        }
+        // The exponent is ASCII digits (`{:e}` writes nothing else there).
+        out.push_str(std::str::from_utf8(&digits[..n]).unwrap_or(""));
+    }
+
+    /// `c_exponent_in_place` for an exponent too long for its buffer.
+    fn c_exponent_in_place_slow(out: &mut String, pos: usize, upper: bool) {
+        let exp = out[pos + 1..].to_string();
         let (sign, digits) = match exp.strip_prefix('-') {
             Some(d) => ('-', d),
             None => ('+', exp.trim_start_matches('+')),
         };
-        format!(
-            "{}{}{}{:0>2}",
-            mantissa,
-            if upper { 'E' } else { 'e' },
-            sign,
-            digits
-        )
+        let fixed = format!("{}{}{:0>2}", if upper { 'E' } else { 'e' }, sign, digits);
+        out.truncate(pos);
+        out.push_str(&fixed);
     }
 
     /// §21.2.1.2–3: trim leading zero digits, preserving each x/z digit.
@@ -350,42 +452,100 @@ impl Simulator {
     /// otherwise `%f`; strip trailing zeros. Precision = significant digits
     /// (default 6).
     pub(super) fn format_g(x: f64, prec: usize, upper: bool) -> String {
+        let mut out = String::new();
+        Self::push_format_g(&mut out, x, prec, upper);
+        out
+    }
+
+    /// `format_g` appended to `out`.
+    ///
+    /// C `%g` decides %f-vs-%e on the exponent of the value ROUNDED to p
+    /// significant digits, not the raw value. Deriving the exponent from
+    /// `log10().floor()` picks wrongly at rounding boundaries (999999.5
+    /// rounds to 1e6 -> exponent 6, so C uses %e) and suffers float error
+    /// on exact powers of 10. Formatting via %e at precision p-1 performs
+    /// the rounding; its printed exponent is the post-rounding decimal
+    /// exponent, which is exactly what C's choice is based on. Its p
+    /// digits are also the digits of either form: the %e form is that
+    /// text, and the %f form (`p - 1 - exp` decimals, whose last place is
+    /// the %e text's last place) places the same correctly rounded digits
+    /// around the point, so the value is converted once.
+    pub(super) fn push_format_g(out: &mut String, x: f64, prec: usize, upper: bool) {
+        use std::fmt::Write as _;
         if x == 0.0 {
-            return if x.is_sign_negative() { "-0" } else { "0" }.to_string();
+            out.push_str(if x.is_sign_negative() { "-0" } else { "0" });
+            return;
         }
         let p = prec.max(1);
-        // C `%g` decides %f-vs-%e on the exponent of the value ROUNDED to p
-        // significant digits, not the raw value. Deriving the exponent from
-        // `log10().floor()` picks wrongly at rounding boundaries (999999.5
-        // rounds to 1e6 -> exponent 6, so C uses %e) and suffers float error
-        // on exact powers of 10. Formatting via %e at precision p-1 performs
-        // the rounding for us; its printed exponent is the post-rounding
-        // decimal exponent, which is exactly what C's choice is based on.
-        let exp: i32 = format!("{:.*e}", p - 1, x)
-            .split(['e', 'E'])
-            .nth(1)
-            .and_then(|s| s.parse().ok())
-            .unwrap_or(0);
-        let raw = if exp < -4 || exp >= p as i32 {
-            Self::c_style_exp(x, p.saturating_sub(1), upper)
-        } else {
-            let decimals = (p as i32 - 1 - exp).max(0) as usize;
-            format!("{:.*}", decimals, x)
+        let start = out.len();
+        let _ = write!(out, "{:.*e}", p - 1, x);
+        let Some(epos) = out[start..].find('e').map(|r| start + r) else {
+            // Not finite: no exponent to decide on (callers print these
+            // through `nonfinite_float` first).
+            return;
         };
-        // Remove trailing zeros from the mantissa (C %g behavior).
-        // Works for both plain and exponential forms.
-        if let Some(ei) = raw.find(['e', 'E']) {
-            let (mant, exp) = raw.split_at(ei);
-            let mant = if mant.contains('.') {
-                mant.trim_end_matches('0').trim_end_matches('.')
+        let exp: i32 = out[epos + 1..].parse().unwrap_or(0);
+        if exp < -4 || exp >= p as i32 {
+            // %e: the mantissa without trailing zeros, C's exponent.
+            let mant_end = if out[start..epos].contains('.') {
+                let t = out[start..epos]
+                    .trim_end_matches('0')
+                    .trim_end_matches('.')
+                    .len();
+                start + t
             } else {
-                mant
+                epos
             };
-            format!("{}{}", mant, exp)
-        } else if raw.contains('.') {
-            raw.trim_end_matches('0').trim_end_matches('.').to_string()
+            out.replace_range(mant_end..epos, "");
+            Self::c_exponent_in_place(out, mant_end, upper);
+            return;
+        }
+        // %f: the p digits around the point, without trailing zeros.
+        let mut digits = [0u8; 32];
+        let mut n = 0usize;
+        let neg = out.as_bytes()[start] == b'-';
+        if p > digits.len() {
+            out.truncate(start);
+            let decimals = (p as i32 - 1 - exp).max(0) as usize;
+            let raw = format!("{:.*}", decimals, x);
+            if raw.contains('.') {
+                out.push_str(raw.trim_end_matches('0').trim_end_matches('.'));
+            } else {
+                out.push_str(&raw);
+            }
+            return;
+        }
+        for &b in out.as_bytes()[start..epos].iter() {
+            if b.is_ascii_digit() {
+                digits[n] = b;
+                n += 1;
+            }
+        }
+        out.truncate(start);
+        if neg {
+            out.push('-');
+        }
+        // Trailing zeros of the fraction go; the integer part keeps its own.
+        let int_len = if exp >= 0 { exp as usize + 1 } else { 0 };
+        let mut last = n;
+        while last > int_len && digits[last - 1] == b'0' {
+            last -= 1;
+        }
+        fn ascii(d: &[u8]) -> &str {
+            std::str::from_utf8(d).unwrap_or("")
+        }
+        if exp >= 0 {
+            out.push_str(ascii(&digits[..int_len]));
+            if last > int_len {
+                out.push('.');
+                out.push_str(ascii(&digits[int_len..last]));
+            }
         } else {
-            raw
+            out.push_str("0.");
+            for _ in 0..(-exp - 1) {
+                out.push('0');
+            }
+            out.push_str(ascii(&digits[..last]));
         }
     }
 
@@ -1878,5 +2038,146 @@ mod combine_strength_tests {
             Simulator::combine_strength((3, 1), (0, 5), None),
             combine_strength_ref((3, 1), (0, 5), None)
         );
+    }
+}
+
+#[cfg(test)]
+mod real_format_tests {
+    use super::Simulator;
+
+    /// The `%e` core as it was written before it formatted in place.
+    fn c_style_exp_ref(x: f64, prec: usize, upper: bool) -> String {
+        let s = format!("{:.*e}", prec, x);
+        let Some(pos) = s.find(['e', 'E']) else {
+            return s;
+        };
+        let (mantissa, exp) = s.split_at(pos);
+        let exp = &exp[1..];
+        let (sign, digits) = match exp.strip_prefix('-') {
+            Some(d) => ('-', d),
+            None => ('+', exp.trim_start_matches('+')),
+        };
+        format!(
+            "{}{}{}{:0>2}",
+            mantissa,
+            if upper { 'E' } else { 'e' },
+            sign,
+            digits
+        )
+    }
+
+    /// The `%g` core as it was written before it converted the value once.
+    fn format_g_ref(x: f64, prec: usize, upper: bool) -> String {
+        if x == 0.0 {
+            return if x.is_sign_negative() { "-0" } else { "0" }.to_string();
+        }
+        let p = prec.max(1);
+        let exp: i32 = format!("{:.*e}", p - 1, x)
+            .split(['e', 'E'])
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let raw = if exp < -4 || exp >= p as i32 {
+            c_style_exp_ref(x, p.saturating_sub(1), upper)
+        } else {
+            let decimals = (p as i32 - 1 - exp).max(0) as usize;
+            format!("{:.*}", decimals, x)
+        };
+        if let Some(ei) = raw.find(['e', 'E']) {
+            let (mant, exp) = raw.split_at(ei);
+            let mant = if mant.contains('.') {
+                mant.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                mant
+            };
+            format!("{}{}", mant, exp)
+        } else if raw.contains('.') {
+            raw.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            raw
+        }
+    }
+
+    fn check(x: f64) {
+        for prec in [0usize, 1, 2, 3, 5, 6, 9, 12, 15, 16, 17, 20, 31, 32, 33, 40] {
+            for upper in [false, true] {
+                assert_eq!(
+                    Simulator::format_g(x, prec, upper),
+                    format_g_ref(x, prec, upper),
+                    "%{}.{}g of {:e} ({:#x})",
+                    if upper { "G" } else { "g" },
+                    prec,
+                    x,
+                    x.to_bits()
+                );
+                assert_eq!(
+                    Simulator::c_style_exp(x, prec, upper),
+                    c_style_exp_ref(x, prec, upper),
+                    "%.{}e of {:e}",
+                    prec,
+                    x
+                );
+            }
+        }
+    }
+
+    /// §21.2.1.1: `%g` and `%e` print what they printed before they were
+    /// rewritten to convert the value once and format in place: random bit
+    /// patterns, decimal-looking values, rounding boundaries, powers of
+    /// ten, the %f/%e switch points and subnormals.
+    #[test]
+    fn g_and_e_match_the_reference_cores() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for _ in 0..4_000 {
+            let x = f64::from_bits(next());
+            if x.is_finite() {
+                check(x);
+            }
+            let m = (next() % 2_000_001) as f64 - 1_000_000.0;
+            let e = (next() % 40) as i32 - 20;
+            check(m * 10f64.powi(e));
+            check(m / 7.0 * 10f64.powi(e));
+        }
+        for e in -310..=308 {
+            let t = 10f64.powi(e);
+            for x in [
+                t,
+                -t,
+                t * 0.999_999_5,
+                t * 9.999_995,
+                t * 9.999_999_5,
+                t * 0.5,
+                t * 1.5,
+            ] {
+                check(x);
+            }
+        }
+        for x in [
+            999_999.5,
+            99_999.95,
+            0.000_099_999_95,
+            0.000_1,
+            0.000_099_999_99,
+            1.0e-5,
+            123_456.0,
+            1.0e15,
+            0.125,
+            2.5,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE / 3.0,
+            5.0e-324,
+            f64::MAX,
+            -f64::MAX,
+            -0.0,
+            1.0 / 3.0,
+        ] {
+            check(x);
+        }
     }
 }

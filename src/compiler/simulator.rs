@@ -341,7 +341,8 @@ thread_local! {}
 // 31e9: a method result typed by a type parameter has the bound type's width (§8.25, §13.4.1).
 // §11.4.14.1: a stream operand naming an unpacked struct declines.
 // 31eb: static declaration initializers and deferred continuous assignments.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_31eb;
+// 3271: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath` (§20.5).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3271;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -441,6 +442,25 @@ macro_rules! sim_dbg_eprintln {
             eprintln!($($arg)*);
         }
     };
+}
+
+/// `Value::raw_bits` with the inline case read in place. The core method is
+/// a call into another crate on every use, and edge detection, the NBA commit,
+/// the two-state loads and stores and the write bookkeeping read the planes of
+/// a (nearly always inline) signal value once per access. Same result for
+/// every storage kind: the inline planes, else the core method.
+pub(crate) trait RawBitsInline {
+    fn raw_bits_fast(&self) -> (u64, u64);
+}
+
+impl RawBitsInline for Value {
+    #[inline(always)]
+    fn raw_bits_fast(&self) -> (u64, u64) {
+        match self.inline_planes() {
+            Some(planes) => planes,
+            None => self.raw_bits(),
+        }
+    }
 }
 
 /// Write `signal_table[id]` and update the parallel `signal_has_xz`
@@ -663,11 +683,13 @@ macro_rules! write_sig {
         {
             let __wsig_changed = $self.signal_table[__wsig_id] != __wsig_val;
             if __wsig_id < $self.signal_has_xz.len() {
-                $self.signal_has_xz[__wsig_id] = if __wsig_val.raw_bits().1 != 0 {
-                    1u8
-                } else {
-                    0u8
-                };
+                $self.signal_has_xz[__wsig_id] =
+                    if $crate::compiler::simulator::RawBitsInline::raw_bits_fast(&__wsig_val).1 != 0
+                    {
+                        1u8
+                    } else {
+                        0u8
+                    };
             }
             // JIT-redesign Stage 1 maintenance: keep signal_inline_bits in
             // sync with signal_table for the future JIT codegen path that
@@ -862,7 +884,8 @@ macro_rules! write_sig {
 // §7.4.1, §7.4.5, §11.6.1: a select into an element of a local array, or of an array of packed
 // arrays, takes the element's declared width and range.
 // §11.5.1, §12.7.1: loops with constant part-select stores compile with a register loop variable.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB134";
+// §20.5: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath`.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB171";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -2086,12 +2109,13 @@ pub struct Simulator {
     /// §4.9.4 ENTRIES: future-time NBA updates (`a <= #d v`). Kept
     /// SEPARATE from `delayed_updates` (gate/CA transport, an ACTIVE-region
     /// event at maturity): these commit in the target slot's NBA region,
-    /// after that slot's Active reads. ONE ordered map for whole writes and
+    /// after that slot's Active reads. ONE ordered queue for whole writes and
     /// partial/context writes (see `DelayedNba`) so the §4.6/§10.4.2
-    /// FIFO-of-scheduling order is the map's natural `(due_time, seq)`
+    /// FIFO-of-scheduling order is the queue's natural `(due_time, seq)`
     /// iteration order and `next_delayed_time`/`delayed_nba_due` are O(1)
     /// instead of linear scans of two disjoint `Vec`s (#1872 P2 item 2).
-    delayed_nba_map: std::collections::BTreeMap<(u64, u64), DelayedNba>,
+    /// See `DelayedNbaQueue`.
+    delayed_nba_map: DelayedNbaQueue,
     /// Monotonic schedule-order counter for NBA scheduling. Each NBA is
     /// stamped with the next value when it is scheduled so the NBA region
     /// can restore §4.6/§10.4.2 FIFO order across the unified delayed map
@@ -2757,6 +2781,17 @@ pub struct Simulator {
     /// `current_timescale_exp` (instances and their timescales are fixed
     /// after elaboration).
     timescale_exp_by_scope: RefCell<HashMap<String, (i32, i32)>>,
+    /// While an edge block that reads the timescale runs: the block and its
+    /// scope's timeunit / precision exponents (`edge_block_ts_exp`).
+    /// `current_timescale_exp` answers from it while the installed
+    /// `timescale_scope_override` is still that block's scope, so a compiled
+    /// `<= #d` or `$time` costs no scope-map probe per wake.
+    #[serde(skip)]
+    timescale_block_memo: Option<(usize, (i32, i32))>,
+    /// `secs_to_exp(tick_s)` and the `tick_s` bits it was computed from, so
+    /// a delay's precision difference costs no `log10` per evaluation.
+    #[serde(skip)]
+    tick_exp_cache: Cell<(u64, i32)>,
     /// Scopes resolved to their enclosing instance's module definition, for
     /// the profile (`[PROF] timescale_scope_walks`).
     timescale_scope_walks: Cell<u64>,
@@ -3217,6 +3252,19 @@ pub struct Simulator {
     /// `vec![false; blocks.len()]` to avoid ~10 K-byte alloc/drop on every
     /// settle iter (8938 iters × ~10 K blocks = 89 MB churn on c910 hello).
     edge_triggered_bitmap: Vec<bool>,
+    /// The fixed part of `small_edge_pass_ok`: no diagnostic or legacy
+    /// edge mode, `iff` guard or bit-select term is in use. Set when the
+    /// event loop starts.
+    edge_small_pass_cfg: bool,
+    /// `XEZIM_LEAN_RESUME` (default on): a process FSM the timing wheel
+    /// wakes may take `try_resume_proc_fsm_lean`, and a slot may take
+    /// `quiet_resume_tick`. Set when the event loop starts.
+    lean_resume_cfg: bool,
+    /// Pids `try_resume_proc_fsm_lean` never takes: not a process FSM, or
+    /// one with no scope-free two-state form or with a native body.
+    lean_ineligible: PidBitSet,
+    /// Pids whose shape `try_resume_proc_fsm_lean` has found it can take.
+    lean_shape_ok: PidBitSet,
     /// Reusable work buffers for `check_edges`; populated directly while
     /// walking fired edge signals so we do not scan the whole bitmap to
     /// discover triggered blocks.
@@ -3411,6 +3459,23 @@ pub struct Simulator {
     /// needs `name_resolve_hint` to be set for AST-exec). When false, the
     /// save/restore clone of the RefCell string can be skipped.
     edge_block_needs_hint: Vec<bool>,
+    /// Per edge block: compiled, and its only scope-dependent instructions
+    /// read the timescale (`TimeRead`, `NbaAssignDelayedReg`). Its
+    /// sequential dispatch installs `timescale_scope_override` alone, not
+    /// the activation scope, name-resolution hint and process context an
+    /// AST fallback needs (`edge_block_needs_hint` stays set for it).
+    edge_block_ts_only: Vec<bool>,
+    /// Per edge block: it has a timescale instruction (`TimeRead`,
+    /// `NbaAssignDelayedReg`); its dispatch installs `timescale_block_memo`.
+    edge_block_reads_timescale: Vec<bool>,
+    /// Per edge block, filled on its first dispatch: the timeunit / precision
+    /// exponents of its scope (§3.14.2), as `current_timescale_exp` gives
+    /// them with the block's `timescale_scope_override` installed.
+    edge_block_ts_exp: Vec<Option<(i32, i32)>>,
+    /// `run_triggered_edge_blocks`' choice of the serial executor for the
+    /// parallel-eligible blocks: the environment switches and the loaded
+    /// partition, fixed once the event loop starts (`None` before).
+    edge_parallel_disabled: Option<bool>,
     /// Per edge block: no fallback, no `Format`, compiled — the block can
     /// neither resolve a bare name nor print `%m`, so the per-firing scope
     /// bookkeeping in `exec_bytecode` (a String clone into
@@ -5753,6 +5818,15 @@ pub struct Simulator {
     sva_clock_slot_time: Option<u64>,
     /// True while `register_sampled_watches` pre-registers the sites.
     sampled_registering: bool,
+    /// Pids the lean resume does not take whose last slot at the head of
+    /// the queue `quiet_resume_tick` could not end early (a real-valued
+    /// loop driving a net with readers): such a slot goes straight to the
+    /// general path, as before, until `quiet_miss_skips` reaches its limit
+    /// and the set is cleared to look again. Scheduling never depends on
+    /// it, only which of two equivalent paths runs a slot. Declared last
+    /// so the fields before it keep their offsets.
+    quiet_miss: PidBitSet,
+    quiet_miss_skips: u64,
 }
 
 impl Drop for Simulator {

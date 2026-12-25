@@ -2192,6 +2192,14 @@ impl<'a> BytecodeCompiler<'a> {
                     self.push_stmt_fallback(stmt, "Expr_syscall_void", locals);
                     return true;
                 }
+                // §21.3.1: a process's `$fwrite`/`$fdisplay` with a literal
+                // template the native filler covers.
+                if self.allow_waits
+                    && let ExprKind::SystemCall(c) = &e.kind
+                    && self.compile_format_write(&c.name, &c.args)
+                {
+                    return true;
+                }
                 let n: &'static str = match &e.kind {
                     ExprKind::SystemCall(bx_system_call3) => { let name = &bx_system_call3.name; match name.as_str() {
                         "$display" => "Expr_display",
@@ -2398,7 +2406,7 @@ impl<'a> BytecodeCompiler<'a> {
                                     !self.method_mode,
                                 ))
                             || (self.allow_waits
-                                && Self::stmt_is_blocking(body)
+                                && Self::stmt_holds_wait(body)
                                 && !Self::stmt_suspends_beyond_delay(body)))
                             && !self.stmt_touches_reg_bank(body)
                             // §6.21: an enclosing unrolled loop's constant

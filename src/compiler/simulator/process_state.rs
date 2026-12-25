@@ -917,6 +917,57 @@ enum PidSlotEntry {
     },
 }
 
+/// `TimingWheel`'s per-pid record: how many events the pid has queued
+/// (`has_pid`) and where they live (`PidSlotEntry`). One map holds both,
+/// so scheduling a pid and popping it each hash the pid once.
+#[derive(Clone, Debug, Default)]
+struct PidIndex {
+    count: u32,
+    at: Option<PidSlotEntry>,
+}
+
+impl PidIndex {
+    /// No event queued: the record is kept for the pid's next schedule
+    /// (a delay loop pops and re-queues itself every wake) until a sweep.
+    #[inline(always)]
+    fn idle(&self) -> bool {
+        self.count == 0 && self.at.is_none()
+    }
+}
+
+/// Idle `PidIndex` records kept before a sweep drops them: at least this
+/// many, and at least as many as the live ones.
+const PID_INDEX_IDLE_KEEP: usize = 64;
+
+/// Serializes `TimingWheel::pid_index` as the pid -> event-count map it
+/// replaced; the locations are rebuilt on restore (`rebuild_index`).
+mod pid_index_serde {
+    use super::{HashMap, PidIndex};
+    pub(super) fn serialize<S: serde::Serializer>(
+        m: &HashMap<usize, PidIndex>,
+        s: S,
+    ) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let n = m.values().filter(|e| e.count > 0).count();
+        let mut map = s.serialize_map(Some(n))?;
+        for (pid, e) in m {
+            if e.count > 0 {
+                map.serialize_entry(pid, &e.count)?;
+            }
+        }
+        map.end()
+    }
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        d: D,
+    ) -> Result<HashMap<usize, PidIndex>, D::Error> {
+        let counts: HashMap<usize, u32> = serde::Deserialize::deserialize(d)?;
+        Ok(counts
+            .into_iter()
+            .map(|(pid, count)| (pid, PidIndex { count, at: None }))
+            .collect())
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct TimingWheel {
     pub(super) wheel: Vec<EventList>, // circular array of WHEEL_SIZE slots
@@ -945,12 +996,25 @@ pub(super) struct TimingWheel {
     /// load — and pids are never reused, so the dense form grows to the
     /// high-water pid and trades memory for nothing. Do not re-litigate without
     /// a benchmark that shows this map is hot.
-    pid_counts: HashMap<usize, u32>,
-    /// Derived pid -> wheel-slot / overflow-timestamp index (rebuilt on
-    /// checkpoint restore via `rebuild_index`). Zero allocation in the
-    /// single-slot case.
+    ///
+    /// The same entry holds the pid -> wheel-slot / overflow-timestamp index
+    /// (`at`, rebuilt on checkpoint restore via `rebuild_index`; zero
+    /// allocation in the single-slot case). Two maps hashed the pid six or
+    /// seven times per timed wake (schedule + pop), about 400 instructions
+    /// of a 3,000-instruction delay-loop wake; one entry hashes it twice.
+    #[serde(rename = "pid_counts", with = "pid_index_serde")]
+    pid_index: HashMap<usize, PidIndex>,
+    /// Records in `pid_index` with no event (`PidIndex::idle`): kept so a
+    /// pid that pops and re-queues itself neither removes nor re-inserts
+    /// its entry, and swept once they outnumber the live ones.
     #[serde(skip)]
-    pid_slots: HashMap<usize, PidSlotEntry>,
+    pid_index_idle: usize,
+    /// Keeps `TimingWheel` at the size it had with two maps. The
+    /// simulator's field layout moves with it, and a real-valued design
+    /// dominated by the bytecode VM ran 1.9% more instructions when it
+    /// shrank (field offsets in the VM loop's loads).
+    #[serde(skip)]
+    _size_pad: [u64; 7],
     /// Entries `schedule_front` put at the head of `front_time`'s slot and
     /// not yet popped; `last_pop_front` says whether the latest `pop_front`
     /// returned one. A clock generator's FIFO rank counts only the events
@@ -977,8 +1041,9 @@ impl TimingWheel {
             occupied_words: 0,
             next_cache: std::cell::Cell::new(None),
             current_time: 0,
-            pid_counts: HashMap::default(),
-            pid_slots: HashMap::default(),
+            pid_index: HashMap::default(),
+            pid_index_idle: 0,
+            _size_pad: [0; 7],
             front_time: 0,
             front_pending: 0,
             last_pop_front: false,
@@ -1035,14 +1100,58 @@ impl TimingWheel {
         self.next_cache.set(None);
     }
 
-    #[inline]
-    fn record_wheel_slot(&mut self, pid: usize, slot: u16) {
-        Self::record_wheel_slot_in(&mut self.pid_slots, pid, slot);
+    /// `pid`'s record, created if absent; an idle one stops counting as
+    /// idle (the caller is about to give it an event or a location).
+    #[inline(always)]
+    fn pid_record<'a>(
+        index: &'a mut HashMap<usize, PidIndex>,
+        idle: &mut usize,
+        pid: usize,
+    ) -> &'a mut PidIndex {
+        use std::collections::hash_map::Entry;
+        match index.entry(pid) {
+            Entry::Occupied(o) => {
+                let e = o.into_mut();
+                if e.idle() {
+                    *idle -= 1;
+                }
+                e
+            }
+            Entry::Vacant(v) => v.insert(PidIndex::default()),
+        }
     }
 
-    #[inline]
-    fn record_overflow_time(&mut self, pid: usize, time: u64) {
-        Self::record_overflow_time_in(&mut self.pid_slots, pid, time);
+    /// One more event for `pid`, in wheel slot `slot`.
+    // Out of line: the schedule and pop call sites are inlined into
+    // many scheduler paths, which keep the code they had.
+    #[inline(never)]
+    fn record_wheel_event(&mut self, pid: usize, slot: u16) {
+        let e = Self::pid_record(&mut self.pid_index, &mut self.pid_index_idle, pid);
+        e.count += 1;
+        Self::record_wheel_slot_in(&mut e.at, slot);
+    }
+
+    /// One more event for `pid`, in the overflow map at `time`.
+    // Out of line: the schedule and pop call sites are inlined into
+    // many scheduler paths, which keep the code they had.
+    #[inline(never)]
+    fn record_overflow_event(&mut self, pid: usize, time: u64) {
+        let e = Self::pid_record(&mut self.pid_index, &mut self.pid_index_idle, pid);
+        e.count += 1;
+        Self::record_overflow_time_in(&mut e.at, time);
+    }
+
+    /// Records in the pid index, idle ones included (tests).
+    #[cfg(test)]
+    pub(super) fn pid_index_len(&self) -> usize {
+        self.pid_index.len()
+    }
+
+    /// Drop the idle records once they outnumber the live ones.
+    #[cold]
+    fn sweep_idle_pid_records(&mut self) {
+        self.pid_index.retain(|_, e| !e.idle());
+        self.pid_index_idle = 0;
     }
 
     #[cold]
@@ -1095,9 +1204,22 @@ impl TimingWheel {
         }
     }
 
-    #[inline]
-    fn unrecord_wheel_slot(&mut self, pid: usize, slot: u16) {
-        let remove = match self.pid_slots.get_mut(&pid) {
+    /// One event fewer for `pid`, taken from wheel slot `slot`: the event
+    /// count drops and the slot's location record with it, each as the
+    /// separate count and location maps did (an entry goes once both are
+    /// spent).
+    // Out of line: the schedule and pop call sites are inlined into
+    // many scheduler paths, which keep the code they had.
+    #[inline(never)]
+    fn unrecord_wheel_event(&mut self, pid: usize, slot: u16) {
+        let Some(e) = self.pid_index.get_mut(&pid) else {
+            return;
+        };
+        if e.idle() {
+            return;
+        }
+        e.count = e.count.saturating_sub(1);
+        let spent = match &mut e.at {
             None => false,
             Some(PidSlotEntry::OneWheel { slot: s, count }) if *s == slot => {
                 *count = count.saturating_sub(1);
@@ -1117,13 +1239,22 @@ impl TimingWheel {
             }
             _ => false,
         };
-        if remove {
-            self.pid_slots.remove(&pid);
+        if spent {
+            e.at = None;
+        }
+        if e.idle() {
+            self.pid_index_idle += 1;
+            if self.pid_index_idle > PID_INDEX_IDLE_KEEP
+                && self.pid_index_idle * 2 > self.pid_index.len()
+            {
+                self.sweep_idle_pid_records();
+            }
         }
     }
 
     fn migrate_overflow_to_wheel(&mut self, pid: usize, time: u64, slot: u16) {
-        match self.pid_slots.get_mut(&pid) {
+        let e = Self::pid_record(&mut self.pid_index, &mut self.pid_index_idle, pid);
+        match &mut e.at {
             Some(entry @ PidSlotEntry::OneOverflow { .. }) => {
                 let (t, count) = match *entry {
                     PidSlotEntry::OneOverflow { time: ot, count } => (ot, count),
@@ -1159,31 +1290,36 @@ impl TimingWheel {
                     slots.push((slot, 1));
                 }
             }
-            _ => self.record_wheel_slot(pid, slot),
+            _ => Self::record_wheel_slot_in(&mut e.at, slot),
         }
     }
 
-    /// Rebuild `pid_slots` from `wheel` and `overflow` after checkpoint restore.
+    /// Rebuild the location records (`PidIndex::at`) from `wheel` and
+    /// `overflow` after checkpoint restore.
     pub(super) fn rebuild_index(&mut self) {
-        self.pid_slots.clear();
-        let pid_slots = &mut self.pid_slots;
+        for e in self.pid_index.values_mut() {
+            e.at = None;
+        }
+        let pid_index = &mut self.pid_index;
         for (slot, events) in self.wheel.iter().enumerate() {
             for &(pid, _) in events {
-                Self::record_wheel_slot_in(pid_slots, pid, slot as u16);
+                Self::record_wheel_slot_in(&mut pid_index.entry(pid).or_default().at, slot as u16);
             }
         }
         for (&t, list) in &self.overflow {
             for &(pid, _) in list {
-                Self::record_overflow_time_in(pid_slots, pid, t);
+                Self::record_overflow_time_in(&mut pid_index.entry(pid).or_default().at, t);
             }
         }
+        pid_index.retain(|_, e| !e.idle());
+        self.pid_index_idle = 0;
     }
 
     #[inline]
-    fn record_wheel_slot_in(pid_slots: &mut HashMap<usize, PidSlotEntry>, pid: usize, slot: u16) {
-        match pid_slots.get_mut(&pid) {
+    fn record_wheel_slot_in(at: &mut Option<PidSlotEntry>, slot: u16) {
+        match at {
             None => {
-                pid_slots.insert(pid, PidSlotEntry::OneWheel { slot, count: 1 });
+                *at = Some(PidSlotEntry::OneWheel { slot, count: 1 });
             }
             Some(PidSlotEntry::OneWheel { slot: s, count }) if *s == slot => {
                 *count += 1;
@@ -1195,10 +1331,10 @@ impl TimingWheel {
     }
 
     #[inline]
-    fn record_overflow_time_in(pid_slots: &mut HashMap<usize, PidSlotEntry>, pid: usize, time: u64) {
-        match pid_slots.get_mut(&pid) {
+    fn record_overflow_time_in(at: &mut Option<PidSlotEntry>, time: u64) {
+        match at {
             None => {
-                pid_slots.insert(pid, PidSlotEntry::OneOverflow { time, count: 1 });
+                *at = Some(PidSlotEntry::OneOverflow { time, count: 1 });
             }
             Some(PidSlotEntry::OneOverflow { time: t, count }) if *t == time => {
                 *count += 1;
@@ -1212,19 +1348,18 @@ impl TimingWheel {
     /// Schedule an event at the given time.
     pub(super) fn schedule(&mut self, time: u64, pid: usize, stmts: ProcCont) {
         sim_dbg_eprintln!("[DEBUG] scheduling process {} at time {}", pid, time);
-        *self.pid_counts.entry(pid).or_insert(0) += 1;
         self.narrow_next_cache(time);
         if time < self.current_time + WHEEL_SIZE as u64 {
             let s = Self::slot(time);
             self.wheel[s].push_back((pid, stmts));
             self.bitmap_set(s);
-            self.record_wheel_slot(pid, s as u16);
+            self.record_wheel_event(pid, s as u16);
         } else {
             self.overflow
                 .entry(time)
                 .or_default()
                 .push_back((pid, stmts));
-            self.record_overflow_time(pid, time);
+            self.record_overflow_event(pid, time);
         }
     }
 
@@ -1237,7 +1372,6 @@ impl TimingWheel {
     ///
     /// Children are inserted in reverse so the group keeps source order.
     pub(super) fn schedule_front(&mut self, time: u64, pid: usize, stmts: ProcCont) {
-        *self.pid_counts.entry(pid).or_insert(0) += 1;
         if self.front_time != time {
             self.front_time = time;
             self.front_pending = 0;
@@ -1248,13 +1382,13 @@ impl TimingWheel {
             let s = Self::slot(time);
             self.wheel[s].push_front((pid, stmts));
             self.bitmap_set(s);
-            self.record_wheel_slot(pid, s as u16);
+            self.record_wheel_event(pid, s as u16);
         } else {
             self.overflow
                 .entry(time)
                 .or_default()
                 .push_front((pid, stmts));
-            self.record_overflow_time(pid, time);
+            self.record_overflow_event(pid, time);
         }
     }
 
@@ -1263,18 +1397,17 @@ impl TimingWheel {
     pub(super) fn requeue_front(&mut self, time: u64, rest: EventList) {
         self.narrow_next_cache(time);
         for (pid, stmts) in rest.into_iter().rev() {
-            *self.pid_counts.entry(pid).or_insert(0) += 1;
             if time < self.current_time + WHEEL_SIZE as u64 {
                 let s = Self::slot(time);
                 self.wheel[s].push_front((pid, stmts));
                 self.bitmap_set(s);
-                self.record_wheel_slot(pid, s as u16);
+                self.record_wheel_event(pid, s as u16);
             } else {
                 self.overflow
                     .entry(time)
                     .or_default()
                     .push_front((pid, stmts));
-                self.record_overflow_time(pid, time);
+                self.record_overflow_event(pid, time);
             }
         }
     }
@@ -1412,14 +1545,12 @@ impl TimingWheel {
         }
     }
 
+    /// The pid of the event at the head of `time`'s wheel slot, if any: the
+    /// one `pop_front(time)` returns unless that slot is empty and the
+    /// event waits in the overflow map.
     #[inline]
-    fn decrement_pid_count(&mut self, pid: usize) {
-        if let Some(c) = self.pid_counts.get_mut(&pid) {
-            *c = c.saturating_sub(1);
-            if *c == 0 {
-                self.pid_counts.remove(&pid);
-            }
-        }
+    pub(super) fn front_pid(&self, time: u64) -> Option<usize> {
+        self.wheel[Self::slot(time)].front().map(|e| e.0)
     }
 
     /// Remove and return the next FIFO event at `time`, leaving the remaining
@@ -1441,8 +1572,7 @@ impl TimingWheel {
         }
         self.last_pop_front = false;
         if let Some((pid, _)) = event.as_ref() {
-            self.decrement_pid_count(*pid);
-            self.unrecord_wheel_slot(*pid, s as u16);
+            self.unrecord_wheel_event(*pid, s as u16);
             if self.front_pending > 0 && self.front_time == time {
                 self.front_pending -= 1;
                 self.last_pop_front = true;
@@ -1470,10 +1600,9 @@ impl TimingWheel {
         if !events.is_empty() {
             // Only clear bitmap if slot is truly empty
             self.bitmap_clear(s);
-            // Decrement pid_counts and pid_slots for each removed event.
+            // Drop each removed event from the pid index.
             for (p, _) in &events {
-                self.decrement_pid_count(*p);
-                self.unrecord_wheel_slot(*p, s as u16);
+                self.unrecord_wheel_event(*p, s as u16);
             }
         }
         events
@@ -1481,7 +1610,7 @@ impl TimingWheel {
 
     /// O(1) check: is any event scheduled for this pid anywhere in the queue?
     pub(super) fn has_pid(&self, pid: usize) -> bool {
-        self.pid_counts.contains_key(&pid)
+        self.pid_index.get(&pid).is_some_and(|e| e.count > 0)
     }
 
     /// The pending continuation scheduled for `pid`, if any. Linear scan of
@@ -1513,7 +1642,7 @@ impl TimingWheel {
     }
 
     pub(super) fn pending_stmts_for(&self, pid: usize) -> Option<&ProcCont> {
-        let entry = self.pid_slots.get(&pid)?;
+        let entry = self.pid_index.get(&pid)?.at.as_ref()?;
         match entry {
             PidSlotEntry::OneWheel { slot, .. } => {
                 for (p, s) in &self.wheel[*slot as usize] {
@@ -1623,11 +1752,16 @@ impl TimingWheel {
     /// Used by `process::suspend()` and `process::kill()` to desensitize a
     /// process from its delay.
     ///
-    /// Uses `pid_slots` to visit only the occupied wheel slot(s) and overflow
+    /// Uses `pid_index` to visit only the occupied wheel slot(s) and overflow
     /// timestamp(s) instead of scanning all `WHEEL_SIZE` (4,096) slots.
     pub(super) fn remove_pid(&mut self, pid: usize) -> Option<(u64, ProcCont)> {
-        let entry = self.pid_slots.remove(&pid)?;
-        self.pid_counts.remove(&pid);
+        // A pid with no location record keeps its count, as when the
+        // count and the locations were two maps.
+        if self.pid_index.get(&pid).is_none_or(|e| e.at.is_none()) {
+            return None;
+        }
+        // Not idle: it has a location.
+        let entry = self.pid_index.remove(&pid)?.at?;
         self.next_cache.set(None);
         let mut found: Option<(u64, ProcCont)> = None;
         let cur_slot = Self::slot(self.current_time);
@@ -1677,6 +1811,11 @@ pub(super) struct ProcFsmTs {
     pub(super) fails: u32,
     pub(super) resumes: u32,
     pub(super) skip_until: u32,
+    /// Whether the stream holds no statement fallback, the one instruction
+    /// that reads the process's name scope (`try_resume_proc_fsm_lean`).
+    /// None until first asked, as after a checkpoint restore.
+    #[serde(skip)]
+    pub(super) scope_free: Option<bool>,
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1725,6 +1864,33 @@ pub(super) enum FsmWait {
     Delay(u64),
     /// Index into the frame's `waits` table.
     Edge(u32),
+}
+
+/// What `quiet_resume_tick` did with a slot.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum QuietResume {
+    /// Nothing: the slot is not one it takes.
+    No,
+    /// It ran the Pre-Active stages and the first process; the Active loop
+    /// carries on.
+    Started,
+    /// It ran the Pre-Active stages and fired the due clock generators; the
+    /// Active loop carries on.
+    StartedClocks,
+    /// It ran the whole slot.
+    Done,
+}
+
+/// How much of a process FSM activation's first pass has run when
+/// `run_proc_fsm_loop` takes over.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum FsmLoopEntry {
+    /// Nothing: the first pass starts from the top.
+    Start,
+    /// Its two-state segment bailed, so the VM runs the pass.
+    AfterTsBail,
+    /// Its two-state segment ran; `fsm_suspend` holds the suspension.
+    AfterTsSegment,
 }
 
 pub(super) type ClockingOutputDrive = (String, String, Value, Option<Expression>);

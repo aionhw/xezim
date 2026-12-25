@@ -300,6 +300,7 @@ impl DelayedQueue {
     }
 
     /// Earliest due time.
+    #[inline]
     pub(crate) fn next_time(&self) -> Option<u64> {
         (self.live != 0).then_some(self.min)
     }

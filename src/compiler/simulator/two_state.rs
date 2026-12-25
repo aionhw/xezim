@@ -905,7 +905,7 @@ impl Simulator {
             _ => unreachable!("lowered mux stream"),
         };
         let (selector, sx) =
-            unsafe { self.signal_table.get_unchecked(sel_sig as usize) }.raw_bits();
+            unsafe { self.signal_table.get_unchecked(sel_sig as usize) }.raw_bits_fast();
         if sx != 0 {
             self.ts_ctl_set_state(eidx, dep_edges, 0);
             self.ts_xread_bail = true;
@@ -914,10 +914,11 @@ impl Simulator {
         let read_arm = |sim: &Self, insn: &super::bytecode::TsInsn| -> (u64, u64) {
             match *insn {
                 LoadSig { sig, .. } => {
-                    unsafe { sim.signal_table.get_unchecked(sig as usize) }.raw_bits()
+                    unsafe { sim.signal_table.get_unchecked(sig as usize) }.raw_bits_fast()
                 }
                 SigRange { sig, lo, mask, .. } => {
-                    let (v, x) = unsafe { sim.signal_table.get_unchecked(sig as usize) }.raw_bits();
+                    let (v, x) =
+                        unsafe { sim.signal_table.get_unchecked(sig as usize) }.raw_bits_fast();
                     ((v >> lo) & mask, (x >> lo) & mask)
                 }
                 SigRangeW {
@@ -939,7 +940,7 @@ impl Simulator {
                     sig2, lo, mask, ..
                 } => {
                     let (v, x) =
-                        unsafe { self.signal_table.get_unchecked(*sig2 as usize) }.raw_bits();
+                        unsafe { self.signal_table.get_unchecked(*sig2 as usize) }.raw_bits_fast();
                     ((v >> lo) & mask, (x >> lo) & mask)
                 }
                 _ => read_arm(self, &insns[1]),
@@ -1012,7 +1013,7 @@ impl Simulator {
             unreachable!("wmux sel");
         };
         let (selector, sx) =
-            unsafe { self.signal_table.get_unchecked(sel_sig as usize) }.raw_bits();
+            unsafe { self.signal_table.get_unchecked(sel_sig as usize) }.raw_bits_fast();
         if sx != 0 {
             self.ts_ctl_set_state(eidx, dep_edges, 0);
             self.ts_xread_bail = true;
@@ -1151,7 +1152,7 @@ impl Simulator {
             unreachable!("repl_mask en");
         };
         let store = insns.last().unwrap();
-        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if ex == 0 && (ev & 1) == 0 {
             match *store {
                 Store { sig, mask, .. } => self.ts_store(sig as usize, 0, mask),
@@ -1173,11 +1174,12 @@ impl Simulator {
         }
         let (sv, sx) = match insns[1] {
             SigRangeAnd { sig, lo, mask, .. } | SigRange { sig, lo, mask, .. } => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits();
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast();
                 ((v >> lo) & mask, (x >> lo) & mask)
             }
             LoadSig { sig, .. } => {
-                unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits()
+                unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast()
             }
             SigRangeW {
                 sig, lo, w, mask, ..
@@ -1277,7 +1279,7 @@ impl Simulator {
             (src, LoadSig { sig, .. }, WRepl { count, .. }) => (*sig, *count as u32, src),
             _ => unreachable!("wrepl_mask shape"),
         };
-        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if ex == 0 && (ev & 1) == 0 {
             let zeros = [0u64; 8];
             match insns[4] {
@@ -1397,10 +1399,11 @@ impl Simulator {
         use super::bytecode::TsInsn::*;
         let (v1, x1) = match insns[0] {
             LoadSig { sig, .. } => {
-                unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits()
+                unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast()
             }
             SigRange { sig, lo, mask, .. } => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits();
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast();
                 ((v >> lo) & mask, (x >> lo) & mask)
             }
             SigRangeW {
@@ -1438,7 +1441,7 @@ impl Simulator {
         else {
             unreachable!("and_redor rhs");
         };
-        let (b, bx) = unsafe { self.signal_table.get_unchecked(s2 as usize) }.raw_bits();
+        let (b, bx) = unsafe { self.signal_table.get_unchecked(s2 as usize) }.raw_bits_fast();
         let (v2, x2) = ((b >> lo2) & m2, (bx >> lo2) & m2);
         if x2 == 0 && v2 == 0 {
             store_bit(self, 0);
@@ -1465,9 +1468,12 @@ impl Simulator {
     fn exec_slice_transfer(&mut self, insns: &[super::bytecode::TsInsn]) -> bool {
         use super::bytecode::TsInsn::*;
         let (value, unknown) = match insns[0] {
-            LoadSig { sig, .. } => unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits(),
+            LoadSig { sig, .. } => {
+                unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast()
+            }
             SigRange { sig, lo, mask, .. } => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits();
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast();
                 ((v >> lo) & mask, (x >> lo) & mask)
             }
             SigRangeW { sig, lo, w, mask, .. } => {
@@ -1639,7 +1645,7 @@ impl Simulator {
             ) => (*sig, *dst, *dm),
             _ => unreachable!("and_eq stream"),
         };
-        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if ex == 0 && ev == 0 {
             self.ts_store(dst_sig as usize, 0, dst_mask);
             if self.forced_signals.is_empty() {
@@ -1668,8 +1674,10 @@ impl Simulator {
                 },
                 _,
             ] => {
-                let (a, ax) = unsafe { self.signal_table.get_unchecked(*s1 as usize) }.raw_bits();
-                let (b, bx) = unsafe { self.signal_table.get_unchecked(*s2 as usize) }.raw_bits();
+                let (a, ax) =
+                    unsafe { self.signal_table.get_unchecked(*s1 as usize) }.raw_bits_fast();
+                let (b, bx) =
+                    unsafe { self.signal_table.get_unchecked(*s2 as usize) }.raw_bits_fast();
                 (
                     (a >> lo1) & m1,
                     (ax >> lo1) & m1,
@@ -1699,7 +1707,8 @@ impl Simulator {
                     *lo1,
                     *w1,
                 );
-                let (b, bx) = unsafe { self.signal_table.get_unchecked(*s2 as usize) }.raw_bits();
+                let (b, bx) =
+                    unsafe { self.signal_table.get_unchecked(*s2 as usize) }.raw_bits_fast();
                 (a & m1, ax & m1, (b >> lo2) & m2, (bx >> lo2) & m2)
             }
             [
@@ -1719,7 +1728,8 @@ impl Simulator {
                 _,
                 _,
             ] => {
-                let (a, ax) = unsafe { self.signal_table.get_unchecked(*s1 as usize) }.raw_bits();
+                let (a, ax) =
+                    unsafe { self.signal_table.get_unchecked(*s1 as usize) }.raw_bits_fast();
                 let (b, bx) = Self::raw_bits_slice(
                     unsafe { self.signal_table.get_unchecked(*s2 as usize) },
                     *lo2,
@@ -1821,7 +1831,7 @@ impl Simulator {
             ) => (*sig, *dst, *dm),
             _ => unreachable!("and_bit stream"),
         };
-        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (ev, ex) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if ex == 0 && ev == 0 {
             self.ts_store(dst_sig as usize, 0, dst_mask);
             if self.forced_signals.is_empty() {
@@ -1835,12 +1845,9 @@ impl Simulator {
             return false;
         }
         let (bv, bx) = match insns {
-            [
-                LoadSigSigRange { sig2, lo, mask, .. },
-                Bit { bit, .. },
-                _,
-            ] => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(*sig2 as usize) }.raw_bits();
+            [LoadSigSigRange { sig2, lo, mask, .. }, Bit { bit, .. }, _] => {
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(*sig2 as usize) }.raw_bits_fast();
                 let rv = (v >> lo) & mask;
                 let rx = (x >> lo) & mask;
                 ((rv >> bit) & 1, (rx >> bit) & 1)
@@ -1863,7 +1870,8 @@ impl Simulator {
                 ((rv >> bit) & 1, (rx >> bit) & 1)
             }
             [_, SigBit { sig, bit, .. }, _] => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(*sig as usize) }.raw_bits();
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(*sig as usize) }.raw_bits_fast();
                 ((v >> bit) & 1, (x >> bit) & 1)
             }
             [_, SigBitW { sig, bit, .. }, _] => Self::raw_bits_slice(
@@ -1914,7 +1922,7 @@ impl Simulator {
         } else {
             (*sig1, *sig2)
         };
-        let (v1, x1) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (v1, x1) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if x1 == 0 && v1 == 0 {
             self.ts_store(*dst as usize, 0, *mask);
             if self.forced_signals.is_empty() {
@@ -1927,7 +1935,8 @@ impl Simulator {
             self.ts_xread_bail = true;
             return false;
         }
-        let (v2, x2) = unsafe { self.signal_table.get_unchecked(data_sig as usize) }.raw_bits();
+        let (v2, x2) =
+            unsafe { self.signal_table.get_unchecked(data_sig as usize) }.raw_bits_fast();
         if x2 == 0 && v2 == 0 {
             self.ts_store(*dst as usize, 0, *mask);
             return true;
@@ -1973,7 +1982,7 @@ impl Simulator {
         } else {
             (*sig1, *sig2)
         };
-        let (v1, x1) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits();
+        let (v1, x1) = unsafe { self.signal_table.get_unchecked(en_sig as usize) }.raw_bits_fast();
         if (v1 & !x1) != 0 {
             self.ts_store(*dst as usize, 1 & *mask, *mask);
             if self.forced_signals.is_empty() {
@@ -1986,7 +1995,8 @@ impl Simulator {
             self.ts_xread_bail = true;
             return false;
         }
-        let (v2, x2) = unsafe { self.signal_table.get_unchecked(data_sig as usize) }.raw_bits();
+        let (v2, x2) =
+            unsafe { self.signal_table.get_unchecked(data_sig as usize) }.raw_bits_fast();
         if (v2 & !x2) != 0 {
             self.ts_store(*dst as usize, 1 & *mask, *mask);
             return true;
@@ -2019,7 +2029,8 @@ impl Simulator {
         use super::bytecode::TsInsn::*;
         let (v1, x1) = match insns[0] {
             SigRange { sig, lo, mask, .. } => {
-                let (v, x) = unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits();
+                let (v, x) =
+                    unsafe { self.signal_table.get_unchecked(sig as usize) }.raw_bits_fast();
                 ((v >> lo) & mask, (x >> lo) & mask)
             }
             SigRangeW {
@@ -2043,7 +2054,7 @@ impl Simulator {
         else {
             unreachable!("eq_store rhs");
         };
-        let (b, bx) = unsafe { self.signal_table.get_unchecked(s2 as usize) }.raw_bits();
+        let (b, bx) = unsafe { self.signal_table.get_unchecked(s2 as usize) }.raw_bits_fast();
         let (v2, x2) = ((b >> lo2) & m2, (bx >> lo2) & m2);
         if (x1 | x2) != 0 {
             self.ts_xread_bail = true;
@@ -2458,11 +2469,11 @@ impl Simulator {
                 if mirror {
                     match self.signal_inline_bits.get(__s) {
                         Some(sl) => (sl[0], sl[1]),
-                        None => self.signal_table[__s].raw_bits(),
+                        None => self.signal_table[__s].raw_bits_fast(),
                     }
                 } else {
                     debug_assert!(__s < self.signal_table.len());
-                    unsafe { self.signal_table.get_unchecked(__s) }.raw_bits()
+                    unsafe { self.signal_table.get_unchecked(__s) }.raw_bits_fast()
                 }
             }};
         }
@@ -2985,7 +2996,9 @@ impl Simulator {
                     };
                 }
                 TsInsn::CovHit(c) => self.ts_cov_hit(*c),
-                TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
+                TsInsn::WaitEdge { .. }
+                | TsInsn::WaitDelayRaw { .. }
+                | TsInsn::WaitDelayInt { .. } => {
                     // FSM streams run on the control executor only.
                     bail!();
                 }
@@ -3009,7 +3022,7 @@ impl Simulator {
                     }
                 }
                 TsInsn::SaveSig { sig } => {
-                    let (v, x) = self.signal_table[*sig as usize].raw_bits();
+                    let (v, x) = self.signal_table[*sig as usize].raw_bits_fast();
                     self.ts_save_list.push((*sig, v, x));
                 }
                 TsInsn::WRedOr { d, s } => {
@@ -3162,7 +3175,7 @@ impl Simulator {
                 }
                 TsInsn::BrSigFalse { sig, bit, t } => {
                     let cond = if *bit == u32::MAX {
-                        let (v, x) = self.signal_table[*sig as usize].raw_bits();
+                        let (v, x) = self.signal_table[*sig as usize].raw_bits_fast();
                         if x != 0 {
                             xbail!();
                         }
@@ -3232,7 +3245,7 @@ impl Simulator {
                         let (v, x, _) = self.packed.raw(eid);
                         (v, x)
                     } else {
-                        self.signal_table[eid].raw_bits()
+                        self.signal_table[eid].raw_bits_fast()
                     };
                     if x != 0 {
                         bail!();
@@ -3277,7 +3290,7 @@ impl Simulator {
                     // Data straight from the source signal's planes; x/z bits
                     // are queued as a 4-state value (see the variant's doc).
                     let op = &f.op;
-                    let (sv, sx) = self.signal_table[f.sig as usize].raw_bits();
+                    let (sv, sx) = self.signal_table[f.sig as usize].raw_bits_fast();
                     regs[f.dl as usize] = sv;
                     let i = regs[op.idx as usize] as i64;
                     if i >= op.lo && i <= op.hi {
@@ -3310,7 +3323,7 @@ impl Simulator {
                     }
                 }
                 TsInsn::NbaFromElem(op) => {
-                    let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
+                    let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits_fast();
                     if ix != 0 {
                         // §7.4.5 / §11.5.1: an x/z index reads 0 for 2-state
                         // elements and all-x for 4-state elements. Queue it as
@@ -3338,7 +3351,7 @@ impl Simulator {
                         let (v, x, _) = self.packed.raw(eid);
                         (v, x)
                     } else {
-                        self.signal_table[eid].raw_bits()
+                        self.signal_table[eid].raw_bits_fast()
                     };
                     let m = if op.w >= 64 {
                         u64::MAX
@@ -3404,7 +3417,7 @@ impl Simulator {
                     let (src_v, src_x) = (regs[*s as usize] & mask, 0u64);
                     if let Some(i) = self.nba_slot(id) {
                         let target = &mut self.nba_fast[i].value;
-                        let (base_v, base_x) = target.raw_bits();
+                        let (base_v, base_x) = target.raw_bits_fast();
                         let (new_v, new_x) =
                             Self::compose_inline_range_bits(base_v, base_x, src_v, src_x, *lo, *hi);
                         target.set_inline_bits(new_v, new_x);
@@ -3413,7 +3426,7 @@ impl Simulator {
                             &mut self.nba_fast[i], self.signal_widths[id], *lo as i64, *hi as i64,
                         );
                     } else {
-                        let (base_v, base_x) = self.signal_table[id].raw_bits();
+                        let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                         let (new_v, new_x) =
                             Self::compose_inline_range_bits(base_v, base_x, src_v, src_x, *lo, *hi);
                         // §10.4.2: the NBA is the LAST assignment in the time
@@ -3629,11 +3642,11 @@ impl Simulator {
                 if MIRROR {
                     match self.signal_inline_bits.get(__s) {
                         Some(sl) => (sl[0], sl[1]),
-                        None => self.signal_table[__s].raw_bits(),
+                        None => self.signal_table[__s].raw_bits_fast(),
                     }
                 } else {
                     debug_assert!(__s < self.signal_table.len());
-                    self.signal_table.get_unchecked(__s).raw_bits()
+                    self.signal_table.get_unchecked(__s).raw_bits_fast()
                 }
             }};
         }
@@ -4101,7 +4114,9 @@ impl Simulator {
                         };
                     }
                     TsInsn::CovHit(c) => self.ts_cov_hit(*c),
-                    TsInsn::WaitEdge { .. } | TsInsn::WaitDelayRaw { .. } => {
+                    TsInsn::WaitEdge { .. }
+                    | TsInsn::WaitDelayRaw { .. }
+                    | TsInsn::WaitDelayInt { .. } => {
                         // FSM streams run on the control executor only.
                         return false;
                     }
@@ -4125,7 +4140,7 @@ impl Simulator {
                         }
                     }
                     TsInsn::SaveSig { sig } => {
-                        let (v, x) = self.signal_table[*sig as usize].raw_bits();
+                        let (v, x) = self.signal_table[*sig as usize].raw_bits_fast();
                         self.ts_save_list.push((*sig, v, x));
                     }
                     TsInsn::WRedOr { .. } | TsInsn::WRedAnd { .. } => {
@@ -4253,7 +4268,7 @@ impl Simulator {
                             let (v, x, _) = self.packed.raw(eid);
                             (v, x)
                         } else {
-                            self.signal_table[eid].raw_bits()
+                            self.signal_table[eid].raw_bits_fast()
                         };
                         if x != 0 {
                             return false;
@@ -4265,7 +4280,7 @@ impl Simulator {
                         // Data straight from the source signal's planes; x/z bits
                         // are queued as a 4-state value (see the variant's doc).
                         let op = &f.op;
-                        let (sv, sx) = self.signal_table[f.sig as usize].raw_bits();
+                        let (sv, sx) = self.signal_table[f.sig as usize].raw_bits_fast();
                         r!(f.dl) = sv;
                         let i = r!(op.idx) as i64;
                         if i >= op.lo && i <= op.hi {
@@ -4298,7 +4313,7 @@ impl Simulator {
                         }
                     }
                     TsInsn::NbaFromElem(op) => {
-                        let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
+                        let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits_fast();
                         if ix != 0 {
                             // §7.4.5 / §11.5.1: an x/z index reads 0 for
                             // 2-state elements and all-x for 4-state elements.
@@ -4324,7 +4339,7 @@ impl Simulator {
                             let (v, x, _) = self.packed.raw(eid);
                             (v, x)
                         } else {
-                            self.signal_table[eid].raw_bits()
+                            self.signal_table[eid].raw_bits_fast()
                         };
                         if ex != 0 {
                             return false;
@@ -4377,7 +4392,7 @@ impl Simulator {
                         let (src_v, src_x) = (r!(*s) & mask, 0u64);
                         if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
-                            let (base_v, base_x) = target.raw_bits();
+                            let (base_v, base_x) = target.raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, *lo, *hi,
                             );
@@ -4387,7 +4402,7 @@ impl Simulator {
                                 &mut self.nba_fast[i], self.signal_widths[id], *lo as i64, *hi as i64,
                             );
                         } else {
-                            let (base_v, base_x) = self.signal_table[id].raw_bits();
+                            let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, *lo, *hi,
                             );
@@ -4529,7 +4544,7 @@ impl Simulator {
         debug_assert!(id < self.signal_table.len());
         let (v, x) = self.ts_scrub_two_state(id, v, x);
         let entry: &mut Value = unsafe { self.signal_table.get_unchecked_mut(id) };
-        let (base_v, base_x) = entry.raw_bits();
+        let (base_v, base_x) = entry.raw_bits_fast();
         let (new_v, new_x, mut chg) = if self.ts_range_delta {
             if hi < lo {
                 return;
@@ -4574,7 +4589,7 @@ impl Simulator {
             return;
         }
         let (v, x) = self.ts_scrub_two_state(id, v, x);
-        let (dv, dx) = self.signal_table[id].raw_bits();
+        let (dv, dx) = self.signal_table[id].raw_bits_fast();
         if v == dv && x == dx {
             return;
         }
@@ -4740,7 +4755,7 @@ impl Simulator {
             }
             let id = sig as usize;
             let entry: &mut Value = &mut self.signal_table[id];
-            if entry.raw_bits() == (v, x) {
+            if entry.raw_bits_fast() == (v, x) {
                 continue;
             }
             if !entry.set_inline_bits(v, x) {
@@ -4922,7 +4937,7 @@ impl Simulator {
         }
         debug_assert!(id < self.signal_table.len());
         let entry: &mut Value = unsafe { self.signal_table.get_unchecked_mut(id) };
-        let (dv, dx) = entry.raw_bits();
+        let (dv, dx) = entry.raw_bits_fast();
         if v != (dv & mask) || (dx & mask) != 0 {
             let mut changed = (v ^ dv) | dx;
             let mut chg = changed & mask;
@@ -4959,7 +4974,7 @@ impl Simulator {
             if self.packed.is_wide(id) {
                 self.queue_packed_wide_nba(id, val);
             } else {
-                let (v, x) = val.raw_bits();
+                let (v, x) = val.raw_bits_fast();
                 self.queue_packed_nba(id, v, x);
             }
             return;
@@ -4986,13 +5001,13 @@ impl Simulator {
     pub(super) fn ts_bit_store_nba(&mut self, id: usize, idx: u32, bit: u64) {
         if let Some(i) = self.nba_slot(id) {
             let target = &mut self.nba_fast[i].value;
-            let (base_v, base_x) = target.raw_bits();
+            let (base_v, base_x) = target.raw_bits_fast();
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, bit, 0, idx, idx);
             target.set_inline_bits(new_v, new_x);
             target.is_signed = self.signal_signed[id];
             super::bytecode_runtime::nba_mask_union_bit(&mut self.nba_fast[i], self.signal_widths[id], idx as usize);
         } else {
-            let (base_v, base_x) = self.signal_table[id].raw_bits();
+            let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, bit, 0, idx, idx);
             // §10.4.2: NBA is the last assignment in the time step — always
             // queue (commit-time elision drops a no-op), carrying the bit-mask.
@@ -5176,7 +5191,7 @@ impl Simulator {
                     (!self.ts_range_store_dyn(*sig, lo, v, *w, *sw, true)) as u8
                 }
                 TsInsn::WNbaFromElem(op) => {
-                    let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
+                    let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits_fast();
                     if ix != 0 {
                         // §7.4.5 / §11.5.1: an x/z index reads 0 for 2-state
                         // elements and all-x for 4-state elements.
@@ -5314,14 +5329,14 @@ impl Simulator {
     pub(crate) fn ts_range_store_nba(&mut self, id: usize, lo: u32, hi: u32, v: u64) {
         if let Some(i) = self.nba_slot(id) {
             let target = &mut self.nba_fast[i].value;
-            let (base_v, base_x) = target.raw_bits();
+            let (base_v, base_x) = target.raw_bits_fast();
             let (new_v, new_x) = Self::compose_inline_range_bits(base_v, base_x, v, 0, lo, hi);
             target.set_inline_bits(new_v, new_x);
             target.is_signed = self.signal_signed[id];
             super::bytecode_runtime::nba_mask_union_range(&mut self.nba_fast[i], self.signal_widths[id], lo as i64, hi as i64);
         } else {
             debug_assert!(id < self.signal_table.len());
-            let (base_v, base_x) = unsafe { self.signal_table.get_unchecked(id) }.raw_bits();
+            let (base_v, base_x) = unsafe { self.signal_table.get_unchecked(id) }.raw_bits_fast();
             if hi >= lo && hi < 64 {
                 let width = hi - lo + 1;
                 let mask = (u64::MAX >> (64 - width)) << lo;
@@ -5441,11 +5456,11 @@ impl Simulator {
                 if MIRROR {
                     match self.signal_inline_bits.get(__s) {
                         Some(sl) => (sl[0], sl[1]),
-                        None => self.signal_table[__s].raw_bits(),
+                        None => self.signal_table[__s].raw_bits_fast(),
                     }
                 } else {
                     debug_assert!(__s < self.signal_table.len());
-                    self.signal_table.get_unchecked(__s).raw_bits()
+                    self.signal_table.get_unchecked(__s).raw_bits_fast()
                 }
             }};
         }
@@ -5986,6 +6001,14 @@ impl Simulator {
                         self.fsm_suspend = Some((*resume, FsmWait::Delay(t)));
                         return true;
                     }
+                    TsInsn::WaitDelayInt { r, resume } => {
+                        let t = Self::quantize_integral_delay_ticks(
+                            *rp.add(*r as usize),
+                            self.fsm_precision_diff,
+                        );
+                        self.fsm_suspend = Some((*resume, FsmWait::Delay(t)));
+                        return true;
+                    }
                     TsInsn::Fallback(st) => {
                         let st = st.clone();
                         self.prof_fallback_insns += 1;
@@ -6006,7 +6029,7 @@ impl Simulator {
                         }
                     }
                     TsInsn::SaveSig { sig } => {
-                        let (v, x) = self.signal_table[*sig as usize].raw_bits();
+                        let (v, x) = self.signal_table[*sig as usize].raw_bits_fast();
                         self.ts_save_list.push((*sig, v, x));
                     }
                     TsInsn::WRedOr { .. } | TsInsn::WRedAnd { .. } => {
@@ -6131,7 +6154,7 @@ impl Simulator {
                     TsInsn::BrSigFalse { sig, bit, t } => {
                         let cond = if *bit == u32::MAX {
                             // Whole-value form was lowered only for <=64-bit sigs.
-                            let (v, x) = self.signal_table[*sig as usize].raw_bits();
+                            let (v, x) = self.signal_table[*sig as usize].raw_bits_fast();
                             if x != 0 {
                                 xbail!();
                             }
@@ -6205,7 +6228,7 @@ impl Simulator {
                             let (v, x, _) = self.packed.raw(eid);
                             (v, x)
                         } else {
-                            self.signal_table[eid].raw_bits()
+                            self.signal_table[eid].raw_bits_fast()
                         };
                         if x != 0 {
                             return false;
@@ -6217,7 +6240,7 @@ impl Simulator {
                         // Data straight from the source signal's planes; x/z bits
                         // are queued as a 4-state value (see the variant's doc).
                         let op = &f.op;
-                        let (sv, sx) = self.signal_table[f.sig as usize].raw_bits();
+                        let (sv, sx) = self.signal_table[f.sig as usize].raw_bits_fast();
                         (*rp.add(f.dl as usize)) = sv;
                         let i = (*rp.add(op.idx as usize)) as i64;
                         if i >= op.lo && i <= op.hi {
@@ -6250,7 +6273,7 @@ impl Simulator {
                         }
                     }
                     TsInsn::NbaFromElem(op) => {
-                        let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits();
+                        let (iv, ix) = self.signal_table[op.idx_sig as usize].raw_bits_fast();
                         if ix != 0 {
                             // §7.4.5 / §11.5.1: an x/z index reads 0 for
                             // 2-state elements and all-x for 4-state elements.
@@ -6277,7 +6300,7 @@ impl Simulator {
                             let (v, x, _) = self.packed.raw(eid);
                             (v, x)
                         } else {
-                            self.signal_table[eid].raw_bits()
+                            self.signal_table[eid].raw_bits_fast()
                         };
                         if ex != 0 {
                             return false;
@@ -6330,7 +6353,7 @@ impl Simulator {
                         let (src_v, src_x) = ((*rp.add(*s as usize)) & mask, 0u64);
                         if let Some(i) = self.nba_slot(id) {
                             let target = &mut self.nba_fast[i].value;
-                            let (base_v, base_x) = target.raw_bits();
+                            let (base_v, base_x) = target.raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, *lo, *hi,
                             );
@@ -6340,7 +6363,7 @@ impl Simulator {
                                 &mut self.nba_fast[i], self.signal_widths[id], *lo as i64, *hi as i64,
                             );
                         } else {
-                            let (base_v, base_x) = self.signal_table[id].raw_bits();
+                            let (base_v, base_x) = self.signal_table[id].raw_bits_fast();
                             let (new_v, new_x) = Self::compose_inline_range_bits(
                                 base_v, base_x, src_v, src_x, *lo, *hi,
                             );
@@ -8302,6 +8325,9 @@ impl Simulator {
         self.edge_block_parallel.clear();
         self.edge_block_scope.clear();
         self.edge_block_needs_hint.clear();
+        self.edge_block_ts_only.clear();
+        self.edge_block_reads_timescale.clear();
+        self.edge_block_ts_exp.clear();
         self.edge_block_light.clear();
         self.edge_block_insn_len.clear();
 
@@ -8339,25 +8365,41 @@ impl Simulator {
         }
 
         for (idx, cb) in self.compiled_edge_blocks.iter().enumerate() {
-            let has_fallback = cb.as_ref().is_some_and(|cb| {
-                cb.instructions.iter().any(|insn| {
-                    matches!(
+            // A time read or a delayed write reads only the executing scope's
+            // timescale (§3.14.2, §20.3): the block needs its scope installed
+            // as `timescale_scope_override`, not the name-resolution set-up
+            // of an AST fallback.
+            let is_timescale_insn = |insn: &super::bytecode::Insn| {
+                matches!(
+                    insn,
+                    super::bytecode::Insn::TimeRead(..)
+                        | super::bytecode::Insn::NbaAssignDelayedReg(..)
+                )
+            };
+            let mut has_timescale_insn = false;
+            let mut has_scope_fallback = false;
+            if let Some(cb) = cb.as_ref() {
+                for insn in &cb.instructions {
+                    if is_timescale_insn(insn) {
+                        has_timescale_insn = true;
+                    } else if matches!(
                         insn,
                         super::bytecode::Insn::StmtFallback(..)
                             | super::bytecode::Insn::CovHit(..)
                             | super::bytecode::Insn::EvalExprFallback(..)
-                            | super::bytecode::Insn::TimeRead(..)
                             | super::bytecode::Insn::RealMath(..)
-                            | super::bytecode::Insn::NbaAssignDelayedReg(..)
                             | super::bytecode::Insn::LoadDynElem(..)
                             | super::bytecode::Insn::QueuePop(..)
                             | super::bytecode::Insn::StoreDynElem(..)
                             | super::bytecode::Insn::AssertImm(..)
                             | super::bytecode::Insn::QualViolation(..)
                             | super::bytecode::Insn::QualCheck(..)
-                    )
-                })
-            });
+                    ) {
+                        has_scope_fallback = true;
+                    }
+                }
+            }
+            let has_fallback = has_timescale_insn || has_scope_fallback;
             // NbaAssignBitDyn and NbaAssignRange read signal_table.clone() in
             // the parallel path and produce a full-register NbaFast entry with
             // only the addressed sub-range modified. When multiple parallel
@@ -8388,6 +8430,7 @@ impl Simulator {
                         | BcInsn::TimeRead(..)
                         | BcInsn::RealMath(..)
                         | BcInsn::NbaAssignDelayedReg(..)
+                        | BcInsn::FormatWrite(..)
                         | BcInsn::LoadStaticLocal(..)
                         | BcInsn::StoreStaticLocal(..)
                         | BcInsn::MethodStaticUnset(..)
@@ -8474,6 +8517,9 @@ impl Simulator {
             // Non-compiled blocks (AST-only) always need hint.
             self.edge_block_needs_hint
                 .push(has_fallback || cb.is_none());
+            self.edge_block_ts_only
+                .push(cb.is_some() && has_timescale_insn && !has_scope_fallback);
+            self.edge_block_reads_timescale.push(has_timescale_insn);
             let has_format = cb.as_ref().is_some_and(|cb| {
                 cb.instructions
                     .iter()
@@ -8533,6 +8579,7 @@ impl Simulator {
                         | Insn::TimeRead(..)
                         | Insn::RealMath(..)
                         | Insn::NbaAssignDelayedReg(..)
+                        | Insn::FormatWrite(..)
                         | Insn::LoadDynElem(..)
                         | Insn::QueuePop(..)
                         | Insn::StoreDynElem(..) => 0,
@@ -8623,6 +8670,7 @@ impl Simulator {
                             | Insn::TimeRead(..)
                             | Insn::RealMath(..)
                             | Insn::NbaAssignDelayedReg(..)
+                            | Insn::FormatWrite(..)
                             | Insn::LoadDynElem(..)
                             | Insn::QueuePop(..)
                             | Insn::StoreDynElem(..)

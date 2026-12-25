@@ -389,6 +389,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     ),
     ("XEZIM_EDGE_SCAN_STATS", "Print edge-scan cost statistics"),
     (
+        "XEZIM_EDGE_SMALL_PASS",
+        "Scheduling: 0 sends every edge pass through the general detect instead of the lean pass for a few changed signals (default 1)",
+    ),
+    (
         "XEZIM_ELAB_STATS",
         "Elab: print elaboration statistics (instances, signals, timing)",
     ),
@@ -634,6 +638,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
         "Scheduling: defer comb settle across process boundaries (0/1)",
     ),
     (
+        "XEZIM_LEAN_RESUME",
+        "Scheduling: 0 resumes every process FSM the timing wheel wakes through the general process path, and runs every stage of a slot whose only work is such a resume or a clock generator toggle that wakes nothing (default 1)",
+    ),
+    (
         "XEZIM_LOOP_LIMIT",
         "Runtime guard, off by default: a `for`/`while`/`do-while`/`forever` loop still running after this many passes ends the simulation with an error. Unset, 0, or non-numeric leaves the guard off (no limit)",
     ),
@@ -834,6 +842,10 @@ pub static ENV_VARS: &[(&str, &str)] = &[
     (
         "XEZIM_PURITY_STATS",
         "Print function-purity classification statistics",
+    ),
+    (
+        "XEZIM_QUIET_TICK",
+        "Scheduling: 0 runs the Active region of a time step that only commits matured delayed NBAs (default 1)",
     ),
     (
         "XEZIM_RAND_DBG",

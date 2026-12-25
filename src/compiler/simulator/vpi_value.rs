@@ -95,10 +95,12 @@ impl Simulator {
         self.vpi_puts = live_queue;
     }
 
+    #[inline]
     pub(super) fn next_vpi_put_time(&self) -> Option<u64> {
         self.vpi_puts.next_time()
     }
 
+    #[inline]
     pub(super) fn vpi_put_due(&self) -> bool {
         self.next_vpi_put_time().is_some_and(|tick| tick <= self.time)
     }

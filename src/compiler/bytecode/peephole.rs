@@ -165,6 +165,11 @@ impl<'a> BytecodeCompiler<'a> {
             Insn::CaseJump(src, _) => f(*src),
             Insn::CaseMaskJump(src, _) => f(*src),
             Insn::Format(_, fs) => fs.args.iter().for_each(|&a| f(a)),
+            // §21.3.1: the descriptor, then the template's arguments.
+            Insn::FormatWrite(d) => {
+                f(d.fd);
+                d.fmt.args.iter().for_each(|&a| f(a));
+            }
             Insn::StrOp(b_str_op) => { let (_, _, args) = (&b_str_op.dest, &b_str_op.kind, &b_str_op.args); args.iter().for_each(|&a| f(a))},
             Insn::BlockingAssignString(_, v) => f(*v),
             Insn::LoadProcessStatus(_d, h) => {
@@ -783,6 +788,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::InitLocalColl(..)
                 | Insn::EvalExprFallback(..)
                 | Insn::Format(..)
+                | Insn::FormatWrite(..)
                 | Insn::StrOp(..)
                 | Insn::BinOpConstAdd2(..)
                 | Insn::CallMethod(..)
@@ -1639,6 +1645,7 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::InitLocalColl(..)
                 | Insn::WaitDelayReg(..)
                 | Insn::WaitEdge(..)
+                | Insn::FormatWrite(..)
                 | Insn::Nop => Some(None),
                 _ => None,
             };
@@ -4490,7 +4497,8 @@ impl<'a> BytecodeCompiler<'a> {
                 | Insn::BlockingAssignRangeDyn(..)
                 | Insn::BlockingAssignBitDyn(..)
                 | Insn::BlockingAssignArray(..)
-                | Insn::BlockingAssignArrayRange(..) => {}
+                | Insn::BlockingAssignArrayRange(..)
+                | Insn::FormatWrite(..) => {}
 
                 // The AST interpreter runs with the whole machine in reach.
                 Insn::StmtFallback(..) => rw.iter_mut().for_each(|f| *f = None),

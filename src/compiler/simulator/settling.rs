@@ -1902,7 +1902,7 @@ impl Simulator {
     /// whole (it is one dispatch unit). Write ids the passes could not
     /// resolve — or an out-of-range id — conservatively count as primitive
     /// so this never widens the deferral on unknown data.
-    fn gate_entry_is_assign_origin(&self, entry: &CombEntry) -> bool {
+    pub(super) fn gate_entry_is_assign_origin(&self, entry: &CombEntry) -> bool {
         match &entry.item {
             CombItem::FusedGate { .. }
             | CombItem::VectorGate { .. }
@@ -1965,6 +1965,80 @@ impl Simulator {
         }
     }
 
+    /// Whether a settle pass would evaluate nothing: no dirty signal has a
+    /// combinational reader, and nothing besides the dirty set (deferred or
+    /// unresolved entries, packed segments, the first time-0 pass, pending
+    /// gate or sensitivity refreshes, self-latching blocks, a deferring
+    /// settle's change list) seeds the pass.
+    #[inline]
+    fn settle_has_no_work(&self) -> bool {
+        if self.proc_settle_defer
+            || !self.deferred_proc_entries.is_empty()
+            || !self.dirty_packed_segs.is_empty()
+            || !self.comb_unresolved_idx.is_empty()
+            || !self.self_latch.is_empty()
+            || !self.bit_sens_pending.is_empty()
+            || self.comb_dep_edges.len() != self.comb_dep_entries.len()
+            || !self.ctl_rearm_pending.is_empty()
+            || !self.ts_ctl_rearm_pending.is_empty()
+            || !self.case_ctl_rearm_pending.is_empty()
+            || (self.time == 0 && !self.comb_time0_fired && !self.comb_entries.is_empty())
+        {
+            return false;
+        }
+        let offsets = &self.comb_dep_offsets;
+        self.dirty_list.iter().all(|&id| {
+            !self.dirty_signals[id]
+                || (offsets
+                    .get(id + 1)
+                    .is_none_or(|&hi| offsets[id] == hi)
+                    && Self::sig_range_deps_in(&self.sig_range_deps, id).is_none())
+        })
+    }
+
+    /// Whether `settle_combinatorial` would evaluate nothing and change
+    /// nothing but what `settle_trivially` changes: no force or procedural
+    /// assign tracks an operand, no BSP mode, no held time-0 entry, no
+    /// sleeping two-state entry or release to re-drive, no VPI callback to
+    /// check, and the dirty set (if any) reaches no combinational reader
+    /// (`settle_has_no_work`).
+    #[inline]
+    pub(super) fn settle_is_trivial(&self) -> bool {
+        !self.finished
+            && self.comb_time0_held.is_empty()
+            && self.active_force_exprs.is_empty()
+            && self.proc_assign_exprs.is_empty()
+            && !self.bsp_shadow
+            && !self.bsp_settle
+            && self.ts_sleep.is_empty()
+            && !self.settling
+            && self.pending_release_ids.is_empty()
+            && self.vpi_cb_mask == 0
+            && if self.dirty_any {
+                self.settle_has_no_work()
+            } else {
+                self.proc_settle_defer
+                    || (self.deferred_proc_entries.is_empty() && self.dirty_packed_segs.is_empty())
+            }
+    }
+
+    /// `settle_combinatorial` when `settle_is_trivial` holds: the settle
+    /// phase is counted and the dirty marks are consumed.
+    #[inline]
+    pub(super) fn settle_trivially(&mut self) {
+        if self.event_measure {
+            self.event_phase += 1;
+        }
+        if self.dirty_any {
+            self.settle_calls += 1;
+            for &id in &self.dirty_list {
+                self.dirty_signals[id] = false;
+            }
+            self.dirty_list.clear();
+            self.dirty_any = false;
+        }
+    }
+
     pub(super) fn settle_combinatorial_inner(&mut self) {
         if !self.ts_sleep.is_empty() {
             self.ts_wake_sleepers();
@@ -1980,6 +2054,19 @@ impl Simulator {
             && (self.proc_settle_defer
                 || (self.deferred_proc_entries.is_empty() && self.dirty_packed_segs.is_empty()))
         {
+            return;
+        }
+        // A procedural write to a signal no continuous assignment reads (a
+        // process's own state, a counter, a `t <= #d ~t` toggle) leaves the
+        // pass below nothing to evaluate: it would only consume the dirty
+        // marks. Consume them here and skip the pass's table set-up.
+        if self.settle_has_no_work() {
+            self.settle_calls += 1;
+            for &id in &self.dirty_list {
+                self.dirty_signals[id] = false;
+            }
+            self.dirty_list.clear();
+            self.dirty_any = false;
             return;
         }
         self.settling = true;

@@ -1315,7 +1315,17 @@ impl Simulator {
 
     /// Report the time-based skew violations whose deadline has come: the
     /// late terminal is printed at the deadline, as it never arrived.
+    #[inline]
     pub(super) fn fire_timing_timers(&mut self) -> bool {
+        // Idle: the body below would return at once.
+        if self.timing_timers.is_empty() {
+            return false;
+        }
+        self.fire_timing_timers_slow()
+    }
+
+    #[inline(never)]
+    fn fire_timing_timers_slow(&mut self) -> bool {
         let now = self.time;
         if !self.timing_timers.iter().any(|&(t, _)| t <= now) {
             return false;
@@ -1471,7 +1481,7 @@ impl Simulator {
         if ticks == 0 {
             return "0".to_string();
         }
-        let tick_exp = Self::secs_to_exp(self.tick_s);
+        let tick_exp = self.tick_exp();
         let mut fs = ticks as i128;
         for _ in 0..(tick_exp + 15).max(0) {
             fs *= 10;

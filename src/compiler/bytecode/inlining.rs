@@ -869,6 +869,35 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §12.7: `stmt_is_blocking`, also through `repeat` and `do`-`while`
+    /// loops and case arms: `for (...) begin n = t[r]; repeat (n) #d ...;
+    /// end` suspends. The process-FSM `for` gate asks this, so such a loop
+    /// with an `int` loop variable compiles (it bailed `For_init_vardecl`);
+    /// the unrolling paths keep `stmt_is_blocking`.
+    pub(super) fn stmt_holds_wait(stmt: &Statement) -> bool {
+        match &stmt.kind {
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                stmts.iter().any(Self::stmt_holds_wait)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                Self::stmt_holds_wait(then_stmt)
+                    || else_stmt.as_ref().is_some_and(|e| Self::stmt_holds_wait(e))
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. } => Self::stmt_holds_wait(body),
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| Self::stmt_holds_wait(&it.stmt))
+            }
+            _ => Self::stmt_is_blocking(stmt),
+        }
+    }
+
     /// §9.4.2: does `stmt` suspend on something other than a `#` delay — an
     /// event control (`@`, including the intra-assignment `lhs = @(e) rhs`
     /// form), a `wait`, or a `wait fork`? The process-FSM For gate admits a

@@ -4511,7 +4511,17 @@ impl Simulator {
     /// Format and emit each queued `$strobe` after NBAs have applied
     /// (called once per event-loop iteration). Drains the queue so
     /// future iters don't replay old strobes.
+    #[inline]
     pub(super) fn drain_pending_strobes(&mut self) {
+        // Idle: the body below would return at once.
+        if self.pending_strobes.is_empty() {
+            return;
+        }
+        self.drain_pending_strobes_slow()
+    }
+
+    #[inline(never)]
+    fn drain_pending_strobes_slow(&mut self) {
         if self.pending_strobes.is_empty() {
             return;
         }
@@ -4561,7 +4571,17 @@ impl Simulator {
     /// queued by program-block code or other reactive-region producers.
     /// Today's behavior: drains and runs whatever's queued. With no
     /// producer wired yet, the queue is empty and this is a cheap no-op.
+    #[inline]
     pub(super) fn drain_reactive_region(&mut self) {
+        // Idle: the body below would return at once.
+        if self.reactive_conts.is_empty() && self.pending_reactive.is_empty() {
+            return;
+        }
+        self.drain_reactive_region_slow()
+    }
+
+    #[inline(never)]
+    fn drain_reactive_region_slow(&mut self) {
         if !self.reactive_conts.is_empty() {
             self.drain_reactive_conts();
         }
@@ -4720,7 +4740,17 @@ impl Simulator {
     /// `uvm_wait_for_nba_region`: `nba <= next_nba; @(nba)`). Resumes in the
     /// Reactive region after all active + inactive (`#0`) deltas have settled
     /// and `apply_nba` has committed the NBA region.
+    #[inline]
     pub(super) fn drain_nba_region_waiters(&mut self) {
+        // Idle: the body below would return at once.
+        if self.nba_region_waiters.is_empty() {
+            return;
+        }
+        self.drain_nba_region_waiters_slow()
+    }
+
+    #[inline(never)]
+    fn drain_nba_region_waiters_slow(&mut self) {
         if self.nba_region_waiters.is_empty() {
             return;
         }

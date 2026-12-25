@@ -164,6 +164,29 @@ pub enum FmtSeg {
         zero: bool,
         str_valued: bool,
     },
+    /// §21.2.1.2 `%e`/`%f`/`%g` (and their capitals, `spec` as written),
+    /// with the `+` flag and a precision: the AST formatter's real arm.
+    /// Admitted only where a template asks for real specs
+    /// (`parse_format_template_with`).
+    Real {
+        spec: char,
+        width: Option<u32>,
+        left: bool,
+        zero: bool,
+        plus: bool,
+        precision: Option<u32>,
+    },
+}
+
+/// Payload of `Insn::FormatWrite`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FormatWriteData {
+    /// The file descriptor or multichannel descriptor operand.
+    pub fd: RegId,
+    /// The literal template, filled from the argument registers.
+    pub fmt: FormatData,
+    /// `$fdisplay` (a newline after the text) rather than `$fwrite`.
+    pub newline: bool,
 }
 
 /// Native string operation. Semantics mirror the AST interpreter's
@@ -935,6 +958,13 @@ pub enum Insn {
     /// in the region `d` ticks out). Kept last for the same reason. Only the
     /// four-state VM executes it.
     NbaAssignDelayedReg(Box<NbaAssignDelayedRegData>),
+    /// §21.3.1, §21.2.1: `$fwrite(fd, "template", args...)` or `$fdisplay`
+    /// with a literal template the native filler covers, its descriptor
+    /// and arguments evaluated into registers in source order (as the
+    /// interpreter evaluates them while formatting), the text written to
+    /// the channels the descriptor selects (`write_channels`). Kept last
+    /// for the same reason. Only the four-state VM executes it.
+    FormatWrite(Box<FormatWriteData>),
 }
 
 /// The function an `Insn::RealMath` computes (§20.8.2, Table 20-4), each
@@ -966,6 +996,14 @@ pub enum RealMathOp {
     Atan2,
     /// Two operands.
     Hypot,
+    /// §20.5 `$bitstoreal`: the operand's 64-bit pattern read as a real
+    /// (`Value::to_u64`, x/z or too wide reading as 0), as the
+    /// interpreter's arm reads it. Not a `f64 -> f64` function, so the VM
+    /// computes it itself and native code declines it.
+    BitsToReal,
+    /// §20.5 `$realtobits`: the operand read as a real (`Value::to_f64`),
+    /// its IEEE 754 pattern as a 64-bit integer, not a real.
+    RealToBits,
 }
 
 impl RealMathOp {
@@ -995,11 +1033,21 @@ impl RealMathOp {
             "$pow" => (Pow, 2),
             "$atan2" => (Atan2, 2),
             "$hypot" => (Hypot, 2),
+            "$bitstoreal" => (BitsToReal, 1),
+            "$realtobits" => (RealToBits, 1),
             _ => return None,
         })
     }
 
+    /// Whether the result is a real: every operation but `$realtobits`.
+    #[inline]
+    pub fn result_is_real(self) -> bool {
+        self != RealMathOp::RealToBits
+    }
+
     /// The result, as the interpreter's system-function arm computes it.
+    /// The bit conversions are not functions of `f64` operands; the VM
+    /// computes them (`bit_cast`), and here they pass the operand through.
     #[inline]
     pub fn apply(self, a: f64, b: f64) -> f64 {
         use RealMathOp::*;
@@ -1026,6 +1074,20 @@ impl RealMathOp {
             Pow => a.powf(b),
             Atan2 => a.atan2(b),
             Hypot => a.hypot(b),
+            BitsToReal | RealToBits => a,
+        }
+    }
+
+    /// `$bitstoreal` / `$realtobits` of a register value, as the
+    /// interpreter's arms compute them; None for every other operation.
+    #[inline]
+    pub fn bit_cast(self, v: &Value) -> Option<Value> {
+        match self {
+            RealMathOp::BitsToReal => {
+                Some(Value::from_f64(f64::from_bits(v.to_u64().unwrap_or(0))))
+            }
+            RealMathOp::RealToBits => Some(Value::from_u64(v.to_f64().to_bits(), 64)),
+            _ => None,
         }
     }
 }
@@ -2375,7 +2437,8 @@ impl Insn {
             | EvalExprFallback(..)
             | TimeRead(..)
             | RealMath(..)
-            | NbaAssignDelayedReg(..) => return false,
+            | NbaAssignDelayedReg(..)
+            | FormatWrite(..) => return false,
         }
         true
     }
@@ -2518,5 +2581,6 @@ pub fn insn_opcode_name(i: &Insn) -> &'static str {
         Insn::TimeRead(..) => "TimeRead",
         Insn::RealMath(..) => "RealMath",
         Insn::NbaAssignDelayedReg(..) => "NbaDlyReg",
+        Insn::FormatWrite(..) => "FormatWrite",
     }
 }

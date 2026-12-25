@@ -87,7 +87,7 @@ fn def_is_real(insn: &Insn, st: &[Ty], sig_real: &[bool]) -> bool {
             ) && (r(&b.src) || b.val.is_real)
         }
         Select(s) => r(&s.r#then) || r(&s.r#else),
-        RealMath(..) => true,
+        RealMath(_, _, _, op) => op.result_is_real(),
         TimeRead(_, k) => *k == TimeReadKind::RealTime,
         _ => false,
     }
