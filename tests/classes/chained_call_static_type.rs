@@ -180,3 +180,51 @@ endmodule
 "#);
     assert!(o.contains("N=5"), "output:\n{o}");
 }
+
+#[test]
+fn sibling_block_name_reuse_not_rejected() {
+    // One name, two types in sibling blocks: the flat locals map must
+    // mark it unknown, not type the first use by the second declaration.
+    let o = out(&format!(
+        "{CLASSES}\nmodule top;\n  initial begin\n    begin ext_txn t; t = new(); void'(t.vself().set_qos(4)); $display(\"Q=%0d\", t.qos); end\n    begin base_txn t; t = new(); end\n  end\nendmodule\n"
+    ));
+    assert!(o.contains("Q=4"), "output:\n{o}");
+}
+
+#[test]
+fn collection_routes_not_element_class() {
+    // Queue property used inside its class, queue formal, dotted queue
+    // path, and a module-level queue: pop_front is the built-in.
+    let o = out(r#"
+class fifo;
+  int n;
+  function int pop_front(); return n; endfunction
+endclass
+class owner;
+  fifo q[$];
+  function int take(); return q.pop_front().n; endfunction
+endclass
+module top;
+  fifo mq[$];
+  function automatic int take_ref(ref fifo q[$]); return q.pop_front().n; endfunction
+  initial begin
+    owner o;
+    fifo f;
+    o = new();
+    f = new();
+    f.n = 5;
+    o.q.push_back(f);
+    o.q.push_back(f);
+    o.q.push_back(f);
+    mq.push_back(f);
+    $display("A=%0d B=%0d C=%0d D=%0d", o.take(), take_ref(o.q),
+             o.q.pop_front().n, mq.pop_front().n);
+  end
+endmodule
+"#);
+    // C (dotted queue path) reads 0 on the unmodified baseline too: a
+    // pre-existing runtime gap, not a rejection; only non-rejection is
+    // asserted for that route.
+    assert!(o.contains("A=5 B=5"), "output:\n{o}");
+    assert!(o.contains("D=5"), "output:\n{o}");
+}
