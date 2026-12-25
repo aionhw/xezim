@@ -1572,16 +1572,104 @@ impl Simulator {
     }
 
     /// §9.2.2.1, §12.7: an initial body of plain-stimulus statements with
-    /// no `@` wait anywhere, at least one of them a counted or conditional
-    /// loop around `#` waits (`repeat (n) begin #d x = v[k]; ... end`):
-    /// a replay of timed stimulus, the delay loop that ends. A delay
-    /// sequence without such a loop (a reset script, an ordering probe)
-    /// keeps the AST path its pinned traces rely on.
-    pub(super) fn stmts_hold_delay_loops(&self, stmts: &[Statement]) -> bool {
-        stmts.iter().any(|st| self.stmt_holds_delay_loop(st))
+    /// no `@` wait anywhere, at least one of them a loop around `#` waits
+    /// that writes a real variable (`repeat (n) begin #d x =
+    /// $bitstoreal(v[k]); ... end`): a replay of timed real-valued
+    /// stimulus, the delay loop that ends. A delay sequence without such a
+    /// loop (a reset script, an ordering probe, an integral clock or data
+    /// sequence) keeps the AST path its pinned traces rely on.
+    pub(super) fn stmts_hold_delay_loops(&self, stmts: &[Statement], scope: &str) -> bool {
+        stmts.iter().any(|st| self.stmt_holds_real_delay_loop(st, scope))
             && stmts
                 .iter()
                 .all(|st| !Self::stmt_contains_event_control(st) && self.stmt_is_plain_stimulus(st))
+    }
+
+    /// `stmt_holds_delay_loop`, for a delay loop that assigns a real
+    /// variable of `scope` somewhere in its body.
+    fn stmt_holds_real_delay_loop(&self, stmt: &Statement, scope: &str) -> bool {
+        match &stmt.kind {
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body } => {
+                (self.stmt_is_delay_loop(stmt) && self.stmt_writes_real(body, scope))
+                    || self.stmt_holds_real_delay_loop(body, scope)
+            }
+            StatementKind::SeqBlock { name: None, stmts } => {
+                stmts.iter().any(|s| self.stmt_holds_real_delay_loop(s, scope))
+            }
+            StatementKind::TimingControl { stmt: body, .. } => {
+                self.stmt_holds_real_delay_loop(body, scope)
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_holds_real_delay_loop(then_stmt, scope)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_holds_real_delay_loop(e, scope))
+            }
+            StatementKind::Case { items, .. } => items
+                .iter()
+                .any(|it| self.stmt_holds_real_delay_loop(&it.stmt, scope)),
+            _ => false,
+        }
+    }
+
+    /// Does `stmt` (at any statement nesting) blocking-assign a plain name
+    /// that is a real variable of `scope`?
+    fn stmt_writes_real(&self, stmt: &Statement, scope: &str) -> bool {
+        match &stmt.kind {
+            StatementKind::BlockingAssign { lvalue, .. } => {
+                let ExprKind::Ident(h) = &lvalue.kind else {
+                    return false;
+                };
+                if h.path.iter().any(|seg| !seg.selects.is_empty()) {
+                    return false;
+                }
+                let raw = h
+                    .path
+                    .iter()
+                    .map(|seg| seg.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                let scoped = (!scope.is_empty()).then(|| format!("{scope}.{raw}"));
+                scoped
+                    .as_deref()
+                    .and_then(|n| self.signal_name_to_id.get(n))
+                    .or_else(|| self.signal_name_to_id.get(raw.as_str()))
+                    .is_some_and(|&id| self.signal_real.get(id).copied().unwrap_or(false))
+            }
+            StatementKind::SeqBlock { stmts, .. } => {
+                stmts.iter().any(|s| self.stmt_writes_real(s, scope))
+            }
+            StatementKind::If {
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                self.stmt_writes_real(then_stmt, scope)
+                    || else_stmt
+                        .as_ref()
+                        .is_some_and(|e| self.stmt_writes_real(e, scope))
+            }
+            StatementKind::Case { items, .. } => {
+                items.iter().any(|it| self.stmt_writes_real(&it.stmt, scope))
+            }
+            StatementKind::For { body, .. }
+            | StatementKind::While { body, .. }
+            | StatementKind::DoWhile { body, .. }
+            | StatementKind::Repeat { body, .. }
+            | StatementKind::Forever { body }
+            | StatementKind::TimingControl { stmt: body, .. } => {
+                self.stmt_writes_real(body, scope)
+            }
+            _ => false,
+        }
     }
 
     /// §4.5: whether a write by an AST process can be seen by an evaluator
