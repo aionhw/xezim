@@ -239,6 +239,14 @@
 #define vpiCoverageCheck 753
 #define vpiCoverageMerge 754
 #define vpiCoverageSave  755
+#define vpiAssertCoverage 760
+#define vpiFsmStateCoverage 761
+#define vpiStatementCoverage 762
+#define vpiToggleCoverage 763
+#define vpiCovered 765
+#define vpiCoverMax 766
+#define vpiCoveredMax 766
+#define vpiCoveredCount 767
 
 /* Threads (§37.44, §38.36.1): vpi_iterate(vpiThread, frame or process scope),
  * and the callbacks at a thread's start and end. */

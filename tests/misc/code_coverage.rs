@@ -655,8 +655,13 @@ fn vpi_toggles(d: &Path, c: &str, src: &str, case: &str) -> (String, String) {
     if !so.exists() {
         std::fs::write(d.join("t0.c"), c).unwrap();
         let include = Path::new(env!("CARGO_MANIFEST_DIR")).join("include");
+        let mut cc_args = vec!["-shared", "-fPIC"];
+        if cfg!(target_os = "macos") {
+            cc_args.push("-Wl,-undefined,dynamic_lookup");
+        }
+        cc_args.push("-I");
         let ok = Command::new(std::env::var_os("CC").unwrap_or_else(|| "clang".into()))
-            .args(["-shared", "-fPIC", "-I"])
+            .args(cc_args)
             .arg(&include)
             .arg(d.join("t0.c"))
             .arg("-o")

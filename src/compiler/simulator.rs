@@ -1045,6 +1045,7 @@ use vpi_value::fill_vpi_value;
 pub use vpi_value::{vpi_get_value, vpi_put_value};
 mod vpi_assert;
 mod vpi_cb;
+mod vpi_coverage;
 mod vpi_model;
 mod vpi_save;
 mod vpi_stmts;
