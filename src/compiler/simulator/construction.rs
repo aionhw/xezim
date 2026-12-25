@@ -5843,48 +5843,137 @@ impl Simulator {
     }
 
     /// The declared class at the end of a dotted receiver prefix
-    /// (`o.h.c`), walking class property types and struct-typedef member
-    /// types. `None` unless every step is declared and the last names a
-    /// class, so a plain integer member is never taken for a handle.
+    /// (`o.h.c`), walking class property types and struct member types
+    /// (typedef'd or anonymous, at module, local or property scope).
+    /// `None` unless every step is declared and the last names a class,
+    /// so a plain integer member is never taken for a handle.
     pub(super) fn declared_class_of_dotted_prefix(&self, segs: &[String]) -> Option<String> {
-        fn typeref_name(dt: &DataType) -> Option<String> {
+        // Walk state: a named type, or an anonymous struct type whose
+        // members are read directly.
+        enum Walk {
+            Named(String),
+            Struct(DataType),
+        }
+        fn walk_of(dt: &DataType) -> Option<Walk> {
             match dt {
-                DataType::TypeReference { name, .. } => Some(name.name.name.clone()),
+                DataType::TypeReference { name, .. } => {
+                    Some(Walk::Named(name.name.name.clone()))
+                }
+                DataType::Struct(_) => Some(Walk::Struct(dt.clone())),
                 _ => None,
             }
         }
         let root = segs.first()?;
-        let mut tn = self
-            .class_of_var(root)
-            .or_else(|| self.var_typedef_types.get(root).cloned())
-            .or_else(|| {
-                self.class_context_stack
-                    .last()
-                    .and_then(|c| c.as_deref())
-                    .and_then(|ctx| self.class_prop_type_named(ctx, root))
-            })?;
-        for seg in &segs[1..] {
-            tn = if let Some(cd) = self.module.classes.get(&tn) {
-                typeref_name(cd.property_types.get(seg)?)?
-            } else if let Some(dt) = self.module.typedef_types.get(&tn) {
-                let resolved = Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types);
-                let DataType::Struct(su) = resolved else {
-                    return None;
-                };
-                let mut found = None;
-                for m in &su.members {
-                    if m.declarators.iter().any(|d| &d.name.name == seg) {
-                        found = typeref_name(&m.data_type);
-                        break;
-                    }
+        let ctx = self
+            .class_context_stack
+            .last()
+            .and_then(|c| c.as_deref())
+            .map(str::to_string);
+        // An anonymous struct variable at module scope may have no
+        // whole-variable declared type, while its member does
+        // (`h.c` -> `cnt` in the dotted declaration table).
+        let mut skip = 0usize;
+        let mut walk = if segs.len() >= 2
+            && !matches!(root.as_str(), "this" | "super")
+            && self.class_of_var(root).is_none()
+            && !self.var_typedef_types.contains_key(root)
+            && self.module.var_decl_types.get(root).is_none()
+            && let Some(dt) = self
+                .module
+                .var_decl_types
+                .get(&format!("{}.{}", root, segs[1]))
+        {
+            skip = 1;
+            walk_of(dt)?
+        } else if root == "this" {
+            Walk::Named(ctx.clone()?)
+        } else if root == "super" {
+            let ctx = ctx?;
+            Walk::Named(self.module.classes.get(&ctx)?.extends.clone()?)
+        } else if let Some(tn) = self.class_of_var(root) {
+            Walk::Named(tn)
+        } else if let Some(tn) = self.var_typedef_types.get(root) {
+            Walk::Named(tn.clone())
+        } else if let Some(dt) = self.module.var_decl_types.get(root) {
+            // A module-scope variable: `holder_t h;` or an anonymous
+            // `struct { cnt c; } h;` (§7.2).
+            walk_of(dt)?
+        } else if let Some(tn) = self
+            .module
+            .signals
+            .get(root)
+            .and_then(|sig| sig.type_name.clone())
+        {
+            Walk::Named(tn.to_string())
+        } else {
+            // A property of `this`, own or inherited, possibly an
+            // anonymous struct.
+            let ctx = ctx?;
+            let mut cur = Some(ctx.as_str());
+            let mut found = None;
+            while let Some(cname) = cur {
+                let cd = self.module.classes.get(cname)?;
+                if let Some(dt) = cd.property_types.get(root) {
+                    found = walk_of(dt);
+                    break;
                 }
-                found?
-            } else {
-                return None;
+                cur = cd.extends.as_deref();
+            }
+            found?
+        };
+        for seg in &segs[1 + skip..] {
+            // A named type may be a typedef chain ending at a struct;
+            // resolve through it before reading the segment.
+            for _ in 0..8 {
+                let Walk::Named(tn) = &walk else { break };
+                if self.module.classes.contains_key(tn.split('#').next().unwrap_or(tn)) {
+                    break;
+                }
+                let Some(dt) = self.module.typedef_types.get(tn) else {
+                    break;
+                };
+                let resolved = Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types);
+                match walk_of(resolved) {
+                    Some(w) => walk = w,
+                    None => return None,
+                }
+            }
+            walk = match &walk {
+                Walk::Struct(dt) => {
+                    let DataType::Struct(su) = dt else {
+                        return None;
+                    };
+                    let mut found = None;
+                    for m in &su.members {
+                        if m.declarators.iter().any(|d| &d.name.name == seg) {
+                            found = walk_of(&m.data_type);
+                            break;
+                        }
+                    }
+                    found?
+                }
+                Walk::Named(tn) => {
+                    let base = tn.split('#').next().unwrap_or(tn);
+                    let mut cur = Some(base);
+                    let mut found = None;
+                    while let Some(cname) = cur {
+                        let cd = self.module.classes.get(cname)?;
+                        if let Some(dt) = cd.property_types.get(seg) {
+                            found = walk_of(dt);
+                            break;
+                        }
+                        cur = cd.extends.as_deref();
+                    }
+                    found?
+                }
             };
         }
-        self.class_through_typedefs(&tn)
-            .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string())
+        match walk {
+            Walk::Named(tn) => self
+                .class_through_typedefs(&tn)
+                .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string()),
+            Walk::Struct(_) => None,
+        }
     }
 
     /// §13.4/§8.14: the declared return `DataType` of a call, resolving

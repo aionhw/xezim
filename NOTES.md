@@ -251,10 +251,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Type a chained receiver by the callee's declared return type: a
   subclass-only member after a base-typed link, and any member of a `void`
   or scalar call result, are compile errors, and a non-virtual method
-  after a base-typed link binds to the base body (§6.13, §8.14, §8.16).
+  after a base-typed link or through a base-typed property binds to the
+  base body. Built-in `pre_randomize`/`post_randomize` and class enum
+  literals stay selectable through a chain, and an inherited property, a
+  for-loop variable or a block-local shadow is not typed by an outer name
+  (§6.13, §6.19, §8.14, §8.16, §18.6.2). A `local`/`protected` member
+  reached through an indexed collection element is rejected like a plain
+  member access (§8.18).
 - Bind `this` correctly for a method call on a class handle stored in an
-  unpacked-struct member (`h.c.set_v(5)`, `o.h.c.set_v(3)`); it fatalled on
-  a null dereference or silently lost the write (§7.2, §8.6, §8.11).
+  unpacked-struct member (`h.c.set_v(5)`, `o.h.c.set_v(3)`), including
+  module-scope and anonymous structs; it fatalled on a null dereference
+  or silently lost the write (§7.2, §8.6, §8.11).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).

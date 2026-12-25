@@ -389,6 +389,38 @@ impl Simulator {
         {
             return v;
         }
+        // §6.19/§8.6: an enum literal (or class parameter) selected
+        // through a receiver whose DECLARED class declares it —
+        // `h.self().BUSY`, `(w.p).BUSY`. It is not an object property,
+        // so the property paths below read 0; literals and parameters
+        // are registered as `Class::NAME` parameters. A real property
+        // of the same name wins.
+        if let Some(decl) = self.declared_receiver_class(expr) {
+            let mut cur = Some(decl.as_str());
+            let mut guard = 0;
+            while let Some(cname) = cur {
+                guard += 1;
+                if guard > 64 {
+                    break;
+                }
+                let Some(cd) = self.module.classes.get(cname) else {
+                    break;
+                };
+                if cd.properties.contains_key(&member.name)
+                    || cd.methods.contains_key(&member.name)
+                {
+                    break;
+                }
+                if let Some(v) = self
+                    .module
+                    .parameters
+                    .get(&format!("{}::{}", cname, member.name))
+                {
+                    return v.clone();
+                }
+                cur = cd.extends.as_deref();
+            }
+        }
         // §8.25 / §10.9: a member of a struct-typed class VALUE PARAMETER or
         // class `localparam` read through class-scope resolution
         // (`C#()::Cfg.Member`, `pkg::C::LP.Member`, bare `Cfg.Member` in a

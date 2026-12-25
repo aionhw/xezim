@@ -2103,7 +2103,10 @@ impl Simulator {
                         }
                         _ => None,
                     },
-                    _ => None,
+                    // §8.14: a property receiver (`e.self().child.who()`,
+                    // `(w.p).who()`) binds by the property's declared
+                    // class, like a plain variable receiver.
+                    _ => self.declared_receiver_class(recv_expr),
                 };
                 if let Some(decl_cls) = decl_cls {
                     let decl_base =
@@ -3315,10 +3318,38 @@ impl Simulator {
                             .map(|s| s.name.name.clone())
                             .collect();
                         if let Some(decl) = self.declared_class_of_dotted_prefix(&prefix) {
-                            let recv_expr = Expression::new(
-                                ExprKind::Ident(Box::new(hier_prefix(hier))),
+                            // Evaluate as nested member accesses, not a
+                            // flattened Ident: a module-scope anonymous
+                            // struct member (`h.c`) reads through the
+                            // member-access path, while the flattened
+                            // name reads a phantom leaf.
+                            let mut recv_expr = Expression::new(
+                                ExprKind::Ident(Box::new(
+                                    crate::ast::expr::HierarchicalIdentifier {
+                                        root: hier.root.clone(),
+                                        module_scoped: hier.module_scoped,
+                                        path: hier.path[..1].to_vec(),
+                                        span: hier.span,
+                                        cached_signal_id:
+                                            crate::ast::cache::SignalCache::new(None),
+                                        cached_resolved_name:
+                                            crate::ast::cache::NameCache::new(),
+                                        bound: crate::ast::binding::Bound::UNSET,
+                                    },
+                                )),
                                 func.span,
                             );
+                            for seg in &hier.path[1..last_seg] {
+                                recv_expr = Expression::new(
+                                    ExprKind::MemberAccess(Box::new(
+                                        crate::ast::expr::MemberAccessData {
+                                            expr: Box::new(recv_expr),
+                                            member: seg.name.clone(),
+                                        },
+                                    )),
+                                    func.span,
+                                );
+                            }
                             let h =
                                 self.eval_expr(&recv_expr).to_u64().unwrap_or(0) as usize;
                             if h != 0
@@ -3403,10 +3434,18 @@ impl Simulator {
                         && ((handle < self.heap.len() && self.heap[handle].is_some())
                             || handle as u64 >= PROCESS_HANDLE_BASE)
                     {
-                        // §8.14: a struct-member receiver binds a
-                        // non-virtual method to its declared class, like
-                        // any other statically-typed receiver.
-                        if let Some(decl) = struct_recv_static.as_deref()
+                        // §8.14: a dotted receiver binds a non-virtual
+                        // method to its declared class — a struct member
+                        // (`h.c.m()`) and a class property (`w.p.m()`)
+                        // alike.
+                        let decl_static = struct_recv_static.clone().or_else(|| {
+                            let prefix: Vec<String> = hier.path[..last_seg]
+                                .iter()
+                                .map(|s| s.name.name.clone())
+                                .collect();
+                            self.declared_class_of_dotted_prefix(&prefix)
+                        });
+                        if let Some(decl) = decl_static.as_deref()
                             && let Some(target) =
                                 self.nonvirtual_target_class(decl, method_name)
                         {
@@ -3431,7 +3470,7 @@ impl Simulator {
                             handle,
                             method_name,
                             args,
-                            struct_recv_static.as_deref(),
+                            decl_static.as_deref(),
                         );
                     }
                 }
