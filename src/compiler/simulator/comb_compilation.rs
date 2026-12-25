@@ -2764,17 +2764,18 @@ impl Simulator {
             // parameter that is 0, `#(0, 0)`) is not the absence of one:
             // elaboration keeps it as a zero fall delay beside the zero rise
             // delay, and its update commits late in the Active region.
-            // `+delay_mode_zero` drops every delay, this one included, and
-            // without `--late-zero-delays` it is no delay (`drop_zero_delay`).
+            // `+delay_mode_zero` or its directive (Annex E.7) drops every delay,
+            // this one included, and without `--late-zero-delays` it is no delay
+            // (`drop_zero_delay`).
             let late = late_zero_delays();
             let zero_delay = late
-                && delay_mode() != 1
+                && ca_mode != 1
                 && explicit_delay == 0
                 && ca.delay_exprs().is_none()
                 && (ca.delay_fall() == Some(0) || ca.gate_delay_fall() == Some(0))
                 && ca.delay_off().is_none_or(|t| t == 0);
             let given = |d: Option<u64>| d.is_some_and(|d| late || d > 0);
-            let hdl_delay = delay_mode() != 1
+            let hdl_delay = ca_mode != 1
                 && (explicit_delay > 0
                     || ca.delay_exprs().is_some()
                     || given(ca.delay_fall())

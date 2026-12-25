@@ -78,6 +78,55 @@ endmodule
     assert_eq!(lines_with(&src.replace("#(0, 0)", ""), &[FLAG], &[]), at_once);
 }
 
+/// Annex E.7: `` `delay_mode_zero `` drops the delays of the modules after it,
+/// as `+delay_mode_zero` does for the whole design. An explicit zero delay is
+/// one of them, so a copy of a clock moves with the clock again: also a
+/// primitive's in the top module, which kept its late update.
+#[test]
+fn zero_delay_mode_drops_an_explicit_zero_delay() {
+    let src = |directive: &str, copy: &str| {
+        format!(
+            r#"
+{directive}
+module dcell(input a, output y);
+  buf #(0, 0) (y, a);
+endmodule
+module top;
+  logic clk = 0, d = 0, s = 0, q = 0;
+  wire c, z;
+  wire [1:0] v;
+  {copy}
+  always @(posedge c) q <= s;
+  always @(posedge clk) s = d;
+  initial begin
+    for (int i = 1; i < 4; i++) begin
+      d = i[0]; #1 clk = 1; #1 clk = 0;
+      $display("d=%b s=%b q=%b", d, s, q);
+    end
+    $finish;
+  end
+endmodule
+"#
+        )
+    };
+    let late = ["d=1 s=1 q=1", "d=0 s=0 q=0", "d=1 s=1 q=1"];
+    let at_once = ["d=1 s=1 q=0", "d=0 s=0 q=1", "d=1 s=1 q=0"];
+    for copy in [
+        "buf #(0, 0) (c, clk);",
+        "bufif1 #(0, 0) (c, clk, 1'b1);",
+        "buf #(0, 0) (v[0], clk); assign c = v[0];",
+        "buf #(0, 0) (c, clk); buf #(0, 0) (c, z);",
+        "assign #(0, 0) c = clk;",
+        "dcell u(clk, c);",
+    ] {
+        assert_eq!(lines(&src("", copy)), late, "{copy}");
+        assert_eq!(lines(&src("`delay_mode_unit", copy)), late, "{copy}");
+        assert_eq!(lines(&src("`delay_mode_zero", copy)), at_once, "{copy}");
+        let plus = lines_with(&src("", copy), &[FLAG, "+delay_mode_zero"], &[]);
+        assert_eq!(plus, at_once, "{copy}");
+    }
+}
+
 /// A flop clocked by a zero-delay copy of a clock samples what the flops on
 /// the clock itself wrote at the same edge, blocking or nonblocking.
 #[test]
@@ -473,4 +522,224 @@ endmodule
 "#,
     );
     assert_eq!(out, ["wait 1 1", "after #0 1"]);
+}
+
+/// The forms that need the explicit zero delay kept apart from no delay:
+/// `#0`, a parameter that is 0, a real local parameter 0.0, `wire #0`,
+/// `buf #0`, `not #0` and an instance's real parameter 0.0. A flop clocked
+/// by any of these copies of a clock samples what the clock's own flop
+/// wrote at the same edge.
+#[test]
+fn explicit_zero_delay_forms_sample_after_the_source_edge() {
+    let out = lines(
+        r#"
+`timescale 1ns/1ns
+module cp #(parameter real T = 1.0) (input clk, input d, output reg q);
+  wire c; reg s;
+  assign #(T) c = clk;
+  always @(posedge clk) s = d;
+  always @(posedge c) q = s;
+endmodule
+module top;
+  logic clk = 0, d = 0; reg s, q0, q1, q2, q3, q4, q5; wire q6;
+  parameter P = 0; localparam real R = 0.0;
+  wire c0, c1, c2, c4, c5;
+  assign #0 c0 = clk;
+  assign #(P) c1 = clk;
+  assign #(R) c2 = clk;
+  wire #0 c3 = clk;
+  buf #0 (c4, clk);
+  not #0 (c5, ~clk);
+  cp #(.T(0.0)) u (clk, d, q6);
+  always @(posedge clk) s = d;
+  always @(posedge c0) q0 = s;
+  always @(posedge c1) q1 = s;
+  always @(posedge c2) q2 = s;
+  always @(posedge c3) q3 = s;
+  always @(posedge c4) q4 = s;
+  always @(posedge c5) q5 = s;
+  always #5 clk = ~clk;
+  initial begin
+    for (int i = 0; i < 6; i++) begin
+      d = i[0] ^ i[1]; #7 $display("%0d d=%b %b%b%b%b%b%b%b", i, d, q0, q1, q2, q3, q4, q5, q6); #3;
+    end
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "0 d=0 0000000",
+            "1 d=1 1111111",
+            "2 d=1 1111111",
+            "3 d=0 0000000",
+            "4 d=0 0000000",
+            "5 d=1 1111111"
+        ]
+    );
+}
+
+/// A chain of `assign #0`, `assign #0` and `wire #0`: each hop is a round of
+/// its own, and a `#0` continuation resumes after the last. A `buf #0` whose
+/// input pulses within the Active work does not move. (Verilator 5.046
+/// resumes the `#0` continuation before the first hop, `after #0: 000`, and
+/// moves `d` after the last line.)
+#[test]
+fn explicit_zero_delay_chains_and_pulses() {
+    let out = lines(
+        r#"
+`timescale 1ns/1ns
+module top;
+  logic a = 0; wire b, c;
+  assign #0 b = a;
+  assign #0 c = b;
+  wire #0 d = c;
+  logic k = 0; wire y; int n = 0;
+  buf #0 (y, k);
+  always @(posedge y) n++;
+  always @(posedge k) k = 0;
+  always @(posedge a) $display("a: %b%b%b", b, c, d);
+  always @(posedge b) $display("b: %b%b%b", a, c, d);
+  always @(posedge c) $display("c: %b%b%b", a, b, d);
+  always @(posedge d) $display("d: %b%b%b", a, b, c);
+  initial begin
+    #1 a = 1;
+    #0 $display("after #0: %b%b%b", b, c, d);
+    #1 k = 1; #1 $display("n=%0d y=%b", n, y);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "a: 000",
+            "b: 100",
+            "c: 110",
+            "d: 111",
+            "after #0: 111",
+            "n=0 y=0"
+        ]
+    );
+}
+
+/// §28.4, §28.7: a tristate primitive with a zero delay, on a net with
+/// other drivers, drives `L` or `H` while its control is unknown, as with
+/// no delay: the net's other bits keep their values. (Icarus 13.0 gives the
+/// same values. Verilator 5.046 does not compile it: a tristate construct it
+/// does not support.)
+#[test]
+fn zero_delay_tristate_primitives_with_an_unknown_control() {
+    let out = lines(
+        r#"
+`timescale 1ns/1ns
+module top;
+  logic c = 0, d = 1;
+  wire [3:0] u, w; wire a; wire [1:0] o; wire [5:0] v;
+  bufif1 #0 (u[1], d, c); assign #0 u[3] = d; bufif1 #0 (u[1], 1'b0, 1'b0);
+  bufif1 #0 (w[1], d, c); bufif0 #0 (w[1], d, c); assign #0 w[3] = d;
+  pullup (a); bufif1 #0 (a, d, c);
+  nmos #0 (o[0], d, c); assign #0 o[0] = 1'bz; assign #0 o[1] = d;
+  and #0 (v[0], c, d); bufif1 #0 (v[2], c, d); bufif1 #0 (v[2], d, c);
+  task show; $display("T %b %b %b %b %b", u, w, a, o, v); endtask
+  initial begin
+    #1 show; c = 1; #1 show; c = 1'bx; #1 show; d = 0; #1 show; d = 1'bz; #1 show; c = 0; d = 1; #1 show;
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "T 1zzz 1z1z 1 1z zzz0z0",
+            "T 1z1z 1z1z 1 11 zzz1z1",
+            "T 1zxz 1zxz 1 1x zzzxzx",
+            "T 0zxz 0zxz x 0x zzzxz0",
+            "T zzxz zzxz x zz zzzxzx",
+            "T 1zzz 1z1z 1 1z zzz0z0",
+        ]
+    );
+}
+
+/// §10.3.3: such a primitive's update is still late. Its net changes after
+/// a net that copies the control with no delay has woken its process, and
+/// once for each change, the value and the control together. (Verilator
+/// 5.046 does not compile it. On Icarus 13.0 the net changes before the
+/// copy's process runs.)
+#[test]
+fn zero_delay_tristate_primitives_update_late() {
+    let out = lines(
+        r#"
+`timescale 1ns/1ns
+module top;
+  logic c = 0, d = 1;
+  wire [3:0] u; wire a, k;
+  bufif1 #0 (u[1], d, c); assign #0 u[3] = d; bufif1 #0 (u[1], 1'b0, 1'b0);
+  pullup (a); bufif1 #0 (a, d, c);
+  assign k = c;
+  always @(k) if ($time > 0) $display("T k %b %b c=%b", u, a, c);
+  always @(u) if ($time > 0) $display("T u %b %b c=%b", u, a, c);
+  initial begin
+    #1 c = 1;
+    #1 c = 1'bx; d = 0;
+    #1 $display("T end %b %b", u, a);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "T k 1zzz 1 c=1",
+            "T u 1z1z 1 c=1",
+            "T k 1z1z 1 c=x",
+            "T u 0zxz x c=x",
+            "T end 0zxz x",
+        ]
+    );
+}
+
+/// §7.4.2, §10.3.3, §6.6.1: a net that is an element of an array resolves
+/// the delayed value of each driver with the others' values at that time,
+/// as a scalar net does. (Icarus 13.0 gives the same values.)
+#[test]
+fn delayed_drivers_of_an_array_element_resolve() {
+    let out = lines(
+        r#"
+`timescale 1ns/1ns
+module top;
+  logic a = 0, b = 0, c = 0;
+  wire z[0:3], n[0:3], g[0:1];
+  wire [1:0] v[0:1][1:0];
+  assign #0 z[1] = a;
+  assign z[1] = b;
+  assign #1 n[2] = a;
+  assign n[2] = b;
+  bufif1 #0 (g[0], a, c);
+  bufif1 (g[0], b, 1'b1);
+  assign #0 v[1][0] = {a, c};
+  assign #0 v[1][0] = {b, c};
+  initial for (int i = 0; i < 8; i++) begin
+    {c, a, b} = i[2:0];
+    #5 $display("%b%b%b z=%b n=%b g=%b v=%b", c, a, b, z[1], n[2], g[0], v[1][0]);
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        out,
+        [
+            "000 z=0 n=0 g=0 v=00",
+            "001 z=x n=x g=1 v=x0",
+            "010 z=x n=x g=0 v=x0",
+            "011 z=1 n=1 g=1 v=10",
+            "100 z=0 n=0 g=0 v=01",
+            "101 z=x n=x g=x v=x1",
+            "110 z=x n=x g=x v=x1",
+            "111 z=1 n=1 g=1 v=11",
+        ]
+    );
 }
