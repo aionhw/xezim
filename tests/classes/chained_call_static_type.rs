@@ -133,3 +133,50 @@ fn covariant_chain_binds_by_receiver_declared_type() {
     assert_eq!(o.matches("WHO base").count(), 2, "output:\n{o}");
     assert_eq!(o.matches("WHO ext").count(), 1, "output:\n{o}");
 }
+
+#[test]
+fn type_param_shadowing_typedef_not_rejected() {
+    // The type parameter `data_t` shadows the global typedef of the same
+    // name; `b.get()` returns pkt, so `.addr` is legal.
+    let o = out(r#"
+typedef int data_t;
+class pkt; int addr; endclass
+class box #(type data_t = int);
+  data_t v;
+  function data_t get(); return v; endfunction
+endclass
+module top;
+  initial begin
+    box#(pkt) b;
+    b = new();
+    b.v = new();
+    b.v.addr = 42;
+    $display("ADDR=%0d", b.get().addr);
+  end
+endmodule
+"#);
+    assert!(o.contains("ADDR=42"), "output:\n{o}");
+}
+
+#[test]
+fn collection_receiver_not_element_class() {
+    // `q.pop_front()` is the queue built-in returning a fifo handle,
+    // not fifo::pop_front; `.n` on its result is legal.
+    let o = out(r#"
+class fifo;
+  int n;
+  function int pop_front(); return n; endfunction
+endclass
+module top;
+  initial begin
+    fifo q[$];
+    fifo f;
+    f = new();
+    f.n = 5;
+    q.push_back(f);
+    $display("N=%0d", q.pop_front().n);
+  end
+endmodule
+"#);
+    assert!(o.contains("N=5"), "output:\n{o}");
+}

@@ -5876,6 +5876,18 @@ impl Simulator {
             }
             ExprKind::Ident(h) if h.path.len() >= 2 => {
                 let method = &h.path.last()?.name.name;
+                if h.path.len() == 2 {
+                    let head = &h.path[0].name.name;
+                    if self.module.classes.contains_key(head) {
+                        if let Some(dt) = self.class_method_return_type(head, method) {
+                            return Some(dt);
+                        }
+                    }
+                    let pkg_fn = format!("{head}::{method}");
+                    if let Some(fd) = self.fn_decl_rc(&pkg_fn) {
+                        return Some(fd.return_type.clone());
+                    }
+                }
                 let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), func.span);
                 let cls = self.declared_receiver_class(&recv)?;
                 self.class_method_return_type(&cls, method)
