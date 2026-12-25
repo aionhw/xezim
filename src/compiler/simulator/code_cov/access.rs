@@ -8,6 +8,8 @@ pub(in crate::compiler::simulator) struct Control {
     pub(super) counters: BTreeSet<u32>,
     pub(super) toggles: BTreeSet<usize>,
     assertions: BTreeSet<String>,
+    pub(super) loaded: BTreeMap<usize, Vec<super::database::Group>>,
+    stopped_sites: BTreeMap<String, BTreeSet<usize>>,
     // The report aggregates source sites. Retain each instance's share so
     // that resetting one cannot erase a sibling's results.
     pub(super) attempts: BTreeMap<String, BTreeMap<usize, [u64; 2]>>,
@@ -20,7 +22,12 @@ impl Control {
         pass: bool,
     ) -> bool {
         let scope = scope.trim_matches('.');
-        if self.assertions.contains(scope) {
+        if self.assertions.contains(scope)
+            || self
+                .stopped_sites
+                .get(scope)
+                .is_some_and(|s| s.contains(&key))
+        {
             return false;
         }
         if !self.attempts.contains_key(scope) {
@@ -43,23 +50,55 @@ struct Selection {
     counters: BTreeSet<u32>,
     toggles: BTreeSet<usize>,
     assertions: BTreeSet<String>,
+    limited: bool,
 }
 impl Simulator {
+    // §27.6: a generate scope belongs to its containing module. Use the
+    // module for file lookup and selection, and the full path for counters.
+    fn coverage_owner<'a>(&self, mut path: &'a str) -> &'a str {
+        while !path.is_empty() && self.instance_by_path(path).is_none() {
+            path = path.rsplit_once('.').map_or("", |(base, _)| base);
+        }
+        path
+    }
+
+    fn cov_target(&mut self, name: &Expression) -> (String, bool) {
+        if matches!(&name.kind, ExprKind::SystemCall(c) if c.name == "$root") {
+            return ("$root".to_owned(), false);
+        }
+        if let ExprKind::Ident(h) = &name.kind {
+            // A scope is resolved as an instance, not as a signal with
+            // the same name. Keep the top distinct from the whole design.
+            if matches!(h.root, Some(crate::ast::expr::HierRoot::Root))
+                || h.path.first().is_some_and(|seg| seg.name.name == "$root")
+            {
+                return (self.resolve_hier_name_slow(h), false);
+            }
+            if let Some(path) = self.assert_ctl_target(name) {
+                if path.is_empty() {
+                    return (self.module.name.clone(), false);
+                }
+                if self.instance_by_path(&path).is_some() {
+                    return (path, false);
+                }
+            }
+        }
+        (self.system_string_arg(name), true)
+    }
+
+    fn cov_mode(&mut self, expr: &Expression) -> i64 {
+        // The legacy ("", "") spelling selects the entire design.
+        if matches!(&expr.kind, ExprKind::StringLiteral(s) if s.is_empty()) {
+            return 0;
+        }
+        self.eval_expr(expr).to_i64().unwrap_or(-1)
+    }
+
     fn cov_selection(&mut self, ty: i64, args: &[Expression]) -> Option<Selection> {
         let [mode, name] = args else { return None };
-        let mode = self.eval_expr(mode);
-        let instance = if matches!(&name.kind, ExprKind::SystemCall(c) if c.name=="$root") {
-            Some("$root".to_string())
-        } else if let ExprKind::Ident(h) = &name.kind {
-            let s = self.resolve_hier_name_slow(h);
-            // String variables are expressions, not instance references.
-            (!self.module.string_signals.contains(&s)).then_some(s)
-        } else {
-            None
-        };
-        let literal = instance.is_none();
-        let target = instance.unwrap_or_else(|| self.eval_expr(name).to_sv_string());
-        self.cov_selection_raw(ty, mode.to_i64().unwrap_or(-1), Some(&target), literal)
+        let mode = self.cov_mode(mode);
+        let (target, literal) = self.cov_target(name);
+        self.cov_selection_raw(ty, mode, Some(&target), literal)
     }
 
     fn cov_selection_raw(
@@ -70,11 +109,11 @@ impl Simulator {
         literal: bool,
     ) -> Option<Selection> {
         let target = target.unwrap_or("");
-        let all = target.is_empty() || target == "$root";
+        let all = (target.is_empty() && (!literal || mode == 0)) || target == "$root";
         let descend = match mode {
             10 => false,
             11 => true,
-            _ if all => true,
+            0 if all => true,
             _ => return None,
         };
         if !matches!(
@@ -106,6 +145,9 @@ impl Simulator {
                 roots.push(inst.path.as_str());
             }
         }
+        if !all && roots.is_empty() {
+            return None;
+        }
         let matches = |path: &str| {
             all || roots.iter().any(|root| {
                 path == *root
@@ -120,11 +162,29 @@ impl Simulator {
                 .chain(self.module.instances.iter().map(|i| i.path.as_str()))
                 .chain(self.coverage_control.attempts.keys().map(String::as_str))
             {
-                if matches(path) {
+                if matches(self.coverage_owner(path)) {
                     sel.assertions.insert(path.to_owned());
                 }
             }
         } else if let Some(cov) = self.code_cov.as_ref() {
+            if !cov.limit.is_empty() {
+                sel.limited = std::iter::once("")
+                    .chain(self.module.instances.iter().map(|i| i.path.as_str()))
+                    .any(|path| {
+                        matches(path)
+                            && !cov.limit.iter().any(|prefix| {
+                                let prefix = prefix
+                                    .strip_prefix(top)
+                                    .and_then(|s| s.strip_prefix('.'))
+                                    .unwrap_or(prefix);
+                                prefix == top
+                                    || path == prefix
+                                    || path
+                                        .strip_prefix(prefix)
+                                        .is_some_and(|s| s.starts_with('.'))
+                            })
+                    });
+            }
             let scopes: Vec<_> = cov
                 .scopes
                 .iter()
@@ -178,24 +238,64 @@ impl Simulator {
         let [mode, name] = rest else {
             return Self::cov_status(SV_COV_ERROR);
         };
-        let mode = self.eval_expr(mode);
-        let instance = if matches!(&name.kind, ExprKind::SystemCall(c) if c.name=="$root") {
-            Some("$root".to_string())
-        } else if let ExprKind::Ident(h) = &name.kind {
-            let s = self.resolve_hier_name_slow(h);
-            (!self.module.string_signals.contains(&s)).then_some(s)
-        } else {
-            None
-        };
-        let literal = instance.is_none();
-        let target = instance.unwrap_or_else(|| self.eval_expr(name).to_sv_string());
+        let mode = self.cov_mode(mode);
+        let (target, literal) = self.cov_target(name);
         Self::cov_status(self.cov_control_raw(
             cmd,
             ty,
-            mode.to_i64().unwrap_or(-1),
+            mode,
             Some(&target),
             literal,
         ))
+    }
+
+    // §40.5.3: an assertion handle selects just one directive, even
+    // when other assertions share its instance.
+    pub(in crate::compiler::simulator) fn cov_assertion_control(
+        &mut self,
+        cmd: i64,
+        scope: &str,
+        key: usize,
+    ) -> i64 {
+        let control = &mut self.coverage_control;
+        match cmd {
+            SV_COV_CHECK => {
+                return i64::from(
+                    !control.assertions.contains(scope)
+                        && !control
+                            .stopped_sites
+                            .get(scope)
+                            .is_some_and(|s| s.contains(&key)),
+                );
+            }
+            SV_COV_STOP => {
+                control
+                    .stopped_sites
+                    .entry(scope.to_owned())
+                    .or_default()
+                    .insert(key);
+            }
+            SV_COV_START => {
+                if let Some(sites) = control.stopped_sites.get_mut(scope) {
+                    sites.remove(&key);
+                }
+            }
+            SV_COV_RESET => {
+                if let Some(pair) = control
+                    .attempts
+                    .get_mut(scope)
+                    .and_then(|r| r.get_mut(&key))
+                {
+                    if let Some(stats) = self.assertion_stats.get_mut(&key) {
+                        stats.pass_count = stats.pass_count.saturating_sub(pair[0]);
+                        stats.fail_count = stats.fail_count.saturating_sub(pair[1]);
+                    }
+                    *pair = [0; 2];
+                }
+            }
+            _ => return SV_COV_ERROR,
+        }
+        SV_COV_OK
     }
 
     pub(in crate::compiler::simulator) fn cov_control_raw(
@@ -245,6 +345,7 @@ impl Simulator {
                 }
                 SV_COV_START => {
                     control.assertions.remove(&scope);
+                    control.stopped_sites.remove(&scope);
                 }
                 SV_COV_RESET => {
                     if let Some(rows) = control.attempts.get_mut(&scope) {
@@ -293,7 +394,7 @@ impl Simulator {
             SV_COV_STOP | SV_COV_RESET => SV_COV_OK,
             SV_COV_START if sites > 0 => SV_COV_OK,
             SV_COV_START | SV_COV_CHECK if active == 0 => SV_COV_NOCOV,
-            SV_COV_CHECK if active < sites => SV_COV_PARTIAL,
+            SV_COV_CHECK if active < sites || sel.limited => SV_COV_PARTIAL,
             SV_COV_CHECK => SV_COV_OK,
             _ => SV_COV_ERROR,
         }
@@ -310,6 +411,10 @@ impl Simulator {
         let Some(sel) = self.cov_selection(ty, rest) else {
             return Self::cov_status(SV_COV_ERROR);
         };
+        Self::cov_status(i32::try_from(self.coverage_item_count(sel, max)).unwrap_or(-2) as i64)
+    }
+
+    fn coverage_item_count(&self, sel: Selection, max: bool) -> usize {
         let mut count = sel
             .counters
             .iter()
@@ -328,7 +433,7 @@ impl Simulator {
                 }
             }
         }
-        Self::cov_status(i32::try_from(count).unwrap_or(-2) as i64)
+        count
     }
 
     /// VPI scope-level coverage query for a module/instance handle. `None`
@@ -341,6 +446,7 @@ impl Simulator {
         target: Option<&str>,
         max: bool,
         occurrences: bool,
+        kind: Option<i64>,
     ) -> Option<i64> {
         let mut total: u64 = 0;
         for ty in [
@@ -349,18 +455,22 @@ impl Simulator {
             SV_COV_STATEMENT,
             SV_COV_TOGGLE,
         ] {
+            if kind.is_some_and(|k| k != ty) {
+                continue;
+            }
             let mode = if target.is_none() { 0 } else { 11 };
             let Some(sel) = self.cov_selection_raw(ty, mode, target, false) else {
                 continue;
             };
             if occurrences {
                 for &id in &sel.counters {
-                    total += self.code_cov_hits.get(id as usize).copied().unwrap_or(0);
+                    total = total
+                        .saturating_add(self.code_cov_hits.get(id as usize).copied().unwrap_or(0));
                 }
                 for scope in &sel.assertions {
                     if let Some(rows) = self.coverage_control.attempts.get(scope) {
                         for pair in rows.values() {
-                            total += pair[0].saturating_add(pair[1]);
+                            total = total.saturating_add(pair[0]).saturating_add(pair[1]);
                         }
                     }
                 }
@@ -373,26 +483,7 @@ impl Simulator {
                     }
                 }
             } else {
-                let mut count = sel
-                    .counters
-                    .iter()
-                    .filter(|&&id| max || self.code_cov_hits.get(id as usize).is_some_and(|&n| n > 0))
-                    .count();
-                for scope in &sel.assertions {
-                    if let Some(rows) = self.coverage_control.attempts.get(scope) {
-                        count += rows.values().filter(|pair| max || pair[0] > 0).count();
-                    }
-                }
-                if let Some(t) = self.code_cov.as_ref().and_then(|c| c.toggle.as_ref()) {
-                    for k in sel.toggles {
-                        let b = t.bit0[k] as usize;
-                        for i in b..b + t.width[k] as usize {
-                            count += usize::from(max || t.rise[i] > 0)
-                                + usize::from(max || t.fall[i] > 0);
-                        }
-                    }
-                }
-                total += count as u64;
+                total = total.saturating_add(self.coverage_item_count(sel, max) as u64);
             }
         }
         Some(total.min(i64::MAX as u64) as i64)
@@ -422,7 +513,8 @@ impl Simulator {
         let mut scan = |stmt: &Statement, scope: &str| {
             let mut file = None;
             visit(stmt, &mut |offset| {
-                let src = *file.get_or_insert_with(|| self.scope_src_file(Some(scope)));
+                let src = *file
+                    .get_or_insert_with(|| self.scope_src_file(Some(self.coverage_owner(scope))));
                 attempts
                     .entry(scope.to_owned())
                     .or_default()

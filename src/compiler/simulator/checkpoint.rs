@@ -106,7 +106,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // Simulator::neg_timing.
 // §38.36.3: CheckpointFile::vpi.
 // §20.16: Simulator::pla_calls.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x59";
+// §40.5.3: per-directive assertion coverage controls.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5a";
 
 #[derive(Default)]
 struct Session {

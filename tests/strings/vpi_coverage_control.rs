@@ -58,6 +58,7 @@ module sub(input logic clk);
   int n = 0;
   always @(posedge clk) n = n + 1;
   ap: assert property (@(posedge clk) 1'b1);
+  sibling: assert property (@(posedge clk) n >= 0);
 endmodule
 module top;
   logic clk = 0;
@@ -82,14 +83,14 @@ fn vpi_control_drives_coverage_collection() {
     assert_eq!(
         lines_with(&text, &["V "]),
         [
-            "V items 1 1",
+            "V items 1 2",
             "V fsm 0",
             "V check 1 0",
             "V save 1",
             "V reset 1 0 1",
             "V merge 1 1",
             "V stop start 1 1",
-            "V assertion 1 0",
+            "V assertion 1 1",
             "V wrong 0 1",
         ],
         "{text}"

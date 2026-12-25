@@ -2540,7 +2540,8 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
     }
     if matches!(
         property,
-        vpi_coverage::COVERED | vpi_coverage::COVERED_MAX | vpi_coverage::COVERED_COUNT
+        vpi_coverage::ASSERT_COVERAGE..=vpi_coverage::TOGGLE_COVERAGE
+            | vpi_coverage::COVERED | vpi_coverage::COVERED_MAX | vpi_coverage::COVERED_COUNT
     ) {
         let handle = vpi_lookup(handle);
         return try_active_sim("vpi_get", |sim| {

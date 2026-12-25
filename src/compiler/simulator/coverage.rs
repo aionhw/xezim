@@ -722,20 +722,19 @@ impl Simulator {
         self.cg_type_item_counts(&cg_name, item)
     }
 
-    /// The live instances of a covergroup type.
-    pub(super) fn cg_type_instances(&self, cg_name: &str) -> Vec<&CovergroupInstance> {
-        self.cg_heap
-            .iter()
-            .flatten()
-            .filter(|i| i.cg_name == cg_name)
-            .collect()
+    fn cg_type_instances(&self, cg_name: &str) -> Vec<std::borrow::Cow<'_, CovergroupInstance>> {
+        self.cg_heap.iter().enumerate().filter_map(|(id, g)| {
+            let g = g.as_ref()?;
+            (g.cg_name == cg_name).then(|| self.cg_with_history(id, g))
+        }).collect()
     }
 
     /// §19.8/§19.11 TYPE coverage of one coverpoint or cross: over the
     /// instances' hits added up with `merge_instances`, else the average of
     /// the instances, with their bin counts summed.
     pub(super) fn cg_type_item_counts(&self, cg_name: &str, item: &str) -> Option<(f64, u64, u64)> {
-        let insts = self.cg_type_instances(cg_name);
+        let groups = self.cg_type_instances(cg_name);
+        let insts: Vec<_> = groups.iter().map(|g| g.as_ref()).collect();
         if self.cg_merge_instances(cg_name) || insts.is_empty() {
             let (c, t) = self.cg_named_item_counts(cg_name, item, &insts)?;
             return Some((Self::cg_fraction(c, t) * 100.0, c, t));
@@ -767,7 +766,8 @@ impl Simulator {
     /// Type coverage (percent) and bin counts: of the instances' hits added
     /// up with `merge_instances`, else summed over the instances.
     pub(super) fn cg_type_counts(&self, cg_name: &str) -> (f64, u64, u64) {
-        let insts = self.cg_type_instances(cg_name);
+        let groups = self.cg_type_instances(cg_name);
+        let insts: Vec<_> = groups.iter().map(|g| g.as_ref()).collect();
         let (c, t) = if self.cg_merge_instances(cg_name) {
             self.cg_bin_totals(cg_name, &insts)
         } else {
@@ -954,12 +954,8 @@ impl Simulator {
     /// live instance of the covergroup type (a bin counts as covered
     /// when ANY instance hit it).
     pub(super) fn calculate_type_coverage(&self, cg_name: &str) -> f64 {
-        let insts: Vec<&CovergroupInstance> = self
-            .cg_heap
-            .iter()
-            .flatten()
-            .filter(|i| i.cg_name == cg_name)
-            .collect();
+        let groups = self.cg_type_instances(cg_name);
+        let insts: Vec<_> = groups.iter().map(|g| g.as_ref()).collect();
         if insts.is_empty() {
             return 0.0;
         }

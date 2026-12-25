@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::hash::{Hash, Hasher};
 
-#[derive(Serialize, Deserialize)]
-struct Group {
+#[derive(Clone, Serialize, Deserialize)]
+pub(super) struct Group {
     name: String,
     samples: u64,
     bins: BTreeMap<String, u64>,
@@ -33,6 +33,41 @@ fn add<K: Eq + Hash>(to: &mut HashMap<K, u64>, key: K, n: u64) {
     *v = v.saturating_add(n);
 }
 impl Simulator {
+    // §19.9: imported counts contribute to type queries and subsequent
+    // saves, but do not change a live object's get_inst_coverage().
+    pub(in crate::compiler::simulator) fn cg_with_history<'a>(
+        &self,
+        id: usize,
+        live: &'a CovergroupInstance,
+    ) -> std::borrow::Cow<'a, CovergroupInstance> {
+        let Some(rows) = self.coverage_control.loaded.get(&id) else {
+            return std::borrow::Cow::Borrowed(live);
+        };
+        let mut g = live.clone();
+        for row in rows.iter().cloned() {
+            g.sample_count = g.sample_count.saturating_add(row.samples);
+            for (k, n) in row.bins {
+                add(&mut g.bin_hits, k, n);
+            }
+            for (k, n) in row.cross_bins {
+                add(&mut g.cross_bin_hits, k, n);
+            }
+            for (k, hits) in row.points {
+                let dest = g.point_hits.entry(k).or_default();
+                for (v, n) in hits {
+                    add(dest, v, n);
+                }
+            }
+            for (k, hits) in row.crosses {
+                let dest = g.cross_hits.entry(k).or_default();
+                for (v, n) in hits {
+                    add(dest, v, n);
+                }
+            }
+        }
+        std::borrow::Cow::Owned(g)
+    }
+
     fn cov_signature(&self) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.module.name.hash(&mut h);
@@ -91,7 +126,9 @@ impl Simulator {
             db.assertions = Some(self.coverage_control.attempts.clone());
         }
         if ty.is_none() {
-            for g in self.cg_heap.iter().flatten() {
+            for (id, g) in self.cg_heap.iter().enumerate() {
+                let Some(g) = g else { continue };
+                let g = self.cg_with_history(id, g);
                 db.groups.push(Group {
                     name: g.cg_name.clone(),
                     samples: g.sample_count,
@@ -125,11 +162,7 @@ impl Simulator {
         self.cov_save_raw(ty, &name)
     }
 
-    pub(in crate::compiler::simulator) fn cov_save_raw(
-        &mut self,
-        ty: i64,
-        name: &str,
-    ) -> Value {
+    pub(in crate::compiler::simulator) fn cov_save_raw(&mut self, ty: i64, name: &str) -> Value {
         let c = self.code_cov.as_ref();
         let exists = match ty {
             SV_COV_STATEMENT => c.is_some_and(|c| !c.stmts.is_empty()),
@@ -170,7 +203,11 @@ impl Simulator {
             self.warn_system_task_once(name, &format!("Warning: {name} requires a database name"));
             return Self::cov_status(SV_COV_ERROR);
         }
-        self.cov_load_raw(ty, &path)
+        let result = self.cov_load_raw(ty, &path);
+        if ty.is_none() && result.to_i64() == Some(SV_COV_ERROR) {
+            self.warn_system_task_once(name, &format!("Warning: {name}: cannot load '{path}'"));
+        }
+        result
     }
 
     pub(in crate::compiler::simulator) fn cov_load_raw(
@@ -208,26 +245,18 @@ impl Simulator {
                 {
                     return invalid();
                 }
-                for (g, row) in self.cg_heap.iter_mut().flatten().zip(db.groups) {
-                    g.sample_count = g.sample_count.saturating_add(row.samples);
-                    for (k, n) in row.bins {
-                        add(&mut g.bin_hits, k, n);
-                    }
-                    for (k, n) in row.cross_bins {
-                        add(&mut g.cross_bin_hits, k, n);
-                    }
-                    for (k, hits) in row.points {
-                        let dest = g.point_hits.entry(k).or_default();
-                        for (v, n) in hits {
-                            add(dest, v, n);
-                        }
-                    }
-                    for (k, hits) in row.crosses {
-                        let dest = g.cross_hits.entry(k).or_default();
-                        for (v, n) in hits {
-                            add(dest, v, n);
-                        }
-                    }
+                for (id, row) in self
+                    .cg_heap
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, g)| g.as_ref().map(|_| i))
+                    .zip(db.groups)
+                {
+                    self.coverage_control
+                        .loaded
+                        .entry(id)
+                        .or_default()
+                        .push(row);
                 }
             }
             Some(SV_COV_STATEMENT | SV_COV_FSM_STATE) => {

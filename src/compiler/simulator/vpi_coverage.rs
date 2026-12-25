@@ -29,7 +29,7 @@ pub(super) const COVERED_COUNT: c_int = 767;
 enum Scope {
     Global,
     Instance(String),
-    Assertion(String),
+    Assertion(String, usize),
 }
 
 fn coverage_type(ty: c_int) -> i64 {
@@ -57,7 +57,10 @@ pub(super) unsafe extern "C" fn xezim_vpi_control_coverage(
         unsafe { CStr::from_ptr(name) }.to_str()
     };
     let Ok(database) = database else {
-        vpi_error(vpi::ERROR, "vpi_control: invalid coverage database name".to_string());
+        vpi_error(
+            vpi::ERROR,
+            "vpi_control: invalid coverage database name".to_string(),
+        );
         return 0;
     };
 
@@ -76,9 +79,22 @@ pub(super) unsafe extern "C" fn xezim_vpi_control_coverage(
                         let Some((_, assertion)) = vpi_model::assert_ref(sim, &handle) else {
                             return None;
                         };
-                        Scope::Assertion(
-                            vpi_strip_top(sim, &assertion.scope).to_string(),
-                        )
+                        if ty != SV_COV_ASSERTION {
+                            return None;
+                        }
+                        let scope = vpi_strip_top(sim, &assertion.scope);
+                        // The counter key includes the source file as well as
+                        // the span. Prefer the bound site when it has run.
+                        let key = sim
+                            .vpi_assert_site_of(&assertion)
+                            .map(|i| sim.sva_sites[i].stat_key)
+                            .unwrap_or_else(|| {
+                                Simulator::assert_stat_key(
+                                    assertion.span_key,
+                                    sim.scope_src_file(Some(scope)),
+                                )
+                            });
+                        Scope::Assertion(scope.to_owned(), key)
                     }
                 };
                 let cmd = match op {
@@ -89,7 +105,10 @@ pub(super) unsafe extern "C" fn xezim_vpi_control_coverage(
                 };
                 let (mode, target) = match &scope {
                     Scope::Global => (0, None),
-                    Scope::Instance(path) | Scope::Assertion(path) => (11, Some(path.as_str())),
+                    Scope::Instance(path) => (11, Some(path.as_str())),
+                    Scope::Assertion(path, key) => {
+                        return Some(sim.cov_assertion_control(cmd, path, *key));
+                    }
                 };
                 Some(sim.cov_control_raw(cmd, ty, mode, target, false))
             }
@@ -110,7 +129,10 @@ pub(super) unsafe extern "C" fn xezim_vpi_control_coverage(
     match result {
         Some(Some(status)) => status.clamp(SV_COV_ERROR, SV_COV_PARTIAL) as c_int,
         _ => {
-            vpi_error(vpi::ERROR, format!("vpi_control: unsupported coverage operation {op}"));
+            vpi_error(
+                vpi::ERROR,
+                format!("vpi_control: unsupported coverage operation {op}"),
+            );
             0
         }
     }
@@ -135,6 +157,9 @@ pub(super) fn vpi_get_property(
     };
     let occurrences = property == COVERED_COUNT;
     let max = property == COVERED_MAX;
-    sim.cov_query_scope_raw(target.as_deref(), max, occurrences)
+    let kind = (ASSERT_COVERAGE..=TOGGLE_COVERAGE)
+        .contains(&property)
+        .then(|| coverage_type(property));
+    sim.cov_query_scope_raw(target.as_deref(), max, occurrences, kind)
         .map(|count| count.clamp(i32::MIN as i64, i32::MAX as i64) as c_int)
 }
