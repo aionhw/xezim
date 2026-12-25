@@ -698,3 +698,34 @@ endmodule
     assert!(o.contains("V=5 W=5"), "output:\n{o}");
     assert!(o.contains("WHO u"), "output:\n{o}");
 }
+
+#[test]
+fn type_param_call_and_property_receivers_dispatch_dynamically() {
+    // A receiver declared with a type parameter has no declared
+    // class, on call-result, parenthesized, chained and in-class
+    // paths alike (§8.25); dispatch stays dynamic.
+    let o = out(r#"
+class t; function void who(); $display("WHO t"); endfunction endclass
+class u extends t; function void who(); $display("WHO u"); endfunction endclass
+class box #(type t = int);
+  t item;
+  function t get(); return item; endfunction
+  function box #(t) self(); return this; endfunction
+  function void run(); item.who(); get().who(); endfunction
+endclass
+module top;
+  initial begin
+    box #(u) bx;
+    bx = new;
+    bx.item = new;
+    bx.item.who();
+    bx.get().who();
+    (bx.item).who();
+    bx.self().item.who();
+    bx.run();
+  end
+endmodule
+"#);
+    assert_eq!(o.matches("WHO u").count(), 6, "output:\n{o}");
+    assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
+}
