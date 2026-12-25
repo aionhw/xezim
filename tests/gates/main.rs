@@ -96,3 +96,4 @@ mod ch6_udn_interconnect_nets;
 mod strength_display;
 mod skew_check_conditions;
 mod negative_timing_checks;
+mod path_delay_bit_drivers;

@@ -3612,6 +3612,21 @@ impl Simulator {
                         }
                     }
                 }
+            } else if (!lhs_is_bare_ident || struct_member_base_id.is_some())
+                && wids
+                    .iter()
+                    .any(|&id| self.sdf_delays.get(id).copied().unwrap_or(0) > 0)
+            {
+                // §30.4: a driver of some bits of a path-delayed output. The
+                // compiled store commits at once; the interpreter schedules
+                // the bits with the delay of their net.
+                CombItem::ContAssign {
+                    lhs: Box::new(ca.lhs),
+                    rhs: Box::new(ca.rhs),
+                    delay: 0,
+                    delay_target: None,
+                    delay_exprs: None,
+                }
             } else if !lhs_is_bare_ident || struct_member_base_id.is_some() {
                 // Sub-range LHS: try bytecode compile so bit/range writes run
                 // at VM speed instead of through the interpreted assign_value.

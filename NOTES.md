@@ -132,6 +132,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   a false condition, and keep a `$fullskew` window active as its flags say
   (§31.4.1 to §31.4.3). `+neg_tchk` honours negative limits of `$setuphold` and
   `$recrem` by delaying the reference and data signals (§31.9).
+- Apply a module path delay to an output whose bits have drivers of their own
+  (part-select assignments and gates): they changed at once (§30.4).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

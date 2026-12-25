@@ -1080,7 +1080,7 @@ impl Simulator {
                 }
                 // §10.3.3, §10.9.1: delayed, the pattern's leaves take the
                 // values the spread above gives them, each on its own signal.
-                if (*explicit_delay > 0 || *hdl_delay || delay_exprs.is_some())
+                if (*explicit_delay > 0 || delayed_bits || *hdl_delay || delay_exprs.is_some())
                     && packed_pattern.is_none()
                     && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
                     && let Some(leaves) = self.delayed_pattern_leaves(lhs, rhs)
@@ -1124,6 +1124,15 @@ impl Simulator {
                         .and_then(|id| self.sdf_delays.get(id).copied())
                         .unwrap_or(0)
                 };
+                // §30.4: the target selects bits of nets with a specify path
+                // (or SDF) delay; `schedule_delayed_cont_lhs` finds each one.
+                let delayed_bits = delay == 0
+                    && runtime.is_none()
+                    && lhs_id.is_none()
+                    && !self.sdf_delays.is_empty()
+                    && entry.cold.write_signal_ids.iter().any(|&id| {
+                        self.sdf_delays.get(id as usize).copied().unwrap_or(0) > 0
+                    });
                 // A packed-array read is polled on every settle because its
                 // cell has no dependency epoch. An implicit array-port
                 // connection still drives only when its source changes;
@@ -1160,7 +1169,7 @@ impl Simulator {
                     let value = self.fit_value_to_signal(id, &val);
                     self.schedule_sdf_interconnect_bits(id, value);
                 } else if !initialize_sdf_input
-                    && (runtime.is_some() || delay > 0 || *hdl_delay
+                    && (runtime.is_some() || delay > 0 || delayed_bits || *hdl_delay
                         || delay_target.is_some_and(|t| t.select_delays.is_some())
                         || lhs_id.is_some_and(|id| {
                             self.gate_fall_delay_by_id.contains_key(&id)
@@ -1344,6 +1353,11 @@ impl Simulator {
             self.schedule_delayed_bits(id, lo, width, value, rise, target, runtime, hdl);
         } else if let Some(id) = self.delayed_whole_target(lhs) {
             let value = self.fit_value_to_signal(id, value);
+            let rise = if rise == 0 {
+                self.sdf_delays.get(id).copied().unwrap_or(0)
+            } else {
+                rise
+            };
             if self.signal_table[id] == value {
                 self.cancel_delayed(id);
             } else if !self.delayed_update_pending_is(id, &value) {
@@ -1369,6 +1383,7 @@ impl Simulator {
         hdl: bool,
     ) {
         let value = self.two_state_fit(id, value.resize(width));
+        let rise = if rise == 0 { self.sdf_delays.get(id).copied().unwrap_or(0) } else { rise };
         let fall_off = runtime
             .or(target.and_then(|t| t.select_delays))
             .or_else(|| {
