@@ -1032,7 +1032,11 @@ impl Simulator {
         let caller = if copies_back {
             self.slice_arg_seq += 1;
             let key = format!("{SLICE_ARG_MARKER}{}", self.slice_arg_seq);
-            let pairs = order.iter().copied().zip(src.names).collect();
+            let pairs = order
+                .iter()
+                .map(|i| format!("[{i}]"))
+                .zip(src.names)
+                .collect();
             self.slice_arg_targets.insert(key.clone(), pairs);
             key
         } else {
@@ -1051,11 +1055,21 @@ impl Simulator {
         let Some(pairs) = self.slice_arg_targets.remove(caller) else {
             return true;
         };
-        for (i, name) in pairs {
+        // §7.2: an unpacked-struct element is its member leaves, so copying
+        // the element name alone would write nothing back.
+        let elem_su = self
+            .p_elem_type(param)
+            .and_then(|dt| self.unpacked_struct_of(&dt));
+        for (suffix, name) in pairs {
             let Some(name) = name else {
                 continue;
             };
-            if let Some(v) = self.get_signal_value_by_name(&format!("{param}[{i}]")) {
+            if let Some(su) = &elem_su {
+                let src = format!("{param}{suffix}");
+                self.copy_unpacked_struct(&name, &src, &su.clone());
+                continue;
+            }
+            if let Some(v) = self.get_signal_value_by_name(&format!("{param}{suffix}")) {
                 self.set_signal_value_by_name(&name, v);
             }
         }

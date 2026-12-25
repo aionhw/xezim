@@ -19,6 +19,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Bind a fixed-size unpacked-array formal whose actual is reached through
+  an element select (`q[0]`, `ops[i].taken`) to a copy of that array; the
+  callee read all zeros, and an `inout` formal wrote the zeros back
+  (§7.5, §7.8, §7.10, §13.5.1).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A block whose x or z constant is read only on a path that a branch can skip,
