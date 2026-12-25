@@ -228,3 +228,56 @@ endmodule
     assert!(o.contains("A=5 B=5"), "output:\n{o}");
     assert!(o.contains("D=5"), "output:\n{o}");
 }
+
+#[test]
+fn static_collection_and_this_queue_not_element_class() {
+    let o = out(r#"
+class item;
+  int n;
+  function int pop_front(); return 0; endfunction
+endclass
+class holder;
+  static item q[$];
+  function int get();
+    item f;
+    f = new();
+    f.n = 5;
+    q.push_back(f);
+    return q.pop_front().n;
+  endfunction
+  function int take() ; return this.q.pop_front().n; endfunction
+endclass
+module top;
+  initial begin
+    holder h;
+    item f;
+    h = new();
+    $display("G=%0d", h.get());
+    f = new();
+    f.n = 7;
+    h.q.push_back(f);
+    $display("T=%0d", h.take());
+  end
+endmodule
+"#);
+    assert!(o.contains("G=5"), "output:\n{o}");
+    assert!(o.contains("T=7"), "output:\n{o}");
+}
+
+#[test]
+fn same_type_sibling_blocks_keep_checks() {
+    // Same name, same type in sibling blocks: not ambiguous, so the
+    // local-member visibility check still applies.
+    must_fail(
+        r#"
+class item; local int secret; endclass
+module top;
+  initial begin
+    begin item x; x = new; end
+    begin item x; x = new; x.secret = 5; end
+  end
+endmodule
+"#,
+        "secret",
+    );
+}
