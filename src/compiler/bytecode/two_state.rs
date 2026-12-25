@@ -1029,6 +1029,115 @@ pub enum TsInsn {
     WElemStore(Box<TsElemOp>),
     /// Wide (65..=512-bit) dynamic array-element non-blocking write.
     WElemStoreNba(Box<TsElemOp>),
+    // ---- REAL (§6.12) registers: a real lives in the u64 file as its IEEE
+    // 754 bit pattern, exactly the inline bits a four-state real `Value`
+    // holds. The lowering tracks which registers hold a real; the four-state
+    // VM decides the same thing per value at run time (`Value::is_real`),
+    // and every operation below is the `f64` expression its `Value` method
+    // evaluates, operands in the same order. ----
+    /// regs[d] = regs[a] + regs[b] (`Value::add` on reals).
+    FAdd {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FSub {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FMul {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    FDiv {
+        d: u16,
+        a: u16,
+        b: u16,
+    },
+    /// regs[d] = regs[s] op k, `k` the constant's f64 bits (`BinOpConst`
+    /// keeps the source on the left).
+    FAddC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    FSubC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    FMulC {
+        d: u16,
+        s: u16,
+        k: u64,
+    },
+    /// 1-bit IEEE compare (§11.4.4, §11.4.5): `kind` 0 `<`, 1 `<=`, 2 `>`,
+    /// 3 `>=`, 4 `==`, 5 `!=`. `!=` is `!(a == b)` (`Value::is_not_equal`),
+    /// so a NaN operand makes `!=` 1 and every other compare 0.
+    FCmp {
+        d: u16,
+        a: u16,
+        b: u16,
+        kind: u8,
+    },
+    /// regs[d] = -regs[s] (§11.4.3: the sign flips, zero included).
+    FNeg {
+        d: u16,
+        s: u16,
+    },
+    /// regs[d] = (regs[s] != 0.0) — a real's truth value (§12.4): NaN is
+    /// true, either zero false.
+    FNz {
+        d: u16,
+        s: u16,
+    },
+    /// Integral to real (`Value::to_f64`, §6.12.2): a `signed` operand
+    /// sign-extends from its width (`sh` = 64 - width) first.
+    IToF {
+        d: u16,
+        s: u16,
+        sh: u8,
+        signed: bool,
+    },
+    /// Real to integral (`Value::from_real_wrapped`, §6.12.2): nearest
+    /// integer, ties away from zero, wrapped to the width `mask` covers;
+    /// NaN and infinities give 0.
+    FToI {
+        d: u16,
+        s: u16,
+        mask: u64,
+    },
+    /// §20.8.2 real math function (`b` is ignored by one-operand ones).
+    FMath {
+        d: u16,
+        a: u16,
+        b: u16,
+        op: RealMathOp,
+    },
+    /// §20.3.3 `$realtime` in the executing scope's unit (the VM's
+    /// `TimeRead(RealTime)`).
+    RealTime {
+        d: u16,
+    },
+    /// §20.3.1/§20.3.2 `$time` (`mask` all ones) or `$stime` (32 bits).
+    TimeInt {
+        d: u16,
+        mask: u64,
+    },
+    /// Blocking store of a real register into a real variable, with the
+    /// write path's change detection (bitwise, so +0.0 to -0.0 is a change)
+    /// and shortreal rounding.
+    FStore {
+        sig: u32,
+        s: u16,
+    },
+    /// Non-blocking store of a real register into a real variable.
+    FStoreNba {
+        sig: u32,
+        s: u16,
+    },
     /// `lhs <= #(d) rhs` (`Insn::NbaAssignDelayedReg`, §9.4.5): the value
     /// and delay are read here and scheduled, by the VM's own call, when
     /// the run completes (`ts_finish_dnba`); a bail drops it.
@@ -1049,6 +1158,27 @@ pub struct TsDelayNba {
     /// (register, width, signed, real) of the value and the delay.
     pub val: (u16, u32, bool, bool),
     pub delay: (u16, u32, bool, bool),
+}
+
+/// The low 64 bits of `Value::from_real_wrapped(f, w)` for any `w <= 64`
+/// (mask the result to `w`): the nearest integer, ties away from zero, as
+/// two's complement modulo 2^64; NaN and infinities are 0 (§6.12.2).
+#[inline]
+pub fn ts_real_to_bits(f: f64) -> u64 {
+    if !f.is_finite() {
+        return 0;
+    }
+    let r = f.round();
+    if r.abs() < 9.223_372_036_854_775_808e18 {
+        return r as i64 as u64;
+    }
+    // |r| >= 2^63: an integer mant * 2^exp with exp >= 11; only the bits
+    // below 2^64 survive the wrap.
+    let bits = r.abs().to_bits();
+    let exp = ((bits >> 52) & 0x7ff) as i64 - 1075;
+    let mant = (bits & ((1u64 << 52) - 1)) | (1u64 << 52);
+    let w = if exp < 64 { mant << exp } else { 0 };
+    if r < 0.0 { w.wrapping_neg() } else { w }
 }
 
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -1131,6 +1261,23 @@ pub fn tsx_insn_ok(i: &TsInsn) -> bool {
             | TsInsn::WElemLoad(..)
             | TsInsn::WElemStore(..)
             | TsInsn::WElemStoreNba(..)
+            | TsInsn::FAdd { .. }
+            | TsInsn::FSub { .. }
+            | TsInsn::FMul { .. }
+            | TsInsn::FDiv { .. }
+            | TsInsn::FAddC { .. }
+            | TsInsn::FSubC { .. }
+            | TsInsn::FMulC { .. }
+            | TsInsn::FCmp { .. }
+            | TsInsn::FNeg { .. }
+            | TsInsn::FNz { .. }
+            | TsInsn::IToF { .. }
+            | TsInsn::FToI { .. }
+            | TsInsn::FMath { .. }
+            | TsInsn::RealTime { .. }
+            | TsInsn::TimeInt { .. }
+            | TsInsn::FStore { .. }
+            | TsInsn::FStoreNba { .. }
             | TsInsn::DelayNba(..)
     )
 }
@@ -1158,6 +1305,7 @@ pub fn ts_insn_queues_nba(i: &TsInsn) -> bool {
             | TsInsn::WNbaFromElem(..)
             | TsInsn::WStoreNba { .. }
             | TsInsn::WRangeStoreNba { .. }
+            | TsInsn::FStoreNba { .. }
             | TsInsn::Fallback(..)
             | TsInsn::QualViolation(..)
             | TsInsn::QualCheck(..)
@@ -1358,7 +1506,9 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::WStore { sig, .. }
             | TsInsn::WStoreNba { sig, .. }
             | TsInsn::WRangeStore { sig, .. }
-            | TsInsn::WRangeStoreNba { sig, .. } => writes.push(*sig),
+            | TsInsn::WRangeStoreNba { sig, .. }
+            | TsInsn::FStore { sig, .. }
+            | TsInsn::FStoreNba { sig, .. } => writes.push(*sig),
             TsInsn::RangeStoreX(p) | TsInsn::RangeStoreXW(p) | TsInsn::ConstStoreNbaX(p) => {
                 writes.push(p.sig)
             }
@@ -1379,7 +1529,9 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::QualCheck(..)
             | TsInsn::WaitEdge { .. }
             | TsInsn::WaitDelayRaw { .. }
-            // A scheduled future write is not a set of signal bits.
+            // The time and a scheduled future write are not signal bits.
+            | TsInsn::RealTime { .. }
+            | TsInsn::TimeInt { .. }
             | TsInsn::DelayNba(..)
             | TsInsn::CovHit(..) => return None,
             TsInsn::Abort
@@ -1453,7 +1605,20 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             | TsInsn::Shr { .. }
             | TsInsn::Repl { .. }
             | TsInsn::WRepl { .. }
-            | TsInsn::DropXz { .. } => {}
+            | TsInsn::DropXz { .. }
+            | TsInsn::FAdd { .. }
+            | TsInsn::FSub { .. }
+            | TsInsn::FMul { .. }
+            | TsInsn::FDiv { .. }
+            | TsInsn::FAddC { .. }
+            | TsInsn::FSubC { .. }
+            | TsInsn::FMulC { .. }
+            | TsInsn::FCmp { .. }
+            | TsInsn::FNeg { .. }
+            | TsInsn::FNz { .. }
+            | TsInsn::IToF { .. }
+            | TsInsn::FToI { .. }
+            | TsInsn::FMath { .. } => {}
         }
     }
     Some((reads, writes))
@@ -2310,6 +2475,21 @@ pub fn lower_two_state(
     // (maybe negative) gates those, so a signed register whose value is a
     // known non-negative constant keeps lowering exactly as before.
     let mut sg: Vec<bool> = vec![false; cb.num_regs as usize];
+    // §6.12 realness per register: `rr[r]` while `r` holds a real (its f64
+    // bits in the u64 file). `rkind` remembers what each register was last
+    // defined as (0 never, 1 integral, 2 real): a register defined both
+    // ways is a phi conflict exactly like a width change (`wconf`), since
+    // the four-state VM decides realness per value at run time.
+    let mut rr: Vec<bool> = vec![false; cb.num_regs as usize];
+    let mut rkind: Vec<u8> = vec![0; cb.num_regs as usize];
+    let mut any_real = false;
+    // Two scratch registers past the block's own, for operand conversions
+    // (an integral operand of a real operation, a real condition's truth
+    // value); each is consumed by the instruction right after its write.
+    let s0: u16 = u16::try_from(cb.num_regs).ok()?;
+    let s1: u16 = s0.checked_add(1)?;
+    let _ = s1.checked_add(1)?;
+    let mut scratch_used = false;
     macro_rules! mn {
         ($r:expr) => {{
             let r = $r as usize;
@@ -2570,14 +2750,16 @@ pub fn lower_two_state(
     };
     for &sig in &hazards {
         let sg = sig as usize;
+        // A real is one inline 64-bit word; its save and restore keep the
+        // value's real tag (`set_inline_bits` writes the planes only).
         if sg >= signal_widths.len()
             || signal_widths[sg] > 512
             || signal_widths[sg] == 0
-            || signal_real[sg]
+            || (signal_real[sg] && signal_widths[sg] != 64)
         {
             if std::env::var_os("XEZIM_TS_DBG").is_some() {
                 TS_BAIL_AT.with(|c| c.set((usize::MAX, "RawHazard")));
-                TS_GATE_WHY.with(|c| c.set("raw hazard on a >512b/real signal"));
+                TS_GATE_WHY.with(|c| c.set("raw hazard on a >512b signal"));
             }
             return None;
         }
@@ -2692,6 +2874,12 @@ pub fn lower_two_state(
             sg[r] = false;
             wfill[r] = None;
             xfill[r] = None;
+            if rkind[r] == 2 && !wconf[r] {
+                wconf[r] = true;
+                wconf_list.push(r as RegId);
+            }
+            rkind[r] = 1;
+            rr[r] = false;
             match $rw[r] {
                 Some(prev) if prev != w => {
                     if !wconf[r] {
@@ -3063,6 +3251,554 @@ pub fn lower_two_state(
                     *s = 0;
                 }
             });
+        }
+        // §6.12 reals. The four-state VM types each value at run time
+        // (`Value::is_real`); the lowering knows statically which registers
+        // hold a real (`rr`), so every instruction that reads one, defines
+        // one, or stores into a real variable is lowered here, as the f64
+        // expression its `Value` method evaluates. Every other arm below
+        // therefore only ever sees integral registers; an instruction with a
+        // real operand that is not handled here keeps the block on the VM.
+        let reads_real = {
+            let mut hit = false;
+            BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                hit |= rr.get(r as usize).copied().unwrap_or(false);
+            });
+            hit
+        };
+        let sig_real = |s: u32| signal_real.get(s as usize).copied().unwrap_or(false);
+        let real_insn = reads_real
+            || match insn {
+                Insn::LoadSignal(_, s) | Insn::LoadSignalSigned(_, s) => sig_real(*s),
+                // `LoadConst(real ticks); WaitDelayReg` is the folded wait
+                // the `LoadConst` arm below lowers.
+                Insn::LoadConst(d, k) => {
+                    k.is_real
+                        && !matches!(insns.get(ins_i + 1), Some(Insn::WaitDelayReg(r)) if r == d)
+                }
+                Insn::BinOpConst(b) => b.val.is_real,
+                Insn::CmpBranchConst(c) => c.val.is_real,
+                Insn::TimeRead(..) | Insn::RealMath(..) => true,
+                Insn::BlockingAssign(s, ..) | Insn::NbaAssign(s, ..) => sig_real(*s),
+                Insn::LoadArrayElem(b) => match &*b.array {
+                    ArrayOperand::Dense { first_id, .. } => {
+                        u32::try_from(*first_id).is_ok_and(sig_real)
+                    }
+                    ArrayOperand::Named(name) => array_first_id
+                        .get(name.as_str())
+                        .is_some_and(|&(f, _, _)| u32::try_from(f).is_ok_and(sig_real)),
+                },
+                _ => false,
+            };
+        if real_insn {
+            any_real = true;
+            // A register defined as a real: like `def!`, plus the realness.
+            macro_rules! defr {
+                ($r:expr) => {{
+                    let r = $r as usize;
+                    let prev = rkind[r];
+                    rkind[r] = 0;
+                    def!(rw, r, 64);
+                    if prev == 1 && !wconf[r] {
+                        wconf[r] = true;
+                        wconf_list.push(r as RegId);
+                    }
+                    rkind[r] = 2;
+                    rr[r] = true;
+                }};
+            }
+            // The register holding operand `r` as a real: `r` itself, or the
+            // integral value converted into `scratch` (`Value::to_f64`).
+            macro_rules! fsrc {
+                ($r:expr, $scratch:expr) => {{
+                    let r = $r as usize;
+                    if rr[r] {
+                        r as u16
+                    } else {
+                        let w = narrow_reg!(rw, r, "wide operand (real op)");
+                        if w == 0 || xc[r].is_some() {
+                            gate!("real op on a folded/empty integral");
+                        }
+                        scratch_used = true;
+                        out.push(TsInsn::IToF {
+                            d: $scratch,
+                            s: r as u16,
+                            sh: (64 - w) as u8,
+                            signed: sg[r],
+                        });
+                        $scratch
+                    }
+                }};
+            }
+            // The register holding operand `r`'s truth value (§12.4).
+            macro_rules! cond {
+                ($r:expr, $scratch:expr) => {{
+                    let r = $r as usize;
+                    if rr[r] {
+                        scratch_used = true;
+                        out.push(TsInsn::FNz {
+                            d: $scratch,
+                            s: r as u16,
+                        });
+                        $scratch
+                    } else {
+                        narrow_reg!(rw, r, "wide condition (real op)");
+                        if xc[r].is_some() {
+                            gate!("real op on a folded integral");
+                        }
+                        r as u16
+                    }
+                }};
+            }
+            let cmp_kind = |k: &CmpKind| -> Option<u8> {
+                Some(match k {
+                    CmpKind::Lt => 0,
+                    CmpKind::Leq => 1,
+                    CmpKind::Gt => 2,
+                    CmpKind::Geq => 3,
+                    CmpKind::Eq => 4,
+                    CmpKind::Neq => 5,
+                    CmpKind::CaseEq => return None,
+                })
+            };
+            match insn {
+                Insn::LoadSignal(d, sig) | Insn::LoadSignalSigned(d, sig) if sig_real(*sig) => {
+                    let s = *sig as usize;
+                    if signal_widths[s] != 64 {
+                        gate!("real signal width");
+                    }
+                    note_read(
+                        s,
+                        0,
+                        64,
+                        true,
+                        stored.contains(sig),
+                        &mut reads_whole,
+                        &mut reads_slice,
+                    );
+                    defr!(*d);
+                    out.push(TsInsn::LoadSig { d: *d as u16, sig: *sig });
+                }
+                Insn::LoadConst(d, k) => {
+                    defr!(*d);
+                    out.push(TsInsn::Const {
+                        d: *d as u16,
+                        v: k.to_f64().to_bits(),
+                    });
+                }
+                Insn::Move(d, s) => {
+                    defr!(*d);
+                    out.push(TsInsn::Range {
+                        d: *d as u16,
+                        s: *s as u16,
+                        lo: 0,
+                        mask: u64::MAX,
+                    });
+                }
+                Insn::Select(b) => {
+                    if b.kind != SelectKind::Bits {
+                        gate!("nonintegral real select");
+                    }
+                    let (d, a, e) = (b.dest, b.r#then, b.r#else);
+                    // §11.4.11: the VM yields the chosen operand as it is, so
+                    // both must be real for the result to be one statically.
+                    let (ra, re) = (rr[a as usize], rr[e as usize]);
+                    if !ra && !re {
+                        // Integral arms under a real condition.
+                        let (wa, we) = (
+                            narrow_reg!(rw, a, "wide select arm"),
+                            narrow_reg!(rw, e, "wide select arm"),
+                        );
+                        if wa != we || xc[a as usize].is_some() || xc[e as usize].is_some() {
+                            gate!("select arms differ (real condition)");
+                        }
+                        let both_sg = sg[a as usize] && sg[e as usize];
+                        let c = cond!(b.cond, s0);
+                        def!(rw, d, wa);
+                        sg[d as usize] = both_sg;
+                        out.push(TsInsn::Sel {
+                            d: d as u16,
+                            c,
+                            a: a as u16,
+                            b: e as u16,
+                            m: ts_mask(wa),
+                        });
+                        continue;
+                    }
+                    if !(ra && re) {
+                        gate!("real select with an integral arm");
+                    }
+                    let c = cond!(b.cond, s0);
+                    defr!(d);
+                    out.push(TsInsn::Sel {
+                        d: d as u16,
+                        c,
+                        a: a as u16,
+                        b: e as u16,
+                        m: u64::MAX,
+                    });
+                }
+                // A real stays real at 64 bits (`Value::resize`); any other
+                // width converts it (`from_real_wrapped`).
+                Insn::Resize(r, w) => {
+                    if *w == 64 {
+                        continue;
+                    }
+                    if *w == 0 || *w > 64 {
+                        gate!("real resize width");
+                    }
+                    let r = *r as usize;
+                    out.push(TsInsn::FToI {
+                        d: r as u16,
+                        s: r as u16,
+                        mask: ts_mask(*w),
+                    });
+                    rkind[r] = 1;
+                    rr[r] = false;
+                    if !wconf[r] {
+                        wconf[r] = true;
+                        wconf_list.push(r as RegId);
+                    }
+                    rw[r] = Some(*w);
+                    sg[r] = false;
+                    rc[r] = None;
+                    def_tc[r] = tcount[cur_i];
+                }
+                Insn::RealToInt(r) => {
+                    let r = *r as usize;
+                    out.push(TsInsn::FToI {
+                        d: r as u16,
+                        s: r as u16,
+                        mask: u64::MAX,
+                    });
+                    rkind[r] = 1;
+                    rr[r] = false;
+                    if !wconf[r] {
+                        wconf[r] = true;
+                        wconf_list.push(r as RegId);
+                    }
+                    rw[r] = Some(64);
+                    sg[r] = false;
+                    rc[r] = None;
+                    def_tc[r] = tcount[cur_i];
+                }
+                // Signedness and x/z planes mean nothing to a real.
+                Insn::SetSigned(_) | Insn::ClearSigned(_) | Insn::DropXz(_) => {}
+                Insn::Add(d, a, b) | Insn::Sub(d, a, b) | Insn::Mul(d, a, b) | Insn::Div(d, a, b) => {
+                    let fa = fsrc!(*a, s0);
+                    let fb = fsrc!(*b, s1);
+                    defr!(*d);
+                    let d = *d as u16;
+                    out.push(match insn {
+                        Insn::Add(..) => TsInsn::FAdd { d, a: fa, b: fb },
+                        Insn::Sub(..) => TsInsn::FSub { d, a: fa, b: fb },
+                        Insn::Mul(..) => TsInsn::FMul { d, a: fa, b: fb },
+                        _ => TsInsn::FDiv { d, a: fa, b: fb },
+                    });
+                }
+                Insn::BinOpConst(..) | Insn::CmpBranchConst(..) => {
+                    let (d, s, k, kind, branch_t) = match insn {
+                        Insn::BinOpConst(b) => (b.dest, b.src, &b.val, b.kind, None),
+                        Insn::CmpBranchConst(c) => (c.tmp, c.src, &c.val, c.kind, Some(c.target)),
+                        _ => unreachable!(),
+                    };
+                    // The VM reads the constant with `Value::to_f64`; a fill
+                    // (`'1`) would first take the other operand's width.
+                    if k.is_fill {
+                        gate!("real op on a fill constant");
+                    }
+                    let kf = k.to_f64().to_bits();
+                    let fs = fsrc!(s, s0);
+                    match kind {
+                        BinOpConstKind::Add | BinOpConstKind::Sub | BinOpConstKind::Mul
+                            if branch_t.is_none() =>
+                        {
+                            defr!(d);
+                            let d = d as u16;
+                            out.push(match kind {
+                                BinOpConstKind::Add => TsInsn::FAddC { d, s: fs, k: kf },
+                                BinOpConstKind::Sub => TsInsn::FSubC { d, s: fs, k: kf },
+                                _ => TsInsn::FMulC { d, s: fs, k: kf },
+                            });
+                        }
+                        BinOpConstKind::Eq => {
+                            scratch_used = true;
+                            out.push(TsInsn::Const { d: s1, v: kf });
+                            def!(rw, d, 1);
+                            out.push(TsInsn::FCmp {
+                                d: d as u16,
+                                a: fs,
+                                b: s1,
+                                kind: 4,
+                            });
+                            if let Some(t) = branch_t {
+                                out.push(TsInsn::BrFalse { s: d as u16, t });
+                            }
+                        }
+                        _ => gate!("real constant op kind"),
+                    }
+                }
+                Insn::Eq(d, a, b)
+                | Insn::Neq(d, a, b)
+                | Insn::Lt(d, a, b)
+                | Insn::Leq(d, a, b)
+                | Insn::Gt(d, a, b)
+                | Insn::Geq(d, a, b) => {
+                    let kind = match insn {
+                        Insn::Lt(..) => 0,
+                        Insn::Leq(..) => 1,
+                        Insn::Gt(..) => 2,
+                        Insn::Geq(..) => 3,
+                        Insn::Eq(..) => 4,
+                        _ => 5,
+                    };
+                    let fa = fsrc!(*a, s0);
+                    let fb = fsrc!(*b, s1);
+                    def!(rw, *d, 1);
+                    out.push(TsInsn::FCmp {
+                        d: *d as u16,
+                        a: fa,
+                        b: fb,
+                        kind,
+                    });
+                }
+                Insn::CmpBranch(b) => {
+                    let Some(kind) = cmp_kind(&b.kind) else {
+                        gate!("real case equality");
+                    };
+                    let fa = fsrc!(b.l, s0);
+                    let fb = fsrc!(b.r, s1);
+                    def!(rw, b.r#tmp, 1);
+                    out.push(TsInsn::FCmp {
+                        d: b.r#tmp as u16,
+                        a: fa,
+                        b: fb,
+                        kind,
+                    });
+                    out.push(TsInsn::BrFalse {
+                        s: b.r#tmp as u16,
+                        t: b.target,
+                    });
+                }
+                Insn::Negate(d, s) => {
+                    defr!(*d);
+                    out.push(TsInsn::FNeg {
+                        d: *d as u16,
+                        s: *s as u16,
+                    });
+                }
+                Insn::LogNot(d, s) => {
+                    let c = cond!(*s, s0);
+                    def!(rw, *d, 1);
+                    out.push(TsInsn::LogNot { d: *d as u16, s: c });
+                }
+                Insn::LogAnd(d, a, b) | Insn::LogOr(d, a, b) => {
+                    let ca = cond!(*a, s0);
+                    let cb_ = cond!(*b, s1);
+                    def!(rw, *d, 1);
+                    let d = *d as u16;
+                    out.push(if matches!(insn, Insn::LogAnd(..)) {
+                        TsInsn::LogAnd { d, a: ca, b: cb_ }
+                    } else {
+                        TsInsn::LogOr { d, a: ca, b: cb_ }
+                    });
+                }
+                Insn::BranchIfFalse(c, t) => {
+                    let c = cond!(*c, s0);
+                    out.push(TsInsn::BrFalse { s: c, t: *t });
+                }
+                Insn::TimeRead(d, kind) => match kind {
+                    TimeReadKind::RealTime => {
+                        defr!(*d);
+                        out.push(TsInsn::RealTime { d: *d as u16 });
+                    }
+                    TimeReadKind::Time | TimeReadKind::STime => {
+                        let w = if matches!(kind, TimeReadKind::Time) { 64 } else { 32 };
+                        def!(rw, *d, w);
+                        out.push(TsInsn::TimeInt {
+                            d: *d as u16,
+                            mask: ts_mask(w),
+                        });
+                    }
+                },
+                Insn::RealMath(d, a, b, op) => {
+                    let fa = fsrc!(*a, s0);
+                    let fb = if b == a { fa } else { fsrc!(*b, s1) };
+                    defr!(*d);
+                    out.push(TsInsn::FMath {
+                        d: *d as u16,
+                        a: fa,
+                        b: fb,
+                        op: *op,
+                    });
+                }
+                Insn::BlockingAssign(sig, r, w) => {
+                    let s = *sig as usize;
+                    if s >= signal_widths.len() {
+                        gate!("real store dest oob");
+                    }
+                    if signal_real[s] {
+                        // §6.12.2: an integral source converts with
+                        // `Value::to_f64` (`fit_value_to_signal`).
+                        if signal_widths[s] != 64 || *w != 64 {
+                            gate!("real store width");
+                        }
+                        let src = fsrc!(*r, s0);
+                        side_effects = true;
+                        stored.push(*sig);
+                        out.push(TsInsn::FStore { sig: *sig, s: src });
+                    } else {
+                        // A real into an integral variable rounds to the
+                        // variable's width (`fit_value_to_signal`).
+                        let sw = signal_widths[s];
+                        if sw == 0 || sw > 64 || *w != sw {
+                            gate!("real to integral store shape");
+                        }
+                        scratch_used = true;
+                        out.push(TsInsn::FToI {
+                            d: s0,
+                            s: *r as u16,
+                            mask: ts_mask(sw),
+                        });
+                        side_effects = true;
+                        stored.push(*sig);
+                        out.push(TsInsn::Store {
+                            sig: *sig,
+                            s: s0,
+                            mask: ts_mask(sw),
+                        });
+                    }
+                }
+                Insn::NbaAssign(sig, r, w) => {
+                    let s = *sig as usize;
+                    if s >= signal_widths.len() {
+                        gate!("real nba dest oob");
+                    }
+                    if signal_real[s] {
+                        // The queued value is `resize_for_assign(64)`, which
+                        // keeps a real and widens an integral operand the way
+                        // `to_f64` reads it; the commit converts.
+                        if signal_widths[s] != 64 || *w != 64 {
+                            gate!("real nba width");
+                        }
+                        let src = fsrc!(*r, s0);
+                        side_effects = true;
+                        out.push(TsInsn::FStoreNba { sig: *sig, s: src });
+                    } else {
+                        let sw = signal_widths[s];
+                        if sw == 0 || sw > 64 || *w != sw {
+                            gate!("real to integral nba shape");
+                        }
+                        scratch_used = true;
+                        out.push(TsInsn::FToI {
+                            d: s0,
+                            s: *r as u16,
+                            mask: ts_mask(sw),
+                        });
+                        side_effects = true;
+                        out.push(TsInsn::StoreNba {
+                            sig: *sig,
+                            s: s0,
+                            w: sw,
+                            mask: ts_mask(sw),
+                        });
+                    }
+                }
+                Insn::NbaAssignDelayedReg(dn) => {
+                    if dn.signal_id as usize >= signal_widths.len() {
+                        gate!("delayed nba dest oob");
+                    }
+                    let shape = |r: RegId| -> Option<(u16, u32, bool, bool)> {
+                        let ru = r as usize;
+                        if rr[ru] {
+                            return Some((r as u16, 64, false, true));
+                        }
+                        let w = rw[ru]?;
+                        if w == 0 || w > 64 || xc[ru].is_some() {
+                            return None;
+                        }
+                        Some((r as u16, w, sg[ru], false))
+                    };
+                    let (Some(val), Some(delay)) = (shape(dn.value_reg), shape(dn.delay_reg)) else {
+                        gate!("delayed nba operand shape");
+                    };
+                    side_effects = true;
+                    out.push(TsInsn::DelayNba(Box::new(TsDelayNba {
+                        data: (**dn).clone(),
+                        val,
+                        delay,
+                    })));
+                }
+                // §7.4: a constant-index element of a real array is its own
+                // variable. The hazard analysis names the array, not the
+                // element, so an element this block also stores is saved
+                // here, before any store to it can have run.
+                Insn::LoadArrayElem(b) => {
+                    let (first, lo, hi) = match &*b.array {
+                        ArrayOperand::Dense { first_id, lo, hi, .. } => (*first_id, *lo, *hi),
+                        ArrayOperand::Named(name) => match array_first_id.get(name.as_str()) {
+                            Some(&t) => t,
+                            None => gate!("real array unknown"),
+                        },
+                    };
+                    let ir = b.index_reg as usize;
+                    let Some(k) = rc[ir] else {
+                        gate!("real array element at a run-time index");
+                    };
+                    if mn!(ir) || back_branch {
+                        gate!("real array element index shape");
+                    }
+                    let ki = k as i64;
+                    if ki < lo || ki > hi {
+                        gate!("real array element out of range");
+                    }
+                    let eid = first + (ki - lo) as usize;
+                    if eid >= signal_widths.len() || !signal_real[eid] || signal_widths[eid] != 64 {
+                        gate!("real array element shape");
+                    }
+                    let e32 = eid as u32;
+                    // A store earlier in a branch-free prefix covers the read.
+                    let covered = stored.contains(&e32)
+                        && !out.iter().any(|i| {
+                            matches!(
+                                i,
+                                TsInsn::BrSigFalse { .. }
+                                    | TsInsn::BrFalse { .. }
+                                    | TsInsn::BrNz { .. }
+                                    | TsInsn::Jmp { .. }
+                                    | TsInsn::CaseJmp { .. }
+                                    | TsInsn::CaseMaskJmp { .. }
+                            )
+                        });
+                    if !covered
+                        && !hazards.contains(&e32)
+                        && insns
+                            .iter()
+                            .any(|i| matches!(i, Insn::BlockingAssign(s, ..) if *s == e32))
+                    {
+                        if stored.contains(&e32) {
+                            gate!("real array element read after a branch and its store");
+                        }
+                        out.push(TsInsn::SaveSig { sig: e32 });
+                    }
+                    note_read(
+                        eid,
+                        0,
+                        64,
+                        true,
+                        stored.contains(&e32),
+                        &mut reads_whole,
+                        &mut reads_slice,
+                    );
+                    defr!(b.dest);
+                    out.push(TsInsn::LoadSig {
+                        d: b.dest as u16,
+                        sig: e32,
+                    });
+                }
+                _ => gate!("real operand"),
+            }
+            continue;
         }
         match insn {
             Insn::Nop => {}
@@ -5911,6 +6647,11 @@ pub fn lower_two_state(
             _ => {}
         }
     }
+    // Process-FSM streams carry register snapshots for VM re-runs at wait
+    // points (`wait_regs`), which know widths and signedness but not reals.
+    if any_real && has_wait {
+        gate!("real registers across a wait");
+    }
     // §9.4.5: the executors make a run's delayed NBAs when it completes
     // (a bail drops them; the four-state re-run makes them), so nothing
     // after the first one in the stream may use the NBA queue. A loop
@@ -5975,6 +6716,8 @@ pub fn lower_two_state(
                 | TsInsn::WNbaFromElem { .. }
                 | TsInsn::WStore { .. }
                 | TsInsn::WStoreNba { .. }
+                | TsInsn::FStore { .. }
+                | TsInsn::FStoreNba { .. }
                 | TsInsn::DelayNba(..)
         )
     }) {
@@ -6080,7 +6823,9 @@ pub fn lower_two_state(
             | TsInsn::WRangeStore { sig, .. }
             | TsInsn::WRangeStoreNba { sig, .. }
             | TsInsn::WStore { sig, .. }
-            | TsInsn::WStoreNba { sig, .. } => writes.push(*sig),
+            | TsInsn::WStoreNba { sig, .. }
+            | TsInsn::FStore { sig, .. }
+            | TsInsn::FStoreNba { sig, .. } => writes.push(*sig),
             TsInsn::DelayNba(p) => writes.push(p.data.signal_id),
             TsInsn::RangeStoreX(p) | TsInsn::RangeStoreXW(p) | TsInsn::ConstStoreNbaX(p) => {
                 writes.push(p.sig)
@@ -6130,14 +6875,17 @@ pub fn lower_two_state(
         }
     }
     // §6.24.1: `TsInsn::DropXz` scrubs any X/Z bits in the x-plane executor.
+    // Reals stay off the x-plane executor: it has no real arms, and its
+    // x/z handling of an integral operand converted to real is untested.
     let tsx = !has_wide
+        && !any_real
         && !has_wait
         && !has_wild_case
         && !has_case_eq
         && out.iter().all(tsx_insn_ok);
     Some(TwoStateBlock {
         insns: out,
-        num_regs: cb.num_regs,
+        num_regs: cb.num_regs + if scratch_used { 2 } else { 0 },
         reads_whole: reads_whole.into_boxed_slice(),
         reads_slice: reads_slice.into_boxed_slice(),
         has_ctrl,

@@ -600,6 +600,8 @@ mod symbol_clash_checks;
 mod trireg_charge_and_g_audit;
 #[path = "misc/two_state_delayed_nba.rs"]
 mod two_state_delayed_nba;
+#[path = "misc/two_state_real.rs"]
+mod two_state_real;
 #[path = "misc/two_state_island_coverage.rs"]
 mod two_state_island_coverage;
 #[path = "misc/two_state_lowering_shapes.rs"]

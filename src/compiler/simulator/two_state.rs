@@ -3059,6 +3059,9 @@ impl Simulator {
                 | TsInsn::RangeFillXW { .. }
                 | TsInsn::RangeFillNbaXW { .. }
                 | TsInsn::ConstStoreNbaX(..)
+                | TsInsn::RealTime { .. }
+                | TsInsn::TimeInt { .. }
+                | TsInsn::FStoreNba { .. }
                 | TsInsn::DelayNba(..)
                 | TsInsn::LoopPoll) => match unsafe { self.ts_exec_dyn(insn, regs.as_mut_ptr()) } {
                     0 => {}
@@ -3376,6 +3379,22 @@ impl Simulator {
                     let v = regs[*s as usize] & mask;
                     self.ts_store(*sig as usize, v, *mask);
                 }
+                TsInsn::FStore { sig, s } => {
+                    self.ts_store_real(*sig as usize, regs[*s as usize]);
+                }
+                insn @ (TsInsn::FAdd { .. }
+                | TsInsn::FSub { .. }
+                | TsInsn::FMul { .. }
+                | TsInsn::FDiv { .. }
+                | TsInsn::FAddC { .. }
+                | TsInsn::FSubC { .. }
+                | TsInsn::FMulC { .. }
+                | TsInsn::FCmp { .. }
+                | TsInsn::FNeg { .. }
+                | TsInsn::FNz { .. }
+                | TsInsn::IToF { .. }
+                | TsInsn::FToI { .. }
+                | TsInsn::FMath { .. }) => unsafe { ts_exec_real(insn, regs.as_mut_ptr()) },
                 TsInsn::RangeStore {
                     sig,
                     hi,
@@ -4165,6 +4184,9 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::RealTime { .. }
+                    | TsInsn::TimeInt { .. }
+                    | TsInsn::FStoreNba { .. }
                     | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
@@ -4349,6 +4371,22 @@ impl Simulator {
                         let v = r!(*s) & mask;
                         self.ts_store(*sig as usize, v, *mask);
                     }
+                    TsInsn::FStore { sig, s } => {
+                        self.ts_store_real(*sig as usize, r!(*s));
+                    }
+                    TsInsn::FAdd { .. }
+                    | TsInsn::FSub { .. }
+                    | TsInsn::FMul { .. }
+                    | TsInsn::FDiv { .. }
+                    | TsInsn::FAddC { .. }
+                    | TsInsn::FSubC { .. }
+                    | TsInsn::FMulC { .. }
+                    | TsInsn::FCmp { .. }
+                    | TsInsn::FNeg { .. }
+                    | TsInsn::FNz { .. }
+                    | TsInsn::IToF { .. }
+                    | TsInsn::FToI { .. }
+                    | TsInsn::FMath { .. } => ts_exec_real(insn, rp),
                     TsInsn::RangeStore {
                         sig,
                         hi,
@@ -4957,6 +4995,43 @@ impl Simulator {
         }
     }
 
+    /// Blocking store of a real register (`TsInsn::FStore`): the value
+    /// `fit_value_to_signal` makes of it (§6.12: a shortreal rounds to
+    /// binary32; the table keeps the declared signedness), stored with the
+    /// change detection and bookkeeping of `ts_store`. A real compares
+    /// bitwise, as `Value` equality does, so +0.0 to -0.0 is a change.
+    pub(crate) fn ts_store_real(&mut self, id: usize, bits: u64) {
+        let mut bits = bits;
+        if !self.shortreal_signals.is_empty() && self.shortreal_signals.contains(&id) {
+            bits = ((f64::from_bits(bits) as f32) as f64).to_bits();
+        }
+        let signed = self.signal_signed[id];
+        let entry: &mut Value = &mut self.signal_table[id];
+        if entry.is_real && entry.is_signed == signed && entry.inline_planes().is_some() {
+            if entry.raw_bits() == (bits, 0) {
+                return;
+            }
+            entry.set_inline_bits(bits, 0);
+        } else {
+            let mut val = Value::from_f64(f64::from_bits(bits));
+            val.is_signed = signed;
+            if *entry == val {
+                return;
+            }
+            *entry = val;
+        }
+        self.sync_mirror(id);
+        if self.ts_direct_writes {
+            self.ts_direct_dirty(id, u64::MAX);
+        } else if !self.dirty_signals[id] {
+            self.dirty_signals[id] = true;
+            self.dirty_list.push(id);
+            self.dirty_any = true;
+        }
+        self.table_modified = true;
+        self.after_signal_write_premirrored_masked(id, u64::MAX);
+    }
+
     /// NBA writeback: exact mirror of the `NbaAssign` exec arm — §10.4.2
     /// last-write-wins via nba_fast_index, eval-time elision otherwise.
     #[inline]
@@ -5244,6 +5319,29 @@ impl Simulator {
                 }
                 TsInsn::RangeFillNbaXW { sig, hi, lo, v } => {
                     self.ts_wide_range_fill_nba_xz(*sig as usize, *lo, *hi, *v);
+                    0
+                }
+                // §6.12 reals and time reads: the calls the VM's arms make.
+                // A comb entry's scope (its time unit) is installed only
+                // around its out-of-line calls, as for a `TsInsn::Fallback`;
+                // an edge block's runner installs it for the whole block.
+                TsInsn::RealTime { d } => {
+                    let saved = self.ts_fallback_enter();
+                    *regs.add(*d as usize) = self.time_in_current_unit().to_bits();
+                    self.ts_fallback_exit(saved);
+                    0
+                }
+                TsInsn::TimeInt { d, mask } => {
+                    let saved = self.ts_fallback_enter();
+                    *regs.add(*d as usize) = self.rounded_time_in_current_unit() & mask;
+                    self.ts_fallback_exit(saved);
+                    0
+                }
+                TsInsn::FStoreNba { sig, s } => {
+                    // The VM queues the register's real as it is; the
+                    // commit fits it to the variable (`apply_nba_entry`).
+                    let v = Value::from_f64(f64::from_bits(*regs.add(*s as usize)));
+                    self.ts_store_nba_val(*sig as usize, v);
                     0
                 }
                 // §9.4.5: the VM's own scheduling call, on the `Value`s its
@@ -6046,6 +6144,9 @@ impl Simulator {
                     | TsInsn::RangeFillXW { .. }
                     | TsInsn::RangeFillNbaXW { .. }
                     | TsInsn::ConstStoreNbaX(..)
+                    | TsInsn::RealTime { .. }
+                    | TsInsn::TimeInt { .. }
+                    | TsInsn::FStoreNba { .. }
                     | TsInsn::DelayNba(..)
                     | TsInsn::LoopPoll) => match self.ts_exec_dyn(insn, rp) {
                         0 => {}
@@ -6302,6 +6403,53 @@ impl Simulator {
                         let v = (*rp.add(*s as usize)) & mask;
                         self.ts_store(*sig as usize, v, *mask);
                     }
+                    TsInsn::FStore { sig, s } => {
+                        self.ts_store_real(*sig as usize, *rp.add(*s as usize));
+                    }
+                    // §6.12 real arithmetic, inline: this executor runs the
+                    // event-driven real blocks (they branch).
+                    TsInsn::FAdd { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            + f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FSub { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            - f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FMul { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            * f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FDiv { d, a, b } => {
+                        *rp.add(*d as usize) = (f64::from_bits(*rp.add(*a as usize))
+                            / f64::from_bits(*rp.add(*b as usize)))
+                        .to_bits();
+                    }
+                    TsInsn::FAddC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) + f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FSubC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) - f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FMulC { d, s, k } => {
+                        *rp.add(*d as usize) =
+                            (f64::from_bits(*rp.add(*s as usize)) * f64::from_bits(*k)).to_bits();
+                    }
+                    TsInsn::FCmp { d, a, b, kind } => {
+                        let x = f64::from_bits(*rp.add(*a as usize));
+                        let y = f64::from_bits(*rp.add(*b as usize));
+                        *rp.add(*d as usize) = ts_fcmp(x, y, *kind);
+                    }
+                    insn @ (TsInsn::FNeg { .. }
+                    | TsInsn::FNz { .. }
+                    | TsInsn::IToF { .. }
+                    | TsInsn::FToI { .. }
+                    | TsInsn::FMath { .. }) => ts_exec_real(insn, rp),
                     TsInsn::RangeStore {
                         sig,
                         hi,
@@ -9106,5 +9254,62 @@ endmodule
             "expected CaseCtl slots for case/if entries, got {}",
             sim.case_ctl.len()
         );
+    }
+}
+
+/// `Value`'s real compare for `TsInsn::FCmp` `kind` (see there).
+#[inline(always)]
+pub(super) fn ts_fcmp(x: f64, y: f64, kind: u8) -> u64 {
+    (match kind {
+        0 => x < y,
+        1 => x <= y,
+        2 => x > y,
+        3 => x >= y,
+        4 => x == y,
+        _ => !(x == y),
+    }) as u64
+}
+
+/// The register-only real instructions (§6.12), shared by the executors.
+///
+/// SAFETY: `rp` is the executor's register file, sized for every register
+/// the lowered stream names.
+#[inline(always)]
+pub(super) unsafe fn ts_exec_real(insn: &super::bytecode::TsInsn, rp: *mut u64) {
+    use super::bytecode::TsInsn;
+    unsafe {
+        let f = |r: &u16| f64::from_bits(*rp.add(*r as usize));
+        match insn {
+            TsInsn::FAdd { d, a, b } => *rp.add(*d as usize) = (f(a) + f(b)).to_bits(),
+            TsInsn::FSub { d, a, b } => *rp.add(*d as usize) = (f(a) - f(b)).to_bits(),
+            TsInsn::FMul { d, a, b } => *rp.add(*d as usize) = (f(a) * f(b)).to_bits(),
+            TsInsn::FDiv { d, a, b } => *rp.add(*d as usize) = (f(a) / f(b)).to_bits(),
+            TsInsn::FAddC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) + f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FSubC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) - f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FMulC { d, s, k } => {
+                *rp.add(*d as usize) = (f(s) * f64::from_bits(*k)).to_bits()
+            }
+            TsInsn::FCmp { d, a, b, kind } => *rp.add(*d as usize) = ts_fcmp(f(a), f(b), *kind),
+            TsInsn::FNeg { d, s } => *rp.add(*d as usize) = (-f(s)).to_bits(),
+            TsInsn::FNz { d, s } => *rp.add(*d as usize) = (f(s) != 0.0) as u64,
+            TsInsn::IToF { d, s, sh, signed } => {
+                let v = *rp.add(*s as usize);
+                *rp.add(*d as usize) = if *signed {
+                    (((v << *sh) as i64) >> *sh) as f64
+                } else {
+                    v as f64
+                }
+                .to_bits();
+            }
+            TsInsn::FToI { d, s, mask } => {
+                *rp.add(*d as usize) = super::bytecode::ts_real_to_bits(f(s)) & mask
+            }
+            TsInsn::FMath { d, a, b, op } => *rp.add(*d as usize) = op.apply(f(a), f(b)).to_bits(),
+            _ => {}
+        }
     }
 }
