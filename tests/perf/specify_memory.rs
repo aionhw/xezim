@@ -106,3 +106,39 @@ fn instances_share_the_timing_data_of_their_cell() {
         "{timed} MB with timing data, {plain} MB without"
     );
 }
+
+/// §32: an SDF file's entries are annotated without a second copy of them.
+#[test]
+fn annotating_keeps_no_copy_of_the_sdf_file() {
+    let dir = Dir::new("sdf");
+    let mut sdf = String::from(
+        "(DELAYFILE (SDFVERSION \"3.0\") (DESIGN \"tb\") (DIVIDER .) (TIMESCALE 1ns)\n",
+    );
+    for g in 0..CELLS {
+        sdf += &format!("(CELL (CELLTYPE \"cell4\") (INSTANCE g_[{g}].u) (DELAY (ABSOLUTE\n");
+        for c in conditions() {
+            sdf += &format!("(COND {c} (IOPATH a y (2:2:2) (3:3:3)))\n");
+        }
+        sdf += "))\n(TIMINGCHECK\n";
+        for en in 0..2 {
+            for t in ["a", "b", "c", "d"] {
+                sdf += &format!(
+                    "(SETUPHOLD {t} (COND b==1'b{en} (posedge ck)) (0.2:0.2:0.2) (0.1:0.1:0.1))\n"
+                );
+            }
+        }
+        sdf += "))\n";
+    }
+    std::fs::write(dir.0.join("t.sdf"), sdf + ")\n").unwrap();
+    let source = design(&specify(), "#1;");
+    let plain = dir.peak_mb(&source);
+    let annotated = dir.peak_mb(&source.replace(
+        "initial begin",
+        "initial $sdf_annotate(\"t.sdf\");\n  initial begin",
+    ));
+    // About 38 MB with the copy, 4 MB without.
+    assert!(
+        annotated - plain < 25,
+        "{annotated} MB annotated, {plain} MB not"
+    );
+}
