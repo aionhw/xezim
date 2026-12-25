@@ -1033,6 +1033,11 @@ pub enum TsInsn {
     /// and delay are read here and scheduled, by the VM's own call, when
     /// the run completes (`ts_finish_dnba`); a bail drops it.
     DelayNba(Box<TsDelayNba>),
+    /// Give the run back to the four-state VM. Lowered where an x or z
+    /// constant reaches an operation the two-state registers cannot carry,
+    /// on a path a branch can skip and before any side effect, so the VM
+    /// re-run computes the x (§5.7.1, §11.4.11) and nothing needs undoing.
+    Abort,
 }
 
 /// Payload of `TsInsn::DelayNba`: the four-state instruction's data plus
@@ -1377,7 +1382,8 @@ pub fn ts_read_masks(insns: &[TsInsn], widths: &[u32]) -> Option<(Vec<(u32, u64)
             // A scheduled future write is not a set of signal bits.
             | TsInsn::DelayNba(..)
             | TsInsn::CovHit(..) => return None,
-            TsInsn::Const { .. }
+            TsInsn::Abort
+            | TsInsn::Const { .. }
             | TsInsn::Bit { .. }
             | TsInsn::Range { .. }
             | TsInsn::Xor { .. }
@@ -2314,6 +2320,56 @@ pub fn lower_two_state(
     // Once a side-effecting op is emitted, ABORTABLE ops (dynamic element
     // reads) can no longer be admitted: an abort must leave no trace.
     let mut side_effects = false;
+    // §5.7.1: an x or z constant consumed by an operation the two-state
+    // registers cannot carry lowers to `TsInsn::Abort` while nothing has
+    // been stored yet (`side_effects`), so the VM re-run is exact. Never in
+    // a block with a back edge: a later trip of a loop runs after statements
+    // that come later in the stream, so stream order no longer says what has
+    // run (a loop's `$display` printed again on the re-run). Only where a
+    // forward branch can skip it: an abort on every path would hand
+    // every run to the VM after paying for the two-state try. The code after
+    // an abort is unreachable up to the next branch target (`xc_dead`); it is
+    // still lowered, so the walk's state at that target stays sound.
+    let mut xc_dead = false;
+    let mut xc_abort_now = false;
+    let mut xc_aborted = false;
+    let skippable: Vec<bool> = {
+        let n = insns.len();
+        let mut diff = vec![0i32; n + 1];
+        for (p, ins) in insns.iter().enumerate() {
+            let mut ts: Vec<usize> = Vec::new();
+            match ins {
+                Insn::BranchIfFalse(_, t)
+                | Insn::BranchUnlessZero(_, t)
+                | Insn::BranchIfSignalFalse(_, t, _)
+                | Insn::Jump(t) => ts.push(*t as usize),
+                Insn::CmpBranch(bx) => ts.push(bx.target as usize),
+                Insn::CmpBranchConst(d) => ts.push(d.target as usize),
+                Insn::CaseJump(_, cj) => {
+                    ts.extend(cj.table.iter().map(|&t| t as usize));
+                    ts.push(cj.default as usize);
+                }
+                Insn::CaseMaskJump(_, mj) => {
+                    ts.extend(mj.table.iter().map(|&t| t as usize));
+                    ts.push(mj.xz_path as usize);
+                }
+                _ => {}
+            }
+            for t in ts {
+                if t > p + 1 && t <= n {
+                    diff[p + 1] += 1;
+                    diff[t] -= 1;
+                }
+            }
+        }
+        let mut acc = 0;
+        (0..n)
+            .map(|i| {
+                acc += diff[i];
+                acc > 0
+            })
+            .collect()
+    };
     // Staged with a skip flag: a read of a signal this block has ALREADY
     // STORED (blocking) this evaluation is clean by construction and needs
     // no prefilter entry — but only for STRAIGHT-LINE blocks (a store inside
@@ -2486,6 +2542,16 @@ pub fn lower_two_state(
     // A back edge can re-enter an earlier read from a LATER definition, which
     // the forward-only reasoning above does not model.
     let back_branch = BytecodeCompiler::has_backward_branch(insns);
+    // A wide (65..=512-bit) x or z constant, and an unsized `'x` / `'z`
+    // (§5.7.1), have no folded form: they are never materialized, a `Resize`
+    // only gives one its width (§11.6.1), and any other read aborts as above.
+    // Per register: 0 = not one, 1 = one on every path here, 2 = one on some
+    // paths only (a read rejects the block). Values reaching a branch target
+    // are carried to it.
+    let nregs = cb.num_regs as usize;
+    let mut xcw = vec![0u8; nregs];
+    let mut xcw_at_target: HashMap<usize, Vec<usize>> = HashMap::default();
+    let mut xcw_any = false;
     // See `ts_raw_hazard`: a block that reads a signal it later overwrites
     // cannot be re-run by the interpreter after a partial two-state run, and
     // every bail is such a re-run.
@@ -2710,6 +2776,9 @@ pub fn lower_two_state(
             gate!("bare bail at bytecode.rs:15020");
         }
         cur_i = ins_i;
+        if is_tgt[ins_i] {
+            xc_dead = false;
+        }
         // A back edge re-enters a branch target from a LATER definition, so
         // nothing known about a register's VALUE survives the merge: a loop
         // counter seeded by `LoadConst(i, 0)` is not 0 on the second trip,
@@ -2779,6 +2848,49 @@ pub fn lower_two_state(
                 if walk_def[r] > branch {
                     rc[r] = None;
                     wfill[r] = None;
+                    if xcw_any && xcw[r] == 1 {
+                        xcw[r] = 2;
+                    }
+                }
+            }
+        }
+        if xcw_any && let Some(carried) = xcw_at_target.remove(&ins_i) {
+            for r in carried {
+                if xcw[r] == 0 || walk_def[r] > earliest_branch[ins_i].unwrap_or(0) {
+                    xcw[r] = 2;
+                }
+            }
+        }
+        if xcw_any && insn.is_branch() {
+            let live: Vec<usize> = (0..nregs).filter(|&r| xcw[r] != 0).collect();
+            if !live.is_empty() {
+                let mut targets: Vec<u32> = Vec::new();
+                match insn {
+                    Insn::BranchIfFalse(_, t)
+                    | Insn::BranchUnlessZero(_, t)
+                    | Insn::BranchIfSignalFalse(_, t, _)
+                    | Insn::Jump(t) => targets.push(*t),
+                    Insn::CmpBranch(bx) => targets.push(bx.target),
+                    Insn::CmpBranchConst(d) => targets.push(d.target),
+                    Insn::CaseJump(_, cj) => {
+                        targets.extend(cj.table.iter().copied());
+                        targets.push(cj.default);
+                    }
+                    Insn::CaseMaskJump(_, mj) => {
+                        targets.extend(mj.table.iter().copied());
+                        targets.push(mj.xz_path);
+                    }
+                    _ => gate!("wide x-const branch"),
+                }
+                targets.sort_unstable();
+                targets.dedup();
+                for t in targets {
+                    if t as usize > ins_i {
+                        xcw_at_target
+                            .entry(t as usize)
+                            .or_default()
+                            .extend(live.iter().copied());
+                    }
                 }
             }
         }
@@ -2813,7 +2925,71 @@ pub fn lower_two_state(
                 .iter()
                 .any(|&r| xc[r as usize].is_some() && BytecodeCompiler::insn_reads_reg(insn, r))
         {
-            gate!("x-const consumed");
+            if xc_dead || (!back_branch && !side_effects && skippable[ins_i]) {
+                if !xc_dead {
+                    xc_abort_now = true;
+                    xc_dead = true;
+                }
+                let _ = BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                    if let Some(s) = xc.get_mut(r as usize) {
+                        *s = None;
+                    }
+                });
+            } else {
+                gate!("x-const consumed");
+            }
+        }
+        // A wider-than-64-bit fill of x (`{N{1'bx}}`) is read only by the
+        // stores that write its x plane; any other reader aborts likewise.
+        if !matches!(
+            insn,
+            Insn::Move(..)
+                | Insn::DropXz(..)
+                | Insn::BlockingAssign(..)
+                | Insn::BlockingAssignRange(..)
+                | Insn::NbaAssign(..)
+        ) && (xc_dead || (!back_branch && !side_effects && skippable[ins_i]))
+        {
+            let mut hit = false;
+            let _ = BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                hit |= xfill.get(r as usize).is_some_and(|f| f.is_some());
+            });
+            if hit {
+                if !xc_dead {
+                    xc_abort_now = true;
+                    xc_dead = true;
+                }
+                let _ = BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                    if let Some(f) = xfill.get_mut(r as usize) {
+                        *f = None;
+                    }
+                });
+            }
+        }
+        let xcw_resize =
+            xcw_any && matches!(insn, Insn::Resize(r, _) if xcw.get(*r as usize) == Some(&1));
+        if xcw_any && !xcw_resize {
+            let (mut hit, mut maybe) = (false, false);
+            let all = BytecodeCompiler::insn_read_regs(insn, &mut |r| {
+                let state = xcw.get(r as usize).copied().unwrap_or(0);
+                hit |= state == 1;
+                maybe |= state == 2;
+            });
+            if maybe && !xc_dead {
+                gate!("wide x-const join");
+            }
+            if hit {
+                if xc_dead || (!back_branch && !side_effects && skippable[ins_i]) {
+                    if !xc_dead {
+                        xc_abort_now = true;
+                        xc_dead = true;
+                    }
+                } else {
+                    gate!("wide x-const consumed");
+                }
+            } else if !all {
+                gate!("wide x-const consumed");
+            }
         }
         if um_join_count > 0 {
             let mut hit = false;
@@ -2872,10 +3048,21 @@ pub fn lower_two_state(
             }
         }
         idx_map.push(out.len() as u32);
+        if std::mem::take(&mut xc_abort_now) {
+            out.push(TsInsn::Abort);
+            xc_aborted = true;
+        }
         if skip_next {
             // The `WaitDelayReg` consumed by the constant fold below.
             skip_next = false;
             continue;
+        }
+        if xcw_any {
+            ts_for_each_reg_def(insn, |r| {
+                if let Some(s) = xcw.get_mut(r as usize) {
+                    *s = 0;
+                }
+            });
         }
         match insn {
             Insn::Nop => {}
@@ -3019,6 +3206,17 @@ pub fn lower_two_state(
                         }
                     }
                     gate!("real constant");
+                }
+                if !back_branch
+                    && k.has_xz()
+                    && !k.is_signed
+                    && (k.is_fill || k.width > 64)
+                    && k.width <= 512
+                {
+                    def!(rw, *d, k.width);
+                    xcw[*d as usize] = 1;
+                    xcw_any = true;
+                    continue;
                 }
                 if k.width > 64 {
                     if k.width > 512 || k.is_signed {
@@ -4168,6 +4366,13 @@ pub fn lower_two_state(
                 });
             }
             Insn::Resize(r, w) => {
+                if xcw_resize {
+                    // Width only, as below: not a new value of another width.
+                    rw[*r as usize] = Some(*w);
+                    def_tc[*r as usize] = tcount[cur_i];
+                    xcw[*r as usize] = 1;
+                    continue;
+                }
                 let cur = rw[*r as usize]?;
                 if *w > 512 {
                     gate!("bare bail at bytecode.rs:15697");
@@ -4475,6 +4680,11 @@ pub fn lower_two_state(
             Insn::RealToInt(_) => {}
             // A copy with the Resize arm's narrow rules folded in.
             Insn::MoveResize(d, s, w) => {
+                if xc_dead {
+                    // Unreachable (after an abort): only the width matters.
+                    def!(rw, *d, *w);
+                    continue;
+                }
                 let cur = rw[*s as usize]?;
                 if *w == 0 || *w > 64 || cur > 64 {
                     gate!("wide move-resize");
@@ -4972,6 +5182,12 @@ pub fn lower_two_state(
                 let sig = *sig as usize;
                 if sig >= signal_widths.len() || signal_real[sig] {
                     gate!("nba range dest oob/real");
+                }
+                // The range stores below carry only the value plane, so an
+                // x or z constant would land as 0 (§10.4.2, §11.5.1); the
+                // four-state VM stores its x and z bits.
+                if xc[*r as usize].is_some() {
+                    gate!("x-const nba range store");
                 }
                 if let Some(bit) = wfill[*r as usize] {
                     let (low, high) = if hi >= lo { (*lo, *hi) } else { (*hi, *lo) };
@@ -5889,6 +6105,10 @@ pub fn lower_two_state(
     writes.dedup();
     writes_span.sort_unstable();
     writes_span.dedup();
+    if xc_aborted && has_wait {
+        // A resume point is not a branch target, so `xc_dead` cannot see it.
+        gate!("x-const abort in a wait block");
+    }
     if !has_wait {
         // Fusion re-indexes the stream; a wait-bearing stream keeps its
         // four-state index map exact instead.

@@ -12,6 +12,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
+- A block whose x or z constant is read only on a path that a branch can skip,
+  such as the `'x` default arm of a `casez` multiplexer, runs on the two-state
+  executor (§5.7.1, §12.5.1). An evaluation that reaches the constant before
+  it stores anything goes back to the four-state VM, which computes the x.
+  Such a block always ran on the VM, at about twice the time for a multiplexer
+  that never takes that arm.
+- A nonblocking assignment of an x or z constant to a bit or part select in a
+  clocked block (`u[6] <= 1'bx`, `m[7:4] <= 4'b1x0z`) stores the x and z bits
+  (§10.4.2, §11.5.1). When the block ran on the two-state executor it stored
+  0.
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).

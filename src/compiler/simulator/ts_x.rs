@@ -748,6 +748,7 @@ impl Simulator {
                             )
                         )
                     }
+                    TsInsn::Abort => return false,
                     TsInsn::BitDyn { d, s, i, w } => {
                         let p = if x!(*i) != 0 || v!(*i) >= *w as u64 {
                             (0, 1)
