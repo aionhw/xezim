@@ -666,3 +666,35 @@ endmodule
 "#);
     assert!(o.contains("A=0 B=7 C=5 D=5"), "output:\n{o}");
 }
+
+#[test]
+fn type_param_formal_and_dotted_receiver_not_typed_as_global() {
+    // A type parameter shadows a global class of the same name for
+    // formals, dotted receivers and dispatch (§8.25).
+    let o = out(r#"
+class a; int a; endclass
+class b; int b; endclass
+class t; function a get(); a r; r = new; return r; endfunction endclass
+class u;
+  function b get(); b r; r = new; r.b = 5; return r; endfunction
+  function void who(); $display("WHO u"); endfunction
+endclass
+class box #(type t = int);
+  t item;
+  function int f(t x); return x.get().b; endfunction
+endclass
+module top;
+  initial begin
+    box #(u) bx;
+    u v;
+    bx = new;
+    v = new;
+    bx.item = v;
+    $display("V=%0d W=%0d", bx.f(v), bx.item.get().b);
+    bx.item.who();
+  end
+endmodule
+"#);
+    assert!(o.contains("V=5 W=5"), "output:\n{o}");
+    assert!(o.contains("WHO u"), "output:\n{o}");
+}
