@@ -155,6 +155,8 @@ mod vpi_interface_array;
 mod vpi_assertion_controls;
 #[path = "strings/vpi_callbacks.rs"]
 mod vpi_callbacks;
+#[path = "strings/vpi_coverage_control.rs"]
+mod vpi_coverage_control;
 #[path = "strings/vpi_deposit_unchanged_driver.rs"]
 mod vpi_deposit_unchanged_driver;
 #[path = "strings/vpi_deposit_sticky_net.rs"]

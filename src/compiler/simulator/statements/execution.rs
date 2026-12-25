@@ -2232,6 +2232,10 @@ impl Simulator {
                 } else {
                     entry.fail_count += 1;
                 }
+                if true_branch && self.cov_access_on {
+                    let scope = self.running_instance_scope().to_string();
+                    self.cov_assert_passed(&scope, a.span.start as usize);
+                }
                 if !true_branch {
                     if !ctl.fail_action() {
                     } else if let Some(ea) = &a.else_action {

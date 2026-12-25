@@ -103,6 +103,15 @@ extern int xezim_vpi_control_assertion(int operation, void *handle,
 #define XEZIM_vpiAssertionSysReset      630
 #define XEZIM_vpiAssertionSysKill       632
 
+/* The coverage operations (IEEE 1800-2023 section 40.5.3) take a coverage
+ * type, then an instance or assertion handle, or the name of the coverage to
+ * merge or save. */
+extern int xezim_vpi_control_coverage(int operation, int coverage_type,
+                                      void *arg);
+
+#define XEZIM_vpiCoverageStart          750
+#define XEZIM_vpiCoverageSave           755
+
 int vpi_control(int operation, ...) {
     int arg = 0;
     void *handle = 0;
@@ -124,6 +133,15 @@ int vpi_control(int operation, ...) {
          operation <= XEZIM_vpiAssertionSysReset) ||
         operation == XEZIM_vpiAssertionSysKill)
         return xezim_vpi_control_assertion(operation, 0, 0, 0);
+    if (operation >= XEZIM_vpiCoverageStart &&
+        operation <= XEZIM_vpiCoverageSave) {
+        va_list ap;
+        va_start(ap, operation);
+        arg = va_arg(ap, int);
+        handle = va_arg(ap, void *);
+        va_end(ap);
+        return xezim_vpi_control_coverage(operation, arg, handle);
+    }
     if (operation == XEZIM_vpiStop || operation == XEZIM_vpiFinish) {
         va_list ap;
         va_start(ap, operation);

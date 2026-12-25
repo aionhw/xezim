@@ -34,7 +34,7 @@ fn shared_lib(dir: &Path, src: &str) -> PathBuf {
 }
 
 /// Run `sv` with the VPI module built from `c`; returns the combined output.
-fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
+pub(super) fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
     let dir = scratch(tag);
     let so = shared_lib(&dir, c);
     std::fs::write(dir.join("top.sv"), sv).unwrap();
@@ -57,7 +57,7 @@ fn run(tag: &str, c: &str, sv: &str, extra: &[&str]) -> (String, bool) {
 }
 
 /// The lines of `text` that start with one of `prefixes`, in order.
-fn lines_with<'a>(text: &'a str, prefixes: &[&str]) -> Vec<&'a str> {
+pub(super) fn lines_with<'a>(text: &'a str, prefixes: &[&str]) -> Vec<&'a str> {
     text.lines()
         .map(|l| l.trim_end())
         .filter(|l| prefixes.iter().any(|p| l.starts_with(p)))

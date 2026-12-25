@@ -957,6 +957,47 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
 
 ---
 
+## Coverage access functions
+
+The functions of IEEE 1800-2023 §40.3 read and control assertion, statement,
+toggle and FSM state coverage while the simulation runs:
+
+| Function | Returns |
+|---|---|
+| `$coverage_control(control, type, scope, where)` | the state after `` `SV_COV_START``, `` `SV_COV_STOP``, `` `SV_COV_RESET`` or `` `SV_COV_CHECK`` |
+| `$coverage_get_max(type, scope, where)` | the number of coverable items |
+| `$coverage_get(type, scope, where)` | the number of covered items |
+| `$coverage_save(type, "name")` | saves the counts to `name.xezcov` |
+| `$coverage_merge(type, "name")` | adds the counts of `name.xezcov` |
+
+`type` is `` `SV_COV_ASSERTION``, `` `SV_COV_STATEMENT``, `` `SV_COV_TOGGLE`` or
+`` `SV_COV_FSM_STATE``. `where` is a module name in a string,
+for all its instances, or an instance name; `$root` is the whole design. With
+`` `SV_COV_HIER`` the instances below count too, with `` `SV_COV_MODULE`` they do
+not. The results are `` `SV_COV_OK`` (1), `` `SV_COV_NOCOV`` (0),
+`` `SV_COV_ERROR`` (-1), `` `SV_COV_OVERFLOW`` (-2) and `` `SV_COV_PARTIAL`` (2).
+
+- Statement, toggle and FSM state coverage need `--code-coverage` with that
+  kind. An item is a statement as [code coverage](#code-coverage) counts it, one
+  bit of a net or variable, covered once it has risen or fallen, or one state of
+  a state machine, covered once it has been reached.
+- An assertion statement of a procedure or module item is covered in an instance
+  once it has passed there. Assertions in tasks, functions and classes do not
+  count here.
+- Stopping, resetting and merging also change the counts in `xezim_cov.json` for
+  statements and toggles.
+- Saved coverage merges only into a run of the same design.
+
+`$set_coverage_db_name("file")` (§19.9) names the results file for this run, over
+`XEZIM_COV_DB`. `$load_coverage_db("file")` adds the covergroup hits of a results
+file of the same xezim build to the type coverage (`get_coverage()`,
+`$get_coverage()`): an instance adds to the instance of its type created at the
+same place in the order. `get_inst_coverage()` stays that of this run. The
+results file written at the end holds the sum in its `covergroup_data` member, so
+runs can be chained.
+
+---
+
 ## Limits and unsupported features
 
 **Not supported at all:**
@@ -965,13 +1006,10 @@ Only `1: acc = 2;` never ran. Toggles add up per bit in the same way, from
   UCIS databases. The XML exporter supports statement, branch, condition,
   expression, FSM and assertion records; see
   [UCIS 1.0 XML export](#ucis-10-xml-export).
-- Text or HTML coverage reports, and merging results across runs (the native
-  JSON files can be added up with `jq`: see [Several runs](#several-runs) and
-  [Adding runs together](#adding-code-coverage-runs-together)).
-- The coverage system functions `$coverage_control`, `$coverage_get`,
-  `$coverage_get_max`, `$coverage_merge`, `$coverage_save`, `$set_coverage_db_name`
-  and `$load_coverage_db`. They print `Warning: unknown system task '<name>' ignored`
-  once, and the functions return 0.
+- Text or HTML coverage reports. A design can merge the coverage of earlier
+  runs (see [Coverage access functions](#coverage-access-functions)), and the
+  native JSON files can be added up with `jq`: see [Several runs](#several-runs)
+  and [Adding runs together](#adding-code-coverage-runs-together).
 - `coverage save` and `coverage report` in a `-do` script: ignored with a warning;
   the results are in `xezim_cov.json`.
 

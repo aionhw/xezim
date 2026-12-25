@@ -2532,6 +2532,12 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
             _ => vpi::UNDEFINED,
         };
     }
+    // §40.5.2: the covered items of an instance.
+    if cov_access::is_coverage_type(property) && h.kind == VpiKind::Module {
+        return try_active_sim("vpi_get", |sim| sim.vpi_instance_coverage(property, h))
+            .flatten()
+            .unwrap_or(vpi::UNDEFINED);
+    }
     // §37.3: this property is available for source and compiled designs.
     if property == vpi::DEF_NET_TYPE && h.kind == VpiKind::Module {
         return with_vpi_worker_state(

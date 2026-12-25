@@ -4647,7 +4647,11 @@ impl Simulator {
             }
         }
 
-        if n_assert_sites == 0 && n_cg_instances == 0 && self.code_cov.is_none() {
+        if n_assert_sites == 0
+            && n_cg_instances == 0
+            && self.code_cov.is_none()
+            && !self.cov_db.is_loaded()
+        {
             return;
         }
         chatter!(
@@ -4671,7 +4675,7 @@ impl Simulator {
 
         // Coverage DB: skip if no data; default path used only when there IS
         // data (so unrelated runs don't drop files).
-        let db_path = super::code_cov::coverage_db_path();
+        let db_path = self.cov_db_path();
         let mut json = String::new();
         json.push_str("{\n");
         json.push_str(&format!("  \"sim_time\": {},\n", self.time));
@@ -4769,6 +4773,10 @@ impl Simulator {
             json.push('\n');
         }
         json.push_str("  ]");
+        if let Some(data) = self.cov_db_member() {
+            json.push_str(",\n");
+            json.push_str(&data);
+        }
         if let Some(code) = self.code_coverage_json() {
             json.push_str(",\n");
             json.push_str(&code);

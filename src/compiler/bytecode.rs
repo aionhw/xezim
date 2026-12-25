@@ -2434,7 +2434,9 @@ pub(crate) fn system_function_result(name: &str) -> Option<(u32, bool)> {
         | "$coverage_get_max"
         | "$coverage_get"
         | "$coverage_merge"
-        | "$coverage_save" => (32, true),
+        | "$coverage_save"
+        | "$set_coverage_db_name"
+        | "$load_coverage_db" => (32, true),
         "$urandom" | "$urandom_range" | "$stime" | "$__xz_stime_at" | "$shortrealtobits" => {
             (32, false)
         }

@@ -200,7 +200,7 @@ fn sim_time(t: u64) -> s_vpi_time {
 
 impl Simulator {
     /// The instance-relative path the control log names `r`'s scope by.
-    fn vpi_assert_rel_scope(&self, r: &AssertRef) -> String {
+    pub(super) fn vpi_assert_rel_scope(&self, r: &AssertRef) -> String {
         if self.root_is_multi_top() {
             r.scope.clone()
         } else {

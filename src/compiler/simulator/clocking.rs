@@ -1414,6 +1414,9 @@ impl Simulator {
         });
         if d.passed {
             entry.pass_count += 1;
+            if self.cov_access_on {
+                self.cov_assert_passed(&d.instance_scope, d.stat_loc.1);
+            }
         } else {
             entry.fail_count += 1;
         }

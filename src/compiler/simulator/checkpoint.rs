@@ -96,7 +96,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §32.4.1: ModulePaths::moved.
 // §8.25: PreboundCompiledMethod::is_type_param_result and ::returns_type_param.
 // §12.4–12.6: compiled case checks, delayed violations and pattern types.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x51";
+// §40.3: Simulator::cov_access. §19.9: Simulator::cov_db.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x52";
 
 #[derive(Default)]
 struct Session {
@@ -614,7 +615,7 @@ pub(super) enum CheckpointOp {
     Restart(String),
 }
 
-fn build_id() -> String {
+pub(super) fn build_id() -> String {
     format!("{} {}", env!("CARGO_PKG_VERSION"), env!("XEZIM_GIT_HASH"))
 }
 
@@ -884,7 +885,7 @@ checkpoint_once_cells!(
 
 impl Simulator {
     /// The design a checkpoint belongs to: its signals' names and widths.
-    fn design_digest(&self) -> u64 {
+    pub(super) fn design_digest(&self) -> u64 {
         use std::hash::Hasher as _;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         h.write(&enc(&(&self.id_to_name, &self.signal_widths)).unwrap_or_default());
@@ -1554,6 +1555,8 @@ checkpoint_state!(
     clocking_snapshots,
     clocking_tick_cache,
     code_cov_hits,
+    cov_access,
+    cov_db,
     coll_member_names,
     collection_dim_cache,
     comb_dep_edges,

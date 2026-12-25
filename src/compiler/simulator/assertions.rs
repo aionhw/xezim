@@ -3520,6 +3520,11 @@ impl Simulator {
         stat.kind = kind;
         if outcome {
             stat.pass_count += 1;
+            if self.cov_access_on {
+                let site = &self.sva_sites[site_idx];
+                let (scope, start) = (site.dedup_scope.clone(), site.span_key);
+                self.cov_assert_passed(&scope, start);
+            }
             self.fire_sva_action(site_idx, true, false);
         } else if kind != 2 {
             stat.fail_count += 1;
@@ -5773,6 +5778,10 @@ impl Simulator {
             entry.pass_count += 1;
         } else {
             entry.fail_count += 1;
+        }
+        if passed && self.cov_access_on {
+            let scope = self.running_instance_scope().to_string();
+            self.cov_assert_passed(&scope, a.span.start as usize);
         }
         if !passed && kind_tag != 2 && ctl.fail_action() {
             // §16.3: with no `else` clause a failure calls `$error` (a cover

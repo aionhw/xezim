@@ -6015,12 +6015,7 @@ impl Simulator {
             "$get_coverage" => {
                 // §19.11: the mean of the covergroup types' coverages, each
                 // weighted by its `type_option.weight` (default 1).
-                let names: std::collections::BTreeSet<String> = self
-                    .cg_heap
-                    .iter()
-                    .flatten()
-                    .map(|i| i.cg_name.clone())
-                    .collect();
+                let names = self.cg_type_names();
                 let mut sum = 0.0f64;
                 let mut total = 0.0f64;
                 for n in &names {
@@ -6032,6 +6027,11 @@ impl Simulator {
                     total += w;
                 }
                 Value::from_f64(if total > 0.0 { sum / total } else { 0.0 })
+            }
+            "$coverage_control" | "$coverage_get" | "$coverage_get_max" | "$coverage_merge"
+            | "$coverage_save" => self.coverage_access(name, args),
+            "$set_coverage_db_name" | "$load_coverage_db" => {
+                Value::from_u64(u64::from(self.cov_db_call(name, args)), 32)
             }
             "$__xz_checker_random_value" => {
                 let width = args.first().and_then(|e| self.eval_expr(e).to_u64())

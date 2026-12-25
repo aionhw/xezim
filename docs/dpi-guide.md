@@ -726,9 +726,13 @@ SystemVerilog thread, frame and class-object callback reasons of
 
 The six IEEE 1800 §40.5.3 coverage control operations (`vpiCoverageStart`,
 `vpiCoverageStop`, `vpiCoverageReset`, `vpiCoverageCheck`, `vpiCoverageMerge`,
-and `vpiCoverageSave`) are declared in `sv_vpi_user.h` and currently return 0
-with an unsupported-operation diagnostic from `vpi_control`. Coverage query
-properties are supported independently.
+and `vpiCoverageSave`) do what the `$coverage_*` functions do (see the
+[coverage guide](coverage-guide.md#coverage-access-functions)) for one
+instance, or for one assertion with `vpiAssertCoverage`. They return 1 on
+success, and 0 with an error for `vpi_chk_error` otherwise, which includes
+starting or checking a type the instance has no coverage of. `vpi_get` with a
+coverage type (`vpiStatementCoverage`, ...) and an instance returns the number
+of covered items.
 
 Worked examples: `tests/dpi/vpi_object_model.{c,sv}`,
 `tests/dpi/vpi_systf.{c,sv}`, `tests/dpi/vpi_assertion.{c,sv}`,

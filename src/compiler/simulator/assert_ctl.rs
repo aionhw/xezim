@@ -476,7 +476,7 @@ impl Simulator {
     /// The instance-relative path a list argument names: a scope (instance,
     /// generate or named block) or an assertion, resolved upward from the
     /// calling scope (§23.8) or from the top.
-    fn assert_ctl_target(&mut self, a: &Expression) -> Option<String> {
+    pub(super) fn assert_ctl_target(&mut self, a: &Expression) -> Option<String> {
         let ExprKind::Ident(h) = &a.kind else {
             return None;
         };

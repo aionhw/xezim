@@ -207,7 +207,9 @@ impl Simulator {
         matches!(
             name,
             "$srandom" | "$get_randstate" | "$set_randstate" | // -- statement-position tasks (exec_system_task arms) --
-            "$timeformat" | "$printtimescale" | "$cast" | "$info" | "$warning"
+            "$set_coverage_db_name" | "$load_coverage_db" | "$coverage_control"
+                | "$coverage_get" | "$coverage_get_max" | "$coverage_merge" | "$coverage_save"
+                | "$timeformat" | "$printtimescale" | "$cast" | "$info" | "$warning"
                 | "$error" | "$fatal"
                 | "$display" | "$displayb" | "$displayh" | "$displayo"
                 | "$write" | "$writeb" | "$writeh" | "$writeo"
@@ -366,6 +368,13 @@ impl Simulator {
         match name {
             COV_HIT_TASK => self.cov_hit(args.first()),
             COV_FSM_TASK => self.cov_fsm(args),
+            "$set_coverage_db_name" | "$load_coverage_db" => {
+                self.cov_db_call(name, args);
+            }
+            "$coverage_control" | "$coverage_get" | "$coverage_get_max" | "$coverage_merge"
+            | "$coverage_save" => {
+                self.coverage_access(name, args);
+            }
             // §21.3.5 $timeformat(units, precision, suffix, min_width). All
             // arguments are optional in xezim's callers; missing ones keep the
             // prior/default value.

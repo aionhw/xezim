@@ -1,4 +1,4 @@
-//! One startup scan for checkpoint and SDF calls, including unreachable syntax.
+//! One startup scan for checkpoint, SDF and coverage access calls, including unreachable syntax.
 //! Like checkpoint's address walker, visit Serde's AST structure without an
 //! encoding or source-text guesses. Only ExprKind::SystemCall's name counts;
 //! strings and ordinary identifiers do not. This covers every serialized AST
@@ -10,6 +10,14 @@ use serde::ser::{self, Serialize};
 pub(super) struct StartupSystemTasks {
     pub checkpoint: bool,
     pub sdf: bool,
+    /// A `$coverage_*` access function (§40.3.2).
+    pub coverage: bool,
+}
+
+impl StartupSystemTasks {
+    fn all(&self) -> bool {
+        self.checkpoint && self.sdf && self.coverage
+    }
 }
 
 /// Inspect executable source roots once, including unreachable syntax. Avoid
@@ -19,18 +27,19 @@ pub(super) fn startup_system_tasks(
     module: &ElaboratedModule,
     known: StartupSystemTasks,
 ) -> StartupSystemTasks {
-    if known.checkpoint && known.sdf {
+    if known.all() {
         return known;
     }
     let mut walk = Walk {
         tasks: known,
         ..Walk::default()
     };
-    // An unsupported serialization keeps both features available.
+    // An unsupported serialization keeps every feature available.
     if matches!(scan_sources(module, &mut walk), Err(Stop::Unsupported)) {
         return StartupSystemTasks {
             checkpoint: true,
             sdf: true,
+            coverage: true,
         };
     }
     walk.tasks
@@ -111,7 +120,7 @@ fn scan_sources(module: &ElaboratedModule, walk: &mut Walk) -> Result<(), Stop> 
 
 #[derive(Debug)]
 enum Stop {
-    FoundBoth,
+    FoundAll,
     Unsupported,
 }
 impl std::fmt::Display for Stop {
@@ -272,10 +281,12 @@ impl<'a> ser::Serializer for &'a mut Walk {
             match text {
                 "$save" | "$incsave" | "$restart" => self.tasks.checkpoint = true,
                 "$sdf_annotate" => self.tasks.sdf = true,
+                "$coverage_control" | "$coverage_get" | "$coverage_get_max"
+                | "$coverage_merge" | "$coverage_save" => self.tasks.coverage = true,
                 _ => {}
             }
-            if self.tasks.checkpoint && self.tasks.sdf {
-                return Err(Stop::FoundBoth);
+            if self.tasks.all() {
+                return Err(Stop::FoundAll);
             }
         }
         Ok(())

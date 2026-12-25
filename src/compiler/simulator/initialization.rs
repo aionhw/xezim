@@ -2654,6 +2654,7 @@ impl Simulator {
             checkpoint_calls::StartupSystemTasks {
                 checkpoint: checkpoint::command_line_requested(),
                 sdf: cli_sdf,
+                coverage: false,
             },
         );
         let checkpoint_requested = startup_tasks.checkpoint;
@@ -5966,6 +5967,9 @@ impl Simulator {
             assert_wrap_label: None,
             code_cov: None,
             code_cov_hits: Vec::new(),
+            cov_access: Default::default(),
+            cov_db: Default::default(),
+            cov_access_on: startup_tasks.coverage || !configured_vpi_libs().is_empty(),
             code_cov_toggle_names,
             this_stack: vec![],
             local_stack: vec![],

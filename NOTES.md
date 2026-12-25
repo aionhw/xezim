@@ -59,6 +59,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   class declares a property of the same name: the base class's methods,
   constraints and handles use the base's collection, the derived class's use
   the derived one (§8.14).
+- Answer `$coverage_control`, `$coverage_get_max`, `$coverage_get`,
+  `$coverage_save` and `$coverage_merge` for assertion, statement and toggle
+  coverage, and the coverage operations of `vpi_control` (§40.3, §40.5).
+  `$set_coverage_db_name` names the results file and `$load_coverage_db` adds the
+  covergroup coverage of an earlier run (§19.9).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

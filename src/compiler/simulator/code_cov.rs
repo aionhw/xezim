@@ -1407,6 +1407,120 @@ fn scope_declaration(
     lines.locate(Span::from_usize(offset, offset + 1), Some(src))
 }
 
+impl CodeCov {
+    /// Whether the run collects statement (or toggle) coverage in the
+    /// instance at `path`.
+    pub(super) fn collects(&self, kind: u8, module: &ElaboratedModule, path: &str) -> bool {
+        self.kinds & kind != 0 && Self::in_limit(&self.limit, module, path).is_some()
+    }
+
+    /// The printed name of instance `inst`, or `None` when the scopes the
+    /// command line lists leave it out.
+    fn in_limit(limit: &[String], module: &ElaboratedModule, inst: &str) -> Option<String> {
+        let wrapper = module.name == xezim_core::MULTI_TOP_WRAPPER;
+        let name = if wrapper {
+            inst.to_string()
+        } else if inst.is_empty() {
+            module.name.clone()
+        } else {
+            format!("{}.{}", module.name, inst)
+        };
+        if name.is_empty() {
+            return None;
+        }
+        if !limit.is_empty()
+            && !limit.iter().any(|l| {
+                name == *l
+                    || name.starts_with(&format!("{}.", l))
+                    || (!wrapper && inst == l.as_str())
+                    || (!wrapper && inst.starts_with(&format!("{}.", l)))
+            })
+        {
+            return None;
+        }
+        Some(name)
+    }
+
+    /// The scopes that are one of the instances.
+    fn instance_scopes(&self, inst: &std::collections::BTreeSet<String>) -> Vec<bool> {
+        let mut out = vec![false; self.scopes.len()];
+        for (key, &i) in &self.scope_index {
+            if let Some(path) = key.strip_prefix("i:") {
+                out[i as usize] = inst.contains(path);
+            }
+        }
+        out
+    }
+
+    /// The statements of the instances as (number, count).
+    pub(super) fn statement_counters(
+        &self,
+        inst: &std::collections::BTreeSet<String>,
+        hits: &[u64],
+    ) -> Vec<(usize, u64)> {
+        if self.kinds & KIND_STATEMENT == 0 {
+            return Vec::new();
+        }
+        let wanted = self.instance_scopes(inst);
+        self.stmts
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| wanted[s.scope as usize])
+            .map(|(i, s)| (i, hits.get(s.counter as usize).copied().unwrap_or(0)))
+            .collect()
+    }
+
+    /// The FSM state counters of the instances as (number, count): each
+    /// state of each machine, in order.
+    pub(super) fn fsm_state_counters(
+        &self,
+        inst: &std::collections::BTreeSet<String>,
+        hits: &[u64],
+    ) -> Vec<(usize, u64)> {
+        if self.kinds & KIND_FSM_STATE == 0 {
+            return Vec::new();
+        }
+        let wanted = self.instance_scopes(inst);
+        let mut out = Vec::new();
+        let mut first = 0;
+        for f in &self.fsms {
+            if wanted[f.scope as usize] {
+                for (i, s) in f.states.iter().enumerate() {
+                    out.push((first + i, hits.get(s.counter as usize).copied().unwrap_or(0)));
+                }
+            }
+            first += f.states.len();
+        }
+        out
+    }
+
+    /// The toggle counters of the instances as (number, count): for each
+    /// bit of each name its rises, then its falls.
+    pub(super) fn toggle_counters(
+        &self,
+        inst: &std::collections::BTreeSet<String>,
+    ) -> Vec<(usize, u64)> {
+        let Some(t) = &self.toggle else {
+            return Vec::new();
+        };
+        let wanted = self.instance_scopes(inst);
+        let mut out = Vec::new();
+        let mut first = 0;
+        for (scope, _, k) in &t.names {
+            let k = *k as usize;
+            let (b, w) = (t.bit0[k] as usize, t.width[k] as usize);
+            if wanted[*scope as usize] {
+                for bit in 0..w {
+                    out.push((first + 2 * bit, u64::from(t.rise[b + bit])));
+                    out.push((first + 2 * bit + 1, u64::from(t.fall[b + bit])));
+                }
+            }
+            first += 2 * w;
+        }
+        out
+    }
+}
+
 /// One reported statement, arm or toggle row after locating and merging.
 #[derive(Clone)]
 struct StmtRow {
@@ -2165,27 +2279,7 @@ impl Simulator {
                 None => path = "",
             }
         };
-        let wrapper = module.name == xezim_core::MULTI_TOP_WRAPPER;
-        let name = if wrapper {
-            inst.to_string()
-        } else if inst.is_empty() {
-            module.name.clone()
-        } else {
-            format!("{}.{}", module.name, inst)
-        };
-        if name.is_empty() {
-            return None;
-        }
-        if !cov.limit.is_empty()
-            && !cov.limit.iter().any(|l| {
-                name == *l
-                    || name.starts_with(&format!("{}.", l))
-                    || (!wrapper && inst == l.as_str())
-                    || (!wrapper && inst.starts_with(&format!("{}.", l)))
-            })
-        {
-            return None;
-        }
+        let name = CodeCov::in_limit(&cov.limit, module, inst)?;
         let key = format!("i:{}", inst);
         if let Some(&i) = cov.scope_index.get(&key) {
             return Some(i);
@@ -2645,7 +2739,7 @@ impl Simulator {
         };
         let mut reports: Vec<Report> = (0..cov.scopes.len()).map(|_| Report::default()).collect();
         let count = |c: u32| self.code_cov_hits.get(c as usize).copied().unwrap_or(0);
-        for s in &cov.stmts {
+        for (i, s) in cov.stmts.iter().enumerate() {
             let src = cov.scopes[s.scope as usize].src;
             let (file, line) = lines.locate(s.span, src).unwrap_or_default();
             reports[s.scope as usize].stmts.push(StmtRow {
@@ -2653,7 +2747,7 @@ impl Simulator {
                 line,
                 start: s.span.start as usize,
                 kind: s.kind,
-                count: count(s.counter),
+                count: self.cov_access.statement_count(i, count(s.counter)),
             });
         }
         for b in &cov.branches {
@@ -2735,9 +2829,20 @@ impl Simulator {
         }
         if let Some(t) = &cov.toggle {
             let end_time = self.time;
+            // The number of the name's first counter (`toggle_counters`).
+            let mut next = 0;
             for (sc, name, k) in &t.names {
                 let k = *k as usize;
                 let (b, w) = (t.bit0[k] as usize, t.width[k] as usize);
+                let first = next;
+                next += 2 * w;
+                let counts = |n: &[u32], fall: usize| -> Vec<u32> {
+                    n[b..b + w]
+                        .iter()
+                        .enumerate()
+                        .map(|(bit, &c)| self.cov_access.toggle_count(first + 2 * bit + fall, c))
+                        .collect()
+                };
                 let mut t1 = t.t1[b..b + w].to_vec();
                 let mut tx = t.tx[b..b + w].to_vec();
                 // Credit the final interval `[last_change, end_time)` (#1795).
@@ -2751,8 +2856,8 @@ impl Simulator {
                 }
                 reports[*sc as usize].toggles.push(ToggleRow {
                     name: name.clone(),
-                    rise: t.rise[b..b + w].to_vec(),
-                    fall: t.fall[b..b + w].to_vec(),
+                    rise: counts(&t.rise, 0),
+                    fall: counts(&t.fall, 1),
                     t1,
                     tx,
                 });

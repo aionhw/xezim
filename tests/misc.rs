@@ -91,6 +91,10 @@ mod command_file_runtime_argv;
 mod clocked_loop_case_nest_compiled;
 #[path = "misc/code_coverage.rs"]
 mod code_coverage;
+#[path = "misc/coverage_access.rs"]
+mod coverage_access;
+#[path = "misc/coverage_db_load.rs"]
+mod coverage_db_load;
 #[path = "misc/condition_coverage.rs"]
 mod condition_coverage;
 #[path = "misc/expression_coverage.rs"]

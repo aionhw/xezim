@@ -975,6 +975,8 @@ mod waveforms;
 mod assert_ctl;
 mod code_cov;
 mod fsm_cov;
+mod cov_access;
+mod cov_db;
 mod dpi_export;
 mod dpi_task;
 pub(crate) use dpi_task::run_on_simulation_stack;
@@ -2596,6 +2598,13 @@ pub struct Simulator {
     /// Code coverage counters, indexed by the id a `$__xz_cov` marker or an
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
+    /// §40.3: what the coverage access functions changed; see `cov_access`.
+    cov_access: Box<cov_access::CovAccess>,
+    /// §19.9: the results file's name and the loaded covergroup coverage.
+    cov_db: Box<cov_db::CovDb>,
+    /// The design or a VPI application can ask for assertion coverage by
+    /// instance, so passes are counted that way too.
+    cov_access_on: bool,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

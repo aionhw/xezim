@@ -240,6 +240,14 @@
 #define vpiCoverageMerge 754
 #define vpiCoverageSave  755
 
+/* §40.5.1: coverage types, for vpi_control() and, with an instance handle,
+ * vpi_get() (the number of covered items of the type in the instance). FSM
+ * state, statement and toggle coverage are counted with --code-coverage. */
+#define vpiAssertCoverage    760
+#define vpiFsmStateCoverage  761
+#define vpiStatementCoverage 762
+#define vpiToggleCoverage    763
+
 #ifdef __cplusplus
 extern "C" {
 #endif
