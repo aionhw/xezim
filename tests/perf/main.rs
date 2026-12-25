@@ -5,6 +5,8 @@
 
 mod work_counters;
 
+mod specify_memory;
+
 mod bench_host_workloads;
 
 mod report_stats;
