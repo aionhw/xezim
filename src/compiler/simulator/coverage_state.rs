@@ -40,7 +40,7 @@ pub(super) struct CovergroupInstance {
     pub(super) bin_hits: HashMap<String, u64>,
     /// §19.5.2 in-flight attempts of each transition sequence, by bin key
     /// (`cp.bin#<n>` for the n-th sequence of a scalar bin): (step, count).
-    pub(super) trans_pos: HashMap<String, HashSet<(u32, u32)>>,
+    pub(super) trans_pos: HashMap<String, HashSet<TransPos>>,
     /// Total `sample()` invocations on this instance.
     pub(super) sample_count: u64,
     /// §19.8 `stop()`: sampling is off until `start()`.
@@ -83,6 +83,11 @@ pub(super) struct TransAtom {
     pub(super) min: u32,
     pub(super) max: Option<u32>,
 }
+
+/// An attempt at a transition: the step it is in, how often that step has
+/// matched, and how many of its latest samples the sequence requires to
+/// follow one another (counted up to the longest ignored sequence).
+pub(super) type TransPos = (u32, u32, u32);
 
 /// The bins of a coverpoint, or of a crossed variable.
 pub(super) struct CpShape {

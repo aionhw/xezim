@@ -91,6 +91,8 @@ mod command_file_runtime_argv;
 mod clocked_loop_case_nest_compiled;
 #[path = "misc/code_coverage.rs"]
 mod code_coverage;
+#[path = "misc/coverage_ignored_transitions.rs"]
+mod coverage_ignored_transitions;
 #[path = "misc/condition_coverage.rs"]
 mod condition_coverage;
 #[path = "misc/expression_coverage.rs"]
