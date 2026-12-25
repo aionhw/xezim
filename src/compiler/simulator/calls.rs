@@ -2089,11 +2089,15 @@ impl Simulator {
                 // chain is virtual (an override of a virtual method is
                 // virtual even without the keyword, §8.20).
                 let mut static_cls: Option<String> = None;
-                let decl_cls = match &expr.kind {
+                let mut recv_expr = expr;
+                while let ExprKind::Paren(inner) = &recv_expr.kind {
+                    recv_expr = inner;
+                }
+                let decl_cls = match &recv_expr.kind {
                     ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
                         self.class_of_var(&h.path[0].name.name)
                     }
-                    ExprKind::Call(_) => match self.call_return_datatype(expr) {
+                    ExprKind::Call(_) => match self.call_return_datatype_static(recv_expr) {
                         Some(crate::ast::types::DataType::TypeReference { name, .. }) => {
                             self.class_through_typedefs(&name.name.name)
                         }
@@ -3301,18 +3305,34 @@ impl Simulator {
                     // ordinary expression does resolve it (as the
                     // parenthesized `(h.c).set_v(5)` already did), so
                     // evaluate that before treating the receiver as null.
+                    // The prefix must be DECLARED with a class type: a
+                    // plain integer member holding a small value is not a
+                    // handle, however plausible the heap index looks.
+                    let mut struct_recv_static: Option<String> = None;
                     if handle == 0 && !self.module.classes.contains_key(head) {
-                        let recv_expr = Expression::new(
-                            ExprKind::Ident(Box::new(hier_prefix(hier))),
-                            func.span,
-                        );
-                        let h = self.eval_expr(&recv_expr).to_u64().unwrap_or(0) as usize;
-                        if h != 0
-                            && ((h < self.heap.len() && self.heap[h].is_some())
-                                || h as u64 >= PROCESS_HANDLE_BASE
-                                || self.cg_index(h).is_some())
-                        {
-                            handle = h;
+                        let prefix: Vec<String> = hier.path[..last_seg]
+                            .iter()
+                            .map(|s| s.name.name.clone())
+                            .collect();
+                        let prefix_refs: Vec<&str> =
+                            prefix.iter().map(|s| s.as_str()).collect();
+                        if let Some(decl) = self.dotted_name_declared_class(&prefix_refs) {
+                            let recv_expr = Expression::new(
+                                ExprKind::Ident(Box::new(hier_prefix(hier))),
+                                func.span,
+                            );
+                            let h =
+                                self.eval_expr(&recv_expr).to_u64().unwrap_or(0) as usize;
+                            if h != 0
+                                && ((h < self.heap.len() && self.heap[h].is_some())
+                                    || h as u64 >= PROCESS_HANDLE_BASE
+                                    || self.cg_index(h).is_some())
+                            {
+                                handle = h;
+                                struct_recv_static = Some(
+                                    decl.split('#').next().unwrap_or(&decl).to_string(),
+                                );
+                            }
                         }
                     }
                     // §8.23: the walk ended at a NULL handle — an
@@ -3385,7 +3405,36 @@ impl Simulator {
                         && ((handle < self.heap.len() && self.heap[handle].is_some())
                             || handle as u64 >= PROCESS_HANDLE_BASE)
                     {
-                        return self.exec_method_call(handle, method_name, args);
+                        // §8.14: a struct-member receiver binds a
+                        // non-virtual method to its declared class, like
+                        // any other statically-typed receiver.
+                        if let Some(decl) = struct_recv_static.as_deref()
+                            && let Some(target) =
+                                self.nonvirtual_target_class(decl, method_name)
+                        {
+                            let runtime = self
+                                .heap
+                                .get(handle)
+                                .and_then(|o| o.as_ref())
+                                .map(|i| i.class_name.to_string());
+                            if runtime.as_deref().is_some_and(|rt| {
+                                target == rt || self.class_is_a(rt, &target)
+                            }) && runtime.as_deref() != Some(target.as_str())
+                            {
+                                return self.exec_method_in_class_hierarchy(
+                                    handle,
+                                    &target,
+                                    method_name,
+                                    args,
+                                );
+                            }
+                        }
+                        return self.exec_method_call_with_static(
+                            handle,
+                            method_name,
+                            args,
+                            struct_recv_static.as_deref(),
+                        );
                     }
                 }
                 let obj_val = if let Some(locals) = self.local_stack.last() {

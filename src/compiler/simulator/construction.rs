@@ -5767,6 +5767,127 @@ impl Simulator {
         }
     }
 
+    /// §8.14: the DECLARED class of a receiver expression, never the
+    /// runtime class of the object it holds: a variable's declared type, a
+    /// property's declared type, or a call's declared return type
+    /// (resolved recursively, so `b.vself()` where `b` is base-typed and
+    /// holds a derived object still yields the base return type, not the
+    /// covariant override's). `None` when it cannot be pinned.
+    pub(super) fn declared_receiver_class(&mut self, expr: &Expression) -> Option<String> {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.declared_receiver_class(inner),
+            ExprKind::This => self
+                .class_context_stack
+                .last()
+                .and_then(|c| c.clone())
+                .or_else(|| {
+                    self.this_stack
+                        .last()
+                        .copied()
+                        .flatten()
+                        .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                        .map(|i| i.class_name.to_string())
+                }),
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = &h.path[0].name.name;
+                if name == "super" {
+                    let ctx = self.class_context_stack.last().and_then(|c| c.clone())?;
+                    return self
+                        .module
+                        .classes
+                        .get(&ctx)
+                        .and_then(|cd| cd.extends.clone());
+                }
+                self.class_of_var(name).or_else(|| {
+                    self.this_stack
+                        .last()
+                        .copied()
+                        .flatten()
+                        .and_then(|th| self.prop_class_type(th, name))
+                })
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                let mut cls = self.declared_receiver_class(&Expression::new(
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                        root: h.root.clone(),
+                        module_scoped: h.module_scoped,
+                        path: h.path[..1].to_vec(),
+                        span: h.span,
+                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                        bound: crate::ast::binding::Bound::UNSET,
+                    })),
+                    expr.span,
+                ))?;
+                for seg in &h.path[1..] {
+                    if !seg.selects.is_empty() {
+                        return None;
+                    }
+                    cls = self.prop_class_type_from_class(&cls, &seg.name.name, None)?;
+                }
+                Some(cls)
+            }
+            ExprKind::MemberAccess(bx) => {
+                let base_cls = self.declared_receiver_class(&bx.expr)?;
+                self.prop_class_type_from_class(&base_cls, &bx.member.name, None)
+            }
+            ExprKind::Call(_) => match self.call_return_datatype_static(expr)? {
+                crate::ast::types::DataType::TypeReference { name, .. } => {
+                    self.class_through_typedefs(&name.name.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string())
+    }
+
+    /// §13.4/§8.14: the declared return `DataType` of a call, resolving
+    /// the callee against the receiver's DECLARED class (unlike
+    /// `call_return_datatype`, whose receiver resolution prefers the
+    /// runtime class and so picks a covariant override's return type).
+    pub(super) fn call_return_datatype_static(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<DataType> {
+        let ExprKind::Call(bx_call) = &expr.kind else {
+            return None;
+        };
+        let func = &bx_call.func;
+        match &func.kind {
+            ExprKind::Paren(inner) => {
+                let wrapped = Expression::new(
+                    ExprKind::Call(Box::new(crate::ast::expr::CallData {
+                        func: Box::new((**inner).clone()),
+                        args: bx_call.args.clone(),
+                    })),
+                    expr.span,
+                );
+                self.call_return_datatype_static(&wrapped)
+            }
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = &h.path[0].name.name;
+                if let Some(ctx) = self.class_context_stack.last().and_then(|c| c.as_deref()) {
+                    if let Some(dt) = self.class_method_return_type(ctx, name) {
+                        return Some(dt);
+                    }
+                }
+                self.fn_decl_rc(name).map(|fd| fd.return_type.clone())
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                let method = &h.path.last()?.name.name;
+                let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), func.span);
+                let cls = self.declared_receiver_class(&recv)?;
+                self.class_method_return_type(&cls, method)
+            }
+            ExprKind::MemberAccess(bx) => {
+                let cls = self.declared_receiver_class(&bx.expr)?;
+                self.class_method_return_type(&cls, &bx.member.name)
+            }
+            _ => None,
+        }
+    }
+
     /// The class of a receiver: its object's runtime class when it is live,
     /// else its declared class.
     fn receiver_class_of(&self, recv: &Expression) -> Option<String> {

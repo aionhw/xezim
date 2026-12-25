@@ -84,3 +84,52 @@ fn nonvirtual_chain_dispatches_statically() {
     assert!(!o.contains("WHO ext"), "output:\n{o}");
     assert!(o.contains("ADDR=99 QOS=4"), "output:\n{o}");
 }
+
+#[test]
+fn legal_chain_shapes_not_rejected() {
+    // A type-parameter base (the UVM register-sequence shape), a queue
+    // typedef return, and a class header parameter selected through a
+    // chain are all legal; the check must stay silent on each.
+    let o = out(r#"
+class base;
+  function void base_method(); $display("BASE_METHOD"); endfunction
+endclass
+class mix #(type B = base) extends B;
+  function mix#(B) self(); return this; endfunction
+endclass
+typedef int q_t[$];
+class holder;
+  function q_t get_q(); q_t q; q.push_back(1); return q; endfunction
+endclass
+class box #(int W = 8);
+  function box#(W) self(); return this; endfunction
+endclass
+module top;
+  initial begin
+    mix#(base) m;
+    holder h;
+    box#(8) b;
+    m = new();
+    h = new();
+    b = new();
+    m.self().base_method();
+    $display("QSIZE=%0d W=%0d", h.get_q().size(), b.self().W);
+  end
+endmodule
+"#);
+    assert!(o.contains("BASE_METHOD"), "output:\n{o}");
+    assert!(o.contains("QSIZE=1 W=8"), "output:\n{o}");
+}
+
+#[test]
+fn covariant_chain_binds_by_receiver_declared_type() {
+    // `b` is base-typed and holds an ext_txn: vself() is virtual (dynamic
+    // body, covariant ext_txn return in the override) but the declared
+    // return type seen through `b` is base_txn, so who() binds to base.
+    // Through `e` the declared return is ext_txn and who() binds to ext.
+    let o = out(&format!(
+        "{CLASSES}\nmodule top;\n  initial begin\n    ext_txn e;\n    base_txn b;\n    e = new();\n    b = e;\n    b.vself().who();\n    (b.vself()).who();\n    e.vself().who();\n  end\nendmodule\n"
+    ));
+    assert_eq!(o.matches("WHO base").count(), 2, "output:\n{o}");
+    assert_eq!(o.matches("WHO ext").count(), 1, "output:\n{o}");
+}

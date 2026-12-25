@@ -17,6 +17,12 @@ fn class_new_receiver_rejected() {
         // typed constructor as receiver
         "class txn; int a; function txn set_a(int x); a = x; return this; endfunction endclass\n\
          module top; initial begin txn t; t = (txn::new()).set_a(7); end endmodule\n",
+        // package-scoped typed constructor as receiver
+        "package pkg; class txn; int a; function txn set_a(int x); a = x; return this; endfunction endclass endpackage\n\
+         module top; initial begin pkg::txn t; t = (pkg::txn::new()).set_a(7); end endmodule\n",
+        // parameterized typed constructor as receiver
+        "class txn #(type T = int); int a; function txn#(T) set_a(int x); a = x; return this; endfunction endclass\n\
+         module top; initial begin txn#(int) t; t = (txn#(int)::new()).set_a(7); end endmodule\n",
     ] {
         match simulate(src, 100) {
             Err(e) => assert!(
@@ -44,6 +50,7 @@ module top;
     txn v;
     u = new t;
     v = txn::new(4);
+    u = new v;
     void'(t.set_a(5));
     $display("A=%0d B=%0d C=%0d", t.a, u.a, v.a);
   end
@@ -58,5 +65,5 @@ endmodule
         .map(|o| o.message.clone())
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(o.contains("A=5 B=3 C=4"), "output:\n{o}");
+    assert!(o.contains("A=5 B=4 C=4"), "output:\n{o}");
 }
