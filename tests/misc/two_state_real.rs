@@ -324,3 +324,34 @@ endmodule
 fn forced_real_destination() {
     differential(FORCED);
 }
+
+/// §7.4, §7.4.6: a constant-index store into an array that the block also
+/// reads at a run-time index is a store into that array. When the run-time
+/// read named the same element and an x read later bails the two-state run,
+/// the four-state re-run must read the element as it was, not as the
+/// partial run left it (it read the stored value, so `a[3]` grew twice).
+const FOLDED_ELEMENT_HAZARD: &str = r#"module top;
+  real a [0:7];
+  int i = 3, cnt = 0, tick = 0;
+  real s;
+  logic [3:0] xv = 4'd0;
+  initial for (int k = 0; k < 8; k++) a[k] = k;
+  always @(tick) begin
+    s = a[i];
+    a[3] = s + 10.0;
+    if (xv == 4'd1) cnt = cnt + 1;
+  end
+  initial begin
+    #1 tick = 1;
+    #1 xv = 4'bx; tick = 2;
+    #1 xv = 4'd1; tick = 3;
+    #1 $display("CHECK a3=%g s=%g cnt=%0d", a[3], s, cnt);
+  end
+endmodule
+"#;
+
+#[test]
+fn constant_index_store_after_run_time_read_reruns_from_the_saved_element() {
+    let c = differential(FOLDED_ELEMENT_HAZARD);
+    assert_eq!(c, ["CHECK a3=33 s=23 cnt=1"]);
+}
