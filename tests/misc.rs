@@ -754,6 +754,8 @@ mod oom_trace;
 mod scope_randomize_without_std;
 #[path = "misc/interconnect_array_drivers_1098.rs"]
 mod interconnect_array_drivers_1098;
+#[path = "misc/signed_array_cells.rs"]
+mod signed_array_cells;
 #[path = "misc/replication_signedness_1095.rs"]
 mod replication_signedness_1095;
 #[path = "misc/localparam_self_determined_1143.rs"]

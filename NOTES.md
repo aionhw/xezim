@@ -19,6 +19,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An element of a signed array that combinational logic drives
+  (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
+  `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
+  unsigned.
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
