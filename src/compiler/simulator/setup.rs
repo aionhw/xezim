@@ -1571,6 +1571,53 @@ impl Simulator {
                 .all(|st| Self::count_timing_controls(st) == 0 && self.stmt_is_plain_stimulus(st))
     }
 
+    /// §9.2.2.1, §12.7: an initial body of plain-stimulus statements with
+    /// no `@` wait anywhere, at least one of them a counted or conditional
+    /// loop around `#` waits (`repeat (n) begin #d x = v[k]; ... end`):
+    /// a replay of timed stimulus, the delay loop that ends. A delay
+    /// sequence without such a loop (a reset script, an ordering probe)
+    /// keeps the AST path its pinned traces rely on.
+    pub(super) fn stmts_hold_delay_loops(&self, stmts: &[Statement]) -> bool {
+        stmts.iter().any(|st| self.stmt_holds_delay_loop(st))
+            && stmts
+                .iter()
+                .all(|st| !Self::stmt_contains_event_control(st) && self.stmt_is_plain_stimulus(st))
+    }
+
+    /// §4.5: whether a write by an AST process can be seen by an evaluator
+    /// before the process's next statement: a gate, UDP, timing check or
+    /// net delay settles inside the writing statement
+    /// (`settle_after_proc_write`, or every evaluator under
+    /// `XEZIM_EAGER_PROC_SETTLE=1`), where a process FSM's writes settle
+    /// when it suspends. Continuous assignments and always blocks wait for
+    /// the suspension on both paths. A design with any such evaluator keeps
+    /// its timed-replay initial bodies (`stmts_hold_delay_loops`) on the
+    /// AST path, so a glitch through a gate stays observable as before.
+    pub(super) fn proc_writes_settle_eagerly(&self) -> bool {
+        if self.has_udp || std::env::var("XEZIM_EAGER_PROC_SETTLE").ok().as_deref() == Some("1") {
+            return true;
+        }
+        let deferred = |e: &CombEntry| {
+            matches!(
+                e.item,
+                CombItem::Noop
+                    | CombItem::ContAssign { .. }
+                    | CombItem::CompiledContAssign { .. }
+                    | CombItem::DirectCopy { .. }
+                    | CombItem::FastDirectCopy { .. }
+                    | CombItem::FastDirectFanout { .. }
+                    | CombItem::BulkArrayCopy { .. }
+                    | CombItem::FusedBufFanout { .. }
+                    | CombItem::FusedAndFanout { .. }
+                    | CombItem::AlwaysBlock { .. }
+                    | CombItem::CompiledAlwaysBlock { .. }
+            ) || self.gate_entry_is_assign_origin(e)
+        };
+        // Entries held until every process starts (`comb_time0_held`) are
+        // continuous assignments and always blocks only.
+        !self.comb_entries.iter().all(deferred)
+    }
+
     /// Bare names of task enables in `stmt`, at any statement nesting: a
     /// `StatementKind::Expr` over a plain single-segment identifier call —
     /// the `run(...);` shape. Method and scoped spellings are skipped: their
@@ -3076,6 +3123,11 @@ impl Simulator {
                 delayed_nba = true;
                 return false;
             }
+            // `fd = $fopen(...)` to a module variable: the interpreter runs
+            // it as the AST path does, and it names no compiled local.
+            if payload.2.is_empty() && Self::fallback_opens_file(&payload.0) {
+                return false;
+            }
             if Self::fallback_system_task(&payload.0).is_none() {
                 if dbg {
                     eprintln!(
@@ -3160,11 +3212,17 @@ impl Simulator {
         );
         if dbg || sim_debug_enabled() {
             eprintln!(
-                "[PROC-FSM] registered pid {} scope '{}' ({} insns, {} waits)",
+                "[PROC-FSM] registered pid {} scope '{}' ({} insns, {} waits, {} statement fallbacks)",
                 pid,
                 scope,
                 self.proc_fsm[&pid].compiled.instructions.len(),
-                self.proc_fsm[&pid].waits.len()
+                self.proc_fsm[&pid].waits.len(),
+                self.proc_fsm[&pid]
+                    .compiled
+                    .instructions
+                    .iter()
+                    .filter(|i| matches!(i, Insn::StmtFallback(..)))
+                    .count()
             );
         }
         self.event_queue.schedule(0, pid, Vec::new().into());

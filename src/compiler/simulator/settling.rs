@@ -1902,7 +1902,7 @@ impl Simulator {
     /// whole (it is one dispatch unit). Write ids the passes could not
     /// resolve — or an out-of-range id — conservatively count as primitive
     /// so this never widens the deferral on unknown data.
-    fn gate_entry_is_assign_origin(&self, entry: &CombEntry) -> bool {
+    pub(super) fn gate_entry_is_assign_origin(&self, entry: &CombEntry) -> bool {
         match &entry.item {
             CombItem::FusedGate { .. }
             | CombItem::VectorGate { .. }

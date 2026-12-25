@@ -2406,7 +2406,7 @@ impl<'a> BytecodeCompiler<'a> {
                                     !self.method_mode,
                                 ))
                             || (self.allow_waits
-                                && Self::stmt_is_blocking(body)
+                                && Self::stmt_holds_wait(body)
                                 && !Self::stmt_suspends_beyond_delay(body)))
                             && !self.stmt_touches_reg_bank(body)
                             // §6.21: an enclosing unrolled loop's constant

@@ -28,6 +28,16 @@ impl Simulator {
         }
     }
 
+    /// §21.3.1: `fd = $fopen(...)`, a blocking assignment of a file-open
+    /// call to a plain name. It neither waits nor reads the process's
+    /// frame, so a process FSM runs it as a statement fallback, as it runs
+    /// a system task.
+    pub(in crate::compiler::simulator) fn fallback_opens_file(stmt: &Statement) -> bool {
+        matches!(&stmt.kind, StatementKind::BlockingAssign { lvalue, rvalue }
+            if matches!(&lvalue.kind, ExprKind::Ident(_))
+                && matches!(&rvalue.kind, ExprKind::SystemCall(c) if c.name == "$fopen"))
+    }
+
     /// Remember that a procedural comb entry ran while a process was mid-flight,
     /// together with the outputs it produced. §4.5 puts such a block in the
     /// ACTIVE region — it should observe the process's FINAL state, not an
