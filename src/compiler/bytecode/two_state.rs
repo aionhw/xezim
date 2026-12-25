@@ -5610,15 +5610,12 @@ pub fn lower_two_state(
                 side_effects = true;
                 out.push(TsInsn::Fallback(payload.0.clone()));
             }
-            Insn::QualViolation(d) => {
-                side_effects = true;
-                out.push(TsInsn::QualViolation(d.clone()));
-            }
+            // A bail takes the report back, so neither is a side effect.
+            Insn::QualViolation(d) => out.push(TsInsn::QualViolation(d.clone())),
             Insn::QualCheck(d) => {
                 for &r in &d.regs {
                     narrow_reg!(rw, r, "wide qual check reg");
                 }
-                side_effects = true;
                 out.push(TsInsn::QualCheck(d.clone()));
             }
             // The executors note each count on the save list, so a bail takes

@@ -82,10 +82,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Report IEEE 1800-2023 §12.4.2/.2.1 unique/unique0/priority-`if` violations
   (overlapping conditions, and no-true-with-no-trailing-else) and fix the
   §12.5.3 `priority case` false positive (overlapping case items are allowed;
-  only unique/unique0 flag multiple matches). The diagnostic pre-pass runs on
-  the interpreted path; a compiled method still compiles a qualified `if`/`case`
-  as an ordinary one (never AST-fallback the whole method), so the hot RISC-V
-  `unique casez` decoder keeps `fallbacks == 0`. Per §12.4.2.1/§12.5.3.1 the
+  only unique/unique0 flag multiple matches). Compiled code runs the checks
+  itself, in combinational and clocked blocks alike, so a qualified `if`/`case`
+  stays off the interpreter. A selector with x or z bits that matches no item
+  of a compiled `unique casex` is reported once. Per §12.4.2.1/§12.5.3.1 the
   reports are now deferred to the Observed region: they are queued per-process at
   execution time and mature only once the Active region set settles, unless a
   flush point (a process resume after an `@event`/`wait`, or an

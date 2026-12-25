@@ -3545,6 +3545,12 @@ impl Simulator {
                             let saved_ts = (compiled.has_fallback
                                 && entries[eidx].cold.scope_hint.is_none())
                             .then(|| self.timescale_scope_override.replace(String::new()));
+                            // §12.4.2.1, §16.4: a report queued by native code or the
+                            // VM belongs to the block's own process.
+                            let saved_pid = entries[eidx]
+                                .cold
+                                .always_pid
+                                .map(|p| std::mem::replace(&mut self.current_pid, p));
                             if self.dispatch_comb_plan(eidx, compiled) {
                                 n_ab += 1;
                                 if self.proc_depth > 0 {
@@ -3616,14 +3622,7 @@ impl Simulator {
                                                 .unwrap_or_default(),
                                         )
                                     });
-                                    let saved_pid = entries[eidx]
-                                        .cold
-                                        .always_pid
-                                        .map(|p| std::mem::replace(&mut self.current_pid, p));
                                     self.exec_insns(insns);
-                                    if let Some(p) = saved_pid {
-                                        self.current_pid = p;
-                                    }
                                     if let Some(prev) = saved_vm_ts {
                                         self.timescale_scope_override = prev;
                                     }
@@ -3635,6 +3634,9 @@ impl Simulator {
                                         self.note_comb_ran_in_process(eidx, &entries[eidx]);
                                     }
                                 }
+                            }
+                            if let Some(p) = saved_pid {
+                                self.current_pid = p;
                             }
                             #[cfg(feature = "jit")]
                             if let Some(saved_ts) = saved_ts {

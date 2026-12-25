@@ -2971,11 +2971,13 @@ impl Simulator {
                     }
                 }
                 TsInsn::QualViolation(d) => {
-                    self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                    self.ts_report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
                 }
                 TsInsn::QualCheck(d) => {
                     let count = d.regs.iter().filter(|&&r| regs[r as usize] != 0).count();
-                    self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
+                    if let Some(overlap) = Self::qual_violation(count, d.has_default, d.qual) {
+                        self.ts_report_qual_violation(d.qual, d.is_case, overlap, d.span);
+                    }
                 }
                 TsInsn::SaveSig { sig } => {
                     let (v, x) = self.signal_table[*sig as usize].raw_bits();
@@ -4081,11 +4083,13 @@ impl Simulator {
                         }
                     }
                     TsInsn::QualViolation(d) => {
-                        self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                        self.ts_report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
                     }
                     TsInsn::QualCheck(d) => {
                         let count = d.regs.iter().filter(|&&rr| r!(rr) != 0).count();
-                        self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
+                        if let Some(overlap) = Self::qual_violation(count, d.has_default, d.qual) {
+                            self.ts_report_qual_violation(d.qual, d.is_case, overlap, d.span);
+                        }
                     }
                     TsInsn::SaveSig { sig } => {
                         let (v, x) = self.signal_table[*sig as usize].raw_bits();
@@ -4662,6 +4666,10 @@ impl Simulator {
             let Some((sig, v, x)) = self.ts_save_list.pop() else {
                 break;
             };
+            if sig == TS_SAVE_QUAL {
+                self.pending_unique_violations.truncate(v as usize);
+                continue;
+            }
             if sig & (TS_SAVE_WIDE | TS_SAVE_COV) == TS_SAVE_COV {
                 if let Some(h) = self.code_cov_hits.get_mut((sig & !TS_SAVE_COV) as usize) {
                     *h = h.saturating_sub(1);
@@ -5952,11 +5960,13 @@ impl Simulator {
                         }
                     }
                     TsInsn::QualViolation(d) => {
-                        self.report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
+                        self.ts_report_qual_violation(d.qual, d.is_case, d.overlap, d.span);
                     }
                     TsInsn::QualCheck(d) => {
                         let count = d.regs.iter().filter(|&&r| *rp.add(r as usize) != 0).count();
-                        self.check_qual_violation(count, d.has_default, d.is_case, d.qual, d.span);
+                        if let Some(overlap) = Self::qual_violation(count, d.has_default, d.qual) {
+                            self.ts_report_qual_violation(d.qual, d.is_case, overlap, d.span);
+                        }
                     }
                     TsInsn::SaveSig { sig } => {
                         let (v, x) = self.signal_table[*sig as usize].raw_bits();

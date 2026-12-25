@@ -1580,6 +1580,20 @@ impl Simulator {
         self.queue_unique_violation(span, msg, atype);
     }
 
+    /// Does `count` true conditions or matching items violate `qual`? `Some`
+    /// holds whether it is an overlap or a miss.
+    pub(super) fn qual_violation(
+        count: usize,
+        has_default: bool,
+        qual: super::bytecode::QualKind,
+    ) -> Option<bool> {
+        use super::bytecode::QualKind;
+        if count > 1 && qual != QualKind::Priority {
+            return Some(true);
+        }
+        (count == 0 && !has_default && qual != QualKind::Unique0).then_some(false)
+    }
+
     pub(super) fn check_qual_violation(
         &mut self,
         count: usize,
@@ -1588,14 +1602,29 @@ impl Simulator {
         qual: super::bytecode::QualKind,
         span: crate::ast::Span,
     ) {
-        use super::bytecode::QualKind;
-        if count > 1 && qual != QualKind::Priority {
-            self.report_qual_violation(qual, is_case, true, span);
-        } else if count == 0
-            && !has_default
-            && matches!(qual, QualKind::Unique | QualKind::Priority)
-        {
-            self.report_qual_violation(qual, is_case, false, span);
+        if let Some(overlap) = Self::qual_violation(count, has_default, qual) {
+            self.report_qual_violation(qual, is_case, overlap, span);
+        }
+    }
+
+    /// `report_qual_violation` for a two-state stream, which runs without its
+    /// comb entry's process and scope installed. A bail takes the report back
+    /// (`ts_restore_saved`), because the four-state re-run queues it again.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn ts_report_qual_violation(
+        &mut self,
+        qual: super::bytecode::QualKind,
+        is_case: bool,
+        overlap: bool,
+        span: crate::ast::Span,
+    ) {
+        let queued = self.pending_unique_violations.len();
+        let saved = self.ts_fallback_enter();
+        self.report_qual_violation(qual, is_case, overlap, span);
+        self.ts_fallback_exit(saved);
+        if self.pending_unique_violations.len() > queued {
+            self.ts_save_list.push((TS_SAVE_QUAL, queued as u64, 0));
         }
     }
 

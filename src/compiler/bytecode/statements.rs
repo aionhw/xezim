@@ -1221,20 +1221,8 @@ impl<'a> BytecodeCompiler<'a> {
                 else_stmt,
                 ..
             } => {
-                // §12.5.3 (by way of §12.4.2): a unique/unique0/priority-if's
-                // violation check (overlap / no-true-with-no-else) is emitted
-                // only by the AST interpreter's pre-pass. In an
-                // `always_comb`-family block (settling path) the statement must
-                // run interpreted so the report fires, so it bails to a
-                // per-statement StmtFallback — safe, because comb-block
-                // fallbacks do not count against the edge path's `fallbacks=`
-                // shape guard. In a clocked/edge or function method the
-                // qualifier is not lowered here and the statement stays
-                // compiled (hot `unique case`/`unique if` decoders must keep
-                // the perf shape green at zero fallbacks).
-                if unique_priority.is_some() && self.comb_block {
-                    return false;
-                }
+                // §12.4.2: a qualified chain compiles its violation checks
+                // (overlap, or no true condition and no `else`) with it.
                 let qual = unique_priority.as_ref().map(|up| match up {
                     crate::ast::stmt::UniquePriority::Unique => QualKind::Unique,
                     crate::ast::stmt::UniquePriority::Unique0 => QualKind::Unique0,
@@ -1415,18 +1403,8 @@ impl<'a> BytecodeCompiler<'a> {
                 items,
                 ..
             } => {
-                // §12.5.3: the unique/unique0/priority violation checks for a
-                // `case` live in the interpreter. In an `always_comb`-family
-                // body (settling path) the statement must run interpreted so
-                // the §12.5.3 report fires, so it bails to a per-statement
-                // StmtFallback (safe: comb-block fallbacks do not count against
-                // the edge path's `fallbacks=` shape guard). In a clocked/edge
-                // or function method the qualifier is not lowered and the
-                // statement stays compiled (the hot `unique casez` decoder in
-                // the riscv perf shape must compile at zero fallbacks).
-                if unique_priority.is_some() && self.comb_block {
-                    return false;
-                }
+                // §12.5.3: a qualified `case` compiles its violation checks
+                // with it; one with patterns runs interpreted.
                 if unique_priority.is_some() && items.iter().any(|i| i.pattern.is_some()) {
                     return false;
                 }

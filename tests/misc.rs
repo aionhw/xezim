@@ -835,3 +835,6 @@ mod unrolled_loop_after_jump;
 
 #[path = "misc/scope_and_array_regressions.rs"]
 mod scope_and_array_regressions;
+
+#[path = "misc/comb_qualified_branches.rs"]
+mod comb_qualified_branches;

@@ -827,6 +827,10 @@ pub(super) const TS_SAVE_WIDE: u32 = 1 << 31;
 /// when the block bails (the four-state re-run counts it again).
 pub(super) const TS_SAVE_COV: u32 = 1 << 30;
 
+/// `ts_save_list` id marking a queued unique/priority report to take back when
+/// the block bails: the entry's value is the queue's length before it.
+pub(super) const TS_SAVE_QUAL: u32 = TS_SAVE_WIDE | TS_SAVE_COV;
+
 /// Consecutive x-read bails before a block is put to sleep.
 pub(super) const TS_XBAIL_STREAK: u8 = 8;
 

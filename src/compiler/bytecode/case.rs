@@ -543,7 +543,8 @@ impl<'a> BytecodeCompiler<'a> {
                 if ok {
                     self.emit(Insn::QualCheck(Box::new(QualCheckData {
                         regs: item_regs.iter().map(|&(_, r)| r).collect(),
-                        has_default: default_seen,
+                        // A miss jumps to `no_match_entry`, which reports it.
+                        has_default: true,
                         is_case: true,
                         qual: qual.unwrap(),
                         span: stmt_span,
