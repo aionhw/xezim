@@ -98,7 +98,7 @@ fn a_device_delay_without_a_path_delays_the_driver() {
 #[test]
 fn a_construct_not_annotated_is_named() {
     let (lines, warnings) =
-        run("pp", "3.0", "path1", "up", "(IOPATH a y (2:2:2)) (PATHPULSE a y (1) (2))");
+        run("pp", "3.0", "path1", "up", "(IOPATH a y (2:2:2)) (DEVICE (1:1:1))");
     assert_eq!(lines, ["R yn=1 t=10000", "R yp=1 t=12000"]);
-    assert_eq!(warnings, "Warning: SDF constructs not annotated: PATHPULSE");
+    assert_eq!(warnings, "Warning: SDF constructs not annotated: DEVICE");
 }
