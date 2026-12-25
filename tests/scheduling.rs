@@ -849,3 +849,6 @@ mod assertion_action_writes;
 mod procedural_assert_action_locals;
 #[path = "scheduling/sampled_procedural_preponed.rs"]
 mod sampled_procedural_preponed;
+
+#[path = "scheduling/elaboration_runtime.rs"]
+mod elaboration_runtime;

@@ -3707,7 +3707,7 @@ impl Simulator {
             WaitOrder { pass, fail, .. } => {
                 pass.as_deref().is_some_and(contains) || fail.as_deref().is_some_and(contains)
             }
-            Null
+            Import(_) | Null
             | ScopePop
             | LoopStep
             | DisableFork

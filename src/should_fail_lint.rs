@@ -11364,7 +11364,7 @@ fn check_interconnect_usage(u: &Unit<'_>, elab: &ElaboratedModule, errs: &mut Ve
 
         fn stmt(&mut self, s: &'a Statement) {
             match &s.kind {
-                StatementKind::Null
+                StatementKind::Import(_) | StatementKind::Null
                 | StatementKind::ScopePop
                 | StatementKind::LoopStep
                 | StatementKind::DisableFork

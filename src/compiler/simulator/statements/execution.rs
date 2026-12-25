@@ -359,7 +359,7 @@ impl Simulator {
             self.vpi_stmt_hook(stmt, false);
         }
         match &stmt.kind {
-            StatementKind::Null => {}
+            StatementKind::Import(_) | StatementKind::Null => {}
             StatementKind::ScopePop => {
                 if let Some(c) = self.task_cleanup.pop() {
                     self.unwind_task_frame(c);

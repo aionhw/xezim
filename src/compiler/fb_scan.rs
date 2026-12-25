@@ -507,7 +507,7 @@ impl FbScan<'_> {
             return;
         }
         match &s.kind {
-            StatementKind::Null => {}
+            StatementKind::Import(_) | StatementKind::Null => {}
             StatementKind::Expr(e) => self.expr(e),
             StatementKind::BlockingAssign { lvalue, rvalue } => {
                 if let ExprKind::SystemCall(bx_system_call1) = &rvalue.kind {let name = &bx_system_call1.name;

@@ -1397,7 +1397,7 @@ impl NeverWritten<'_> {
 
     fn stmt(&self, s: &Statement) -> bool {
         match &s.kind {
-            StatementKind::Null
+            StatementKind::Import(_) | StatementKind::Null
             | StatementKind::ScopePop
             | StatementKind::LoopStep
             | StatementKind::DisableFork

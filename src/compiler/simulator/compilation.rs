@@ -65,6 +65,10 @@ impl Simulator {
         if self.compiled {
             return;
         }
+        self.report_elab_system_tasks();
+        if !self.compile_errors.is_empty() {
+            return;
+        }
         let _oom_scope = xezim_core::oom_trace::scope("compile bytecode", "", &self.module.name, "");
         self.checkpoint_muted = super::checkpoint::restore_pending();
         self.register_assertion_coverage();

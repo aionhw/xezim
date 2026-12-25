@@ -1329,6 +1329,35 @@ impl Simulator {
         (args, 1)
     }
 
+    /// §20.11: issue diagnostics once, before any initial process starts.
+    pub fn report_elab_system_tasks(&mut self) {
+        for task in std::mem::take(&mut self.module.elab_system_tasks) {
+            let severity = match task.name.as_str() {
+                "$info" => "Info",
+                "$warning" => "Warning",
+                "$error" => "Error",
+                "$fatal" => "Fatal",
+                _ => continue,
+            };
+            let saved = std::mem::replace(&mut self.current_scope, task.scope);
+            let args = if severity == "Fatal" {
+                self.fatal_msg_args(&task.args).0
+            } else {
+                &task.args
+            };
+            let body = if args.is_empty() { String::new() } else { self.format_args(args, "$display") };
+            let scope = self.severity_scope();
+            self.emit_severity_text_in(severity, &body, &scope);
+            self.current_scope = saved;
+            if matches!(severity, "Error" | "Fatal") {
+                self.compile_errors.push(format!("{} in {scope}: {body}", task.name));
+                if severity == "Fatal" {
+                    break;
+                }
+            }
+        }
+    }
+
     /// Emit a §20.10 severity-system-task message. Formats the user
     /// `$display`-style arguments and prefixes a `** <Severity>:` tag plus a
     /// context line (sim time + hierarchical scope). Routed to both the

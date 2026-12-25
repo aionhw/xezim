@@ -4469,6 +4469,17 @@ suppressed but the explicit SDF annotation still applies."
                     std::process::exit(1);
                 }
                 xezim::static_array_bounds::record_static_array_bounds(&_defs, &mut elab);
+                if !elab.elab_system_tasks.is_empty() {
+                    // Arguments were folded by elaboration. Avoid constructing
+                    // a runtime for the whole design just to format them.
+                    let mut messages = xezim_core::ElaboratedModule::new(elab.name.clone());
+                    messages.elab_system_tasks = std::mem::take(&mut elab.elab_system_tasks);
+                    let mut sim = xezim::compiler::Simulator::new(messages, 0);
+                    sim.report_elab_system_tasks();
+                    if !sim.compile_errors.is_empty() {
+                        return 1;
+                    }
+                }
                 println!("Elaboration successful");
                 if std::env::var("XEZIM_INST_PROF").is_ok() {
                     // Per-instantiation elaboration section timings (also

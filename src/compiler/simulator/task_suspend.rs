@@ -337,7 +337,7 @@ impl Simulator {
                 out.extend(pass.as_deref());
                 out.extend(fail.as_deref());
             }
-            StatementKind::Null
+            StatementKind::Import(_) | StatementKind::Null
             | StatementKind::ScopePop
             | StatementKind::LoopStep
             | StatementKind::DisableFork
