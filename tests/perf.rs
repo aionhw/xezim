@@ -199,3 +199,5 @@ mod local_array_element_kinds;
 mod reused_register_marks;
 #[path = "perf/block_array_two_state_elements.rs"]
 mod block_array_two_state_elements;
+#[path = "perf/real_subroutines_compiled.rs"]
+mod real_subroutines_compiled;
