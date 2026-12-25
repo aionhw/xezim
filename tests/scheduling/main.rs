@@ -274,6 +274,9 @@ mod armed_edge_dynamic_offset_read;
 mod clocking_output_clockvar_read;
 mod comb_sensitivity_591_592;
 mod one_step_delay_615;
+mod clocking_array_inputs;
+mod clocking_first_clock_level;
+mod clocking_input_clocks;
 mod clocking_select_clockvars;
 
 mod always_property;
