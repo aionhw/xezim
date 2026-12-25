@@ -118,3 +118,4 @@ mod two_state_results_and_arrays;
 mod local_array_element_kinds;
 mod reused_register_marks;
 mod block_array_two_state_elements;
+mod module_helper_compile;
