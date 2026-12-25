@@ -94,6 +94,7 @@ mod struct_dynamic_members;
 mod typedef_and_fixed_collections;
 mod block_local_shadow_module;
 mod pattern_equality;
+mod slice_equality;
 mod compiled_string_queue_element_compare;
 mod package_refs_in_subroutines;
 mod nested_assoc_foreach;
