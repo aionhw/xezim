@@ -749,6 +749,8 @@ mod armed_shadow_wide_read;
 
 #[path = "scheduling/property_local_variables.rs"]
 mod property_local_variables;
+#[path = "scheduling/sva_match_item_scope.rs"]
+mod sva_match_item_scope;
 #[path = "scheduling/sva_local_var_sampled_rhs.rs"]
 mod sva_local_var_sampled_rhs;
 
