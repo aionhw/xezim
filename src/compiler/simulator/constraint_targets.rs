@@ -552,6 +552,23 @@ impl Simulator {
                                 .flatten()
                         })
                         .or_else(|| self.resolve_type_param_binding(raw));
+                    // The object's bindings can name the class alone, or an
+                    // alias of its specialization (`typedef Q #(byte) qb;`);
+                    // the object's own specialization keeps the arguments,
+                    // which `this.h = new` needs (§8.25).
+                    let resolved = resolved.map(|r| {
+                        own_spec
+                            .is_some()
+                            .then(|| self.resolve_type_param_with(raw, &own_spec))
+                            .flatten()
+                            .filter(|full| {
+                                let class = self.resolved_class_key(&r);
+                                self.extract_spec_from_string(full).is_some_and(|(base, args)| {
+                                    !args.is_empty() && base == *class.as_ref().unwrap_or(&r)
+                                })
+                            })
+                            .unwrap_or(r)
+                    });
                     if let Some(r) = resolved {
                         tn = Some(r);
                     }
