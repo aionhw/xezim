@@ -1263,7 +1263,7 @@ impl Simulator {
             "$getpattern" => {
                 self.warn_system_task_once(
                     name,
-                    "Warning: $getpattern ignored — pattern loading is not supported",
+                    "Warning: $getpattern ignored — it is a function for a continuous assignment",
                 );
             }
             // §20.14 (#1839) `$countdrivers` in statement position populates
@@ -1276,9 +1276,12 @@ impl Simulator {
             "$showscopes" => self.exec_showscopes_task(args),
             "$showvars" => self.exec_showvars_task(args),
             "$list" => self.exec_list_task(args),
-            "$key" | "$nokey" | "$log" | "$nolog" | "$input" => {
-                let msg = format!("Warning: {} ignored — interactive task not supported", name);
-                self.warn_system_task_once(name, &msg);
+            "$key" | "$nokey" | "$log" | "$nolog" => self.session_file_task(name, args),
+            "$input" => {
+                self.warn_system_task_once(
+                    name,
+                    "Warning: $input ignored — there is no interactive mode to read commands",
+                );
             }
             // A `$name` a VPI module registered with `vpi_register_systf`.
             // Checked last so a builtin always wins.

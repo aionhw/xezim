@@ -993,6 +993,7 @@ const MEMBER_DIST_MARK: &str = "\u{1}member:";
 mod rand_scope;
 mod sv_file;
 mod task_suspend;
+mod session_files;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -2605,6 +2606,9 @@ pub struct Simulator {
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
     coverage_control: code_cov::Control,
+    /// Annex D.7: the log file of `$log`.
+    #[serde(skip)]
+    session_log: Option<Box<session_files::SessionLog>>,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

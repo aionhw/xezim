@@ -149,6 +149,9 @@ impl Simulator {
             return;
         }
         self.stdout_unsynced = true;
+        if let Some(log) = &mut self.session_log {
+            log.copy(s);
+        }
         let threaded = self.stdout_threaded();
         let sink = self.stdout_sink.get_or_insert_with(|| {
             if threaded {
@@ -166,6 +169,10 @@ impl Simulator {
             return;
         }
         self.stdout_unsynced = true;
+        if let Some(log) = &mut self.session_log {
+            log.copy(s);
+            log.copy("\n");
+        }
         let threaded = self.stdout_threaded();
         let sink = self.stdout_sink.get_or_insert_with(|| {
             if threaded {

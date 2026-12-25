@@ -5975,6 +5975,7 @@ impl Simulator {
             code_cov: None,
             code_cov_hits: Vec::new(),
             coverage_control: Default::default(),
+            session_log: None,
             code_cov_toggle_names,
             this_stack: vec![],
             local_stack: vec![],
