@@ -8,6 +8,7 @@ of options and environment variables is in the
 [debugging](DEBUGGING.md).
 
 * [Running a simulation](#running-a-simulation)
+* [VHDL designs](#vhdl-designs)
 * [Cocotb Python testbenches](#cocotb-python-testbenches)
 * [VPI assertion integration](#vpi-assertion-integration)
 * [Random seeds and weighted distributions](#random-seeds-and-weighted-distributions)
@@ -66,24 +67,6 @@ loaded, and an `-s` that names no module (`--no-strict-top` falls back to
 finding tops automatically). `$error` exits 0 unless `--error-exit` is given.
 A run that Ctrl-C or SIGTERM stopped exits 130 or 143.
 
-## VHDL designs
-
-Use `--ena-vhd` for VHDL or mixed designs. By default xezim accepts Verilog and SystemVerilog.
-VHDL sources (`.vhd`, `.vhdl`) go on the command line with the
-SystemVerilog ones; xezim analyses, elaborates and simulates them in the
-same run, VHDL-2008 by default and VHDL-2019 with `--std=19`:
-
-```bash
-xezim --ena-vhd tb.vhd                                  # VHDL-2008
-xezim --ena-vhd --std=19 tb.vhd                         # VHDL-2019
-xezim --ena-vhd --work=mylib pkg.vhd --work=work top.vhd  # design libraries
-xezim --ena-vhd top.sv counter.vhd                      # mixed: SV instantiating VHDL
-```
-
-Output, report and assertion messages and the exit status follow GHDL. The
-[VHDL guide](vhdl-guide.md) lists what is supported, the VHDL-2019
-additions, mixed-language designs and how the results are verified.
-
 Since 0.11.7, a type name that is neither declared nor imported is an error,
 and so are two class definitions of one name in a scope (a forward class
 typedef is not a second definition), two packages of one name, and two
@@ -100,6 +83,40 @@ warns when it leaves them out. An image compiled with no C file and no
 `--dpi-lib` or `--vpi-lib` needs `--vpi-net-drivers` if a library loaded when
 it runs deposits values on driven nets with `vpi_put_value`. See the
 [DPI and VPI guide](dpi-guide.md#c-and-c-sources-in-the-file-list).
+
+## VHDL designs
+
+Xezim defaults to Verilog and SystemVerilog. Add `--ena-vhd` whenever a
+command uses a VHDL source, a VHDL option or a compiled design containing
+VHDL. This includes sources listed in a `-f` file. Xezim recognizes
+`.vhd` and `.vhdl` regardless of case.
+
+```bash
+xezim --ena-vhd tb.vhd                                    # VHDL-2008
+xezim --ena-vhd --std=19 tb.vhd                           # VHDL-2019
+xezim --ena-vhd --work=mylib pkg.vhd --work=work top.vhd  # design libraries
+xezim --ena-vhd top.sv counter.vhd                        # SV testbench
+xezim --ena-vhd -f sources.f                              # mixed file list
+```
+
+Each `--work` selects the library for the VHDL files that follow it.
+The default library is `work`. For a free-running clock, set a limit such
+as `--max-time 100ns` or arrange for the testbench to stop the simulation.
+
+To check syntax with the standalone parser, use `sv-parse --ena-vhd --check tb.vhd`.
+To compile once and rerun, pass the flag at both stages.
+
+```bash
+xezim --ena-vhd --compile -o tb.xzc tb.vhd
+xezim --ena-vhd tb.xzc
+```
+
+If Xezim asks for `--ena-vhd` on a SystemVerilog run, check the file list
+and any shared options for `--std`, `--work`, `--ieee-asserts` or
+`--assert-level`. Remove unused VHDL options to keep the default mode.
+
+The [VHDL guide](vhdl-guide.md) covers supported features, limitations and
+[how to read record arrays from SystemVerilog](vhdl-guide.md#reading-a-record-array-from-systemverilog).
 
 ## Cocotb Python testbenches
 

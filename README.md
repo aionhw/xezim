@@ -20,6 +20,7 @@
 <p align="center">
   <a href="docs/user-guide.md">User guide</a> ·
   <a href="docs/command-line.md">Command line</a> ·
+  <a href="docs/vhdl-guide.md">VHDL</a> ·
   <a href="docs/uvm-guide.md">UVM</a> ·
   <a href="docs/dpi-guide.md">DPI &amp; VPI</a> ·
   <a href="NOTES.md">Release notes</a> ·
@@ -179,6 +180,25 @@ xezim -s top -I $UVM/src $UVM/src/uvm_pkg.sv <design and testbench files> \
 See the [user guide](docs/user-guide.md) and the
 [UVM guide](docs/uvm-guide.md) for more.
 
+### Try VHDL and mixed-language simulation
+
+Xezim accepts Verilog and SystemVerilog by default. On `vhd-main`, build
+with the matching [local core checkout](docs/building.md#working-on-xezim-core)
+and pass `--ena-vhd` on each VHDL invocation. These examples run from the
+repository root.
+
+```bash
+./target/release/xezim --ena-vhd tests/vhdl/designs/nested_record_drivers.vhd
+./target/release/xezim --ena-vhd tests/vhdl/mixed/mixed_packed_record_array.sv \
+    tests/vhdl/mixed/mixed_packed_record_array.vhd
+```
+
+The first design reports `PASS` at 5 ns after one driver releases
+the conflicting bits. The second prints the VHDL record array from
+SystemVerilog, including `x` and `z` values. See the
+[VHDL quick reference](docs/user-guide.md#vhdl-designs) for file lists,
+language revisions and compiled designs.
+
 ## Performance
 
 Whole-run wall-clock time on one machine (Intel Core i7-9800X, six logical
@@ -243,6 +263,7 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
 | Guide | Contents |
 |---|---|
 | [Supported features](docs/features.md) | Language, UVM, coverage, debug and integration features in detail |
+| [VHDL guide](docs/vhdl-guide.md) | VHDL-2008, selected VHDL-2019 features, design libraries and mixed-language simulation |
 | [User guide](docs/user-guide.md) | Running simulations, waveforms, checkpoints, design cache, memory diagnostics, native compilation, timescales, sources written for other simulators |
 | [Command-line reference](docs/command-line.md) | Every option and environment variable, and the spellings of other simulators that Xezim accepts |
 | [UVM guide](docs/uvm-guide.md) | Running UVM testbenches, supported features, UVM's DPI-C library |

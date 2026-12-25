@@ -212,7 +212,7 @@ being the most significant bit (`(0 to 3)` too); bit and boolean are 0/1
 integers or reals (outputs and hierarchical reads) are unpacked arrays
 with the VHDL bounds. Any other composite (a record, a multi-dimensional
 array, an array of records or of vectors) crosses as one packed `logic`
-vector, as Questa cannot connect it: the left index of each dimension and
+vector. The left index of each dimension and
 the first field are the most significant bits, each `std_logic`, bit or
 boolean one bit and each integer 32 bits; a composite holding a real
 cannot cross. A slice as the actual of an SV module's port passes only the
@@ -245,6 +245,39 @@ next VHDL cycle waits for SV's NBA region, so SV and VHDL registers on one
 clock edge sample each other's values from before the edge. Each SV
 instance of a VHDL entity is a separate elaboration: signals and shared
 variables of packages are per instance.
+
+### Reading a record array from SystemVerilog
+
+In the [mixed-language example](../tests/vhdl/mixed/mixed_packed_record_array.vhd),
+the VHDL signal `m` has four elements indexed `0 to 3`. The
+[SystemVerilog testbench](../tests/vhdl/mixed/mixed_packed_record_array.sv)
+reads `dut.m` as a 52-bit value. Each element occupies 13 bits in field
+declaration order.
+
+| VHDL field | Bits of the 52-bit value |
+|---|---|
+| `m(0).v(7 downto 0)` | `[51:44]` |
+| `m(0).b` | `[43]` |
+| `m(0).n(0 to 3)` | `[42:39]` |
+| `m(1)`, `m(2)`, `m(3)` | `[38:26]`, `[25:13]`, `[12:0]` |
+
+The leftmost element occupies the high bits in either direction. For
+example, `n(0)` maps to bit 42 and `n(3)` to bit 39. The final test cycle
+shows how `X` and `Z` appear in the packed value.
+
+### Drivers and activity in nested records
+
+Separate processes can drive different fields of a record array inside
+another record. When drivers overlap on a `std_logic_vector` field, Xezim
+resolves each element independently. A driver supplying `'Z'` lets the
+other driver determine that bit. Conflicting `'0'` and `'1'` produce `'X'`.
+See the [driver example](../tests/vhdl/designs/nested_record_drivers.vhd).
+
+A transaction that writes the current value makes the selected part
+`'active` without causing an `'event`. It resets that part's `'last_active`
+without resetting the time for an untouched sibling. The
+[activity example](../tests/vhdl/designs/nested_record_activity.vhd)
+checks this after a zero-time wait.
 
 ## VHDL-2019
 
@@ -315,12 +348,17 @@ dropped (GHDL prints it).
 
 ## Verification
 
-Every design under `tests/vhdl/designs/` is checked against GHDL 4.1's
-output and exit status (`*.golden`, `*.exit`, made by `regen.sh`); a
-design's GHDL run options are in `<name>.args`, settings only xezim reads
-(environment lines such as `XEZIM_METHOD_TIER=0`) in `<name>.env`. The
-group is behind a feature, so plain `cargo test` skips it:
+The designs under `tests/vhdl/designs/` have expected output and exit
+status files (`*.golden`, `*.exit`). Use `regen.sh` to regenerate reference
+runs with GHDL. A design's run options go in `<name>.args` and Xezim-specific
+environment settings go in `<name>.env`.
 
+The
+`vhdl-tests` feature selects the regression suite. The simulator and parser
+use the runtime flag `--ena-vhd`. The default suite also checks that
+VHDL inputs, options and saved designs require explicit opt-in.
+
+    cargo test --test misc vhdl_opt_in
     cargo test --features vhdl-tests --test vhdl
 
 The VHDL-2019 designs under `tests/vhdl/designs19/` are checked against nvc
@@ -336,8 +374,9 @@ in a different order. The test designs print from one process per delta.
 Each design runs in a directory of its own (and `regen.sh` runs GHDL in
 its work directory), so designs may create files.
 
-The mixed-language designs under `tests/vhdl/mixed/` are checked against
-Questa 2021.2 (`mixed/regen.sh`): GHDL does not simulate SystemVerilog.
+The mixed-language tests under `tests/vhdl/mixed/` compare output with
+reference runs (`mixed/regen.sh`). For layouts specific to Xezim, a
+`<name>.lrm` file explains the expected output.
 Icarus Verilog's VHDL regression (ivtest `regress-vhdl.list`, not
 vendored) runs with `scripts/ivtest_vhdl.py <ivtest dir> <xezim>`.
 
