@@ -1,5 +1,8 @@
 //! Integration-test group: classes.
 
+mod chained_call_static_type;
+mod class_new_receiver_rejected;
+mod struct_member_handle_method;
 mod array_equality_class;
 mod batch20_struct_fixes;
 mod class_struct_percent_p;
