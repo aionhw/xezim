@@ -73,6 +73,8 @@ mod c910_create_en_cont_assign;
 mod c910_create_en_full_path;
 #[path = "misc/case_default_arm.rs"]
 mod case_default_arm;
+#[path = "misc/case_repeated_label.rs"]
+mod case_repeated_label;
 #[path = "misc/chained_member_access.rs"]
 mod chained_member_access;
 #[path = "misc/child_decl_init_and_wide_rand.rs"]

@@ -10,6 +10,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Two `case` items with the same label: the first one is taken (§12.5). Where
+  every arm assigns a constant to one variable, the last one was.
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).

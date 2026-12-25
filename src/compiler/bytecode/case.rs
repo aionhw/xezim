@@ -99,7 +99,8 @@ impl<'a> BytecodeCompiler<'a> {
             .unwrap_or(1);
         let size = entries.iter().map(|(i, _)| *i + 1).max().unwrap_or(0) as usize;
         let mut table = vec![default.clone(); size];
-        for (i, v) in entries {
+        // §12.5: the first of the items with one label is taken.
+        for (i, v) in entries.into_iter().rev() {
             table[i as usize] = v;
         }
         Some((lhs, table, default, res_w))
