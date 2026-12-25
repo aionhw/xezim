@@ -3279,6 +3279,29 @@ impl Simulator {
                             .and_then(|v| v.to_u64())
                             .unwrap_or(0) as usize;
                     }
+                    // §7.2/§8.6/§8.11: the walk only follows class-handle
+                    // properties, so a receiver reached through an unpacked
+                    // STRUCT member (`h.c.set_v(5)`, `o.h.c.set_v(3)`) ends
+                    // at 0 even though the handle is live — the struct is
+                    // not a heap object and its member is not a property
+                    // cell the walk can read. The receiver prefix as an
+                    // ordinary expression does resolve it (as the
+                    // parenthesized `(h.c).set_v(5)` already did), so
+                    // evaluate that before treating the receiver as null.
+                    if handle == 0 && !self.module.classes.contains_key(head) {
+                        let recv_expr = Expression::new(
+                            ExprKind::Ident(Box::new(hier_prefix(hier))),
+                            func.span,
+                        );
+                        let h = self.eval_expr(&recv_expr).to_u64().unwrap_or(0) as usize;
+                        if h != 0
+                            && ((h < self.heap.len() && self.heap[h].is_some())
+                                || h as u64 >= PROCESS_HANDLE_BASE
+                                || self.cg_index(h).is_some())
+                        {
+                            handle = h;
+                        }
+                    }
                     // §8.23: the walk ended at a NULL handle — an
                     // unallocated intermediate object (`h.null_h.m()`). A
                     // STATIC method needs no object, so dispatch it on the

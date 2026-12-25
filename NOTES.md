@@ -245,6 +245,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   running after `n` passes ends the simulation with an error naming it,
   and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
   guard (§12.7).
+- Bind `this` correctly for a method call on a class handle stored in an
+  unpacked-struct member (`h.c.set_v(5)`, `o.h.c.set_v(3)`); it fatalled on
+  a null dereference or silently lost the write (§7.2, §8.6, §8.11).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
