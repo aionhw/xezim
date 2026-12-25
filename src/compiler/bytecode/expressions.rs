@@ -216,6 +216,24 @@ impl<'a> BytecodeCompiler<'a> {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Option<RegId> {
+        // §7.4.2: a two-dimensional local bank (an inlined task's scratch
+        // matrix) is read element by element; a row, a select inside an
+        // element or any other shape keeps the interpreter.
+        if !self.local_array_regs.is_empty()
+            && matches!(
+                expr.kind,
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::Ident(_)
+            )
+            && let Some((_, depth)) = self.local_bank2_root(expr)
+        {
+            if depth == 2
+                && let Some((bank, i, j)) = self.local_bank2_elem(expr)
+            {
+                return self.compile_local_bank2_read(bank, i, j);
+            }
+            self.bail("local_array2_shape");
+            return None;
+        }
         // §7.10: `$` is the last index of the queue its select indexes. The
         // interpreter evaluates a select chain holding one whole, binding each
         // `$` to its own base.
@@ -4524,6 +4542,10 @@ impl<'a> BytecodeCompiler<'a> {
             return None;
         }
         if let Some(bank) = self.local_array_regs.get(nm) {
+            // A two-dimensional bank's queries stay on the interpreter.
+            if bank.cols.is_some() {
+                return None;
+            }
             if name == "$unpacked_dimensions" {
                 return Some(signed_i64_32(1));
             }

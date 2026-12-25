@@ -4448,6 +4448,7 @@ impl Simulator {
                     // whole block. Simple parts still benefit from bytecode
                     // signal-ID pre-resolution.
                     compiler.set_ast_fallback(true);
+                    compiler.set_comb_block(true);
                     if compiler.compile_stmt(&ab.stmt) {
                         CombItem::CompiledAlwaysBlock {
                             compiled: compiler.finish(),

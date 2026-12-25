@@ -397,6 +397,9 @@ pub(super) struct PreboundCompiledMethod {
     /// dynamic array — the body returns via the `pending_ret_collection`
     /// side channel; the result cell is a width-0 passthrough.
     pub is_collection_result: bool,
+    /// §13.4.1: the return type is `real` / `realtime`: a width-0 cell the
+    /// compiled `return` converts to real, seeded from the frame.
+    pub is_real_result: bool,
     /// §8.25: the return type is a bare type parameter of the class
     /// (`function T get();`), bound to neither a class nor a string: its
     /// width comes with each call.
@@ -556,6 +559,13 @@ struct LocalArrayBank {
     /// (an enum, packed struct or packed array of `bit` or `int`): a store
     /// drops x and z, and a read at an invalid index gives 0.
     two_state: bool,
+    /// §7.4.2: a two-dimensional local (`real a [0:1][0:2]`) is one bank of
+    /// `len` registers laid out row-major: `(row_len, inner_lo)` gives the
+    /// second dimension, and `lo` / `descending` describe the first. Every
+    /// one-index access to such a bank declines; `a[i][j]` addresses element
+    /// `(i - lo) * row_len + (j - inner_lo)`. The flag: the second range is
+    /// written descending.
+    cols: Option<(usize, i64, bool)>,
 }
 
 /// A formal declared as a packed array of a packed struct
@@ -795,6 +805,11 @@ pub struct BytecodeCompiler<'a> {
     array_nd_first_id: Option<&'a HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>>,
     widths: &'a dyn SignalWidthLookup,
     pub bail_reason: Option<&'static str>,
+    /// True when the compiler is lowering the body of an `always_comb` /
+    /// `always_latch` / `always @*` block for the settling path (a comb
+    /// item). A function with effects does not inline there (§13.4): the
+    /// block can run more than once per time step.
+    pub comb_block: bool,
     /// When true, unsupported statements emit `StmtFallback` instead of
     /// failing compilation. Safe for edge blocks where the AST interpreter's
     /// statement path is the same one used by the non-compiled fallback.
@@ -1011,6 +1026,9 @@ pub struct BytecodeCompiler<'a> {
     /// the result Value (a byte vector) passes through untouched — the Return
     /// handler tolerates an absent width and skips the Resize.
     method_result_is_string: bool,
+    /// §13.4.1: the method returns `real` / `realtime`: the result cell is
+    /// a real local and `return e` converts `e` to real.
+    method_result_is_real: bool,
     /// class-perf collection-return: the method's return type is a queue /
     /// unsized dynamic array. `return '{…}` literals lower to `RetCollection`
     /// (side-channel hand-off); other return expression forms bail.
@@ -1125,6 +1143,14 @@ pub struct BytecodeCompiler<'a> {
     /// are read-only for the compiled statement; writes leave compilation so
     /// the process interpreter can preserve full local-lifetime semantics.
     process_local_names: HashSet<String>,
+    /// §13.4: the expression being compiled runs exactly once, with every
+    /// call in it evaluated once and in source order
+    /// (`calls_evaluated_once`): an `if` condition or the right-hand side of
+    /// a blocking assignment to a variable. There a function that writes
+    /// module state or calls a task may inline (`compile_pure_call`) in a
+    /// block that is not a comb block; its effects then run exactly where
+    /// and as often as the interpreter's call would.
+    impure_inline_ok: bool,
     /// Declared type of each register-backed local that an AST fallback may
     /// carry (see `FbLocal`), keyed by its register. A local bound without an
     /// entry (an unsupported type, a process-frame import) makes any fallback
@@ -1466,6 +1492,7 @@ impl<'a> BytecodeCompiler<'a> {
             array_nd_first_id: None,
             widths,
             bail_reason: None,
+            comb_block: false,
             allow_ast_fallback: false,
             require_read_only_calls: false,
             m_labels: Vec::new(),
@@ -1517,6 +1544,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_result_width: None,
             method_result_is_class: false,
             method_result_is_string: false,
+            method_result_is_real: false,
             method_ret_is_collection: false,
             free_function_mode: false,
             fallback_trace_muted: false,
@@ -1537,6 +1565,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_ret_jumps: Vec::new(),
             decl_local_regs: std::collections::HashSet::default(),
             process_local_names: HashSet::default(),
+            impure_inline_ok: false,
             local_kinds: HashMap::default(),
             inline_foreign: 0,
             reg_var_loop_depth: 0,
@@ -1898,6 +1927,12 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_ast_fallback(&mut self, allow: bool) {
         self.allow_ast_fallback = allow;
+    }
+
+    /// Mark this compiler as lowering an `always_comb`-family block for the
+    /// settling path (see the `comb_block` field).
+    pub fn set_comb_block(&mut self, v: bool) {
+        self.comb_block = v;
     }
 
     pub fn require_read_only_calls(&mut self) {

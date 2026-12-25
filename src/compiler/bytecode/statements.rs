@@ -44,8 +44,14 @@ impl<'a> BytecodeCompiler<'a> {
         // module variable). Failing WITHOUT fallback here makes the enclosing
         // SeqBlock's own wrapper roll back and emit a single whole-block
         // StmtFallback instead.
-        if let StatementKind::VarDecl { declarators, .. }
-        | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
+        // §13.4, §6.21: an inlined subroutine body is its own scope. Its
+        // locals live in registers, which every reference in the body
+        // resolves first, and a fallback in the body carries the ones it
+        // names; a local that fails to bind fails the inline. The caller's
+        // process locals are not visible in it either.
+        if self.inlining_stack.is_empty()
+            && let StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
         {
             if declarators.iter().any(|d| {
                 self.signal_name_to_id.contains_key(d.name.name.as_str())
@@ -855,6 +861,20 @@ impl<'a> BytecodeCompiler<'a> {
                     // resizes/stamps a non-integral (handle) return. The result
                     // width is therefore allowed to be absent when
                     // `method_result_is_class` is set.
+                    // §13.4.1: a `real` result converts the returned value.
+                    if self.method_result_is_real {
+                        let Some(v) = self.compile_expr(e, 0) else {
+                            return false;
+                        };
+                        self.emit(Insn::Move(rv, v));
+                        if !self.expr_is_real_static(e) {
+                            self.emit_to_real(rv);
+                        }
+                        let j = self.insns.len();
+                        self.emit(Insn::Jump(0));
+                        self.method_ret_jumps.push(j);
+                        return true;
+                    }
                     let w = if let Some(w) = self
                         .method_result_reg
                         .and_then(|_| self.method_result_width)
@@ -1138,7 +1158,14 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     let rctx = self.assign_rhs_ctx(lvalue, width);
                     self.pattern_ctx = self.lvalue_pattern_ctx(lvalue, rvalue);
-                    self.compile_expr(rvalue, rctx)
+                    let saved_impure = std::mem::replace(
+                        &mut self.impure_inline_ok,
+                        matches!(lvalue.kind, ExprKind::Ident(_))
+                            && Self::calls_evaluated_once(rvalue),
+                    );
+                    let v = self.compile_expr(rvalue, rctx);
+                    self.impure_inline_ok = saved_impure;
+                    v
                 };
                 self.pattern_ctx = None;
                 if let Some(val_reg) = compiled {
@@ -1371,7 +1398,13 @@ impl<'a> BytecodeCompiler<'a> {
                 if super::super::simulator::Simulator::cond_uses_pattern_match(condition) {
                     return false;
                 }
-                if let Some(cond_reg) = self.compile_expr(condition, 0) {
+                let saved_impure = std::mem::replace(
+                    &mut self.impure_inline_ok,
+                    Self::calls_evaluated_once(condition),
+                );
+                let cond = self.compile_expr(condition, 0);
+                self.impure_inline_ok = saved_impure;
+                if let Some(cond_reg) = cond {
                     let branch_idx = self.insns.len();
                     self.emit(Insn::BranchIfFalse(cond_reg, 0)); // placeholder target
                     if !self.compile_stmt(then_stmt) {
@@ -3469,10 +3502,18 @@ impl<'a> BytecodeCompiler<'a> {
                 return Some(vec![(lo, hi)]);
             }
             if let Some(bank) = self.local_array_regs.get(bare) {
-                let lo = bank.lo;
-                let hi = bank.lo + bank.len as i64 - 1;
-                let pair = if bank.descending { (hi, lo) } else { (lo, hi) };
-                return Some(vec![pair]);
+                let range = |lo: i64, n: usize, desc: bool| {
+                    let hi = lo + n as i64 - 1;
+                    if desc { (hi, lo) } else { (lo, hi) }
+                };
+                // §7.4.2: a two-dimensional bank has both ranges.
+                if let Some((row_len, inner_lo, inner_desc)) = bank.cols {
+                    return Some(vec![
+                        range(bank.lo, bank.len / row_len, bank.descending),
+                        range(inner_lo, row_len, inner_desc),
+                    ]);
+                }
+                return Some(vec![range(bank.lo, bank.len, bank.descending)]);
             }
             // §12.7.3: a formal's argument register is a placeholder for
             // an unpacked collection, including dimensions on a typedef.

@@ -1111,6 +1111,17 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        // §7.4.2: a two-dimensional local bank takes no nonblocking store.
+        if !self.local_array_regs.is_empty()
+            && matches!(
+                lhs.kind,
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::Ident(_)
+            )
+            && self.local_bank2_root(lhs).is_some()
+        {
+            self.bail("local_array2_nba");
+            return false;
+        }
         if matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_))
             && self.unnormalized_struct_formal_base(lhs, true)
         {
@@ -2473,6 +2484,22 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        // §7.4.2: an element of a two-dimensional local bank; any other
+        // shape over one (a row, a select inside an element) stays on the
+        // interpreter.
+        if !self.local_array_regs.is_empty()
+            && matches!(
+                lhs.kind,
+                ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::Ident(_)
+            )
+            && self.local_bank2_root(lhs).is_some()
+        {
+            if let Some((bank, i, j)) = self.local_bank2_elem(lhs) {
+                return self.compile_local_bank2_write(bank, i, j, val_reg);
+            }
+            self.bail("local_array2_target");
+            return false;
+        }
         if matches!(lhs.kind, ExprKind::Index { .. } | ExprKind::RangeSelect(_) | ExprKind::MemberAccess(_))
             && self.unnormalized_struct_formal_base(lhs, true)
         {
@@ -2710,7 +2737,9 @@ impl<'a> BytecodeCompiler<'a> {
         if let ExprKind::Ident(hier) = &lhs.kind {
             if let Some((dst, w)) = self.local_var_reg_of(hier) {
                 let name = &hier.path[0].name.name;
-                if self.process_local_names.contains(name) {
+                // Inside an inlined body every register-backed name is the
+                // body's own (the caller's locals are set aside on entry).
+                if self.inlining_stack.is_empty() && self.process_local_names.contains(name) {
                     self.bail("blocking_process_local");
                     return false;
                 }
@@ -3071,6 +3100,26 @@ impl<'a> BytecodeCompiler<'a> {
                     return done;
                 }
                 if self.try_packed_path_blocking(lhs, val_reg) {
+                    return true;
+                }
+                // §7.4.2, §7.4.6: `a[i][j] = v` on a 2-D unpacked array, as
+                // the nonblocking arm stores it: the row-major flat index of
+                // `compile_2d_array_read`, out of range in either dimension
+                // storing nothing. A task updating a module matrix in a
+                // loop (`m[i][j] = m0[i][j]`) kept the whole call on the
+                // interpreter without it.
+                if let ExprKind::Index {
+                    expr: base,
+                    index: i_expr,
+                } = &expr.kind
+                    && let ExprKind::Ident(hier) = &base.kind
+                    && !self.is_assoc_target(hier)
+                    && !self.collection_store_denied(hier)
+                    && let Some((array, flat)) = self.compile_2d_flat_index(hier, i_expr, index)
+                {
+                    self.emit(Insn::BlockingAssignArray(BlockingAssignArrayData::boxed(
+                        array, flat, val_reg, width,
+                    )));
                     return true;
                 }
                 self.bail("blocking_target");

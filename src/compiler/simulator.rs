@@ -344,7 +344,12 @@ thread_local! {}
 // 3271: `$bitstoreal` and `$realtobits` compile to `Insn::RealMath` (§20.5).
 // 3261: §20.8.2, §13.4: a function calling real math functions is pure in its arguments and inlines.
 // 3262: §6.12, §13.4.1: a real local or function result starts at a real 0.0.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3272;
+// 3251: `real` results and `real` formals (output and inout included) compile; functions calling
+// real math functions inline; two-dimensional local arrays and 2-D array stores compile (§13.4,
+// §13.5, §20.8.2, §7.4.2).
+// 3252: an inlined body's locals may shadow other names; a function with effects inlines where
+// its call runs once (§13.4, §6.21).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3273;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

@@ -808,7 +808,8 @@ impl<'a> BytecodeCompiler<'a> {
         if depth == 1 && hier.path.len() == 1 {
             let nm = hier.path[0].name.name.as_str();
             if let Some(bank) = self.local_array_regs.get(nm) {
-                return matches!(bank.element, Some(LocalKind::Str)).then_some(true);
+                return (bank.cols.is_none() && matches!(bank.element, Some(LocalKind::Str)))
+                    .then_some(true);
             }
             if self.local_coll_names.contains(nm) {
                 return self.local_coll_strings.contains(nm).then_some(true);

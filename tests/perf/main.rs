@@ -118,3 +118,5 @@ mod two_state_results_and_arrays;
 mod local_array_element_kinds;
 mod reused_register_marks;
 mod block_array_two_state_elements;
+mod real_subroutines_compiled;
+mod impure_inline_shadow_locals;

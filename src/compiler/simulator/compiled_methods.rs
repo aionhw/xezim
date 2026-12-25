@@ -598,6 +598,16 @@ impl Simulator {
     /// typedef (width 32) and the compiled `return e` truncates a real value
     /// to int (the `P#(real)::get()` regression: 2.5 -> 3.0). The interpreter
     /// routes the same case through `concrete_ret_conv` to `RetConv::Real`.
+    pub(super) fn dt_is_plain_real(dt: &DataType) -> bool {
+        matches!(
+            dt,
+            DataType::Real {
+                kind: crate::ast::types::RealType::Real | crate::ast::types::RealType::RealTime,
+                ..
+            }
+        )
+    }
+
     pub(super) fn param_result_is_real(&self, cname: &str, dt: &DataType) -> bool {
         let DataType::TypeReference {
             name,
@@ -2458,7 +2468,11 @@ impl Simulator {
                             .is_some()
                         || Self::is_string_data_type(&port.data_type)
                         || self.enum_type_info(&port.data_type).is_some()
-                        || self.scalar_formal_integral(&port.data_type).is_some());
+                        || self.scalar_formal_integral(&port.data_type).is_some()
+                        // §13.5.2: a `real` output / inout is copied in and
+                        // out through the frame like an integral scalar; the
+                        // interpreter's epilogue converts it to the actual.
+                        || Self::dt_is_plain_real(&port.data_type));
                 if !shape_ok {
                     trace_decline("noninput_formal_shape");
                     self.compiled_method_skip.insert((cid, mid, spec_id));
@@ -2517,6 +2531,13 @@ impl Simulator {
                         _ => false,
                     });
             let is_type_param_result = !is_class_result && returns_type_param;
+            // §13.4.1: a `real` result is a width-0 passthrough cell the
+            // compiled `return` converts to real; the interpreter's epilogue
+            // converts the value again exactly as after an interpreted body.
+            let is_real_result = !is_class_result
+                && !is_string_result
+                && !is_void_result
+                && Self::dt_is_plain_real(&_f.return_type);
             let (static_result_width, result_signed) = if is_string_result {
                 (0u32, false)
             } else if is_class_result || is_type_param_result {
@@ -2529,6 +2550,8 @@ impl Simulator {
             } else if is_collection_result {
                 // Collection return: the VALUE leaves via the side channel;
                 // the result register is never consumed by the caller.
+                (0u32, false)
+            } else if is_real_result {
                 (0u32, false)
             } else if let Some(pair) = self.scalar_integral_in(
                 &_f.return_type,
@@ -2581,6 +2604,11 @@ impl Simulator {
                 }
                 let w = if is_class {
                     0 // class handle formal; width irrelevant (heap member access)
+                } else if Self::dt_is_plain_real(&port.data_type) {
+                    // §13.5: a `real` formal: the binder has converted the
+                    // actual, so the register keeps the frame's value
+                    // (width 0); the compiler types it real.
+                    0
                 } else if is_string {
                     0 // string formal; raw byte-vector actual, keep source width
                 } else if self.enum_type_info(&port.data_type).is_some() {
@@ -2685,6 +2713,7 @@ impl Simulator {
                 && !is_string_result
                 && !is_void_result
                 && !is_collection_result
+                && !is_real_result
                 && !matches!(
                     &_f.return_type,
                     crate::ast::types::DataType::IntegerAtom { .. }
@@ -2699,6 +2728,7 @@ impl Simulator {
                 is_string_result,
                 is_void_result,
                 is_collection_result,
+                is_real_result,
                 is_type_param_result: is_type_param_result
                     && !is_string_result
                     && !is_void_result
@@ -4285,7 +4315,12 @@ impl Simulator {
         // returned null under the gate).
         // §8.25, §13.4.1: a type-parameter result starts at the default of
         // the type bound to it (x or 0), which only the frame has.
-        if pre.is_void_result || pre.is_class_result || pre.is_type_param_result {
+        // §13.4.1: a real result cell starts at the frame's 0.0.
+        if pre.is_void_result
+            || pre.is_class_result
+            || pre.is_type_param_result
+            || pre.is_real_result
+        {
             let reg = result_reg as usize;
             if reg < block.num_regs as usize {
                 self.vm_regs[reg] = frame
@@ -4695,6 +4730,12 @@ impl Simulator {
         // a concrete-signed type-param/enum formal keeps the caller's width
         // but stamps signed; IntegerAtom / literal-packed formals resize to
         // the declared width and stamp; other packed formals keep width.
+        // §13.5: a `real` formal converts an integral actual in the
+        // interpreter's binder, which the per-formal coercion cannot.
+        if f.ports.iter().any(|p| Self::dt_is_plain_real(&p.data_type)) {
+            never(self);
+            return None;
+        }
         use crate::ast::types::DataType as DT;
         let mut coerce: Vec<(Box<str>, u32, Option<bool>)> = Vec::with_capacity(f.ports.len());
         for (i, port) in f.ports.iter().enumerate() {
@@ -5013,6 +5054,12 @@ impl Simulator {
             )
         });
         if has_forbidden {
+            never(self);
+            return None;
+        }
+        // §13.5: see `vm_fast_entry_for` — a `real` formal's conversion
+        // belongs to the interpreter's binder.
+        if fd.ports.iter().any(|p| Self::dt_is_plain_real(&p.data_type)) {
             never(self);
             return None;
         }
