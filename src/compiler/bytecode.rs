@@ -805,6 +805,11 @@ pub struct BytecodeCompiler<'a> {
     array_nd_first_id: Option<&'a HashMap<Arc<str>, (usize, Vec<(i64, i64)>)>>,
     widths: &'a dyn SignalWidthLookup,
     pub bail_reason: Option<&'static str>,
+    /// True when the compiler is lowering the body of an `always_comb` /
+    /// `always_latch` / `always @*` block for the settling path (a comb
+    /// item). A function with effects does not inline there (§13.4): the
+    /// block can run more than once per time step.
+    pub comb_block: bool,
     /// When true, unsupported statements emit `StmtFallback` instead of
     /// failing compilation. Safe for edge blocks where the AST interpreter's
     /// statement path is the same one used by the non-compiled fallback.
@@ -1138,6 +1143,14 @@ pub struct BytecodeCompiler<'a> {
     /// are read-only for the compiled statement; writes leave compilation so
     /// the process interpreter can preserve full local-lifetime semantics.
     process_local_names: HashSet<String>,
+    /// §13.4: the expression being compiled runs exactly once, with every
+    /// call in it evaluated once and in source order
+    /// (`calls_evaluated_once`): an `if` condition or the right-hand side of
+    /// a blocking assignment to a variable. There a function that writes
+    /// module state or calls a task may inline (`compile_pure_call`) in a
+    /// block that is not a comb block; its effects then run exactly where
+    /// and as often as the interpreter's call would.
+    impure_inline_ok: bool,
     /// Declared type of each register-backed local that an AST fallback may
     /// carry (see `FbLocal`), keyed by its register. A local bound without an
     /// entry (an unsupported type, a process-frame import) makes any fallback
@@ -1479,6 +1492,7 @@ impl<'a> BytecodeCompiler<'a> {
             array_nd_first_id: None,
             widths,
             bail_reason: None,
+            comb_block: false,
             allow_ast_fallback: false,
             require_read_only_calls: false,
             m_labels: Vec::new(),
@@ -1551,6 +1565,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_ret_jumps: Vec::new(),
             decl_local_regs: std::collections::HashSet::default(),
             process_local_names: HashSet::default(),
+            impure_inline_ok: false,
             local_kinds: HashMap::default(),
             inline_foreign: 0,
             reg_var_loop_depth: 0,
@@ -1912,6 +1927,12 @@ impl<'a> BytecodeCompiler<'a> {
 
     pub fn set_ast_fallback(&mut self, allow: bool) {
         self.allow_ast_fallback = allow;
+    }
+
+    /// Mark this compiler as lowering an `always_comb`-family block for the
+    /// settling path (see the `comb_block` field).
+    pub fn set_comb_block(&mut self, v: bool) {
+        self.comb_block = v;
     }
 
     pub fn require_read_only_calls(&mut self) {

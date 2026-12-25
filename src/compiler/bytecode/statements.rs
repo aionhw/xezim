@@ -44,8 +44,14 @@ impl<'a> BytecodeCompiler<'a> {
         // module variable). Failing WITHOUT fallback here makes the enclosing
         // SeqBlock's own wrapper roll back and emit a single whole-block
         // StmtFallback instead.
-        if let StatementKind::VarDecl { declarators, .. }
-        | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
+        // §13.4, §6.21: an inlined subroutine body is its own scope. Its
+        // locals live in registers, which every reference in the body
+        // resolves first, and a fallback in the body carries the ones it
+        // names; a local that fails to bind fails the inline. The caller's
+        // process locals are not visible in it either.
+        if self.inlining_stack.is_empty()
+            && let StatementKind::VarDecl { declarators, .. }
+            | StatementKind::ParamDecl { declarators, .. } = &stmt.kind
         {
             if declarators.iter().any(|d| {
                 self.signal_name_to_id.contains_key(d.name.name.as_str())
@@ -1152,7 +1158,14 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     let rctx = self.assign_rhs_ctx(lvalue, width);
                     self.pattern_ctx = self.lvalue_pattern_ctx(lvalue, rvalue);
-                    self.compile_expr(rvalue, rctx)
+                    let saved_impure = std::mem::replace(
+                        &mut self.impure_inline_ok,
+                        matches!(lvalue.kind, ExprKind::Ident(_))
+                            && Self::calls_evaluated_once(rvalue),
+                    );
+                    let v = self.compile_expr(rvalue, rctx);
+                    self.impure_inline_ok = saved_impure;
+                    v
                 };
                 self.pattern_ctx = None;
                 if let Some(val_reg) = compiled {
@@ -1385,7 +1398,13 @@ impl<'a> BytecodeCompiler<'a> {
                 if super::super::simulator::Simulator::cond_uses_pattern_match(condition) {
                     return false;
                 }
-                if let Some(cond_reg) = self.compile_expr(condition, 0) {
+                let saved_impure = std::mem::replace(
+                    &mut self.impure_inline_ok,
+                    Self::calls_evaluated_once(condition),
+                );
+                let cond = self.compile_expr(condition, 0);
+                self.impure_inline_ok = saved_impure;
+                if let Some(cond_reg) = cond {
                     let branch_idx = self.insns.len();
                     self.emit(Insn::BranchIfFalse(cond_reg, 0)); // placeholder target
                     if !self.compile_stmt(then_stmt) {

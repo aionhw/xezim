@@ -2737,7 +2737,9 @@ impl<'a> BytecodeCompiler<'a> {
         if let ExprKind::Ident(hier) = &lhs.kind {
             if let Some((dst, w)) = self.local_var_reg_of(hier) {
                 let name = &hier.path[0].name.name;
-                if self.process_local_names.contains(name) {
+                // Inside an inlined body every register-backed name is the
+                // body's own (the caller's locals are set aside on entry).
+                if self.inlining_stack.is_empty() && self.process_local_names.contains(name) {
                     self.bail("blocking_process_local");
                     return false;
                 }

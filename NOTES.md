@@ -397,6 +397,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   §20.8.2). Each such call ran on the interpreter: an event-driven model
   whose block calls such a task, a real function and an inout function per
   wake (`bench/timed/t3_real_task_calls.sv`) runs in 26x fewer instructions.
+- Inline a task whose locals are named like a module variable, a variable
+  of another module or the calling block's own locals; the body is its own
+  scope (§13.4, §6.21). Inline a function that writes module variables or
+  calls a task where its call runs exactly once (an `if` condition, the
+  right-hand side of an assignment to a variable), outside comb blocks
+  (§13.4, §11.4.7). Each such call ran on the interpreter: a generated loop
+  filter driven by a recorded charge-pump current runs in about 18x fewer
+  simulation instructions.
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).

@@ -2029,12 +2029,54 @@ impl<'a> BytecodeCompiler<'a> {
         // the value may then depend on module state, and the CA dependency
         // machinery follows callee reads, so re-evaluation still triggers).
         // Writes to module state stay disqualifying either way.
-        if !fn_pure(self) {
+        // §13.4: a function with effects (module writes, task calls,
+        // system tasks) inlines where its call runs exactly once
+        // (`impure_inline_ok`), outside comb blocks and method bodies (which
+        // delegate such calls), when its free names resolve unambiguously.
+        let impure_inline = !fn_pure(self);
+        if impure_inline
+            && !(self.impure_inline_ok
+                && !self.comb_block
+                && !self.method_mode
+                && self.callee_ext_reads_ok(&name))
+        {
             if std::env::var_os("XEZIM_PROBE_INLINE").is_some() {
                 eprintln!("[INLINE-FAIL] fn {} reason=impure", name);
             }
             self.bail("Expr_Call_impure");
             return None;
+        }
+        // §6.21, §13.3.1: as for an inlined task, a static subroutine's
+        // variables -- its locals, output formals and result -- keep their
+        // values between calls, and an inline gives each call fresh
+        // registers. Decline when one can carry a value to the next call.
+        // Only plain integral and real variables: a class handle, string,
+        // struct or typedef local or formal (`A t = new(v);`) needs the
+        // interpreter's typed frame, which the pure-call inliner does not
+        // rebuild for a body with effects.
+        if impure_inline && !Self::impure_inline_types_ok(&fd) {
+            self.bail("Expr_Call_impure_types");
+            return None;
+        }
+        if impure_inline {
+            let auto = matches!(fd.lifetime, Some(crate::ast::types::Lifetime::Automatic));
+            let leaf = name.rsplit(['.', ':']).next().unwrap_or(name.as_str());
+            let carries = |n: &str, dt: &crate::ast::types::DataType| {
+                Self::static_local_carries(n, Some(dt), &fd.items)
+            };
+            if (!auto
+                && (fd.ports.iter().any(|p| {
+                    !matches!(p.direction, PortDirection::Input)
+                        && carries(&p.name.name, &p.data_type)
+                }) || carries(leaf, &fd.return_type)
+                    || carries(&name, &fd.return_type)
+                    || (fd.items.iter().any(Self::stmt_declares)
+                        && Self::stmts_carry_static(&fd.items))))
+                || Self::body_has_carried_static(&fd.items, auto)
+            {
+                self.bail("Expr_Call_static_carry");
+                return None;
+            }
         }
         // §13.5.2 (#1867): an inlined callee holds its `ref` formals in
         // registers and writes them back on return, which is copy-in/copy-out.
@@ -2460,7 +2502,10 @@ impl<'a> BytecodeCompiler<'a> {
         // will not compile, the whole inline has to fail so the caller uses
         // the ordinary (correct) call path.
         let saved_fallback = self.allow_ast_fallback;
-        self.allow_ast_fallback = false;
+        // A function inlined for its effects (above) takes statement
+        // fallbacks as an inlined task does: each carries the registers it
+        // names (`fb_carry`) or fails the inline.
+        self.allow_ast_fallback = impure_inline && saved_fallback;
         let saved_ret = self.inline_ret;
         let saved_ret_jumps = std::mem::take(&mut self.inline_ret_jumps);
         // §12.8: break/continue belong to loops in this subroutine, never
@@ -3237,6 +3282,14 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     fn compile_pure_body(&mut self, items: &[Statement]) -> bool {
+        // The body's own statements decide where its calls may inline.
+        let saved_impure = std::mem::replace(&mut self.impure_inline_ok, false);
+        let ok = self.compile_pure_body_items(items);
+        self.impure_inline_ok = saved_impure;
+        ok
+    }
+
+    fn compile_pure_body_items(&mut self, items: &[Statement]) -> bool {
         for st in items {
             match &st.kind {
                 StatementKind::VarDecl {
@@ -3301,6 +3354,85 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         true
+    }
+
+    /// The result, formals and every local of `fd` are plain integral
+    /// vectors or atoms, `bit`/`logic` scalars, or reals (see the
+    /// effectful-inline admission in `compile_pure_call`).
+    fn impure_inline_types_ok(fd: &FunctionDeclaration) -> bool {
+        use crate::ast::types::DataType as DT;
+        fn plain(dt: &DT) -> bool {
+            matches!(
+                dt,
+                DT::IntegerVector { .. } | DT::IntegerAtom { .. } | DT::Real { .. } | DT::Implicit { .. }
+            )
+        }
+        fn stmt_ok(st: &Statement) -> bool {
+            match &st.kind {
+                StatementKind::VarDecl {
+                    data_type,
+                    declarators,
+                    ..
+                } => plain(data_type) && declarators.iter().all(|d| d.dimensions.is_empty()),
+                StatementKind::ParamDecl { .. } => true,
+                StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                    stmts.iter().all(stmt_ok)
+                }
+                StatementKind::If {
+                    then_stmt,
+                    else_stmt,
+                    ..
+                } => stmt_ok(then_stmt) && else_stmt.as_ref().is_none_or(|e| stmt_ok(e)),
+                StatementKind::Case { items, .. } => items.iter().all(|it| stmt_ok(&it.stmt)),
+                StatementKind::For { init, body, .. } => {
+                    init.iter().all(|fi| match fi {
+                        ForInit::VarDecl { data_type, .. } => plain(data_type),
+                        ForInit::Assign { .. } => true,
+                    }) && stmt_ok(body)
+                }
+                StatementKind::Foreach { body, .. }
+                | StatementKind::While { body, .. }
+                | StatementKind::DoWhile { body, .. }
+                | StatementKind::Repeat { body, .. }
+                | StatementKind::Forever { body } => stmt_ok(body),
+                _ => true,
+            }
+        }
+        (plain(&fd.return_type) || matches!(fd.return_type, DT::Void(_)))
+            && fd
+                .ports
+                .iter()
+                .all(|p| plain(&p.data_type) && p.dimensions.is_empty())
+            && fd.items.iter().all(stmt_ok)
+    }
+
+    /// §11.3, §11.4.7, §11.4.11: every call in `e` is evaluated exactly once
+    /// and in left-to-right order when `e` runs: none sits in an arm of a
+    /// conditional (a condition with x/z evaluates both arms) or in a system
+    /// call's arguments. The right operand of `&&`, `||` and `->` qualifies:
+    /// it is lowered once, under the left operand's branch.
+    pub(super) fn calls_evaluated_once(e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Call(c) => c.args.iter().all(Self::calls_evaluated_once),
+            ExprKind::Paren(x) => Self::calls_evaluated_once(x),
+            ExprKind::Unary { operand, .. } => Self::calls_evaluated_once(operand),
+            ExprKind::Binary { left, right, .. } => {
+                Self::calls_evaluated_once(left) && Self::calls_evaluated_once(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                Self::calls_evaluated_once(condition)
+                    && !Self::expr_has_effect(then_expr)
+                    && !Self::expr_has_effect(else_expr)
+            }
+            ExprKind::Index { expr, index } => {
+                Self::calls_evaluated_once(expr) && Self::calls_evaluated_once(index)
+            }
+            _ => !Self::expr_has_effect(e),
+        }
     }
 
     pub(super) fn try_inline_task(&mut self, task_name: &str) -> bool {
