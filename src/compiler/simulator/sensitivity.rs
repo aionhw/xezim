@@ -4255,6 +4255,67 @@ impl Simulator {
         }
     }
 
+    /// §9.4.2: a bit or part select a class method waits on whose base is a
+    /// design signal or a clockvar rather than data of an object, with the
+    /// base as one flat path. `None` for any other event expression.
+    fn method_signal_select(&self, e: &Expression) -> Option<Expression> {
+        let kind = match &e.kind {
+            ExprKind::Paren(x) => ExprKind::Paren(Box::new(self.method_signal_select(x)?)),
+            ExprKind::Index { expr, index } => ExprKind::Index {
+                expr: Box::new(self.method_select_base(expr)?),
+                index: index.clone(),
+            },
+            ExprKind::RangeSelect(r) => {
+                let mut r = r.clone();
+                r.expr = Box::new(self.method_select_base(&r.expr)?);
+                ExprKind::RangeSelect(r)
+            }
+            _ => return None,
+        };
+        Some(Expression::new(kind, e.span))
+    }
+
+    fn method_select_base(&self, e: &Expression) -> Option<Expression> {
+        if matches!(
+            e.kind,
+            ExprKind::Paren(_) | ExprKind::Index { .. } | ExprKind::RangeSelect(_)
+        ) {
+            return self.method_signal_select(e);
+        }
+        let flat = Self::member_chain_as_flat_ident_for_sens(e).unwrap_or_else(|| e.clone());
+        let ExprKind::Ident(h) = &flat.kind else {
+            return None;
+        };
+        if h.path.iter().any(|s| !s.selects.is_empty()) {
+            return None;
+        }
+        let segs: Vec<&str> = h.path.iter().map(|s| s.name.name.as_str()).collect();
+        // A rooted path is a resolved virtual interface (`vif_rebase_expr`).
+        if h.root.is_none()
+            && (self.this_prop_names_receiver(segs[0])
+                || self.local_stack.last().is_some_and(|l| l.contains_key(segs[0])))
+        {
+            return None;
+        }
+        let known = |name: &str| self.signal_name_to_id.contains_key(name);
+        let names_signal = if segs.len() == 1 {
+            known(&self.resolve_hier_name(h))
+        } else {
+            known(&segs.join("."))
+                || self.clocking_member_split(&segs).is_some()
+                || self
+                    .resolve_clocking_key(&segs[..segs.len() - 1])
+                    .is_some_and(|cb| {
+                        known(&Self::clocking_mirror_name(
+                            &self.module,
+                            &cb,
+                            segs[segs.len() - 1],
+                        ))
+                    })
+        };
+        names_signal.then_some(flat)
+    }
+
     pub(super) fn event_is_class_scoped_static(&self, e: &Expression) -> bool {
         let e = Self::peel_parens(e);
         match &e.kind {
@@ -4990,8 +5051,30 @@ impl Simulator {
                     // Not inside a class method: there the operands are
                     // reached through handles (`vif.data[0]`), which only
                     // the waiting process can evaluate.
+                    let in_method = self.this_stack.last().copied().flatten().is_some();
+                    // §25.9, §14.13: except a select of a design signal or a
+                    // clockvar the path names outright, once the virtual
+                    // interface is resolved (`vif.cb.v[3]` is `bus.cb.v[3]`).
+                    let ee_sel;
+                    let mut method_select = false;
+                    let ee = match in_method
+                        .then(|| self.method_signal_select(&ee.expr))
+                        .flatten()
+                    {
+                        Some(expr) => {
+                            method_select = true;
+                            ee_sel = crate::ast::stmt::EventExpr {
+                                edge: ee.edge,
+                                expr,
+                                iff: ee.iff.clone(),
+                                span: ee.span,
+                            };
+                            &ee_sel
+                        }
+                        None => ee,
+                    };
                     let selects = Self::event_expr_needs_value_wait(&ee.expr)
-                        && self.this_stack.last().copied().flatten().is_none()
+                        && !in_method
                         && !self.event_member_of_class_handle(&ee.expr);
                     let value_expr = Self::peel_parens(&ee.expr);
                     let expand_structs = selects && !self.unpacked_struct_sens.is_empty();
@@ -5069,7 +5152,7 @@ impl Simulator {
                                 if self.signal_name_to_id.contains_key(hidden.as_str()) {
                                     out.push(Sensitivity {
                                         signal_name: hidden,
-                                        edge: EdgeKind::AnyEdge,
+                                        edge,
                                         iff: iff.clone(),
                                         value_of: None,
                                     });
@@ -5158,6 +5241,7 @@ impl Simulator {
                     // term expression so the wake path can compare against
                     // the armed value (guard_prev).
                     if selects
+                        || method_select
                         || matches!(
                             &value_expr.kind,
                             ExprKind::Call(_)
@@ -5255,7 +5339,7 @@ impl Simulator {
                                     if self.signal_name_to_id.contains_key(hidden.as_str()) {
                                         out.push(Sensitivity {
                                             signal_name: hidden,
-                                            edge: EdgeKind::AnyEdge,
+                                            edge,
                                             iff: iff.clone(),
                                             value_of: None,
                                         });
@@ -5815,7 +5899,9 @@ impl Simulator {
         // the scope they resolve in, and watch each unpacked-array cell they
         // select as its index stands now.
         let value_ctx = if resolved.iter().any(|s| s.value_of.is_some()) {
-            if self.local_stack.last().is_some_and(|m| !m.is_empty()) {
+            if self.local_stack.last().is_some_and(|m| !m.is_empty())
+                || self.this_stack.last().copied().flatten().is_some()
+            {
                 self.freeze_value_terms(&mut resolved);
             }
             let cells = resolved.iter().any(|s| {
@@ -5930,8 +6016,12 @@ impl Simulator {
                 Some((_, f)) => f.clone(),
                 None => {
                     let e = t.value_of.as_ref().unwrap();
-                    let f = if self.expr_reads_frame_local(e) {
+                    let in_index = self.select_index_needs_method(e);
+                    let f = if in_index || self.expr_reads_frame_local(e) {
                         let mut c = (**e).clone();
+                        if in_index {
+                            self.freeze_method_indices(&mut c);
+                        }
                         self.freeze_frame_locals(&mut c);
                         Some(Rc::new(c))
                     } else {
@@ -5989,22 +6079,101 @@ impl Simulator {
         }
     }
 
+    /// Replace `e` by a literal of its current value.
+    fn freeze_to_literal(&mut self, e: &mut Expression) {
+        let v = self.eval_expr(e);
+        let lit = if v.is_real {
+            NumberLiteral::Real(v.to_f64())
+        } else {
+            NumberLiteral::Integer {
+                size: Some(v.width.max(1)),
+                signed: v.is_signed,
+                base: NumberBase::Binary,
+                value: v.to_bin(),
+                cached_val: crate::ast::cache::LiteralCache::new(None),
+            }
+        };
+        *e = Expression::new(ExprKind::Number(Box::new(lit)), e.span);
+    }
+
+    /// In a class method, does a select in `e` have an index that only the
+    /// waiting process can evaluate (`v[idx]`, `v[cfg.idx]`)?
+    fn select_index_needs_method(&self, e: &Expression) -> bool {
+        self.this_stack.last().copied().flatten().is_some()
+            && match &e.kind {
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                    self.select_index_needs_method(x)
+                }
+                ExprKind::Index { expr, index } => {
+                    !self.reads_design_only(index) || self.select_index_needs_method(expr)
+                }
+                ExprKind::RangeSelect(r) => {
+                    !self.reads_design_only(&r.left)
+                        || !self.reads_design_only(&r.right)
+                        || self.select_index_needs_method(&r.expr)
+                }
+                ExprKind::Binary { left, right, .. } => {
+                    self.select_index_needs_method(left) || self.select_index_needs_method(right)
+                }
+                _ => false,
+            }
+    }
+
+    /// Is an index expression made of literals and design signals alone?
+    fn reads_design_only(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Number(_) => true,
+            ExprKind::Ident(h) => {
+                let head = h.path[0].name.name.as_str();
+                self.local_stack.last().is_none_or(|l| !l.contains_key(head))
+                    && !self.this_prop_names_receiver(head)
+                    && self
+                        .signal_name_to_id
+                        .contains_key(self.resolve_hier_name(h).as_ref())
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => self.reads_design_only(x),
+            ExprKind::Binary { left, right, .. } => {
+                self.reads_design_only(left) && self.reads_design_only(right)
+            }
+            _ => false,
+        }
+    }
+
+    /// §9.4.2: as `freeze_frame_locals` does for a local, replace an index
+    /// that reads the object (`vif.v[idx]`) by its value now: the drain has
+    /// no `this`.
+    fn freeze_method_indices(&mut self, e: &mut Expression) {
+        match &mut e.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.freeze_method_indices(x)
+            }
+            ExprKind::Index { expr, index } => {
+                self.freeze_method_index(index);
+                self.freeze_method_indices(expr);
+            }
+            ExprKind::RangeSelect(r) => {
+                self.freeze_method_index(&mut r.left);
+                self.freeze_method_index(&mut r.right);
+                self.freeze_method_indices(&mut r.expr);
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.freeze_method_indices(left);
+                self.freeze_method_indices(right);
+            }
+            _ => {}
+        }
+    }
+
+    fn freeze_method_index(&mut self, index: &mut Expression) {
+        if !self.reads_design_only(index) {
+            self.freeze_to_literal(index);
+        }
+    }
+
     pub(super) fn freeze_frame_locals(&mut self, e: &mut Expression) {
         if let ExprKind::Ident(h) = &e.kind {
             if self.frame_bound_bare_name(h).is_some() {
-                let v = self.eval_expr(e);
-                let lit = if v.is_real {
-                    NumberLiteral::Real(v.to_f64())
-                } else {
-                    NumberLiteral::Integer {
-                        size: Some(v.width.max(1)),
-                        signed: v.is_signed,
-                        base: NumberBase::Binary,
-                        value: v.to_bin(),
-                        cached_val: crate::ast::cache::LiteralCache::new(None),
-                    }
-                };
-                *e = Expression::new(ExprKind::Number(Box::new(lit)), e.span);
+                self.freeze_to_literal(e);
             }
             return;
         }
