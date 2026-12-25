@@ -15,6 +15,7 @@ architecture test of nested_record_drivers is
   end record;
   signal hw : bundle;
   signal input : std_logic_vector(7 downto 0) := x"A5";
+  signal mask : std_logic_vector(0 to 7) := (others => 'Z');
   signal enable : std_logic := '0';
   function low(x : std_logic_vector(7 downto 0)) return std_logic_vector is
   begin
@@ -24,6 +25,8 @@ begin
   hw.other <= '1';
   hw.arr(3).flag <= enable;
   hw.arr(3).data <= input;
+  -- Resolution is per scalar, even when one driver updates the whole field.
+  hw.arr(3).data <= mask;
   hw.arr(2).flag <= '1';
   hw.arr(2).data <= x"3C";
   process
@@ -38,6 +41,13 @@ begin
     assert hw.arr(3).data = x"67" and hw.arr(3).flag = '1' severity failure;
     assert hw.arr(2).data = x"3C" and hw.arr(2).flag = '1' severity failure;
     assert hw.other = '1' severity failure;
+    mask <= "1ZZZZZZ0";
+    wait for 1 ns;
+    assert hw.arr(3).data = "X110011X" severity failure;
+    assert hw.arr(2).data = x"3C" severity failure;
+    mask <= (others => 'Z');
+    wait for 1 ns;
+    assert hw.arr(3).data = x"67" severity failure;
     report "PASS";
     wait;
   end process;

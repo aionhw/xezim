@@ -713,3 +713,8 @@ fn clock_enable_edges() {
 fn nested_record_drivers() {
     check("nested_record_drivers");
 }
+
+#[test]
+fn nested_record_activity() {
+    check("nested_record_activity");
+}
