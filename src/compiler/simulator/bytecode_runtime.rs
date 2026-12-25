@@ -4755,7 +4755,7 @@ impl Simulator {
                     } else if src.is_real {
                         Self::real_to_int(src.to_f64(), self.signal_widths[id])
                     } else {
-                        src.clone()
+                        self.two_state_fit(id, src.clone())
                     };
                     if self.signal_table[id] != val {
                         if !self.delayed_update_pending_is(id, &val) {
@@ -4783,7 +4783,7 @@ impl Simulator {
                     } else if src.is_real {
                         Self::real_to_int(src.to_f64(), self.signal_widths[id])
                     } else {
-                        src.clone()
+                        self.two_state_fit(id, src.clone())
                     };
                     if self.signal_table[id] != val {
                         if !self.delayed_update_pending_is(id, &val) {

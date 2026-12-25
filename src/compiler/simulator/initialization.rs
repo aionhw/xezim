@@ -6221,6 +6221,8 @@ impl Simulator {
             fork_block_children: HashMap::default(),
             warned_assoc_index: HashSet::default(),
             warned_delay_spikes: HashSet::default(),
+            warned_unplaced_delays: Default::default(),
+            delayed_target_bits: Default::default(),
             warned_uncovered_patterns: HashSet::default(),
             cg_with_checked: HashSet::default(),
             packed_plan_cache: HashMap::default(),

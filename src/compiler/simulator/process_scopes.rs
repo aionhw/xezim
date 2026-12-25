@@ -5781,6 +5781,17 @@ impl Simulator {
         }
     }
 
+    /// §6.11.2: `v` as 2-state signal `id` holds it, its x and z bits 0;
+    /// `v` itself for any other signal.
+    #[inline]
+    pub(super) fn two_state_fit(&self, id: usize, v: Value) -> Value {
+        if v.has_xz() && self.signal_two_state.get(id).copied().unwrap_or(false) {
+            v.to_two_state()
+        } else {
+            v
+        }
+    }
+
     /// §10.7 implicit-conversion fit: coerce `val` to the type of signal `id`
     /// (real target, 2-state X/Z drop, sign/X-Z-aware width padding, signedness)
     /// exactly as an assignment / continuous-assign RHS is converted to its LHS.
@@ -5999,38 +6010,59 @@ impl Simulator {
         let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
         let mut applied = false;
         let mut from = 0;
-        while let Some((_, id, mut val, mask)) =
-            self.delayed_updates.take_due(&mut from, self.time)
-        {
-            // §23.3.3: before the merge and the compare (see `note_port_store`).
-            if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
-                self.note_port_store(id, 0, &val, mask.as_ref());
-            }
-            if let Some(mask) = mask {
-                // Merge at maturity, not when the driver first schedules.
-                // Other bits may have changed in the intervening time.
-                for bit in 0..val.width as usize {
-                    if mask.get_bit_code(bit) != 1 {
-                        val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
-                    }
-                }
-            }
-            // The committed value carries the TARGET's signedness — a
-            // delayed NBA of a signed 32-bit literal into a plain
-            // `reg [3:0]` must not read back signed (-7 for 4'b1001).
-            val.is_signed = self.signal_signed[id];
-            if self.signal_table[id] != val {
-                write_sig!(self, id, val);
-                self.mark_dirty_id(id);
-                self.table_modified = true;
-                applied = true;
-            }
+        while let Some((_, id, val, mask)) = self.delayed_updates.take_due(&mut from, self.time) {
+            applied |= self.commit_delayed_update(id, val, mask);
         }
         if self.delayed_updates.is_empty() {
             self.delayed_slice_chains = false;
         }
         self.edge_exec_no_writer = was_no_writer;
         applied
+    }
+
+    /// Write one matured delayed update; returns whether the signal changed.
+    fn commit_delayed_update(&mut self, id: usize, mut val: Value, mask: Option<Value>) -> bool {
+        // §23.3.3: before the merge and the compare (see `note_port_store`).
+        if !self.forced_signals.is_empty() && self.forced_signals.contains_key(&id) {
+            self.note_port_store(id, 0, &val, mask.as_ref());
+        }
+        if let Some(mask) = mask {
+            // Merge at maturity, not when the driver first schedules.
+            // Other bits may have changed in the intervening time.
+            for bit in 0..val.width as usize {
+                if mask.get_bit_code(bit) != 1 {
+                    val.set_bit_code(bit, self.signal_table[id].get_bit_code(bit));
+                }
+            }
+        }
+        // §10.6.2: the forced bits of a partly forced net keep their value,
+        // and the others take the update.
+        let partial = if let Some(pf) = self.partial_forces.get(&id) {
+            for (i, b) in pf.bits.iter().enumerate().take(val.width as usize) {
+                if b.is_some() {
+                    val.set_bit_code(i, self.signal_table[id].get_bit_code(i));
+                }
+            }
+            true
+        } else {
+            false
+        };
+        // The committed value carries the TARGET's signedness — a
+        // delayed NBA of a signed 32-bit literal into a plain
+        // `reg [3:0]` must not read back signed (-7 for 4'b1001).
+        val.is_signed = self.signal_signed[id];
+        if self.signal_table[id] == val {
+            return false;
+        }
+        let held = partial.then(|| self.forced_signals.remove(&id)).flatten();
+        write_sig!(self, id, val);
+        if held.is_some() {
+            self.forced_signals
+                .insert(id, self.signal_table[id].clone());
+        }
+        self.mark_dirty_id(id);
+        self.table_modified = true;
+        true
     }
 
     /// §4.4, §30.4: a delayed update already due now (a module path or SDF
@@ -6212,6 +6244,7 @@ impl Simulator {
         delay_target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
     ) {
+        let val = self.two_state_fit(id, val);
         // §30.4 path-delayed net: the module paths pick the delay.
         if let Some(k) = self.module_paths.as_ref().and_then(|mp| mp.table_of(id)) {
             self.schedule_module_path(id, k, val);
@@ -6273,6 +6306,10 @@ impl Simulator {
     /// delays (a bit falling beside a bit rising). An update due at another
     /// time than the net's pending one joins it as a second update instead
     /// of moving it (`schedule_delayed_slice_chain`).
+    ///
+    /// §6.11.2: the bits of a 2-state target take 0 for x and z here, as
+    /// `schedule_delayed_transition` does for a whole value, so every update
+    /// pending for it holds what it commits, whichever way the slice came.
     pub(super) fn schedule_delayed_slice(
         &mut self,
         id: usize,
@@ -6281,6 +6318,14 @@ impl Simulator {
         sel_val: &Value,
         delay: u64,
     ) {
+        let two_state;
+        let sel_val = if self.signal_two_state.get(id).copied().unwrap_or(false) && sel_val.has_xz()
+        {
+            two_state = sel_val.to_two_state();
+            &two_state
+        } else {
+            sel_val
+        };
         let target = self.time + delay;
         let first = self.delayed_updates.first_of(id);
         let more = self.delayed_slice_chains && self.delayed_updates.count_of(id) > 1;

@@ -31,6 +31,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   subroutine keeps its entry when the key does not fit in 64 bits, such as a
   string of more than 8 characters (§7.8, §7.8.2). It was lost, so
   `uvm_create_random_seed()` returned 0 on every call (#2657).
+- A delayed continuous assignment (`assign #1 n[1][3:0] = d`) drives a target
+  that is part of an unpacked array element, of an unpacked structure or of a
+  member of either, also in an element of an array of interfaces or modules
+  (§7.2.1, §7.4, §10.3.3, §23.3.2). It left the target at its initial value.
+- A delayed continuous assignment to a 2-state target stores 0 for an x or z
+  bit, as an undelayed one does (§6.11.2, §10.7).
+- With some bits of a net forced, the other bits follow the net's delayed
+  drivers (§10.3.3, §10.6.2). They kept their value until the release (#2565).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
