@@ -3339,6 +3339,9 @@ impl Simulator {
                     let i = regs[op.idx as usize] as i64;
                     if i >= op.lo && i <= op.hi {
                         let eid = op.first + (i - op.lo) as usize;
+                        if op.journal {
+                            self.ts_journal_save(eid);
+                        }
                         let v = regs[op.s as usize] & op.mask;
                         self.ts_store(eid, v, op.mask);
                     }
@@ -3408,6 +3411,9 @@ impl Simulator {
                     let i = regs[op.idx as usize] as i64;
                     if i >= op.lo && i <= op.hi {
                         let eid = op.first + (i - op.lo) as usize;
+                        if op.journal {
+                            self.ts_journal_save(eid);
+                        }
                         self.ts_store_real(eid, regs[op.s as usize]);
                     }
                 }
@@ -4359,6 +4365,9 @@ impl Simulator {
                         let i = r!(op.idx) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             let v = r!(op.s) & op.mask;
                             self.ts_store(eid, v, op.mask);
                         }
@@ -4413,6 +4422,9 @@ impl Simulator {
                         let i = r!(op.idx) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             self.ts_store_real(eid, r!(op.s));
                         }
                     }
@@ -4781,6 +4793,15 @@ impl Simulator {
                 mask: Some(nba_mask),
             });
         }
+    }
+
+    /// A journaled element store (`TsElemOp::journal`): save the element
+    /// it is about to overwrite, as `TsInsn::SaveSig` would. Out of line,
+    /// so the executor loops keep their register allocation.
+    #[inline(never)]
+    pub(crate) fn ts_journal_save(&mut self, eid: usize) {
+        let (v, x) = self.signal_table[eid].raw_bits();
+        self.ts_save_list.push((eid as u32, v, x));
     }
 
     pub(super) fn ts_restore_saved(&mut self, base: usize) {
@@ -6413,6 +6434,9 @@ impl Simulator {
                         let i = (*rp.add(op.idx as usize)) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             let v = (*rp.add(op.s as usize)) & op.mask;
                             self.ts_store(eid, v, op.mask);
                         }
@@ -6468,6 +6492,9 @@ impl Simulator {
                         let i = (*rp.add(op.idx as usize)) as i64;
                         if i >= op.lo && i <= op.hi {
                             let eid = op.first + (i - op.lo) as usize;
+                            if op.journal {
+                                self.ts_journal_save(eid);
+                            }
                             self.ts_store_real(eid, *rp.add(op.s as usize));
                         }
                     }

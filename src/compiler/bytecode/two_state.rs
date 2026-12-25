@@ -44,6 +44,11 @@ pub struct TsElemOp {
     pub mask: u64,
     #[serde(default)]
     pub two_state: bool,
+    /// A store that first saves the element it overwrites (the array's
+    /// read-after-write hazard is journaled, see `ts_raw_hazard`), so a bail
+    /// can put it back.
+    #[serde(default)]
+    pub journal: bool,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -1701,12 +1706,15 @@ pub fn ts_last_gate() -> &'static str {
 /// recorded (union), and a later blocking store of a recorded signal is the
 /// hazard. Non-blocking assignments queue and never touch the table.
 /// Returns the signals whose read-after-write makes a re-run inexact
-/// (`Ok(empty)` = none), or `Err` when a hazard sits on an array or the
-/// dataflow did not converge — those blocks cannot be saved and restored.
+/// (`sigs`, saved at the top of the stream), the arrays too large to save
+/// that way (`journal`: each store into one saves the element it is about
+/// to overwrite), or `Err` when a hazard cannot be saved either way or the
+/// dataflow did not converge.
 fn ts_raw_hazard(
     insns: &[Insn],
     array_first_id: &HashMap<Arc<str>, (usize, i64, i64)>,
-) -> Result<Vec<u32>, ()> {
+    signal_widths: &[u32],
+) -> Result<TsHazards, ()> {
     #[derive(PartialEq, Eq, Hash, Clone)]
     enum Base {
         Sig(u32),
@@ -1764,6 +1772,29 @@ fn ts_raw_hazard(
     let mut loads_ix: HashMap<AccKey, usize> = HashMap::default();
     let mut stores_ix: HashMap<AccKey, usize> = HashMap::default();
     let rng = |a: u32, b: u32| -> (u32, u32) { (a.min(b), a.max(b)) };
+    // §7.4: the lowering's copy folds a constant-index element store into a
+    // store on the element signal. A read of the same array at a run-time
+    // index may see that element, so such a store also counts as a store
+    // into the array (one that protects no later read).
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for insn in insns {
+        if let Insn::LoadArrayElem(d) = insn {
+            let t = match d.array.as_ref() {
+                ArrayOperand::Dense { first_id, lo, hi, .. } => Some((*first_id, *lo, *hi)),
+                ArrayOperand::Named(name) => array_first_id.get(name.as_str()).copied(),
+            };
+            if let Some((f, lo, hi)) = t {
+                let len = (hi - lo).unsigned_abs() as usize + 1;
+                if !spans.contains(&(f, len)) {
+                    spans.push((f, len));
+                }
+            }
+        }
+    }
+    let span_of = |sig: u32| -> Option<usize> {
+        let s = sig as usize;
+        spans.iter().find(|&&(f, len)| s >= f && s < f + len).map(|&(f, _)| f)
+    };
     for (i, insn) in insns.iter().enumerate() {
         let mut ld = |base: Base, r: (u32, u32)| {
             reads[i].push(intern(
@@ -1850,12 +1881,22 @@ fn ts_raw_hazard(
             }),
             _ => None,
         };
+        // A folded element store (see `spans`) stores into its array.
+        let st = match st {
+            Some(Acc { base: Base::Sig(sg), .. }) if span_of(sg).is_some() => Some(Acc {
+                base: Base::Arr(span_of(sg).unwrap_or_default()),
+                lo: 0,
+                hi: u32::MAX,
+                protects: false,
+            }),
+            other => other,
+        };
         if let Some(a) = st {
             writes[i] = Some(intern(&mut stores, &mut stores_ix, a));
         }
     }
     if stores.is_empty() || loads.is_empty() {
-        return Ok(Vec::new());
+        return Ok(TsHazards::default());
     }
     let (nl, ns) = (loads.len(), stores.len());
     if nl > 4096 || ns > 4096 {
@@ -1985,8 +2026,15 @@ fn ts_raw_hazard(
         }
     }
     // Expand array hazards to their elements (each saved and restored like
-    // a signal), for small dense arrays of unpacked cells.
+    // a signal), for small dense arrays of unpacked cells. An array past
+    // that budget is journaled instead: each store into it saves the
+    // element it overwrites, so the cost follows the stores the run makes,
+    // not the array's size (a bank of state variables updated in a loop).
     let mut n_elems = 0usize;
+    let mut journal: Vec<(usize, usize)> = Vec::new();
+    let has_wait = insns
+        .iter()
+        .any(|i| matches!(i, Insn::WaitEdge(..) | Insn::WaitDelayReg(..)));
     for first in arr_hazards {
         let span = insns.iter().find_map(|insn| {
             let a = match insn {
@@ -2005,20 +2053,47 @@ fn ts_raw_hazard(
             return Err(());
         };
         let len = (hi - lo) as usize + 1;
-        n_elems += len;
-        if n_elems > TS_ARRAY_HAZARD_MAX
-            || crate::compiler::simulator::is_packed_id(first + len)
+        if crate::compiler::simulator::is_packed_id(first + len)
             || u32::try_from(first + len).is_err()
         {
             return Err(());
         }
+        if n_elems + len > TS_ARRAY_HAZARD_MAX {
+            // A process wait restarts the saves at each resume; journaled
+            // stores are not tied to one, so such a stream keeps the VM.
+            // The journal stores narrow saves only.
+            if has_wait
+                || len > TS_ARRAY_JOURNAL_MAX
+                || first + len > signal_widths.len()
+                || signal_widths[first..first + len]
+                    .iter()
+                    .any(|&w| w == 0 || w > 64)
+            {
+                return Err(());
+            }
+            journal.push((first, len));
+            continue;
+        }
+        n_elems += len;
         for e in first..first + len {
             if !hazards.contains(&(e as u32)) {
                 hazards.push(e as u32);
             }
         }
     }
-    Ok(hazards)
+    Ok(TsHazards { sigs: hazards, journal })
+}
+
+/// `ts_raw_hazard`'s result.
+#[derive(Default)]
+struct TsHazards {
+    /// Read-after-write signals (and small arrays' elements), saved at the
+    /// top of the stream.
+    sigs: Vec<u32>,
+    /// Arrays as (first element id, length) whose every store saves the
+    /// element it overwrites (`TsElemOp::journal`, or a `SaveSig` ahead of
+    /// a constant-index store).
+    journal: Vec<(usize, usize)>,
 }
 
 /// The stream indices control can reach right after `ins` at index `i`
@@ -2089,6 +2164,10 @@ fn ts_real_array(
 
 /// Most array elements a block saves for a bail (`ts_raw_hazard`).
 const TS_ARRAY_HAZARD_MAX: usize = 256;
+
+/// Largest array a block journals (`TsHazards::journal`); `ts_real_array`
+/// takes the same bound.
+const TS_ARRAY_JOURNAL_MAX: usize = 1 << 16;
 
 /// Peephole over a lowered stream: the eight adjacent opcode pairs that a
 /// c906 census put at 17% of all two-state instructions collapse into one
@@ -2883,7 +2962,10 @@ pub fn lower_two_state(
     // restored by the executor on a bail, so the re-run starts from the
     // values the block saw (`failures++` in a check's failing branch, with
     // an x read later in the block, counted twice before this).
-    let hazards = match ts_raw_hazard(insns, array_first_id) {
+    let TsHazards {
+        sigs: hazards,
+        journal,
+    } = match ts_raw_hazard(insns, array_first_id, signal_widths) {
         Ok(h) => h,
         Err(()) => {
             if std::env::var_os("XEZIM_TS_DBG").is_some() {
@@ -3515,6 +3597,58 @@ pub fn lower_two_state(
                 }
             });
         }
+        // A store into a journaled array (see `TsHazards::journal`) saves
+        // the element it overwrites first: a `SaveSig` ahead of a store on
+        // the element signal, or the `journal` flag of a run-time-index
+        // store (set by the arms below from `journal_now`).
+        let mut journal_now = false;
+        if !journal.is_empty() {
+            let in_journal = |e: usize| journal.iter().any(|&(f, len)| e >= f && e < f + len);
+            let arr_first = |a: &ArrayOperand| -> Option<usize> {
+                match a {
+                    ArrayOperand::Dense { first_id, .. } => Some(*first_id),
+                    ArrayOperand::Named(name) => array_first_id.get(name.as_str()).map(|t| t.0),
+                }
+            };
+            match insn {
+                Insn::BlockingAssign(sig, ..)
+                | Insn::BlockingAssignString(sig, _)
+                | Insn::BlockingAssignBitDyn(sig, _, _)
+                    if in_journal(*sig as usize) =>
+                {
+                    out.push(TsInsn::SaveSig { sig: *sig });
+                }
+                Insn::BlockingAssignRange(d) if in_journal(d.signal_id as usize) => {
+                    out.push(TsInsn::SaveSig { sig: d.signal_id });
+                }
+                Insn::BlockingAssignDelayedReg(d) if in_journal(d.signal_id as usize) => {
+                    gate!("journaled array delayed store");
+                }
+                Insn::BlockingAssignDelayed(d) if in_journal(d.signal_id as usize) => {
+                    gate!("journaled array delayed store");
+                }
+                Insn::BlockingAssignDelayedSliceReg(d) if in_journal(d.signal_id as usize) => {
+                    gate!("journaled array delayed store");
+                }
+                Insn::BlockingAssignArray(d) => match arr_first(&d.array) {
+                    Some(f) if journal.iter().any(|&(jf, _)| jf == f) => journal_now = true,
+                    Some(_) => {}
+                    None => gate!("journaled array store shape"),
+                },
+                Insn::BlockingAssignArrayRange(d) => match arr_first(&d.array) {
+                    Some(f) if !journal.iter().any(|&(jf, _)| jf == f) => {}
+                    _ => gate!("journaled array store shape"),
+                },
+                // A statement the interpreter runs (a fallback, a task
+                // called for its effects, an assertion's action) may store
+                // into the array without saving the element.
+                Insn::StmtFallback(..)
+                | Insn::EvalExprFallback(..)
+                | Insn::AssertImm(..)
+                | Insn::InitLocalColl(..) => gate!("journaled array and a fallback"),
+                _ => {}
+            }
+        }
         // §6.12 reals. The four-state VM types each value at run time
         // (`Value::is_real`); the lowering knows statically which registers
         // hold a real (`rr`), so every instruction that reads one, defines
@@ -4051,6 +4185,7 @@ pub fn lower_two_state(
                             w: 64,
                             mask: 0,
                             two_state: false,
+                            journal: false,
                         })));
                         continue;
                     };
@@ -4122,6 +4257,9 @@ pub fn lower_two_state(
                         if ki >= lo && ki <= hi {
                             let eid = (first + (ki - lo) as usize) as u32;
                             stored.push(eid);
+                            if journal_now {
+                                out.push(TsInsn::SaveSig { sig: eid });
+                            }
                             out.push(TsInsn::FStore { sig: eid, s: src });
                         }
                     } else {
@@ -4135,6 +4273,7 @@ pub fn lower_two_state(
                             w: 64,
                             mask: 0,
                             two_state: false,
+                            journal: journal_now,
                         })));
                     }
                 }
@@ -6570,6 +6709,7 @@ pub fn lower_two_state(
                     w: ew,
                     mask: 0,
                     two_state: array.elem_two_state(),
+                    journal: false,
                 });
                 out.push(if wide {
                     TsInsn::WElemLoad(op)
@@ -6617,6 +6757,7 @@ pub fn lower_two_state(
                             w: *w,
                             mask: 0,
                             two_state: false,
+                            journal: false,
                         })));
                     }
                     continue;
@@ -6655,6 +6796,7 @@ pub fn lower_two_state(
                         w: *w,
                         mask: ts_mask(*w),
                         two_state: false,
+                        journal: false,
                     })));
                 }
             }
@@ -6671,7 +6813,7 @@ pub fn lower_two_state(
                     gate!("bare bail at bytecode.rs:16376");
                 }
                 if *w > 64 {
-                    if *w > 512 || vw != *w || elem_signed {
+                    if *w > 512 || vw != *w || elem_signed || journal_now {
                         gate!("wide array store shape");
                     }
                     side_effects = true;
@@ -6697,6 +6839,7 @@ pub fn lower_two_state(
                             w: *w,
                             mask: 0,
                             two_state: false,
+                            journal: false,
                         })));
                     }
                     continue;
@@ -6715,6 +6858,9 @@ pub fn lower_two_state(
                     let ki = k as i64;
                     if ki >= lo && ki <= hi {
                         let eid = first + (ki - lo) as usize;
+                        if journal_now {
+                            out.push(TsInsn::SaveSig { sig: eid as u32 });
+                        }
                         out.push(TsInsn::Store {
                             sig: eid as u32,
                             s: *val_reg as u16,
@@ -6732,6 +6878,7 @@ pub fn lower_two_state(
                         w: *w,
                         mask: ts_mask(*w),
                         two_state: false,
+                        journal: journal_now,
                     })));
                 }
             }

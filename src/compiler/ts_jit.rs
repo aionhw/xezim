@@ -2433,6 +2433,11 @@ pub mod enabled {
                         b.seal_block(st);
                         let eid = b.ins().iadd_imm(i, (op.first as i64) - op.lo);
                         let id = b.ins().ireduce(i32t, eid);
+                        // A journaled store saves the element first, as
+                        // the executor's arm does (`TsElemOp::journal`).
+                        if op.journal && !matches!(insn, T::ElemStoreNba(..)) {
+                            b.ins().call(r_save, &[sim, id]);
+                        }
                         let off = b.ins().imul_imm(eid, std::mem::size_of::<XValue>() as i64);
                         let base = b.ins().iadd(table, off);
                         let kv = arr_slot
