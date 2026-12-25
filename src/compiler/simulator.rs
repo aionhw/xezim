@@ -947,7 +947,8 @@ macro_rules! write_sig {
 // §13.5.2: a function passing its own formal or local to a pure callee's `ref` formal inlines.
 // §20.5: `$rtoi`, `$itor`, `$shortrealtobits` and `$bitstoshortreal` compile to `Insn::RealMath`,
 // and the two-state lowering reads the bit conversions' operands as bits.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T9";
+// §14.13, §7.4: a block that reads an element of an array clocking input depends on its sample.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5TA";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
@@ -1930,6 +1931,13 @@ pub struct Simulator {
     /// slot's edge detection, and the next iteration's snapshot would
     /// otherwise absorb the change and swallow the `@(cb.sig)` event.
     clocking_mirror_dirty: bool,
+    /// Whether a concurrent assertion's or sequence's clock reads the hidden
+    /// sample of a clocking input (`@(posedge cb.a)`): such a site ticks
+    /// after `tick_clocking_blocks`.
+    sva_clocked_by_sample: bool,
+    /// The Observed-region pass under way ticks the sites clocked by a
+    /// clocking input, else all the others.
+    sva_tick_samples: bool,
     /// Set when `tick_clocking_blocks` drove an edge-skew output, or a
     /// concurrent assertion's action block ran, so the caller settles and
     /// runs one more edge pass: the write lands after this slot's edge

@@ -4,6 +4,22 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// An unpacked-array clocking input: its block's key, its name in the block,
+/// the net it samples and its number of unpacked dimensions.
+pub(super) struct ClockingArray {
+    pub(super) cb: String,
+    pub(super) vis: String,
+    pub(super) net: String,
+    pub(super) dims: usize,
+}
+
+impl ClockingArray {
+    /// The hidden sample's name without a select.
+    pub(super) fn sample(&self) -> String {
+        format!("{}{}.{}", CB_SAMPLE_PREFIX, self.cb, self.vis)
+    }
+}
+
 impl Simulator {
     /// §9.4.2, Table 9-2: edges use the clock's least significant bit,
     /// including transitions to and from X/Z. An unqualified event observes
@@ -16,7 +32,7 @@ impl Simulator {
         }
     }
 
-    fn clocking_level(value: &Value) -> u8 {
+    pub(super) fn clocking_level(value: &Value) -> u8 {
         match value.get_bit(0) {
             LogicBit::Zero => 0,
             LogicBit::One => 1,
@@ -316,15 +332,283 @@ impl Simulator {
         range
     }
 
-    /// §14.3: the element signals (`net[i]`, with `i`) of clockvar net `net`
-    /// when it is a one-dimensional unpacked array, which has no signal under
-    /// its own name; `None` for any other net.
-    pub(super) fn clocking_array_elems(&self, net: &str) -> Option<Vec<(i64, String)>> {
+    /// §14.3: the element signals (`net[i]`, with their select `[i]`) of
+    /// clockvar net `net` when it is an unpacked array, which has no signal
+    /// under its own name; `None` for any other net.
+    pub(super) fn clocking_array_elems(&self, net: &str) -> Option<Vec<(String, String)>> {
         if self.signal_name_to_id.contains_key(net) {
             return None;
         }
-        let (lo, hi, _) = self.array_bounds_opt(net)?;
-        Some((lo..=hi).map(|i| (i, format!("{}[{}]", net, i))).collect())
+        let sels = Self::clocking_array_selects(&self.module, net).or_else(|| {
+            let (lo, hi, _) = self.array_bounds_opt(net)?;
+            Some((lo..=hi).map(|i| format!("[{i}]")).collect())
+        })?;
+        Some(
+            sels.into_iter()
+                .map(|s| {
+                    let elem = format!("{net}{s}");
+                    (s, elem)
+                })
+                .collect(),
+        )
+    }
+
+    /// The selects (`[1]`, `[1][0]`) of every element of the fixed unpacked
+    /// array `net`.
+    pub(super) fn clocking_array_selects(
+        module: &ElaboratedModule,
+        net: &str,
+    ) -> Option<Vec<String>> {
+        let dims: Vec<(i64, i64)> = if let Some(&(lo, hi, _)) = module.arrays.get(net) {
+            vec![(lo, hi)]
+        } else if let Some(&(a, b, _)) = module.arrays_2d.get(net) {
+            vec![a, b]
+        } else {
+            module.arrays_nd.get(net)?.0.clone()
+        };
+        let mut out = vec![String::new()];
+        for (lo, hi) in dims {
+            out = out
+                .iter()
+                .flat_map(|s| (lo..=hi).map(move |i| format!("{s}[{i}]")))
+                .collect();
+        }
+        Some(out)
+    }
+
+    /// The hidden sample `net`, the clock or the source of an input of a
+    /// clocking block declared in `scope`, names when it is an input of
+    /// another block (`c1.a`), else `None`.
+    pub(super) fn clocking_net_sample(&self, net: &str, scope: Option<&str>) -> Option<String> {
+        if self.signal_name_to_id.contains_key(net) {
+            return None;
+        }
+        let (block, input) = net.rsplit_once('.')?;
+        let sample = |block: &str| {
+            let decl = self.module.clocking_blocks.get(block)?;
+            decl.signals.iter().find(|s| {
+                !matches!(s.direction, crate::ast::types::PortDirection::Output)
+                    && s.name.name.rsplit('.').next() == Some(input)
+            })?;
+            let mirror = Self::clocking_mirror_name(&self.module, block, input);
+            self.signal_name_to_id
+                .contains_key(mirror.as_str())
+                .then_some(mirror)
+        };
+        sample(block)
+            .or_else(|| {
+                self.scopes_to_instance(scope?)
+                    .find_map(|s| sample(&format!("{s}.{block}")))
+            })
+            .or_else(|| {
+                let segs: Vec<&str> = block.split('.').collect();
+                sample(&Self::rooted_clocking_key(&self.module, &segs)?)
+            })
+    }
+
+    /// The net a clocking signal is bound to (§14.3 renaming included).
+    pub(super) fn clocking_signal_net(sig: &crate::ast::decl::ClockingSignal) -> String {
+        sig.bound_to
+            .as_ref()
+            .and_then(Self::flatten_member_path)
+            .map(|segs| segs.join("."))
+            .unwrap_or_else(|| sig.name.name.clone())
+    }
+
+    /// §14.13: a select chain over an unpacked-array clocking input
+    /// (`cb.v[1]`, `gen[0].cb.v[i][2]`): the input, the chain's indices,
+    /// outermost dimension first, and whether they are the whole chain. A
+    /// part select or a member ends the indices.
+    pub(super) fn clocking_array_chain<'e>(
+        &self,
+        e: &'e Expression,
+    ) -> Option<(ClockingArray, Vec<&'e Expression>, bool)> {
+        if self.clocking_array_leaves.is_empty() {
+            return None;
+        }
+        let mut indices: Vec<&Expression> = Vec::new();
+        let mut exact = true;
+        let mut cur = Self::peel_parens(e);
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, index } => {
+                    indices.push(index);
+                    cur = expr;
+                }
+                ExprKind::RangeSelect(r) => {
+                    indices.clear();
+                    exact = false;
+                    cur = &r.expr;
+                }
+                // A member of a packed structure element (`cb.v[1].x`).
+                ExprKind::MemberAccess(m) if matches!(m.expr.kind, ExprKind::Index { .. }) => {
+                    if Self::clocking_term_segs(cur).is_some_and(|segs| {
+                        let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+                        self.clocking_array_base(&segs).is_some()
+                    }) {
+                        break;
+                    }
+                    indices.clear();
+                    exact = false;
+                    cur = &m.expr;
+                }
+                _ => break,
+            }
+        }
+        indices.reverse();
+        let segs: Vec<String> = match &cur.kind {
+            // The flat spelling, with the selects on the segments. The array
+            // can be followed by a member of its element (`cb.v[1].x`).
+            ExprKind::Ident(h) => {
+                let last = h.path.len() - 1;
+                let at = (1..=last).find(|&k| {
+                    self.clocking_array_leaves.contains(h.path[k].name.name.as_str())
+                        && (k == last || !h.path[k].selects.is_empty())
+                })?;
+                if at < last {
+                    indices.clear();
+                    exact = false;
+                }
+                let mut head: Vec<&Expression> = h.path[at].selects.iter().collect();
+                head.extend(indices);
+                indices = head;
+                let mut segs = Vec::with_capacity(at + 1);
+                for (k, seg) in h.path[..=at].iter().enumerate() {
+                    let mut name = seg.name.name.clone();
+                    if k < at {
+                        for select in &seg.selects {
+                            use std::fmt::Write as _;
+                            let _ = write!(name, "[{}]", Self::try_const_u64(select)?);
+                        }
+                    }
+                    segs.push(name);
+                }
+                segs
+            }
+            _ => Self::flatten_member_path(cur).or_else(|| Self::clocking_term_segs(cur))?,
+        };
+        let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        Some((self.clocking_array_base(&segs)?, indices, exact))
+    }
+
+    fn clocking_array_base(&self, segs: &[&str]) -> Option<ClockingArray> {
+        let (leaf, owner) = segs.split_last()?;
+        if !self.clocking_array_leaves.contains(*leaf) {
+            return None;
+        }
+        let cb = self.resolve_clocking_key(owner)?;
+        let signals = &self.module.clocking_blocks.get(&cb)?.signals;
+        let sig = signals.iter().find(|s| s.name.name == *leaf).or_else(|| {
+            signals
+                .iter()
+                .find(|s| s.name.name.rsplit('.').next() == Some(*leaf))
+        })?;
+        let net = Self::clocking_signal_net(sig);
+        let m = &self.module;
+        let dims = if m.arrays.contains_key(&net) {
+            1
+        } else if m.arrays_2d.contains_key(&net) {
+            2
+        } else {
+            m.arrays_nd.get(&net)?.0.len()
+        };
+        Some(ClockingArray {
+            cb,
+            vis: sig.name.name.clone(),
+            net,
+            dims,
+        })
+    }
+
+    /// Hand `f` every element of an array clocking input among the operands
+    /// of `e`.
+    pub(super) fn clocking_array_operands<'e>(
+        &self,
+        e: &'e Expression,
+        f: &mut impl FnMut(&'e Expression),
+    ) {
+        if self.clocking_array_leaves.is_empty() {
+            return;
+        }
+        if self.clocking_array_chain(e).is_some() {
+            return f(e);
+        }
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.clocking_array_operands(x, f)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.clocking_array_operands(left, f);
+                self.clocking_array_operands(right, f);
+            }
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.clocking_array_operands(condition, f);
+                self.clocking_array_operands(then_expr, f);
+                self.clocking_array_operands(else_expr, f);
+            }
+            ExprKind::Concatenation(parts) => {
+                parts.iter().for_each(|x| self.clocking_array_operands(x, f));
+            }
+            ExprKind::SystemCall(call) => {
+                call.args.iter().for_each(|x| self.clocking_array_operands(x, f));
+            }
+            _ => {}
+        }
+    }
+
+    /// §14.13, §9.4.2: the terms of an event on `e`, an element of an
+    /// unpacked-array clocking input or bits of one, and whether the one term
+    /// is the whole element. The event is on the element's sample, which
+    /// changes at the clocking event only.
+    pub(super) fn clocking_array_event(
+        &self,
+        e: &Expression,
+        edge: EdgeKind,
+        iff: Option<Rc<Expression>>,
+    ) -> Option<(Vec<Sensitivity>, bool)> {
+        let (array, indices, exact) = self.clocking_array_chain(e)?;
+        let base = array.sample();
+        let term = |signal_name: String| Sensitivity {
+            signal_name,
+            edge,
+            iff: iff.clone(),
+            value_of: None,
+        };
+        // Every index constant: the one element, whose own sample carries
+        // the edge unless a further select picks bits of it.
+        if indices.len() >= array.dims
+            && let Some(elem) =
+                indices[..array.dims]
+                    .iter()
+                    .try_fold(base.clone(), |elem, index| {
+                        let i = Self::constant_array_index(index, &self.module)?;
+                        Some(format!("{elem}[{i}]"))
+                    })
+            && self.signal_name_to_id.contains_key(elem.as_str())
+        {
+            return Some((vec![term(elem)], exact && indices.len() == array.dims));
+        }
+        let mut out: Vec<Sensitivity> = Self::clocking_array_selects(&self.module, &array.net)?
+            .into_iter()
+            .map(|sel| term(format!("{base}{sel}")))
+            .collect();
+        for index in indices {
+            if matches!(index.kind, ExprKind::Number(_)) {
+                continue;
+            }
+            let on_index = EventControl::EventExpr(vec![crate::ast::stmt::EventExpr {
+                edge: None,
+                expr: index.clone(),
+                iff: None,
+                span: index.span,
+            }]);
+            for s in self.event_to_sens(&on_index) {
+                if self.signal_name_to_id.contains_key(s.signal_name.as_str()) {
+                    out.push(term(s.signal_name));
+                }
+            }
+        }
+        Some((out, false))
     }
 
     /// The edge and post-edge delay of a §14.3 edge output skew
@@ -652,6 +936,35 @@ impl Simulator {
         }
     }
 
+    /// How many clocking blocks sample before one clocked by `clk` can tick.
+    fn clocking_clock_depth(&self, clk: &str) -> usize {
+        let mut clk = clk;
+        let mut depth = 0;
+        // Blocks that clock each other never tick: stop after each was seen.
+        while depth <= self.clocking_meta.len()
+            && let Some((block, _)) = clk
+                .strip_prefix(CB_SAMPLE_PREFIX)
+                .and_then(|n| n.rsplit_once('.'))
+            && let Some((next, _)) = self.clocking_block_of_sample(block)
+        {
+            depth += 1;
+            clk = next;
+        }
+        depth
+    }
+
+    /// The block whose sample is named `<key>.<input>`: an input of an
+    /// instance's block keeps its path (`i.cb.i.a`).
+    fn clocking_block_of_sample(&self, path: &str) -> Option<&(String, Vec<(String, bool)>)> {
+        let mut key = path;
+        loop {
+            if let Some(meta) = self.clocking_meta.get(key) {
+                return Some(meta);
+            }
+            key = key.rsplit_once('.')?.0;
+        }
+    }
+
     #[inline]
     pub(super) fn tick_clocking_blocks(&mut self) {
         // Idle: the body below would return at once.
@@ -694,6 +1007,14 @@ impl Simulator {
                     }
                 })
                 .collect();
+            // A block whose clock is another block's input ticks after that
+            // block has sampled, in the same time slot.
+            let depths: HashMap<String, usize> = self
+                .clocking_tick_cache
+                .iter()
+                .map(|t| (t.cb.clone(), self.clocking_clock_depth(&t.clk)))
+                .collect();
+            self.clocking_tick_cache.sort_by_key(|t| depths[&t.cb]);
         }
         let mut cache = std::mem::take(&mut self.clocking_tick_cache);
         for ent in cache.iter_mut() {
@@ -844,7 +1165,7 @@ impl Simulator {
                         if !self.clocking_array_leaves.contains(leaf) {
                             self.clocking_array_leaves.insert(leaf.to_string());
                         }
-                        for (idx, e) in elems {
+                        for (sel, e) in elems {
                             let v = if skew == CB_SKEW_1STEP {
                                 self.clocking_preponed.get(&e).cloned()
                             } else if skew == 0 {
@@ -854,7 +1175,7 @@ impl Simulator {
                             }
                             .or_else(|| self.get_signal_value_by_name(&e));
                             if let Some(v) = v {
-                                snap.insert(format!("{}[{}]", vis, idx), v);
+                                snap.insert(format!("{vis}{sel}"), v);
                             }
                         }
                         continue;

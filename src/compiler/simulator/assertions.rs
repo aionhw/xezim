@@ -3753,6 +3753,95 @@ impl Simulator {
         }
     }
 
+    /// §16.13, §14.13: resolve the names of a clock event. A clocking block
+    /// (`@(cb)`) stands for its clocking event, and a clocking input
+    /// (`@(posedge cb.a)`) for its sample, which changes when the block
+    /// samples and not with the net.
+    fn sva_resolve_clock(&mut self, event: &mut EventExpr) {
+        if !self.clocking_meta.is_empty() {
+            if event.edge.is_none()
+                && let Some(segs) = Self::flatten_member_path(&event.expr)
+                && let Some(cb) =
+                    self.resolve_clocking_key(&segs.iter().map(String::as_str).collect::<Vec<_>>())
+                && let Some((clk, _)) = self.clocking_meta.get(&cb)
+            {
+                event.edge = Some(match self.clocking_edge.get(&cb) {
+                    Some(EdgeKind::Negedge) => Edge::Negedge,
+                    Some(EdgeKind::LsbEdge | EdgeKind::AnyEdge) => Edge::Edge,
+                    _ => Edge::Posedge,
+                });
+                event.expr = Self::flat_name_ident(clk.clone(), event.expr.span);
+            }
+            self.sva_sample_clockvars(&mut event.expr);
+            if let Some(guard) = &mut event.iff {
+                self.sva_sample_clockvars(guard);
+            }
+        }
+        self.sva_resolve_signals(&mut event.expr);
+        if let Some(guard) = &mut event.iff {
+            self.sva_resolve_signals(guard);
+        }
+    }
+
+    /// Does one of a site's clocks read a clocking input's sample?
+    fn sva_by_sample<'e>(&self, clocks: impl Iterator<Item = &'e SvaClockEvent>) -> bool {
+        let mut sampled = false;
+        for clock in clocks {
+            Self::walk_operands(&clock.event.expr, &mut |x| {
+                sampled |= match &x.kind {
+                    ExprKind::SystemCall(c) if c.name == SVA_SIG_MARKER => {
+                        Self::sva_signal_marker_id(&c.args)
+                            .is_some_and(|id| self.name_for_id(id).starts_with(CB_SAMPLE_PREFIX))
+                    }
+                    ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                        self.clocking_input_path(x).is_some()
+                    }
+                    _ => false,
+                }
+            });
+        }
+        sampled
+    }
+
+    /// The hidden sample a whole clocking input path (`cb.a`, `i.cb.a`)
+    /// reads, or for a member of a packed structure input or an element of an
+    /// array input the name of the sample it is part of.
+    fn clocking_input_path(&self, e: &Expression) -> Option<(String, bool)> {
+        let segs = Self::flatten_member_path(e).or_else(|| Self::clocking_term_segs(e))?;
+        let segs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        if let Some((cb, k)) = self.clocking_member_split(&segs) {
+            return Some((Self::clocking_mirror_name(&self.module, &cb, segs[k]), false));
+        }
+        let (leaf, owner) = segs.split_last()?;
+        let cb = self.resolve_clocking_key(owner)?;
+        let sample = Self::clocking_mirror_name(&self.module, &cb, leaf);
+        if self.signal_name_to_id.contains_key(sample.as_str()) {
+            return Some((sample, true));
+        }
+        self.clocking_array_leaves
+            .contains(*leaf)
+            .then_some((sample, false))
+    }
+
+    /// Replace each clocking input `e` reads whole by its hidden sample. A
+    /// select or a member of one stays as written: it is read from the
+    /// block's last samples.
+    fn sva_sample_clockvars(&self, e: &mut Expression) {
+        match &mut e.kind {
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => {
+                if let Some((sample, true)) = self.clocking_input_path(e) {
+                    *e = Self::flat_name_ident(sample, e.span);
+                }
+            }
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => self.sva_sample_clockvars(x),
+            ExprKind::Binary { left, right, .. } => {
+                self.sva_sample_clockvars(left);
+                self.sva_sample_clockvars(right);
+            }
+            _ => {}
+        }
+    }
+
     /// The clock events of a site, each with the value it is compared with
     /// at the next edge.
     pub(super) fn sva_clock_events(
@@ -3764,12 +3853,12 @@ impl Simulator {
         let mut clock_events = Vec::with_capacity(events.len());
         for mut event in events {
             self.sva_fold_scopes(&mut event.expr);
-            self.sva_resolve_signals(&mut event.expr);
-            if let Some(guard) = &mut event.iff {
-                self.sva_resolve_signals(guard);
-            }
+            self.sva_resolve_clock(&mut event);
             let signal = match &event.expr.kind {
-                ExprKind::Ident(h) if h.path.iter().all(|p| p.selects.is_empty()) => {
+                ExprKind::Ident(h)
+                    if h.path.iter().all(|p| p.selects.is_empty())
+                        && self.clocking_input_path(&event.expr).is_none() =>
+                {
                     Some(self.resolve_hier_name(h).into_owned())
                 }
                 _ => None,
@@ -4065,7 +4154,11 @@ impl Simulator {
         let stat_key = Self::assert_stat_key(span_key, src);
         self.note_assert_label(stat_key, label);
         let async_abort = Self::sva_has_async_abort(&node);
+        let by_sample =
+            self.sva_by_sample(clock_events.iter().chain(sub_clocks.iter().flatten()));
+        self.sva_clocked_by_sample |= by_sample;
         self.sva_sites.push(SvaClockedSite {
+            by_sample,
             span_key,
             stat_key,
             stat_loc: (src, span_key),
@@ -4293,12 +4386,12 @@ impl Simulator {
             let mut clock_events = Vec::with_capacity(events.len());
             for mut event in events {
                 self.sva_fold_scopes(&mut event.expr);
-                self.sva_resolve_signals(&mut event.expr);
-                if let Some(guard) = &mut event.iff {
-                    self.sva_resolve_signals(guard);
-                }
+                self.sva_resolve_clock(&mut event);
                 let signal = match &event.expr.kind {
-                    ExprKind::Ident(h) if h.path.iter().all(|p| p.selects.is_empty()) => {
+                    ExprKind::Ident(h)
+                        if h.path.iter().all(|p| p.selects.is_empty())
+                            && self.clocking_input_path(&event.expr).is_none() =>
+                    {
                         Some(self.resolve_hier_name(h).into_owned())
                     }
                     _ => None,
@@ -4330,7 +4423,10 @@ impl Simulator {
             std::hash::Hasher::write(&mut h, name.as_bytes());
             let stat_key = std::hash::Hasher::finish(&h) as usize;
             let async_abort = Self::sva_has_async_abort(&node);
+            let by_sample = self.sva_by_sample(clock_events.iter());
+            self.sva_clocked_by_sample |= by_sample;
             self.sva_sites.push(SvaClockedSite {
+                by_sample,
                 span_key: stat_key,
                 stat_key,
                 stat_loc: (None, 0),
@@ -5850,14 +5946,29 @@ impl Simulator {
     /// assertions pays one emptiness check per delta.
     #[inline(always)]
     pub(super) fn sva_observed(&mut self) {
+        self.sva_observed_part(false);
+    }
+
+    /// The same for the sites clocked by a clocking input (§16.13), once the
+    /// clocking blocks have sampled and the processes their samples woke have
+    /// run (§14.13).
+    pub(super) fn sva_observed_samples(&mut self) {
+        if self.sva_clocked_by_sample {
+            self.sva_observed_part(true);
+        }
+    }
+
+    fn sva_observed_part(&mut self, samples: bool) {
         if self.sva_sites.is_empty() {
             return;
         }
+        let saved = std::mem::replace(&mut self.sva_tick_samples, samples);
         if self.sva_post_nba_busy || self.vpi_synch_due() {
             self.sva_post_nba();
         } else {
             self.tick_sva_sites();
         }
+        self.sva_tick_samples = saved;
     }
 
     /// Record the assertion clocks' events now, for a tick deferred until
@@ -5891,6 +6002,9 @@ impl Simulator {
             self.sva_scan.built = None;
             self.sva_edge_counts[0] += self.sva_sites.len() as u64;
             for i in 0..self.sva_sites.len() {
+                if self.sva_sites[i].by_sample != self.sva_tick_samples {
+                    continue;
+                }
                 self.sva_note_site(i);
             }
             return;
@@ -5902,6 +6016,9 @@ impl Simulator {
         while k < visit.len() {
             let i = visit[k];
             k += 1;
+            if self.sva_sites[i].by_sample != self.sva_tick_samples {
+                continue;
+            }
             self.sva_note_site(i);
             if self.sva_scan.writes[i] {
                 self.sva_scan_moved_since(&mut visit, k, i);
@@ -6174,6 +6291,9 @@ impl Simulator {
             let i = order.as_ref().map_or(k, |o| o[k]);
             if self.finished {
                 break;
+            }
+            if self.sva_sites[i].by_sample != self.sva_tick_samples {
+                continue;
             }
             if self.sva_sites[i].future.is_some() {
                 self.sva_run_deferred(i);

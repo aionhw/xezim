@@ -120,7 +120,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §19.3/§19.4: Simulator::cg_member_waiters and ::cg_member_polling.
 // §19.5.1.2: per-instance bin set values.
 // Virtual interface declarations in the method admission table.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xaf";
+// §16.13, §14.13: Simulator::sva_clocked_by_sample.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb0";
 
 #[derive(Default)]
 struct Session {
@@ -2048,6 +2049,7 @@ checkpoint_state!(
     struct_root_names,
     struct_root_names_built,
     stuck_clock_aborted,
+    sva_clocked_by_sample,
     sva_preponed,
     sva_preponed_names,
     sva_preponed_slot,

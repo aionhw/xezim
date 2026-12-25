@@ -187,6 +187,9 @@ pub(super) struct SvaClockedSite {
     /// union of all of them; only the leading clock starts attempts.
     #[serde(default)]
     pub(super) sub_clocks: Vec<Vec<SvaClockEvent>>,
+    /// §14.13: a clock reads a clocking input, so the site ticks after the
+    /// clocking blocks have sampled (`sva_observed_samples`).
+    pub(super) by_sample: bool,
     /// The clocks that ticked with `fired`: bit `k` for clock `k`.
     #[serde(skip)]
     pub(super) clk_mask: u64,

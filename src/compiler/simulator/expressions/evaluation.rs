@@ -333,6 +333,18 @@ impl Simulator {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Value {
+        // §14.3: an element of an unpacked-array clockvar (`cb.sig[i]`), or a
+        // member of one, reads the element's sample (`tick_clocking_blocks`).
+        if !self.clocking_array_leaves.is_empty() {
+            let sampled = match &expr.kind {
+                ExprKind::Index { expr: base, index } => self.clocking_array_elem_read(base, index),
+                ExprKind::MemberAccess(_) => self.clocking_array_member_read(expr),
+                _ => None,
+            };
+            if let Some(v) = sampled {
+                return v;
+            }
+        }
         // §8.25.1: an element (or element field) of a package-qualified
         // class's static collection (`p::lib::seqs[i]`,
         // `p::lib::grid[i][j]`, `p::lib::seqs[i].field`). Rebuild the
@@ -1047,6 +1059,11 @@ impl Simulator {
                     if let Some(v) = self.clocking_array_elem_read(&base, sel) {
                         return v;
                     }
+                }
+                if !self.clocking_array_leaves.is_empty()
+                    && let Some(v) = self.clocking_array_member_read(expr)
+                {
+                    return v;
                 }
                 // §13.5.2: a selected read through a `ref` formal reads the
                 // caller's actual (see `ref_formal_redirect_hier`).
@@ -3846,11 +3863,6 @@ impl Simulator {
                             return v;
                         }
                     }
-                }
-                // §14.3: `cb.sig[i]` on an unpacked-array clockvar reads the
-                // element's sample (see `tick_clocking_blocks`).
-                if let Some(v) = self.clocking_array_elem_read(expr, index) {
-                    return v;
                 }
                 // §14.13 (#1850): packed element/bit select of a clocking-block
                 // input (`cb.pc[1]`, `cb.pc[1][12]`, `cb.asc[1]`) inside a

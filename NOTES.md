@@ -319,6 +319,17 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`@(posedge vif.v[3])`, `@(vif.cb.v[idx])`) judges the selected value
   (§9.4.2, §25.9). It judged the least significant bit of the whole vector, or
   returned at once for a clocking block of the class's own module.
+- An assertion, a sequence or a clocking block whose clock is another
+  clocking block's input (`@(posedge cb.a)`) runs when that block samples the
+  edge (§14.13, §16.13). The assertion followed the raw net, `@(cb)` as an
+  assertion clock never ticked, and `clocking c2 @(posedge cb.a)` had no event.
+- An event, a `wait` or a combinational read of an element of an unpacked
+  array input (`@(posedge cb.v[1])`) follows the element's sample (§7.4,
+  §14.13). It followed the raw element.
+- A clocking input named from the top module or `$root`
+  (`@(posedge top.i.cb.a)`) is the same sample as `i.cb.a` (§23.6).
+- A clocking block's clock has its declared initial value before time 0, so
+  `@(negedge clk)` takes no sample at time 0 when `clk` starts at 0 (§6.8).
 - A `case` whose labels and assigned values are constants compares every bit
   of a selector wider than 64 bits (§12.5). It compared the low 64.
 - A block whose x or z constant is read only on a path that a branch can skip,

@@ -4145,29 +4145,36 @@ impl Simulator {
                 if !is_input {
                     continue;
                 }
-                let net = csig
-                    .bound_to
-                    .as_ref()
-                    .and_then(Self::flatten_member_path)
-                    .map(|segs| segs.join("."))
-                    .unwrap_or_else(|| csig.name.name.clone());
-                let width = signal_name_to_id
-                    .get(net.as_str())
-                    .map(|&id| signal_widths_vec[id])
-                    .unwrap_or(1);
-                let hidden = format!("{}{}.{}", CB_SAMPLE_PREFIX, cb_name, csig.name.name);
-                if signal_name_to_id.contains_key(hidden.as_str()) {
-                    continue;
+                let net = Self::clocking_signal_net(csig);
+                // §7.4, §14.3: an unpacked array is sampled per element, so
+                // each element has a mirror of its own.
+                let selects = if signal_name_to_id.contains_key(net.as_str()) {
+                    None
+                } else {
+                    Self::clocking_array_selects(&module, &net)
+                };
+                for select in selects.unwrap_or_else(|| vec![String::new()]) {
+                    let width = signal_name_to_id
+                        .get(format!("{net}{select}").as_str())
+                        .map(|&id| signal_widths_vec[id])
+                        .unwrap_or(1);
+                    let hidden = format!(
+                        "{}{}.{}{}",
+                        CB_SAMPLE_PREFIX, cb_name, csig.name.name, select
+                    );
+                    if signal_name_to_id.contains_key(hidden.as_str()) {
+                        continue;
+                    }
+                    let id = signal_table.len();
+                    let arc_name: Arc<str> = Arc::from(hidden.as_str());
+                    signal_name_to_id.insert(arc_name.clone(), id);
+                    id_to_name.push(arc_name);
+                    signal_table.push(Value::new(width));
+                    signal_default_values.push(None);
+                    signal_widths_vec.push(width);
+                    signal_signed_vec.push(false);
+                    signal_real_vec.push(false);
                 }
-                let id = signal_table.len();
-                let arc_name: Arc<str> = Arc::from(hidden.as_str());
-                signal_name_to_id.insert(arc_name.clone(), id);
-                id_to_name.push(arc_name);
-                signal_table.push(Value::new(width));
-                signal_default_values.push(None);
-                signal_widths_vec.push(width);
-                signal_signed_vec.push(false);
-                signal_real_vec.push(false);
             }
         }
         // Register hidden proxy signals for non-parameterized class static
@@ -5897,6 +5904,8 @@ impl Simulator {
             packed_array_copy_values: HashMap::default(),
             clocking_edge: HashMap::default(),
             clocking_mirror_dirty: false,
+            sva_clocked_by_sample: false,
+            sva_tick_samples: false,
             clocking_edge_drive_dirty: false,
             clocking_cycle_pending: HashMap::default(),
             clocking_select_due: Vec::new(),

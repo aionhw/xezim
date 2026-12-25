@@ -2102,6 +2102,108 @@ impl Simulator {
         self.clockvar_member_sensitivity(&segs, e, edge, iff)
     }
 
+    /// The key of the clocking block that the path `segs` names from the
+    /// design's root: as written, or without a leading `$root` and top
+    /// module name (`top.i.cb` is `i.cb`, §23.6).
+    pub(super) fn rooted_clocking_key(module: &ElaboratedModule, segs: &[&str]) -> Option<String> {
+        let key = |segs: &[&str]| {
+            let raw = segs.join(".");
+            module.clocking_blocks.contains_key(&raw).then_some(raw)
+        };
+        if let Some(raw) = key(segs) {
+            return Some(raw);
+        }
+        let rest = match segs.split_first()? {
+            (&"$root", rest) => rest,
+            _ => segs,
+        };
+        match rest.split_first()? {
+            (head, tail) if *head == module.name && !tail.is_empty() => key(tail),
+            _ if rest.len() < segs.len() => key(rest),
+            _ => None,
+        }
+    }
+
+    /// §14.13: note the hidden samples a clockvar read (`cb.s.v`, `cb.v[i]`)
+    /// depends on, and the reads of its indices; `false` for any other
+    /// expression.
+    fn collect_clocking_reads(
+        expr: &Expression,
+        module: &ElaboratedModule,
+        reads: &mut HashSet<String>,
+    ) -> bool {
+        // The path below the selects, and the selects next to it.
+        let mut indices: Vec<&Expression> = Vec::new();
+        let mut operands: Vec<&Expression> = Vec::new();
+        let mut base = expr;
+        loop {
+            match &base.kind {
+                ExprKind::Index { expr, index } => {
+                    indices.push(index);
+                    operands.push(index);
+                    base = expr;
+                }
+                ExprKind::RangeSelect(r) => {
+                    indices.clear();
+                    operands.extend([&*r.left, &*r.right]);
+                    base = &r.expr;
+                }
+                _ => break,
+            }
+        }
+        // §27.6: `gen[1].cb.v` reads the block of copy 1.
+        let Some(segs) = Self::flatten_member_path(base)
+            .or_else(|| Self::clocking_term_segs(base))
+            .or_else(|| Self::member_chain_names(base))
+        else {
+            return false;
+        };
+        let refs: Vec<&str> = segs.iter().map(String::as_str).collect();
+        // The sampled expression can select a packed member of the clockvar.
+        // Resolve the longest block prefix and watch the full sample so
+        // writes to its fields wake dependent logic.
+        for clockvar in (1..refs.len()).rev() {
+            let Some(block) = Self::rooted_clocking_key(module, &refs[..clockvar]) else {
+                continue;
+            };
+            let member = refs[clockvar];
+            let Some(sig) = module.clocking_blocks[&block]
+                .signals
+                .iter()
+                .find(|signal| signal.name.name.rsplit('.').next() == Some(member))
+            else {
+                continue;
+            };
+            let sample = Self::clocking_mirror_name(module, &block, member);
+            // §7.4: an unpacked-array input has one sample per element.
+            match Self::clocking_array_selects(module, &Self::clocking_signal_net(sig)) {
+                None => {
+                    reads.insert(sample);
+                }
+                Some(elements) => {
+                    let mut wanted = String::new();
+                    for index in indices.iter().rev() {
+                        let Some(i) = Self::constant_array_index(index, module) else {
+                            break;
+                        };
+                        use std::fmt::Write as _;
+                        let _ = write!(wanted, "[{i}]");
+                    }
+                    reads.extend(
+                        elements
+                            .iter()
+                            .filter(|e| wanted.starts_with(e.as_str()) || e.starts_with(&wanted))
+                            .map(|e| format!("{sample}{e}")),
+                    );
+                }
+            }
+            for operand in operands {
+                Self::collect_expr_reads(operand, module, reads);
+            }
+            return true;
+        }
+        false    }
+
     pub(super) fn collect_expr_reads(
         expr: &Expression,
         module: &ElaboratedModule,
@@ -2127,28 +2229,8 @@ impl Simulator {
         // node of the design. With no clocking block declared anywhere the
         // `contains_key` below can never hit, so the whole probe is dead work —
         // skip it. Behaviour is identical: an empty map answers `false`.
-        if !module.clocking_blocks.is_empty()
-            && let Some(segs) = Self::flatten_member_path(expr)
-                // §27.6: `gen[1].cb.v` reads the block of copy 1.
-                .or_else(|| Self::clocking_term_segs(expr))
-                .or_else(|| Self::member_chain_names(expr))
-        {
-            // The sampled expression can select a packed member of the
-            // clockvar. Resolve the longest block prefix and watch the
-            // full sample so writes to its fields wake dependent logic.
-            for clockvar in (1..segs.len()).rev() {
-                let block = segs[..clockvar].join(".");
-                let member = segs[clockvar].as_str();
-                if module.clocking_blocks.get(&block).is_some_and(|decl| {
-                    decl.signals.iter().any(|signal| {
-                        signal.name.name.rsplit('.').next() == Some(member)
-                    })
-                }) {
-                    reads.insert(Self::clocking_mirror_name(module, &block, member));
-                    return;
-                }
-            }
-        }
+        if !module.clocking_blocks.is_empty() && Self::collect_clocking_reads(expr, module, reads) {
+            return;        }
         match &expr.kind {
             ExprKind::Ident(hier) => {
                 let name = Self::resolve_hier_name_static(hier, module);
@@ -5351,6 +5433,18 @@ impl Simulator {
                         }
                         None => ee,
                     };
+                    // §14.13: an element of an unpacked-array clocking input
+                    // changes at the clocking event, not with the net.
+                    if let Some((terms, whole)) =
+                        self.clocking_array_event(&ee.expr, edge, iff.clone())
+                    {
+                        let value_of = (!whole).then(|| Rc::new(ee.expr.clone()));
+                        out.extend(terms.into_iter().map(|t| Sensitivity {
+                            value_of: value_of.clone(),
+                            ..t
+                        }));
+                        continue;
+                    }
                     // §9.4.2, §23.6: a signal of an instance is an operand of an
                     // expression too (`@(posedge (u.clk && u.en))` in a task).
                     let ee_ops;
@@ -5365,8 +5459,7 @@ impl Simulator {
                             &ee_ops
                         }
                         None => ee,
-                    };
-                    // §14.13: normalize a plain dotted chain (`@(vif.cb)` in a
+                    };                    // §14.13: normalize a plain dotted chain (`@(vif.cb)` in a
                     // subroutine body) to the flat Ident every arm below
                     // expects — the chain form collected no identifiers and
                     // armed the wait on nothing.
@@ -5536,7 +5629,33 @@ impl Simulator {
                     let term_start = out.len();
                     let mut expanded = false;
                     let mut value_of = None;
+                    // The elements of array clocking inputs among the operands
+                    // of an expression, which the loop below passes over.
+                    let mut sampled: Vec<*const HierarchicalIdentifier> = Vec::new();
+                    self.clocking_array_operands(&ee.expr, &mut |operand| {
+                        let Some((terms, _)) =
+                            self.clocking_array_event(operand, edge, iff.clone())
+                        else {
+                            return;
+                        };
+                        out.extend(terms);
+                        let mut base = operand;
+                        loop {
+                            base = match &base.kind {
+                                ExprKind::Paren(x) | ExprKind::Index { expr: x, .. } => x,
+                                ExprKind::RangeSelect(r) => &r.expr,
+                                ExprKind::MemberAccess(m) => &m.expr,
+                                _ => break,
+                            };
+                        }
+                        if let ExprKind::Ident(h) = &base.kind {
+                            sampled.push(&**h);
+                        }
+                    });
                     for &(h, select) in &idents {
+                        if sampled.iter().any(|s| std::ptr::eq(*s, h)) {
+                            continue;
+                        }
                         if selects {
                             // A parameter in an index (`v[W-1]`) never changes.
                             if self.event_param_value(h, "").is_some() {
@@ -7535,6 +7654,18 @@ impl Simulator {
                 cls_ctx,
                 budget - 1,
             );
+        }
+
+        // §14.13: an element of an array clocking input changes with its
+        // sample, not with the net.
+        if let Some((terms, _)) = self.clocking_array_event(e, EdgeKind::AnyEdge, None) {
+            for term in &terms {
+                let Some(&id) = self.signal_name_to_id.get(term.signal_name.as_str()) else {
+                    return false;
+                };
+                sig_ids.push(id);
+            }
+            return true;
         }
 
         match &e.kind {
