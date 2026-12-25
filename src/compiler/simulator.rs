@@ -1004,6 +1004,7 @@ use vpi_value::fill_vpi_value;
 pub use vpi_value::{vpi_get_value, vpi_put_value};
 mod vpi_assert;
 mod vpi_cb;
+mod vpi_coverage;
 mod vpi_model;
 use assert_ctl::{AssertCtl, CtlIdent, CtlSite};
 pub use control::set_control;

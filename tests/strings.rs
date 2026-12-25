@@ -153,6 +153,8 @@ mod vpi_array_ports;
 mod vpi_interface_array;
 #[path = "strings/vpi_assertion_controls.rs"]
 mod vpi_assertion_controls;
+#[path = "strings/vpi_coverage_controls.rs"]
+mod vpi_coverage_controls;
 #[path = "strings/vpi_callbacks.rs"]
 mod vpi_callbacks;
 #[path = "strings/vpi_deposit_unchanged_driver.rs"]

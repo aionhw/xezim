@@ -726,13 +726,20 @@ SystemVerilog thread, frame and class-object callback reasons of
 
 The six IEEE 1800 §40.5.3 coverage control operations (`vpiCoverageStart`,
 `vpiCoverageStop`, `vpiCoverageReset`, `vpiCoverageCheck`, `vpiCoverageMerge`,
-and `vpiCoverageSave`) are declared in `sv_vpi_user.h` and currently return 0
-with an unsupported-operation diagnostic from `vpi_control`. Coverage query
-properties are supported independently.
+and `vpiCoverageSave`) reuse the SystemVerilog coverage control, selection,
+save and merge backend. Start, stop, reset and check take a coverage type and
+a module or assertion handle; NULL selects the whole design. Merge and save
+take a coverage type and database name. A module handle resolves to its
+instance path, while an assertion handle resolves to the enclosing assertion
+scope. The matching `vpi_get` properties `vpiCovered`, `vpiCoveredMax` and
+`vpiCoveredCount` aggregate assertion, FSM-state, statement and toggle
+coverage for a module/instance handle or NULL design root; signal and FSM
+object handles are not modeled as separate coverage objects yet.
 
 Worked examples: `tests/dpi/vpi_object_model.{c,sv}`,
 `tests/dpi/vpi_systf.{c,sv}`, `tests/dpi/vpi_assertion.{c,sv}`,
-`tests/strings/vpi_assertion_controls.rs`, `tests/strings/vpi_routines.rs`
+`tests/strings/vpi_assertion_controls.rs`,
+`tests/strings/vpi_coverage_controls.rs`, `tests/strings/vpi_routines.rs`
 (user data, systf info, arrays, delays and every value format), and the
 design walks in `tests/strings/vpi_object_model_walk.rs`.
 

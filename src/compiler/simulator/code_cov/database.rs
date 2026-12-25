@@ -122,6 +122,14 @@ impl Simulator {
         };
         let ty = self.eval_expr(ty).to_i64().unwrap_or(-1);
         let name = self.eval_expr(name).to_sv_string();
+        self.cov_save_raw(ty, &name)
+    }
+
+    pub(in crate::compiler::simulator) fn cov_save_raw(
+        &mut self,
+        ty: i64,
+        name: &str,
+    ) -> Value {
         let c = self.code_cov.as_ref();
         let exists = match ty {
             SV_COV_STATEMENT => c.is_some_and(|c| !c.stmts.is_empty()),
@@ -162,11 +170,19 @@ impl Simulator {
             self.warn_system_task_once(name, &format!("Warning: {name} requires a database name"));
             return Self::cov_status(SV_COV_ERROR);
         }
+        self.cov_load_raw(ty, &path)
+    }
+
+    pub(in crate::compiler::simulator) fn cov_load_raw(
+        &mut self,
+        ty: Option<i64>,
+        name: &str,
+    ) -> Value {
         #[derive(Deserialize)]
         struct File {
             xezim_counts: Database,
         }
-        let Ok(file) = std::fs::File::open(&path) else {
+        let Ok(file) = std::fs::File::open(name) else {
             return Self::cov_status(SV_COV_ERROR);
         };
         let Ok(File { xezim_counts: db }) = serde_json::from_reader(std::io::BufReader::new(file))

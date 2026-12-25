@@ -93,6 +93,18 @@ extern int xezim_vpi_control(int operation, int arg, void *handle);
 extern int xezim_vpi_control_assertion(int operation, void *handle,
                                        void *time_p, int step);
 
+/* Clause 40.5.3: control operations take a type and an object handle; merge
+ * and save take a type and database name. */
+extern int xezim_vpi_control_coverage(int operation, int type, void *handle,
+                                      const char *name);
+
+#define XEZIM_vpiCoverageStart          750
+#define XEZIM_vpiCoverageStop           751
+#define XEZIM_vpiCoverageReset          752
+#define XEZIM_vpiCoverageCheck          753
+#define XEZIM_vpiCoverageMerge           754
+#define XEZIM_vpiCoverageSave           755
+
 #define XEZIM_vpiAssertionDisable       620
 #define XEZIM_vpiAssertionEnable        621
 #define XEZIM_vpiAssertionReset         622
@@ -106,6 +118,21 @@ extern int xezim_vpi_control_assertion(int operation, void *handle,
 int vpi_control(int operation, ...) {
     int arg = 0;
     void *handle = 0;
+    if (operation >= XEZIM_vpiCoverageStart &&
+        operation <= XEZIM_vpiCoverageSave) {
+        va_list ap;
+        va_start(ap, operation);
+        int type = va_arg(ap, int);
+        if (operation == XEZIM_vpiCoverageMerge ||
+            operation == XEZIM_vpiCoverageSave) {
+            const char *name = va_arg(ap, const char *);
+            va_end(ap);
+            return xezim_vpi_control_coverage(operation, type, 0, name);
+        }
+        handle = va_arg(ap, void *);
+        va_end(ap);
+        return xezim_vpi_control_coverage(operation, type, handle, 0);
+    }
     if (operation >= XEZIM_vpiAssertionDisable &&
         operation <= XEZIM_vpiAssertionDisableStep) {
         void *time_p = 0;

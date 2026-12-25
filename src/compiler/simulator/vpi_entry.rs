@@ -2516,6 +2516,17 @@ pub extern "C" fn vpi_get(property: libc::c_int, handle: *mut libc::c_void) -> l
             .map(|(unit, prec)| if property == vpi::TIME_UNIT { unit } else { prec })
             .unwrap_or(vpi::UNDEFINED);
     }
+    if matches!(
+        property,
+        vpi_coverage::COVERED | vpi_coverage::COVERED_MAX | vpi_coverage::COVERED_COUNT
+    ) {
+        let handle = vpi_lookup(handle);
+        return try_active_sim("vpi_get", |sim| {
+            vpi_coverage::vpi_get_property(sim, property, handle.as_deref())
+        })
+        .flatten()
+        .unwrap_or(vpi::UNDEFINED);
+    }
     let Some(h) = vpi_lookup(handle) else {
         return vpi::UNDEFINED;
     };
