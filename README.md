@@ -182,10 +182,9 @@ See the [user guide](docs/user-guide.md) and the
 
 ### Try VHDL and mixed-language simulation
 
-Xezim accepts Verilog and SystemVerilog by default. On `vhd-main`, build
-with the matching [local core checkout](docs/building.md#working-on-xezim-core)
-and pass `--ena-vhd` on each VHDL invocation. These examples run from the
-repository root.
+Xezim accepts Verilog and SystemVerilog by default. Pass `--ena-vhd` on
+each VHDL or mixed-language invocation. These examples run from the
+repository root after the release build above.
 
 ```bash
 ./target/release/xezim --ena-vhd tests/vhdl/designs/nested_record_drivers.vhd
