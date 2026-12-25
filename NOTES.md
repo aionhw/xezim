@@ -31,6 +31,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   subroutine keeps its entry when the key does not fit in 64 bits, such as a
   string of more than 8 characters (§7.8, §7.8.2). It was lost, so
   `uvm_create_random_seed()` returned 0 on every call (#2657).
+- An array element can be written with an index that is itself a part-select
+  (`mem[addr[5:0]] = data`, `h.a[k[0 +: 4]] = v`) while a class object or a
+  static class variable exists. The run ended with a stack overflow (§7.4.5,
+  §11.5.1, #2659).
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
