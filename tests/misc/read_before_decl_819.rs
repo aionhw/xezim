@@ -579,12 +579,12 @@ endmodule"#,
     );
 }
 
-struct CliCase {
-    dir: PathBuf,
+pub(super) struct CliCase {
+    pub(super) dir: PathBuf,
 }
 
 impl CliCase {
-    fn new(source: &str) -> Self {
+    pub(super) fn new(source: &str) -> Self {
         static SEQUENCE: AtomicU32 = AtomicU32::new(0);
         let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!(
             "read_before_decl_819_{}_{}",
