@@ -52,3 +52,17 @@ endmodule
 "#;
     assert_eq!(lines(src), Vec::<String>::new());
 }
+
+#[test]
+fn nested_zero_length_matches_do_not_trigger_implication() {
+    let out = lines(r#"
+module t;
+  bit clk, a; always #5 clk = !clk;
+  p: assert property (@(posedge clk) first_match(a[*0:1]) |-> 0) else $display("T empty");
+  q: assert property (@(posedge clk) (a[*0:1] intersect a[*0:1]) |-> 0) else $display("T intersect");
+  r: assert property (@(posedge clk) (a[*0:1] and 1) |-> 0) else $display("T consumed");
+  initial #7 $finish;
+endmodule
+"#);
+    assert_eq!(out, ["T consumed"]);
+}

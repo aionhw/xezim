@@ -163,12 +163,9 @@ pub(super) struct SvaClockedSite {
     pub(super) attempts: Vec<SvaState>,
     /// IEEE 1800-2017 Clause 39 (assertion API): what the VPI reports of
     /// each attempt in `attempts`, in the same order (`sva_take_meta` pads
-    /// it, so the engine never depends on it). Not saved: an attempt
-    /// restored from a checkpoint reports the restore time as its start.
-    #[serde(skip)]
+    /// it). Captured locals must survive a checkpoint with the attempt.
     pub(super) attempt_meta: Vec<SvaAttemptMeta>,
     /// The same for the attempts in `settled`.
-    #[serde(skip)]
     pub(super) settled_meta: Vec<SvaAttemptMeta>,
     /// LRM §16.9.3 `$past(<signal>, N)` per-signal value history.
     /// Each entry is `signal_name → ring of sampled values (index 0 =
@@ -454,6 +451,7 @@ pub(super) enum SvaNode {
 /// IEEE 1800-2017 Clause 39: the per-attempt data of the assertion API
 /// (`s_vpi_attempt_info`), kept beside the attempt's evaluation state.
 #[derive(Debug, Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct SvaAttemptMeta {
     /// Simulation time (ticks) of the clock tick that started the attempt.
     pub(super) start_time: u64,

@@ -68,3 +68,34 @@ endmodule
         assert!(out.iter().any(|l| l == want), "missing `{want}` in {out:?}");
     }
 }
+
+#[test]
+fn restore_pending_action_locals() {
+    let path = std::env::temp_dir().join(format!("xezim-action-{}", std::process::id()));
+    std::fs::create_dir_all(&path).unwrap();
+    std::fs::write(path.join("check.sv"), r#"
+`timescale 1ns/1ns
+module tb;
+  bit clk; always #5 clk = !clk;
+  always @(posedge clk) begin
+    for (int i=0; i<2; i++) begin
+      ap: assert property (1 |=> 1) $display("capture %0t %0d", $time, i);
+    end
+  end
+  initial #19 $finish;
+endmodule
+"#).unwrap();
+    for args in [["--save-at", "9ns,t.ckpt"], ["--restore", "t.ckpt"]] {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_xezim"))
+            .current_dir(&path)
+            .args(["--simulate", "--no-cache", "check.sv"])
+            .args(args)
+            .output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{out:?}");
+        for i in 0..2 {
+            assert!(text.contains(&format!("capture 15 {i}")), "{text}");
+        }
+    }
+    std::fs::remove_dir_all(path).unwrap();
+}

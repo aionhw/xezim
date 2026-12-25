@@ -1486,7 +1486,7 @@ impl Simulator {
         let saved_activation_scope = self.activation_scope.borrow().clone();
         self.sampled_registering = true;
         let mut stmts: Vec<(Statement, String)> = Vec::new();
-        for ib in &self.module.initial_blocks {
+        for ib in self.module.initial_blocks.iter().chain(&self.module.program_initial_blocks) {
             stmts.push((ib.stmt.clone(), ib.scope.clone()));
         }
         for (st, scope) in stmts {
@@ -1550,8 +1550,11 @@ impl Simulator {
     /// start of every slot. A design with no such call is left as it was.
     fn register_procedural_sampled(&mut self) {
         let mut args = std::mem::take(&mut self.proc_sampled_args);
-        for ib in self.module.initial_blocks.iter().chain(&self.module.final_blocks) {
+        for ib in self.module.initial_blocks.iter().chain(&self.module.program_initial_blocks).chain(&self.module.final_blocks) {
             Self::collect_procedural_sampled(&ib.stmt, &ib.scope, &mut args);
+        }
+        for p in &self.module.pending_initial {
+            Self::collect_procedural_sampled(&p.source, &p.scope(), &mut args);
         }
         let mut subrs: Vec<(&String, &crate::ast::shared_vec::SharedVec<Statement>)> = self
             .module

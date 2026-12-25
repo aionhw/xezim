@@ -2016,6 +2016,19 @@ impl Simulator {
         first_match: bool,
         nonempty: bool,
     ) -> (Vec<SvaEnv>, bool) {
+        self.sva_run_paths(nfa, run, first_match, nonempty, &mut Vec::new())
+    }
+
+    // Preserve zero-length paths across a compound edge. Only the outer
+    // antecedent discards them, since a following term can consume a tick.
+    fn sva_run_paths(
+        &mut self,
+        nfa: &SvaNfa,
+        run: &mut SvaRun,
+        first_match: bool,
+        nonempty: bool,
+        empty_hits: &mut Vec<SvaEnv>,
+    ) -> (Vec<SvaEnv>, bool) {
         // Each work item carries whether its path is still empty: only
         // tracked for a `nonempty` run at its start tick.
         let mut work: Vec<(usize, SvaEnv, bool)> = Vec::new();
@@ -2044,7 +2057,7 @@ impl Simulator {
                     subs.push(sub);
                     continue;
                 }
-                let (m, alive) = self.sva_sub_advance(nfa, &mut sub);
+                let (m, alive) = self.sva_sub_advance(nfa, &mut sub, false, &mut Vec::new());
                 for env in m {
                     work.push((sub.target, env, false));
                 }
@@ -2072,6 +2085,9 @@ impl Simulator {
                     continue;
                 }
                 seen.push((pc, env.clone(), empty));
+            }
+            if pc == nfa.accept && empty {
+                empty_hits.push(env.clone());
             }
             if pc == nfa.accept && !empty {
                 if !matched.contains(&env) {
@@ -2124,7 +2140,11 @@ impl Simulator {
                             ticks: 0,
                             repeated: Vec::new(),
                         };
-                        let (m, alive) = self.sva_sub_advance(nfa, &mut sub);
+                        let mut zero = Vec::new();
+                        let (m, alive) = self.sva_sub_advance(nfa, &mut sub, empty, &mut zero);
+                        for menv in zero {
+                            work.push((*t, menv, true));
+                        }
                         for menv in m {
                             work.push((*t, menv, false));
                         }
@@ -2157,16 +2177,18 @@ impl Simulator {
         &mut self,
         nfa: &SvaNfa,
         sub: &mut SvaSubRun,
+        track: bool,
+        zero: &mut Vec<SvaEnv>,
     ) -> (Vec<SvaEnv>, bool) {
         // §16.13: a compound is stepped only at ticks of its own clock, and
         // everything inside it is on that clock.
         let mask = std::mem::replace(&mut self.sva_clk_mask, u64::MAX);
-        let out = self.sva_sub_step(nfa, sub);
+        let out = self.sva_sub_step(nfa, sub, track, zero);
         self.sva_clk_mask = mask;
         out
     }
 
-    fn sva_sub_step(&mut self, nfa: &SvaNfa, sub: &mut SvaSubRun) -> (Vec<SvaEnv>, bool) {
+    fn sva_sub_step(&mut self, nfa: &SvaNfa, sub: &mut SvaSubRun, track: bool, zero: &mut Vec<SvaEnv>) -> (Vec<SvaEnv>, bool) {
         let SvaEdge::Sub(comp, _) = &nfa.states[sub.at.0][sub.at.1] else {
             return (Vec::new(), false);
         };
@@ -2185,7 +2207,9 @@ impl Simulator {
                 let mut out = Vec::new();
                 if sub.ticks == 0 {
                     sub.ticks = 1;
-                    if *min == 0 {
+                    if *min == 0 && track {
+                        zero.push(sub.env.clone());
+                    } else if *min == 0 {
                         out.push(sub.env.clone());
                     }
                     if *max > 0 {
@@ -2194,7 +2218,7 @@ impl Simulator {
                 }
                 let mut keep = Vec::new();
                 for (count, mut run) in std::mem::take(&mut sub.repeated) {
-                    let (matches, alive) = self.sva_run_advance(unit, &mut run, false);
+                    let (matches, alive) = self.sva_run_paths(unit, &mut run, false, track, zero);
                     if alive {
                         keep.push((count, run));
                     }
@@ -2217,8 +2241,8 @@ impl Simulator {
                 (out, !sub.repeated.is_empty())
             }
             SvaCompound::FirstMatch(inner) => {
-                let (m, alive) = self.sva_run_advance(inner, &mut sub.runs[0], true);
-                if !m.is_empty() {
+                let (m, alive) = self.sva_run_paths(inner, &mut sub.runs[0], true, track, zero);
+                if !m.is_empty() || !zero.is_empty() {
                     (m, false)
                 } else {
                     (m, alive)
@@ -2231,11 +2255,21 @@ impl Simulator {
                 if !holds {
                     return (Vec::new(), false);
                 }
-                self.sva_run_advance(inner, &mut sub.runs[0], false)
+                self.sva_run_paths(inner, &mut sub.runs[0], false, track, zero)
             }
             SvaCompound::And(n1, n2) => {
-                let (m1, a1) = self.sva_run_advance(n1, &mut sub.runs[0], false);
-                let (m2, a2) = self.sva_run_advance(n2, &mut sub.runs[1], false);
+                let (mut z1, mut z2) = (Vec::new(), Vec::new());
+                let (m1, a1) = self.sva_run_paths(n1, &mut sub.runs[0], false, track, &mut z1);
+                let (m2, a2) = self.sva_run_paths(n2, &mut sub.runs[1], false, track, &mut z2);
+                if let (Some(l), Some(r)) = (z1.first(), z2.first()) {
+                    zero.push(Self::sva_merge_env(l, r, &sub.env));
+                }
+                for (i, hits) in [z1, z2].into_iter().enumerate() {
+                    if let Some(e) = hits.into_iter().next() {
+                        sub.ever[i] = true;
+                        sub.ever_env[i] = e;
+                    }
+                }
                 let mut out: Vec<SvaEnv> = Vec::new();
                 if !m1.is_empty() && !m2.is_empty() {
                     out.push(Self::sva_merge_env(&m1[0], &m2[0], &sub.env));
@@ -2256,8 +2290,12 @@ impl Simulator {
                 (out, !dead)
             }
             SvaCompound::Intersect(n1, n2) => {
-                let (m1, a1) = self.sva_run_advance(n1, &mut sub.runs[0], false);
-                let (m2, a2) = self.sva_run_advance(n2, &mut sub.runs[1], false);
+                let (mut z1, mut z2) = (Vec::new(), Vec::new());
+                let (m1, a1) = self.sva_run_paths(n1, &mut sub.runs[0], false, track, &mut z1);
+                let (m2, a2) = self.sva_run_paths(n2, &mut sub.runs[1], false, track, &mut z2);
+                if let (Some(l), Some(r)) = (z1.first(), z2.first()) {
+                    zero.push(Self::sva_merge_env(l, r, &sub.env));
+                }
                 let out = if !m1.is_empty() && !m2.is_empty() {
                     vec![Self::sva_merge_env(&m1[0], &m2[0], &sub.env)]
                 } else {

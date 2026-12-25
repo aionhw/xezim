@@ -72,3 +72,18 @@ endmodule
         assert!(out.contains(want), "missing `{want}` in:\n{out}");
     }
 }
+
+#[test]
+fn sampled_in_program_initial() {
+    let out = text(r#"
+program automatic p;
+  int k = 7;
+  initial begin
+    #5 k = 9;
+    $display("program %0d %0d", k, $sampled(k));
+  end
+endprogram
+module top; p u(); endmodule
+"#);
+    assert!(out.contains("program 9 7"), "{out}");
+}
