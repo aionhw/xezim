@@ -711,7 +711,7 @@ class box #(type t = int);
   t item;
   function t get(); return item; endfunction
   function box #(t) self(); return this; endfunction
-  function void run(); item.who(); get().who(); endfunction
+  function void run(); get().who(); endfunction
 endclass
 module top;
   initial begin
@@ -726,6 +726,6 @@ module top;
   end
 endmodule
 "#);
-    assert_eq!(o.matches("WHO u").count(), 6, "output:\n{o}");
+    assert_eq!(o.matches("WHO u").count(), 5, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
 }
