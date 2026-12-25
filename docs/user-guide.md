@@ -9,10 +9,13 @@ of options and environment variables is in the
 
 * [Running a simulation](#running-a-simulation)
 * [VHDL designs](#vhdl-designs)
+* [Saving a transcript](#saving-a-transcript)
 * [Cocotb Python testbenches](#cocotb-python-testbenches)
 * [VPI assertion integration](#vpi-assertion-integration)
 * [Random seeds and weighted distributions](#random-seeds-and-weighted-distributions)
 * [Parameterized class collections](#parameterized-class-collections)
+* [Associative arrays of structs](#associative-arrays-of-structs)
+* [Selects and procedural timing](#selects-and-procedural-timing)
 * [Memory files](#memory-files)
 * [Waveforms](#waveforms)
 * [Checkpoints](#checkpoints)
@@ -117,6 +120,20 @@ and any shared options for `--std`, `--work`, `--ieee-asserts` or
 
 The [VHDL guide](vhdl-guide.md) covers supported features, limitations and
 [how to read record arrays from SystemVerilog](vhdl-guide.md#reading-a-record-array-from-systemverilog).
+
+## Saving a transcript
+
+Use `--tee` to save standard output and standard error, including output
+from DPI and VPI libraries, while keeping both streams visible on the
+console. Use `--log` to send the transcript to a file only.
+
+```bash
+xezim --tee run.log top.sv
+```
+
+The transcript keeps output produced before a fatal error or termination.
+The exit status remains available to scripts, including 130 for Ctrl-C
+and 143 for SIGTERM.
 
 ## Cocotb Python testbenches
 
@@ -226,6 +243,53 @@ module top;
   end
 endmodule
 ```
+
+## Associative arrays of structs
+
+An unpacked struct can be the key or the element type of an associative
+array (IEEE 1800-2023 §7.8). A write to a whole element or to one of its
+members creates the entry, including a write through a fixed-array member
+of that element. `exists()`, `num()` and `foreach` then see the entry.
+With a struct key, the `foreach` iterator carries the full key in the
+loop's scope.
+
+```systemverilog
+module top;
+  typedef struct { int id; int lane; } key_t;
+  typedef struct { bit valid; int data; } entry_t;
+  entry_t entries[key_t];
+  key_t key = '{7, 2};
+  entry_t item = '{1, 42};
+
+  initial begin
+    entries[key] = item;
+    $display("exists=%0d count=%0d", entries.exists(key), entries.num());
+    foreach (entries[k])
+      $display("id=%0d lane=%0d data=%0d", k.id, k.lane, entries[k].data);
+  end
+endmodule
+```
+
+The example prints `exists=1 count=1` and `id=7 lane=2 data=42`.
+These rules also apply to associative properties of classes, including
+static properties and nested associative dimensions.
+
+## Selects and procedural timing
+
+- A signed select uses its signed value. For a vector with a declared
+  range of `[1:-1]`, `v[2'sb11]` selects bit `-1`. An out-of-range read
+  from a four-state vector produces `x`, and an out-of-range write leaves
+  the vector unchanged, including when the index is wider than 32 bits
+  (§11.5.1).
+- Tasks and functions can access multidimensional unpacked arrays through
+  instance paths such as `u.mem[1][0]` (§7.4.5, §23.6).
+- A partial `release` on a forced net returns the selected bits to their
+  normal drivers. The other bits continue to follow the forcing
+  expression (§10.6.2).
+- A forked process can wait on a shared automatic variable. A parent
+  assignment or a write through a `ref` formal can satisfy that wait when
+  the value changes, even while the writing task is still active
+  (§9.3.2, §9.4, §13.5.2).
 
 ## Memory files
 

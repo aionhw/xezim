@@ -125,6 +125,19 @@ The [feature list](docs/features.md) has the details.
 Recompile previously saved compiled designs when upgrading. See the
 [release notes](NOTES.md) for library macro options and the complete changes.
 
+### Recent changes on main
+
+- Associative arrays preserve struct keys in `foreach` loops. Writes into
+  struct elements create entries that `exists()` and `num()` can see.
+  See [associative arrays of structs](docs/user-guide.md#associative-arrays-of-structs).
+- Signed and wide selects use the correct bit labels. Partial net release
+  preserves the force on the remaining bits, and writes through a `ref`
+  argument can wake a waiting fork before the task returns.
+  See [selects and procedural timing](docs/user-guide.md#selects-and-procedural-timing).
+- `--tee` keeps the console streams visible, saves a transcript, and
+  preserves the exit status when a signal stops the run.
+  See [saving a transcript](docs/user-guide.md#saving-a-transcript).
+
 ## What Xezim does
 
 Xezim reads Verilog and SystemVerilog source files and simulates them. It
@@ -263,7 +276,7 @@ a module whose class has 128 constraint expressions at 44 MiB instead of
 |---|---|
 | [Supported features](docs/features.md) | Language, UVM, coverage, debug and integration features in detail |
 | [VHDL guide](docs/vhdl-guide.md) | VHDL-2008, selected VHDL-2019 features, design libraries and mixed-language simulation |
-| [User guide](docs/user-guide.md) | Running simulations, waveforms, checkpoints, design cache, memory diagnostics, native compilation, timescales, sources written for other simulators |
+| [User guide](docs/user-guide.md) | Running simulations, saving transcripts, SystemVerilog examples, waveforms, checkpoints, caching and troubleshooting |
 | [Command-line reference](docs/command-line.md) | Every option and environment variable, and the spellings of other simulators that Xezim accepts |
 | [UVM guide](docs/uvm-guide.md) | Running UVM testbenches, supported features, UVM's DPI-C library |
 | [DPI and VPI guide](docs/dpi-guide.md) | Loading C and C++ libraries, the VPI surface |
