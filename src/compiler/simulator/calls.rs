@@ -3343,6 +3343,7 @@ impl Simulator {
                                 recv_expr = Expression::new(
                                     ExprKind::MemberAccess(Box::new(
                                         crate::ast::expr::MemberAccessData {
+                                            scoped: seg.scoped,
                                             expr: Box::new(recv_expr),
                                             member: seg.name.clone(),
                                         },
