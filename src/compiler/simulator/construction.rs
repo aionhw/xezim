@@ -5842,6 +5842,51 @@ impl Simulator {
         .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string())
     }
 
+    /// The declared class at the end of a dotted receiver prefix
+    /// (`o.h.c`), walking class property types and struct-typedef member
+    /// types. `None` unless every step is declared and the last names a
+    /// class, so a plain integer member is never taken for a handle.
+    pub(super) fn declared_class_of_dotted_prefix(&self, segs: &[String]) -> Option<String> {
+        fn typeref_name(dt: &DataType) -> Option<String> {
+            match dt {
+                DataType::TypeReference { name, .. } => Some(name.name.name.clone()),
+                _ => None,
+            }
+        }
+        let root = segs.first()?;
+        let mut tn = self
+            .class_of_var(root)
+            .or_else(|| self.var_typedef_types.get(root).cloned())
+            .or_else(|| {
+                self.class_context_stack
+                    .last()
+                    .and_then(|c| c.as_deref())
+                    .and_then(|ctx| self.class_prop_type_named(ctx, root))
+            })?;
+        for seg in &segs[1..] {
+            tn = if let Some(cd) = self.module.classes.get(&tn) {
+                typeref_name(cd.property_types.get(seg)?)?
+            } else if let Some(dt) = self.module.typedef_types.get(&tn) {
+                let resolved = Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types);
+                let DataType::Struct(su) = resolved else {
+                    return None;
+                };
+                let mut found = None;
+                for m in &su.members {
+                    if m.declarators.iter().any(|d| &d.name.name == seg) {
+                        found = typeref_name(&m.data_type);
+                        break;
+                    }
+                }
+                found?
+            } else {
+                return None;
+            };
+        }
+        self.class_through_typedefs(&tn)
+            .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string())
+    }
+
     /// §13.4/§8.14: the declared return `DataType` of a call, resolving
     /// the callee against the receiver's DECLARED class (unlike
     /// `call_return_datatype`, whose receiver resolution prefers the

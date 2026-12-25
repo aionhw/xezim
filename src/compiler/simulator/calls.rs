@@ -3314,9 +3314,7 @@ impl Simulator {
                             .iter()
                             .map(|s| s.name.name.clone())
                             .collect();
-                        let prefix_refs: Vec<&str> =
-                            prefix.iter().map(|s| s.as_str()).collect();
-                        if let Some(decl) = self.dotted_name_declared_class(&prefix_refs) {
+                        if let Some(decl) = self.declared_class_of_dotted_prefix(&prefix) {
                             let recv_expr = Expression::new(
                                 ExprKind::Ident(Box::new(hier_prefix(hier))),
                                 func.span,
