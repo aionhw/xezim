@@ -227,7 +227,13 @@ impl BytecodeCompiler<'_> {
                     ) {
                         return args.iter().skip(1).all(|a| expr_ok(a, bound, me, ext));
                     }
+                    // §20.8.2: a real math function with its full operand
+                    // list is a function of its operands alone, and compiles
+                    // to `Insn::RealMath` in any block (`compile_real_math`),
+                    // so a real helper such as `($exp(z) - 1.0) / z` inlines
+                    // into edge and comb blocks too.
                     (matches!(name.as_str(), "$sformatf" | "$psprintf" | "$signed" | "$unsigned")
+                        || RealMathOp::from_name(name).is_some_and(|(_, k)| k == args.len())
                         || (me.allow_waits && stepped_math_function(name)))
                         && args.iter().all(|a| expr_ok(a, bound, me, ext))
                 }
