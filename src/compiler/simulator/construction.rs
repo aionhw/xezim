@@ -5930,6 +5930,11 @@ impl Simulator {
         } else if root == "super" {
             let ctx = ctx?;
             Walk::Named(self.module.classes.get(&ctx)?.extends.clone()?)
+        } else if let Some(tn) = self.local_typedef_type_of(root) {
+            // A struct local shadowing a property keeps its own type;
+            // the frame overlay only holds live locals, never module
+            // variables.
+            Walk::Named(tn)
         } else if let Some(tn) = self.class_of_var(root) {
             Walk::Named(tn)
         } else if let Some(w) = prop_walk(self) {
