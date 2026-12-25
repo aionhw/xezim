@@ -52,6 +52,9 @@ fn walk_sources(tag: &str, src: &str, sources: &[(&str, &str)], top: Option<&str
     assert!(ok, "cc failed for {}", tag);
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_xezim"));
     cmd.arg("--vpi-lib").arg(&so).arg("--no-cache");
+    // Return freed memory at once, so that a size read by the walk does not
+    // depend on the load of the machine.
+    cmd.env("MIMALLOC_PURGE_DELAY", "0");
     if let Some(t) = top {
         cmd.args(["-s", t]);
     }
@@ -1158,4 +1161,147 @@ endmodule
             "OM|scope top.genblk4.n",
         ],
     );
+}
+
+const SPECIFY_C: &str = r###"#include "common.h"
+#define N 16
+static vpiHandle all(PLI_INT32 rel, vpiHandle ref, vpiHandle *to, int *n) {
+    vpiHandle it = vpi_iterate(rel, ref), o;
+    while (it && (o = vpi_scan(it))) to[(*n)++] = o;
+    return 0;
+}
+static const char *first(PLI_INT32 rel, vpiHandle ref) {
+    vpiHandle it = vpi_iterate(rel, ref);
+    return it ? fname(vpi_handle(vpiExpr, vpi_scan(it))) : "NULL";
+}
+static PLI_INT32 walk(PLI_BYTE8 *u) {
+    (void)u;
+    const char *insts[] = {"top.u1", "top.u2"};
+    vpiHandle a[2][N], b[2][N];
+    int n[2] = {0, 0}, m[2] = {0, 0};
+    /* Collect every object first and read them afterwards, last one first. */
+    for (int i = 0; i < 2; i++) {
+        all(vpiModPath, H(insts[i]), a[i], &n[i]);
+        all(vpiTchk, H(insts[i]), a[i], &n[i]);
+    }
+    for (int i = 1; i >= 0; i--)
+        for (int k = n[i] - 1; k >= 0; k--) {
+            vpiHandle o = a[i][k], c = vpi_handle(vpiCondition, o);
+            if (vpi_get(vpiType, o) == vpiModPath)
+                vpi_printf("OM|path line=%d in=%s out=%s cond=%s first=%s module=%s\n", vpi_get(vpiLineNo, o),
+                           first(vpiModPathIn, o), first(vpiModPathOut, o), tname(c),
+                           c ? fname(vpi_scan(vpi_iterate(vpiOperand, c))) : "-", fname(vpi_handle(vpiModule, o)));
+            else
+                vpi_printf("OM|tchk %s line=%d ref=%s data=%s module=%s\n", S(vpi_get_str(vpiName, o)),
+                           vpi_get(vpiLineNo, o), fname(vpi_handle(vpiExpr, vpi_handle(vpiTchkRefTerm, o))),
+                           fname(vpi_handle(vpiExpr, vpi_handle(vpiTchkDataTerm, o))), fname(vpi_handle(vpiModule, o)));
+        }
+    int same = 0, cross = 0;
+    for (int i = 0; i < 2; i++) {
+        all(vpiModPath, H(insts[i]), b[i], &m[i]);
+        all(vpiTchk, H(insts[i]), b[i], &m[i]);
+        for (int k = 0; k < n[i]; k++) same += vpi_compare_objects(a[i][k], b[i][k]);
+    }
+    for (int k = 0; k < n[0]; k++) cross += vpi_compare_objects(a[0][k], a[1][k]);
+    vpi_printf("OM|visits %d %d %d %d same=%d cross=%d\n", n[0], m[0], n[1], m[1], same, cross);
+    return 0;
+}
+static void reg(void) { reg_task("$walk", walk); }
+void (*vlog_startup_routines[])(void) = {reg, 0};
+"###;
+
+/// §37: the module paths and timing checks of an instance are the same
+/// objects each time they are asked for, belong to that instance, and can be
+/// read in any order.
+#[test]
+fn specify_objects_keep_their_identity() {
+    let got = walk(
+        "vpi_om_specify",
+        SPECIFY_C,
+        r#"module c(input a, en, ck, output y);
+  buf (y, a);
+  specify
+    if (en == 1'b1) (a => y) = 1;
+    ifnone (a => y) = 2;
+    $setup(a, posedge ck, 1);
+    $hold(posedge ck &&& en, a, 1);
+  endspecify
+endmodule
+module top;
+  reg a = 0, en = 0, ck = 0; wire y1, y2;
+  c u1(a, en, ck, y1);
+  c u2(a, en, ck, y2);
+  initial $walk;
+endmodule
+"#,
+        Some("top"),
+    );
+    let mut want = Vec::new();
+    for u in ["top.u2", "top.u1"] {
+        want.push(format!("OM|tchk $hold line=7 ref={u}.ck data={u}.a module={u}"));
+        want.push(format!("OM|tchk $setup line=6 ref={u}.ck data={u}.a module={u}"));
+        want.push(format!(
+            "OM|path line=5 in={u}.a out={u}.y cond=NULL first=- module={u}"
+        ));
+        want.push(format!(
+            "OM|path line=4 in={u}.a out={u}.y cond=vpiOperation first={u}.en module={u}"
+        ));
+    }
+    want.push("OM|visits 4 4 4 4 same=8 cross=0".to_string());
+    assert_eq!(got, want);
+}
+
+const MODEL_MEMORY_C: &str = r###"#include "common.h"
+static long rss_kb(void) {
+    long size, rss = 0;
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (fscanf(f, "%ld %ld", &size, &rss) != 2) rss = 0;
+    fclose(f);
+    return rss * (sysconf(_SC_PAGESIZE) / 1024);
+}
+static PLI_INT32 walk(PLI_BYTE8 *u) {
+    (void)u;
+    long before = rss_kb();
+    vpiHandle h = H("top.y");
+    vpi_printf("OM|%s %ld\n", fname(h), (rss_kb() - before) / 1024);
+    return 0;
+}
+static void reg(void) { reg_task("$walk", walk); }
+void (*vlog_startup_routines[])(void) = {reg, 0};
+"###;
+
+/// §37: the first VPI call makes the object model of the whole design. It
+/// holds no object for a module path or timing check until one is asked for.
+#[test]
+#[cfg(target_os = "linux")]
+fn the_object_model_of_many_cells_is_small() {
+    let mut specify = String::new();
+    for x in 0..8 {
+        specify += &format!(
+            "if (b==1'b{}&&c==1'b{}&&d==1'b{}) (a => y) = 1;\n",
+            x & 1,
+            x >> 1 & 1,
+            x >> 2
+        );
+        specify += &format!("$setup(a, posedge ck &&& (b==1'b{}), {x});\n", x & 1);
+    }
+    let src = format!(
+        "module c(input a, b, c, d, ck, output y);
+  and (y, a, b, c, d);
+  specify {specify} endspecify
+endmodule
+module top;
+  reg [4:0] i = 0; wire [3999:0] y;
+  for (genvar g = 0; g < 4000; g = g + 1) begin : g_
+    c u(i[0], i[1], i[2], i[3], i[4], y[g]);
+  end
+  initial $walk;
+endmodule
+"
+    );
+    let c = format!("#include <unistd.h>\n{MODEL_MEMORY_C}");
+    let got = walk("vpi_om_memory", &c, &src, Some("top"));
+    let mb: i64 = got[0].strip_prefix("OM|top.y ").unwrap().parse().unwrap();
+    // 179 MB with an object for each path and check.
+    assert!(mb < 60, "the model takes {mb} MB");
 }
