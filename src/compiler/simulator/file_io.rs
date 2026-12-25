@@ -102,13 +102,13 @@ pub(super) struct MemoryTaskTarget {
     /// associative array, the least and greatest address its index type
     /// holds. Wide enough for every address of a 64-bit index type, signed
     /// or unsigned; for an unsigned index type of 128 bits, in `bias` order.
-    lo: i128,
-    hi: i128,
+    pub(super) lo: i128,
+    pub(super) hi: i128,
     /// Element width.
     width: u32,
     /// An associative array with an integral index type, its elements keyed
     /// by address.
-    assoc: bool,
+    pub(super) assoc: bool,
     /// The index type's width (at most 128) and signedness, for an
     /// associative array.
     key: (u32, bool),

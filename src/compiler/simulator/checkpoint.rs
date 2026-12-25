@@ -105,7 +105,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §31.4.3: TcKind::FullSkew::remain_active. §31.9: TimingCheckRt::neg, TcCold::delayed and
 // Simulator::neg_timing.
 // §38.36.3: CheckpointFile::vpi.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x58";
+// §20.16: Simulator::pla_calls.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x59";
 
 #[derive(Default)]
 struct Session {
@@ -1813,6 +1814,7 @@ checkpoint_state!(
     modclass_insts,
     module_paths,
     neg_timing,
+    pla_calls,
     monitor,
     monitor_arg_prev,
     monitor_m_suffix,

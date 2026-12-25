@@ -2815,7 +2815,7 @@ impl Simulator {
             .filter(super::elaborate::packed_specialized_type)
     }
 
-    fn int_literal_expr(v: i64, span: crate::ast::Span) -> Expression {
+    pub(super) fn int_literal_expr(v: i64, span: crate::ast::Span) -> Expression {
         let lit = Expression::new(
             ExprKind::Number(Box::new(crate::ast::expr::NumberLiteral::Integer {
                 size: None,

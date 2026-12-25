@@ -1033,6 +1033,7 @@ mod task_suspend;
 mod evcd;
 mod delay_mode_directives;
 mod neg_timing;
+mod pla;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -2773,6 +2774,9 @@ pub struct Simulator {
     /// path below the top; empty when no directive changes a delay.
     #[serde(skip)]
     instance_delay_modes: std::collections::HashMap<String, u8>,
+    /// §20.16: the `$async$` calls whose arrays are watched, by the scope they
+    /// run in and their place in the source.
+    pla_calls: std::collections::BTreeSet<(String, u32)>,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

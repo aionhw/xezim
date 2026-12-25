@@ -140,6 +140,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   controls, and around a save and a restart, with `vpi_put_data` and
   `vpi_get_data` (§38.36, §39.4.1, §37.44). `vpi_iterate(vpiStmt, ...)` gives
   statement handles, which `cbStmt` accepts (§37.60, §38.36.1.1).
+- Evaluate the 16 programmable logic array tasks, `$async$and$array` to
+  `$sync$nor$plane` (§20.16).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
