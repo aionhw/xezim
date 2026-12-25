@@ -993,6 +993,7 @@ const MEMBER_DIST_MARK: &str = "\u{1}member:";
 mod rand_scope;
 mod sv_file;
 mod task_suspend;
+mod delay_mode_directives;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -2605,6 +2606,10 @@ pub struct Simulator {
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
     coverage_control: code_cov::Control,
+    /// Annex E: the `delay_mode_*` directive's mode of each instance, by its
+    /// path below the top; empty when no directive changes a delay.
+    #[serde(skip)]
+    instance_delay_modes: std::collections::HashMap<String, u8>,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

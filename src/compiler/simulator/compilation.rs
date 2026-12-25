@@ -1310,6 +1310,7 @@ impl Simulator {
         // +nospecify that also drops SDF back-annotation) — fast functional GLS.
         // `+delay_mode_unit` collapses every nonzero structural delay to 1 tick.
         let dmode = delay_mode();
+        self.build_instance_delay_modes();
         if dmode == 1 && self.sdf_annotation.is_some() {
             eprintln!(
                 "Warning: +delay_mode_zero forces all structural delays to 0 — SDF back-annotation is ignored."
@@ -1326,7 +1327,9 @@ impl Simulator {
         if use_specify {
             for (sig_name, &delay) in &self.module.specify_delays {
                 if let Some(&id) = self.signal_name_to_id.get(sig_name.as_str()) {
-                    self.sdf_delays[id] = self.sdf_delays[id].max(apply_delay_mode(delay));
+                    let mode = self.directive_delay_mode(sig_name);
+                    let delay = apply_delay_mode(super::delay_mode_directives::mode_delay(mode, delay));
+                    self.sdf_delays[id] = self.sdf_delays[id].max(delay);
                 }
             }
             self.build_module_paths(apply_delay_mode);
@@ -1341,9 +1344,11 @@ impl Simulator {
                 .gate_fall_delays
                 .iter()
                 .filter_map(|(n, &d)| {
-                    self.signal_name_to_id
-                        .get(n.as_str())
-                        .map(|&id| (id, apply_delay_mode(d)))
+                    let mode = self.directive_delay_mode(n);
+                    (mode != 1).then_some(())?;
+                    self.signal_name_to_id.get(n.as_str()).map(|&id| {
+                        (id, apply_delay_mode(super::delay_mode_directives::mode_delay(mode, d)))
+                    })
                 })
                 .collect();
             self.gate_fall_delay_by_id.extend(pairs);

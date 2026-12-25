@@ -76,6 +76,8 @@ mod review_instance_strengths_and_selects;
 mod specify_flags;
 #[path = "gates/specify_path_delays.rs"]
 mod specify_path_delays;
+#[path = "gates/delay_mode_directives.rs"]
+mod delay_mode_directives;
 #[path = "gates/specify_pulse_control.rs"]
 mod specify_pulse_control;
 #[path = "gates/streaming_op_compiles.rs"]
