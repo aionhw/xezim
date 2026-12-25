@@ -408,6 +408,7 @@ mod release_always_comb_variable_holds;
 
 mod final_block_m_scope;
 
+mod virtual_interface_rebinding;
 mod vif_operator_event_expr;
 
 mod semaphore_put_after_wait_wakeup;
