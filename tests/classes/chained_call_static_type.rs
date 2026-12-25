@@ -758,3 +758,33 @@ endmodule
     assert_eq!(o.matches("WHO u").count(), 1, "output:\n{o}");
     assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
 }
+
+#[test]
+fn inherited_type_param_property_dispatches_dynamically() {
+    // A subclass property declared with an inherited type parameter,
+    // and a parenthesized in-class property, have no declared class
+    // (§8.25).
+    let o = out(r#"
+class t; function void who(); $display("WHO t"); endfunction endclass
+class u extends t; function void who(); $display("WHO u"); endfunction endclass
+class box #(type t = int);
+  t item;
+  function void run(); (item).who(); endfunction
+endclass
+class ubox extends box #(u); t item2; endclass
+module top;
+  initial begin
+    ubox b;
+    u v;
+    b = new;
+    v = new;
+    b.item = v;
+    b.item2 = v;
+    b.item2.who();
+    b.run();
+  end
+endmodule
+"#);
+    assert_eq!(o.matches("WHO u").count(), 2, "output:\n{o}");
+    assert!(!o.lines().any(|l| l.trim() == "WHO t"), "output:\n{o}");
+}
