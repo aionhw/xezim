@@ -993,6 +993,7 @@ const MEMBER_DIST_MARK: &str = "\u{1}member:";
 mod rand_scope;
 mod sv_file;
 mod task_suspend;
+mod evcd;
 mod timing_checks;
 mod ts_x;
 mod typename;
@@ -1077,9 +1078,11 @@ pub struct Simulator {
     #[serde(skip)]
     pub(super) comb_writer_counts: HashMap<usize, u32>,
     /// Per-net flattened driver expressions `(expr, bit_sel_opt)` captured in
-    /// `comb_compilation` only when the design calls `$countdrivers` (§20.14, #1839).
+    /// `comb_compilation` only when the design calls `$countdrivers` (§20.14, #1839)
+    /// or `$dumpports`, with the instance scope of the `assign` that holds it.
     #[serde(skip)]
-    pub(super) net_driver_exprs: HashMap<usize, Vec<(Expression, Option<i64>)>>,
+    pub(super) net_driver_exprs:
+        HashMap<usize, Vec<(Expression, Option<i64>, Option<std::sync::Arc<str>>)>>,
     /// Current scope selected by `$scope` for `$showscopes`/`$showvars`/`$list`
     /// (§21.2, #1839).
     #[serde(skip)]
@@ -2605,6 +2608,14 @@ pub struct Simulator {
     /// `Insn::CovHit` carries. Empty when the run collects none.
     code_cov_hits: Vec<u64>,
     coverage_control: code_cov::Control,
+    /// §21.7.3: the extended VCD files of `$dumpports`, the instances they
+    /// dump and the time of the calls.
+    #[serde(skip)]
+    port_dumps: Vec<evcd::PortDump>,
+    #[serde(skip)]
+    port_dump_scopes: Vec<String>,
+    #[serde(skip)]
+    port_dump_time: Option<u64>,
     /// Toggle coverage candidates, named while `new` still has the
     /// elaboration signal table; resolved to ids in `compile`.
     code_cov_toggle_names: Vec<String>,

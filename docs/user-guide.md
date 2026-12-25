@@ -363,6 +363,10 @@ per-signal trace table. Pass `--wave` to enable `$dumpfile`/`$dumpvars`
 
 * **VCD** — `$dumpfile`/`$dumpvars` (IEEE 1800-2017 §21.7); it shows the same
   in GTKWave as the output of other open-source simulators.
+* **Extended VCD** — `$dumpports(<instances>, "<file>")` and its control tasks
+  (IEEE 1800-2023 §21.7.3) write the ports of instances with the side that
+  drives them and both strengths. A constant that drives an `inout` port counts
+  as a driver outside the instance.
 * **FST** — `--fst <file>`, GTKWave's binary format, written on a dedicated
   thread; `--fst-scope <hier>` limits it to a subtree, and `--fst-repack`
   gzip-wraps the finished file (about 1.5x smaller). Fixed-width signals,

@@ -794,6 +794,7 @@ impl Simulator {
     ) -> bool {
         if self.warn_x
             || self.vcd_writer.is_some()
+            || !self.port_dumps.is_empty()
             || self.xtrace_file.is_some()
             || self.xtrace_writer.is_some()
             || self.fst_file.is_some()

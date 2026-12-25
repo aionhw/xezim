@@ -227,6 +227,8 @@ impl Simulator {
                 | "$writememb" | "$writememh" | "$writememd"
                 | "$dumpfile" | "$dumpvars" | "$dumpoff" | "$dumpon"
                 | "$dumpall" | "$dumpflush" | "$dumplimit"
+                | "$dumpports" | "$dumpportsoff" | "$dumpportson"
+                | "$dumpportsall" | "$dumpportsflush" | "$dumpportslimit"
                 | "$q_initialize" | "$q_add" | "$q_remove" | "$q_exam" | "$q_full"
                 | "$system" | "$stacktrace"
                 | "$set_coverage_db_name" | "$coverage_save" | "$coverage_merge"
@@ -358,6 +360,12 @@ impl Simulator {
                     | "$dumpall"
                     | "$dumpflush"
                     | "$dumplimit"
+                    | "$dumpports"
+                    | "$dumpportsoff"
+                    | "$dumpportson"
+                    | "$dumpportsall"
+                    | "$dumpportsflush"
+                    | "$dumpportslimit"
                     | "$fsdbDumpfile"
                     | "$fsdbDumpvars"
                     | "$vcdpluson"
@@ -1179,6 +1187,8 @@ impl Simulator {
                     let _ = w.flush_sync();
                 }
             }
+            "$dumpports" | "$dumpportsoff" | "$dumpportson" | "$dumpportsall"
+            | "$dumpportsflush" | "$dumpportslimit" => self.dumpports_task(name, args),
             "$dumplimit" => {
                 // §21.7.1.8: cap the dump at N bytes.
                 self.vcd_limit = args.first().and_then(|a| self.eval_expr(a).to_u64());
@@ -4745,12 +4755,13 @@ impl Simulator {
     }
 
     /// Check whether any process, task, or function in the design invokes
-    /// `$countdrivers` so `comb_compilation` only retains driver ASTs on demand.
+    /// `$countdrivers` or `$dumpports` so `comb_compilation` only retains driver ASTs on demand.
     pub(super) fn design_uses_countdrivers(&self) -> bool {
         fn expr_has(e: &Expression) -> bool {
             match &e.kind {
                 ExprKind::SystemCall(bx_system_call4) => {let (name, args) = (&bx_system_call4.name, &bx_system_call4.args);
-                    name == "$countdrivers" || args.iter().any(expr_has)
+                    matches!(name.as_str(), "$countdrivers" | "$dumpports")
+                        || args.iter().any(expr_has)
                 }
                 ExprKind::Paren(inner) => { expr_has(inner) },
             ExprKind::Unary { operand: inner, .. } => { expr_has(inner) },
@@ -4914,7 +4925,7 @@ impl Simulator {
             .and_then(|id| self.net_driver_exprs.get(&id))
             .map(|list| {
                 list.iter()
-                    .filter_map(|(d, lhs_bit)| match (bit_idx, lhs_bit) {
+                    .filter_map(|(d, lhs_bit, _)| match (bit_idx, lhs_bit) {
                         (Some(want), Some(lb)) => (*lb == want).then(|| (d.clone(), Some(0))),
                         (Some(want), None) => {
                             usize::try_from(want).ok().map(|b| (d.clone(), Some(b)))
