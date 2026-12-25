@@ -452,3 +452,5 @@ mod ts_native_bodies;
 mod ts_journaled_arrays;
 mod two_state_real;
 mod delay_stage_listings;
+mod coverage_access;
+mod coverage_db_load;

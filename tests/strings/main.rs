@@ -141,3 +141,4 @@ mod vpi_save_restart;
 mod vpi_statements;
 mod vpi_thread_callbacks;
 mod vpi_coverage_controls;
+mod vpi_coverage_control;
