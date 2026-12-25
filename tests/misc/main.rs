@@ -2,6 +2,7 @@
 
 mod control_socket;
 mod always_process_identity;
+mod elab_system_tasks;
 mod process_kill_finished;
 mod process_state_enum;
 mod always_timing_lint_forms;
