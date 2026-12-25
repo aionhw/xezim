@@ -21,6 +21,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
+- A `'1` label of a `case` has the width of the widest of the labels and the
+  selector (§5.7.1, §12.5), so it does not match a narrower selector. It took
+  the selector's width, or was read as 1 in a `case` of constant labels.
+- A `case` whose labels and assigned values are constants compares every bit
+  of a selector wider than 64 bits (§12.5). It compared the low 64.
 - A block whose x or z constant is read only on a path that a branch can skip,
   such as the `'x` default arm of a `casez` multiplexer, runs on the two-state
   executor (§5.7.1, §12.5.1). An evaluation that reaches the constant before

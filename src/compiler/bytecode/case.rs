@@ -22,6 +22,66 @@ impl<'a> BytecodeCompiler<'a> {
         self.lookup_param_value(h)
     }
 
+    /// The fill bit of `'1`, `'x` or `'z`. `'0` is the same at every width.
+    pub(super) fn case_fill(e: &Expression) -> Option<char> {
+        match &e.kind {
+            ExprKind::Paren(e) => Self::case_fill(e),
+            ExprKind::Number(n) => match &**n {
+                NumberLiteral::UnbasedUnsized(c) if *c != '0' => Some(*c),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The match register of a fill label `'1`, `'x` or `'z` among labels of up
+    /// to `width` bits. `hit` compares the fill at the width of the selector
+    /// `sel`; the label has the width of the widest item (§5.7.1, §12.5), so a
+    /// narrower selector, extended with zeros, matches only its wildcards.
+    pub(super) fn compile_case_fill(
+        &mut self,
+        pat: &Expression,
+        kind: &crate::ast::stmt::CaseKind,
+        sel: RegId,
+        width: u32,
+        hit: RegId,
+    ) -> RegId {
+        use crate::ast::stmt::CaseKind;
+        let wild = match kind {
+            CaseKind::Casez => "z",
+            CaseKind::Casex => "xz",
+            _ => "",
+        };
+        if width == 0 || Self::case_fill(pat).is_none_or(|c| wild.contains(c)) {
+            return hit;
+        }
+        // The selector's low `width` bits hold a 0 above its own width; its
+        // x and z bits are left to `hit`.
+        let ones = self.alloc_reg();
+        self.emit(Insn::LoadConst(ones, Box::new(Value::fill_of('1').resize(width))));
+        let low = self.alloc_reg();
+        self.emit(Insn::BitAnd(low, sel, ones));
+        let wide = self.alloc_reg();
+        self.emit(Insn::CasexEq(wide, low, ones));
+        let both = self.alloc_reg();
+        self.emit(Insn::LogAnd(both, hit, wide));
+        both
+    }
+
+    /// The table index of a constant `case` label below 4096. A fill other than
+    /// `'0` has the width of the widest item (§5.7.1, §12.5), so it has none.
+    fn case_label_index(&self, pat: &Expression) -> Option<u64> {
+        let v = match &pat.kind {
+            ExprKind::Number(n) => self.eval_number_static(n)?,
+            ExprKind::Ident(h) => self.case_const_value(h)?,
+            _ => return None,
+        };
+        if v.has_xz() || v.is_real || v.width > 64 {
+            return None;
+        }
+        v.to_u64().filter(|&i| i < 4096 && (i == 0 || !v.is_fill))
+    }
+
     /// Detect the ROM `case` shape: every arm `L = <const>` with constant
     /// patterns, optional `default: L = <const>`. Returns the shared lvalue,
     /// the dense table (default-filled holes), the default value, and the
@@ -81,12 +141,7 @@ impl<'a> BytecodeCompiler<'a> {
                 continue;
             }
             for pat in &it.patterns {
-                let pv = const_of(self, pat)?;
-                let idx = pv.to_u64()?;
-                if idx >= 4096 {
-                    return None;
-                }
-                entries.push((idx, rv.clone()));
+                entries.push((self.case_label_index(pat)?, rv.clone()));
             }
         }
         let lhs = lhs?;
@@ -156,18 +211,8 @@ impl<'a> BytecodeCompiler<'a> {
             }
             let mut vals = Vec::with_capacity(it.patterns.len());
             for pat in &it.patterns {
-                let pv = match &pat.kind {
-                    ExprKind::Number(n) => self.eval_number_static(n),
-                    ExprKind::Ident(h) => self.case_const_value(h),
-                    _ => None,
-                };
-                let Some(pv) = pv else { return false };
-                if pv.has_xz() || pv.is_real || pv.width > 64 {
+                let Some(idx) = self.case_label_index(pat) else {
                     return false;
-                }
-                let idx = match pv.to_u64() {
-                    Some(i) if i < 4096 => i,
-                    _ => return false,
                 };
                 max_idx = max_idx.max(idx);
                 vals.push(idx);
