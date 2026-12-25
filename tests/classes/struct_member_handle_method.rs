@@ -54,3 +54,38 @@ endmodule
         "struct-member handle method call wrong:\n{o}"
     );
 }
+
+#[test]
+fn module_scope_and_anonymous_struct_member_handle() {
+    // §7.2: the struct variable may live at module scope, be anonymous,
+    // or be an anonymous-struct property reached through an object.
+    let o = out(r#"
+class cfg;
+  int v;
+  function void set_v(int x); v = x; endfunction
+endclass
+typedef struct { cfg c; } holder_t;
+class wrap;
+  struct { cfg c; } h;
+  holder_t t;
+  function new(); h.c = new(); t.c = new(); endfunction
+  function void f(); this.t.c.set_v(5); endfunction
+endclass
+module top;
+  holder_t h;
+  struct { cfg c; } a;
+  initial begin
+    wrap w;
+    h.c = new();
+    a.c = new();
+    w = new();
+    h.c.set_v(1);
+    a.c.set_v(2);
+    w.h.c.set_v(3);
+    w.f();
+    $display("A=%0d B=%0d C=%0d D=%0d", h.c.v, a.c.v, w.h.c.v, w.t.c.v);
+  end
+endmodule
+"#);
+    assert!(o.contains("A=1 B=2 C=3 D=5"), "output:\n{o}");
+}

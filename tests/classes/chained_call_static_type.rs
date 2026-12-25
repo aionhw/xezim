@@ -81,7 +81,10 @@ fn nonvirtual_chain_dispatches_statically() {
         "{CLASSES}\nmodule top;\n  initial begin\n    ext_txn e;\n    base_txn b;\n    e = new();\n    b = e;\n    e.self().who();\n    b.who();\n    void'(e.set_qos(3).set_addr(99));\n    void'(e.vself().set_qos(4));\n    $display(\"ADDR=%0d QOS=%0d\", e.addr, e.qos);\n  end\nendmodule\n"
     ));
     assert_eq!(o.matches("WHO base").count(), 2, "output:\n{o}");
-    assert!(!o.contains("WHO ext"), "output:\n{o}");
+    assert!(
+        !o.lines().any(|l| l.trim() == "WHO ext"),
+        "output:\n{o}"
+    );
     assert!(o.contains("ADDR=99 QOS=4"), "output:\n{o}");
 }
 
@@ -280,4 +283,179 @@ endmodule
 "#,
         "secret",
     );
+}
+
+#[test]
+fn builtin_and_enum_members_through_chain_not_rejected() {
+    // §18.6.2: pre_randomize/post_randomize are built in even without an
+    // override. §6.19: an enum literal declared in the class is
+    // selectable through a handle, including a call result.
+    let o = out(r#"
+class t;
+  rand int v;
+  typedef enum {IDLE, BUSY} st_e;
+  function t self(); return this; endfunction
+endclass
+module top;
+  initial begin
+    t h;
+    int x;
+    h = new;
+    h.self().pre_randomize();
+    h.self().post_randomize();
+    x = h.self().BUSY;
+    $display("X=%0d", x);
+  end
+endmodule
+"#);
+    assert!(o.contains("X=1"), "output:\n{o}");
+}
+
+#[test]
+fn inherited_property_and_loop_var_not_typed_by_outer_name() {
+    // §8.14: an inherited property shadows a same-name module signal.
+    // §12.7.1: a for-loop init declaration shadows an outer name inside
+    // the loop. Neither legal chain may be typed by the outer name.
+    let o = out(r#"
+class a; function a me(); return this; endfunction endclass
+class b; int only_b; b nxt; function b me(); return this; endfunction endclass
+class base; b obj; endclass
+class ext extends base;
+  function void f(); obj = new; obj.me().only_b = 7; endfunction
+endclass
+module top;
+  a obj;
+  a n;
+  initial begin
+    ext e;
+    b head;
+    e = new;
+    e.f();
+    head = new;
+    head.only_b = 42;
+    for (b n = head; n != null; n = n.nxt)
+      $display("A=%0d B=%0d", e.obj.only_b, n.me().only_b);
+  end
+endmodule
+"#);
+    assert!(o.contains("A=7 B=42"), "output:\n{o}");
+}
+
+#[test]
+fn block_local_shadow_does_not_type_outer_use() {
+    // A block-local declaration shadows the module name only inside its
+    // block; the use after the block keeps the outer declared type.
+    let o = out(r#"
+class a; function a me(); return this; endfunction endclass
+class b; int only_b; function b me(); return this; endfunction endclass
+module top;
+  b obj;
+  initial begin
+    obj = new;
+    begin : blk
+      a obj;
+      obj = new;
+    end
+    obj.me().only_b = 9;
+    $display("V=%0d", obj.only_b);
+  end
+endmodule
+"#);
+    assert!(o.contains("V=9"), "output:\n{o}");
+}
+
+#[test]
+fn inherited_typedef_return_type_resolved() {
+    // §8.14: a typedef inherited from a base class names the return
+    // type of a derived class's method.
+    let o = out(r#"
+class other; int only_other; function other me(); return this; endfunction endclass
+class base; typedef other cfg_t; endclass
+class ext extends base;
+  function cfg_t make(); cfg_t o; o = new; return o; endfunction
+endclass
+module top;
+  initial begin
+    ext e;
+    e = new;
+    e.make().me().only_other = 4;
+    $display("DONE");
+  end
+endmodule
+"#);
+    assert!(o.contains("DONE"), "output:\n{o}");
+}
+
+#[test]
+fn local_member_through_indexed_element_rejected() {
+    // §8.18: indexing a collection property does not launder the
+    // element class's local/protected members.
+    must_fail(
+        r#"
+class c; local int secret; endclass
+class holder; c items[2]; endclass
+module top;
+  initial begin
+    holder h;
+    h = new;
+    h.items[0] = new;
+    h.items[0].secret = 1;
+  end
+endmodule
+"#,
+        "secret",
+    );
+    must_fail(
+        r#"
+class c; protected int secret; endclass
+class holder; c items[$]; endclass
+module top;
+  initial begin
+    holder h;
+    c t;
+    h = new;
+    t = new;
+    h.items.push_back(t);
+    h.items[0].secret = 1;
+  end
+endmodule
+"#,
+        "secret",
+    );
+}
+
+#[test]
+fn property_receiver_nonvirtual_dispatches_statically() {
+    // §8.14: a non-virtual method through a base-typed property binds
+    // to the base body, in dotted and parenthesized forms; a virtual
+    // method still dispatches dynamically.
+    let o = out(r#"
+class base;
+  function void who(); $display("WHO base"); endfunction
+  virtual function void vwho(); $display("VWHO base"); endfunction
+endclass
+class ext extends base;
+  function void who(); $display("WHO ext"); endfunction
+  virtual function void vwho(); $display("VWHO ext"); endfunction
+endclass
+class wrap; base p; endclass
+module top;
+  initial begin
+    wrap w;
+    ext e;
+    w = new;
+    e = new;
+    w.p = e;
+    w.p.who();
+    (w.p).who();
+    w.p.vwho();
+  end
+endmodule
+"#);
+    assert_eq!(o.matches("WHO base").count(), 2, "output:\n{o}");
+    assert!(
+        !o.lines().any(|l| l.trim() == "WHO ext"),
+        "output:\n{o}"
+    );
+    assert!(o.contains("VWHO ext"), "output:\n{o}");
 }
