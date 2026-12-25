@@ -845,8 +845,9 @@ impl Simulator {
     }
 
     /// The paths of table `k` that apply to the next change of its net:
-    /// enabled, and with the latest input change; `None` when there is none.
-    fn active_module_paths(&mut self, k: usize) -> Option<Vec<usize>> {
+    /// enabled, and with the latest input change, with the time of that
+    /// change; `None` when there is none.
+    fn active_module_paths(&mut self, k: usize) -> Option<(Vec<usize>, u64)> {
         let mp = self.module_paths.as_ref()?;
         let cond_true = mp.cond_true;
         let conds: Vec<(Option<Arc<Expression>>, bool)> = mp.tables[k]
@@ -881,13 +882,18 @@ impl Simulator {
             })
             .collect();
         let latest = times.iter().copied().flatten().max()?;
-        Some((0..n).filter(|&i| times[i] == Some(latest)).collect())
+        Some(((0..n).filter(|&i| times[i] == Some(latest)).collect(), latest))
     }
 
     /// The per-transition delays that apply to the next change of the net
-    /// with path table `k`; `None` when no path is enabled.
+    /// with path table `k`, from now; `None` when no path is enabled.
+    ///
+    /// §30.6: the path delay counts from the input change, so the
+    /// distributed delays inside the module that the change has already
+    /// taken count towards it, and the larger of the two applies.
     fn module_path_delays(&mut self, k: usize) -> Option<[u64; 12]> {
-        let active = self.active_module_paths(k)?;
+        let (active, input_time) = self.active_module_paths(k)?;
+        let elapsed = self.time.saturating_sub(input_time);
         let paths = &self.module_paths.as_ref()?.tables[k];
         let mut out = [u64::MAX; 12];
         for i in active {
@@ -895,7 +901,7 @@ impl Simulator {
                 *o = (*o).min(d);
             }
         }
-        Some(out)
+        Some(out.map(|d| d.saturating_sub(elapsed)))
     }
 
     /// Schedule `val` onto the path-delayed net `id` (path table `k`): each
@@ -952,7 +958,7 @@ impl Simulator {
         if (0..width).all(|b| last.get_bit_code(b) == val.get_bit_code(b)) {
             return;
         }
-        let active = self.active_module_paths(k);
+        let active = self.active_module_paths(k).map(|(paths, _)| paths);
         // (when, bit, level) of every pending change of the net.
         let mut changes: Vec<(u64, usize, u8)> = Vec::new();
         for b in 0..width {

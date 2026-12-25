@@ -134,6 +134,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `$recrem` by delaying the reference and data signals (§31.9).
 - Apply a module path delay to an output whose bits have drivers of their own
   (part-select assignments and gates): they changed at once (§30.4).
+- Use the larger of a module path delay and the distributed delays inside the
+  module, instead of their sum (§30.6).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`
