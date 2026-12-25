@@ -403,7 +403,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   calls a task where its call runs exactly once (an `if` condition, the
   right-hand side of an assignment to a variable), outside comb blocks
   (§13.4, §11.4.7). Each such call ran on the interpreter: a generated loop
-  filter driven by a recorded charge-pump current runs in about 18x fewer
+  filter driven by a recorded charge-pump current runs in about 15x fewer
   simulation instructions.
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
