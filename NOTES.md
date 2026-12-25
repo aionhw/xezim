@@ -425,6 +425,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§13.4, §11.4.7). Each such call ran on the interpreter: a generated loop
   filter driven by a recorded charge-pump current runs in about 15x fewer
   simulation instructions.
+- Keep the VPI object model in compact records, and make the objects of a
+  module path or timing check when a VPI client first asks for them. The first
+  VPI call of a gate-level design makes the model of every cell instance: for
+  5,000 cells with 16 paths and checks each it took 237 MB and now takes 26 MB
+  (§37, #2612).
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).
