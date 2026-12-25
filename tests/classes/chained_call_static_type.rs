@@ -562,3 +562,55 @@ endmodule
     assert!(o.contains("V=5"), "output:\n{o}");
 }
 
+
+#[test]
+fn illegal_use_inside_shadow_still_rejected() {
+    // Lexical scoping cuts both ways: inside the shadow, the inner
+    // declaration types the use, so const/local enforcement applies
+    // (§8.18, §8.19); sibling blocks do not poison each other.
+    must_fail(
+        r#"
+class c; const int k = 5; endclass
+class d; int k; endclass
+class e;
+  d x;
+  function void f();
+    begin c x; x = new; x.k = 1; end
+  endfunction
+endclass
+module top;
+  initial begin e h; h = new; h.f(); end
+endmodule
+"#,
+        "const",
+    );
+    must_fail(
+        r#"
+class c; local int s; endclass
+class d; int s; endclass
+class e;
+  d x;
+  function void f();
+    begin c x; x = new; x.s = 2; end
+  endfunction
+endclass
+module top;
+  initial begin e h; h = new; h.f(); end
+endmodule
+"#,
+        "local",
+    );
+    must_fail(
+        r#"
+class c; const int k = 5; endclass
+class d; int k; endclass
+module top;
+  initial begin
+    begin d x; x = new; end
+    begin c x; x = new; x.k = 1; end
+  end
+endmodule
+"#,
+        "const",
+    );
+}
