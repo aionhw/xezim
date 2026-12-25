@@ -854,3 +854,5 @@ mod sampled_procedural_preponed;
 mod elaboration_runtime;
 #[path = "scheduling/lean_fsm_resume.rs"]
 mod lean_fsm_resume;
+#[path = "scheduling/compiled_stimulus_replay.rs"]
+mod compiled_stimulus_replay;

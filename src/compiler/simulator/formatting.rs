@@ -2041,3 +2041,143 @@ mod combine_strength_tests {
     }
 }
 
+#[cfg(test)]
+mod real_format_tests {
+    use super::Simulator;
+
+    /// The `%e` core as it was written before it formatted in place.
+    fn c_style_exp_ref(x: f64, prec: usize, upper: bool) -> String {
+        let s = format!("{:.*e}", prec, x);
+        let Some(pos) = s.find(['e', 'E']) else {
+            return s;
+        };
+        let (mantissa, exp) = s.split_at(pos);
+        let exp = &exp[1..];
+        let (sign, digits) = match exp.strip_prefix('-') {
+            Some(d) => ('-', d),
+            None => ('+', exp.trim_start_matches('+')),
+        };
+        format!(
+            "{}{}{}{:0>2}",
+            mantissa,
+            if upper { 'E' } else { 'e' },
+            sign,
+            digits
+        )
+    }
+
+    /// The `%g` core as it was written before it converted the value once.
+    fn format_g_ref(x: f64, prec: usize, upper: bool) -> String {
+        if x == 0.0 {
+            return if x.is_sign_negative() { "-0" } else { "0" }.to_string();
+        }
+        let p = prec.max(1);
+        let exp: i32 = format!("{:.*e}", p - 1, x)
+            .split(['e', 'E'])
+            .nth(1)
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(0);
+        let raw = if exp < -4 || exp >= p as i32 {
+            c_style_exp_ref(x, p.saturating_sub(1), upper)
+        } else {
+            let decimals = (p as i32 - 1 - exp).max(0) as usize;
+            format!("{:.*}", decimals, x)
+        };
+        if let Some(ei) = raw.find(['e', 'E']) {
+            let (mant, exp) = raw.split_at(ei);
+            let mant = if mant.contains('.') {
+                mant.trim_end_matches('0').trim_end_matches('.')
+            } else {
+                mant
+            };
+            format!("{}{}", mant, exp)
+        } else if raw.contains('.') {
+            raw.trim_end_matches('0').trim_end_matches('.').to_string()
+        } else {
+            raw
+        }
+    }
+
+    fn check(x: f64) {
+        for prec in [0usize, 1, 2, 3, 5, 6, 9, 12, 15, 16, 17, 20, 31, 32, 33, 40] {
+            for upper in [false, true] {
+                assert_eq!(
+                    Simulator::format_g(x, prec, upper),
+                    format_g_ref(x, prec, upper),
+                    "%{}.{}g of {:e} ({:#x})",
+                    if upper { "G" } else { "g" },
+                    prec,
+                    x,
+                    x.to_bits()
+                );
+                assert_eq!(
+                    Simulator::c_style_exp(x, prec, upper),
+                    c_style_exp_ref(x, prec, upper),
+                    "%.{}e of {:e}",
+                    prec,
+                    x
+                );
+            }
+        }
+    }
+
+    /// §21.2.1.1: `%g` and `%e` print what they printed before they were
+    /// rewritten to convert the value once and format in place: random bit
+    /// patterns, decimal-looking values, rounding boundaries, powers of
+    /// ten, the %f/%e switch points and subnormals.
+    #[test]
+    fn g_and_e_match_the_reference_cores() {
+        let mut s = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = || {
+            s ^= s << 13;
+            s ^= s >> 7;
+            s ^= s << 17;
+            s
+        };
+        for _ in 0..4_000 {
+            let x = f64::from_bits(next());
+            if x.is_finite() {
+                check(x);
+            }
+            let m = (next() % 2_000_001) as f64 - 1_000_000.0;
+            let e = (next() % 40) as i32 - 20;
+            check(m * 10f64.powi(e));
+            check(m / 7.0 * 10f64.powi(e));
+        }
+        for e in -310..=308 {
+            let t = 10f64.powi(e);
+            for x in [
+                t,
+                -t,
+                t * 0.999_999_5,
+                t * 9.999_995,
+                t * 9.999_999_5,
+                t * 0.5,
+                t * 1.5,
+            ] {
+                check(x);
+            }
+        }
+        for x in [
+            999_999.5,
+            99_999.95,
+            0.000_099_999_95,
+            0.000_1,
+            0.000_099_999_99,
+            1.0e-5,
+            123_456.0,
+            1.0e15,
+            0.125,
+            2.5,
+            f64::MIN_POSITIVE,
+            f64::MIN_POSITIVE / 3.0,
+            5.0e-324,
+            f64::MAX,
+            -f64::MAX,
+            -0.0,
+            1.0 / 3.0,
+        ] {
+            check(x);
+        }
+    }
+}
