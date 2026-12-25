@@ -4186,6 +4186,7 @@ impl Simulator {
                     // Resolve the typedef to the underlying class, and
                     // carry a `(base, sig)` spec for parameterized
                     // typedefs so the element's type-param members bind.
+                    let mut elem_from_type_param = false;
                     let elem_cls: Option<(String, Option<(String, String)>)> = match elem_cls {
                         Some(cn) if self.module.classes.contains_key(&cn) => Some((cn, None)),
                         // §6.20.3: the declared element type is a
@@ -4224,6 +4225,7 @@ impl Simulator {
                             } else {
                                 Some((base.clone(), sig))
                             };
+                            elem_from_type_param = true;
                             Some((base, spec))
                         }
                         Some(cn) => self
@@ -4268,8 +4270,21 @@ impl Simulator {
                             // (its `type_name`/`get_object_type`),
                             // mirroring the plain `lvalue = new()`
                             // path via `instantiate_class_with_type_args`.
+                            // §8.25: an element type that is a type
+                            // parameter takes the class and arguments of
+                            // its binding (resolved above). The tables
+                            // below are keyed by the collection's bare
+                            // name, which another scope's variable can
+                            // share: UVM's `uvm_config_db #(string)::set`
+                            // declares a local `uvm_pool #(string,
+                            // uvm_resource #(T)) pool`, whose arguments
+                            // then built a user `pool_c`'s `pool[key] =
+                            // new` element (a `queue_c #(concat_c)`) with
+                            // `T` bound to `string`, and the collector
+                            // freed what its queue held.
                             let mut ta: Option<Vec<Expression>> = None;
-                            if let Some(dt) = self.module.var_decl_types.get(&bname).or_else(|| {
+                            if elem_from_type_param {
+                            } else if let Some(dt) = self.module.var_decl_types.get(&bname).or_else(|| {
                                 self.module.var_decl_types.get(
                                     &self
                                         .dyn_name_lookup(&bname)
@@ -4287,7 +4302,7 @@ impl Simulator {
                                     }
                                 }
                             }
-                            if ta.is_none() {
+                            if ta.is_none() && !elem_from_type_param {
                                 ta = self
                                     .module
                                     .class_type_args
