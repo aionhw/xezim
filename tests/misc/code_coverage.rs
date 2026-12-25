@@ -1018,3 +1018,57 @@ fn scope_limit_and_summary() {
     );
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// Elaboration adds nets to carry delays: a delayed driver's own net among
+/// several drivers (`u$drv0`, with `u$drv0c` for the control of a zero-delay
+/// tristate primitive), a delayed net's driver side (`n$netdrv`) and a
+/// decaying trireg's `k$chargedrv` and `k$decay0`. They are not design
+/// objects, so toggle coverage leaves them out, as waveform dumps do. Nets
+/// the user names with a `$`, escaped or not, stay.
+#[test]
+fn toggle_leaves_out_delay_stage_nets() {
+    let d = scratch("delay_stages");
+    let src = r#"`timescale 1ns/1ns
+module tb;
+  reg a, b, c, e;
+  wire u, v, \p$q , s$t;
+  wire #2 n;
+  trireg #(0, 0, 9) k;
+  bufif1 #0 (u, a, c);
+  bufif1 #0 (u, b, e);
+  bufif1 #1 (v, a, c);
+  bufif1 #1 (v, b, e);
+  assign n = a;
+  assign n = b;
+  nmos #0 (k, a, c);
+  assign \p$q = a;
+  assign s$t = c;
+  initial begin
+    a = 0; b = 0; c = 0; e = 0;
+    #3 a = 1; c = 1;
+    #3 b = 1; e = 1;
+    #3 c = 0; e = 0;
+    #20 $finish;
+  end
+endmodule
+"#;
+    let out = run(&d, src, &["--code-coverage=toggle"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let json = results(&d);
+    let scopes = json.split("\"design_units\"").next().unwrap();
+    let signals: Vec<&str> = scopes
+        .split("\"signal\": \"")
+        .skip(1)
+        .map(|s| &s[..s.find('"').unwrap()])
+        .collect();
+    assert_eq!(
+        signals,
+        ["a", "b", "c", "e", "k", "n", "p$q", "s$t", "u", "v"],
+        "{json}"
+    );
+    let _ = std::fs::remove_dir_all(&d);
+}

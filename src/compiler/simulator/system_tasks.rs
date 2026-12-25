@@ -5155,7 +5155,12 @@ impl Simulator {
         let n = self.signal_table.len();
         for id in 0..n {
             let nm = self.name_for_id(id);
-            if nm.starts_with("__") || nm.contains(".__") {
+            // Nor the nets elaboration adds to carry delays (`<net>$drv<k>`,
+            // `<net>$netdrv`), which are not design objects either.
+            if nm.starts_with("__")
+                || nm.contains(".__")
+                || xezim_core::elaborate::is_delay_stage_net(nm)
+            {
                 continue;
             }
             let local_tail = if prefix.is_empty() {

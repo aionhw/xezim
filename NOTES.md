@@ -43,6 +43,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   bit, as an undelayed one does (§6.11.2, §10.7).
 - With some bits of a net forced, the other bits follow the net's delayed
   drivers (§10.3.3, §10.6.2). They kept their value until the release (#2565).
+- `$showvars` and toggle coverage leave out the nets elaboration adds to
+  carry the delays of a net with several drivers (`u$drv0`), as waveform
+  dumps and VPI scope listings do.
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the
