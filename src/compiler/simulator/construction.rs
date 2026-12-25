@@ -6072,13 +6072,36 @@ impl Simulator {
         // to a global class named `T`.
         if let crate::ast::types::DataType::TypeReference { name, .. } = &dt
             && let Some(decl) = &declaring
-            && self
-                .module
-                .classes
-                .get(decl.split('#').next().unwrap_or(decl))
-                .is_some_and(|cd| cd.type_param_names.contains(&name.name.name))
         {
-            return None;
+            // The method may be inherited: check every class in the
+            // extends chain, following class-local typedef aliases of
+            // a type parameter (`typedef T elem_t;`).
+            let mut cur = Some(decl.split('#').next().unwrap_or(decl));
+            let mut guard = 0;
+            while let Some(cname) = cur {
+                guard += 1;
+                if guard > 64 {
+                    return None;
+                }
+                let Some(cd) = self.module.classes.get(cname) else {
+                    break;
+                };
+                if cd.type_param_names.contains(&name.name.name) {
+                    return None;
+                }
+                if let Some(target) = cd.typedef_targets.get(&name.name.name)
+                    && let crate::ast::types::DataType::TypeReference {
+                        name: tname, ..
+                    } = target
+                    && cd.type_param_names.contains(&tname.name.name)
+                {
+                    return None;
+                }
+                cur = cd
+                    .extends
+                    .as_deref()
+                    .map(|e| e.split('#').next().unwrap_or(e));
+            }
         }
         Some(dt)
     }
