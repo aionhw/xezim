@@ -1,6 +1,7 @@
-Questa does not read a VHDL record signal by a SystemVerilog hierarchical
-name. The golden is the layout xezim defines for a VHDL record array at the
-language boundary (see mixed_record.lrm): element 0 and field 0 at the most
-significant bits, one bit per std_logic. a = 0010 gives elements
-(v = 00000000, b = 1), (11111111, 0), (00000000, 1), (00000000, 1); a = 1001
-gives (11111111, 0), (00000000, 1), (00000000, 1), (11111111, 0).
+The golden checks the layout xezim defines for a VHDL record array at the
+language boundary (see mixed_record.lrm). Element 0 and field 0 occupy
+the most significant bits, with one bit per std_logic. Each element has
+eight copies of a(i), then not a(i), then all four bits of a in positional
+order. The ascending four-bit field tests the narrow conversion path.
+The last cycle checks that Z survives in the vectors and becomes X
+after negation.

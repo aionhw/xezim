@@ -708,3 +708,8 @@ fn last_event_through_signal_formals() {
 fn clock_enable_edges() {
     check("clock_enable_edges");
 }
+
+#[test]
+fn nested_record_drivers() {
+    check("nested_record_drivers");
+}

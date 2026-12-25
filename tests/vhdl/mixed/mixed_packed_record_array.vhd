@@ -17,6 +17,7 @@ architecture rtl of packed_rec is
   type rec_t is record
     v : std_logic_vector(7 downto 0);
     b : std_logic;
+    n : std_logic_vector(0 to 3);
   end record;
   type rarr is array (0 to 3) of rec_t;
   signal m : rarr;
@@ -27,6 +28,7 @@ begin
       for i in 0 to 3 loop
         m(i).v <= (others => a(i));
         m(i).b <= not a(i);
+        m(i).n <= a;
       end loop;
     end if;
   end process;

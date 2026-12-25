@@ -17,6 +17,10 @@ module mixed_packed_record_array;
     @(posedge clk);
     #1;
     $display("m=%b y=%b", dut.m, y);
+    a = 4'b01zx;
+    @(posedge clk);
+    #1;
+    $display("m=%b y=%b", dut.m, y);
     $finish;
   end
 endmodule
