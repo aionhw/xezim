@@ -142,6 +142,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   statement handles, which `cbStmt` accepts (§37.60, §38.36.1.1).
 - Evaluate the 16 programmable logic array tasks, `$async$and$array` to
   `$sync$nor$plane` (§20.16).
+- Take transitions of `ignore_bins` and `illegal_bins` out of the other
+  transition bins of the coverpoint (§19.5.5, §19.5.6).
 - Keep the declared widths of a function's or task's formals, locals and
   result where the calling module has wider signals of those names, in
   compiled and in interpreted calls: with an 8-bit formal `w`, `~w == 4'h3`

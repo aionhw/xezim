@@ -1459,6 +1459,7 @@ impl Simulator {
                 excl,
             };
         }
+        let ignored = self.cg_ignored_sequences(cp, ctor);
         let mut bins = Vec::new();
         for b in &explicit {
             let key = format!("{}.{}", cp_name, b.name.name);
@@ -1469,7 +1470,10 @@ impl Simulator {
             let ranges = self.cg_bin_value_ranges(b, ctor);
             if b.array_form && !b.transitions.is_empty() {
                 // §19.5.2 `name[] = (...)`: one bin per value sequence.
-                for (label, _) in self.cg_trans_sequences(b, ctor) {
+                for (label, atoms) in self.cg_trans_sequences(b, ctor) {
+                    if !Self::cg_trans_remains(&atoms, &ignored) {
+                        continue;
+                    }
                     bins.push(CgBin {
                         key: Some(format!("{}[{}]", key, label.unwrap_or_default())),
                         name: b.name.name.clone(),
@@ -1513,6 +1517,14 @@ impl Simulator {
                         }
                     }
                 }
+            } else if !b.transitions.is_empty()
+                && !ignored.is_empty()
+                && !self
+                    .cg_trans_sequences(b, ctor)
+                    .iter()
+                    .any(|(_, atoms)| Self::cg_trans_remains(atoms, &ignored))
+            {
+                // §19.5.5: every sequence of the bin contains an ignored one.
             } else if b.values.is_empty()
                 || !constant
                 || ranges
@@ -2060,78 +2072,6 @@ impl Simulator {
         out
     }
 
-    /// Start of atom `i` of a transition (with any zero-count atoms after
-    /// it); true when that completes the sequence.
-    pub(super) fn cg_trans_enter(
-        atoms: &[TransAtom],
-        i: usize,
-        next: &mut HashSet<(u32, u32)>,
-    ) -> bool {
-        if i >= atoms.len() {
-            return true;
-        }
-        next.insert((i as u32, 0));
-        atoms[i].min == 0 && Self::cg_trans_enter(atoms, i + 1, next)
-    }
-
-    /// Advance the in-flight attempts `pos` of one transition sequence by a
-    /// sample (None: x or z, which matches no value); every sample also
-    /// starts a new attempt. True when an attempt completes at this sample.
-    pub(super) fn cg_trans_step(
-        atoms: &[TransAtom],
-        pos: &mut HashSet<(u32, u32)>,
-        v: Option<i64>,
-    ) -> bool {
-        use crate::ast::decl::TransRepeatKind;
-        if atoms.is_empty() {
-            return false;
-        }
-        let mut cur = std::mem::take(pos);
-        let _ = Self::cg_trans_enter(atoms, 0, &mut cur);
-        let mut matched = false;
-        for (i, c) in cur {
-            let a = &atoms[i as usize];
-            let inset = v.is_some_and(|v| Self::cg_in_ranges(v, &a.ranges));
-            // Above an unbounded minimum every count behaves alike.
-            let cap = |n: u32| if a.max.is_none() { n.min(a.min) } else { n };
-            let below_max = |n: u32| a.max.is_none_or(|m| n < m);
-            let in_range = |n: u32| n >= a.min && a.max.is_none_or(|m| n <= m);
-            let complete = match a.kind {
-                TransRepeatKind::Consecutive => {
-                    if !inset {
-                        continue;
-                    }
-                    if below_max(c + 1) {
-                        pos.insert((i, cap(c + 1)));
-                    }
-                    in_range(c + 1)
-                }
-                TransRepeatKind::Goto => {
-                    if !inset {
-                        pos.insert((i, c));
-                        continue;
-                    }
-                    if below_max(c + 1) {
-                        pos.insert((i, cap(c + 1)));
-                    }
-                    in_range(c + 1)
-                }
-                TransRepeatKind::NonConsecutive => {
-                    let c1 = if inset { c + 1 } else { c };
-                    if a.max.is_some_and(|m| c1 > m) {
-                        continue;
-                    }
-                    pos.insert((i, cap(c1)));
-                    in_range(c1) && (c1 > 0 || !inset)
-                }
-            };
-            if complete && Self::cg_trans_enter(atoms, i as usize + 1, pos) {
-                matched = true;
-            }
-        }
-        matched
-    }
-
     /// §19.5.1 `name[N]`: the bin's values, in the order written, spread
     /// over N bins, each taking `len / N` of them and the last one also the
     /// remainder (one value per bin when there are fewer values than bins).
@@ -2472,52 +2412,6 @@ impl Simulator {
                 .collect(),
             None => Vec::new(),
         }
-    }
-
-    /// Advance the transition bins of coverpoint `cp` by the sample `vi`;
-    /// returns the keys (and kinds) of the transition bins it completes.
-    pub(super) fn cg_step_transitions(
-        &mut self,
-        handle: usize,
-        cp: &crate::ast::decl::Coverpoint,
-        cp_name: &str,
-        vi: Option<i64>,
-        ctor: &[(String, Value)],
-    ) -> Vec<(String, crate::ast::decl::CoverBinKind)> {
-        let mut out = Vec::new();
-        for bin in cp.bins.iter().filter(|b| !b.transitions.is_empty()) {
-            // §19.5: a transition bin's own `iff` guard — while it is
-            // false the bin does not count and does not step, exactly as
-            // a coverpoint guard suppresses the whole sample.
-            if let Some(g) = &bin.iff_guard
-                && !self.eval_expr(g).is_true()
-            {
-                continue;
-            }
-            let base = format!("{}.{}", cp_name, bin.name.name);
-            let seqs = self.cg_trans_sequences(bin, ctor);
-            let Some(Some(inst)) = self.cg_heap.get_mut(handle) else {
-                break;
-            };
-            let mut hit = false;
-            for (si, (label, atoms)) in seqs.iter().enumerate() {
-                let state = match label {
-                    Some(l) => format!("{}[{}]", base, l),
-                    None => format!("{}#{}", base, si),
-                };
-                let pos = inst.trans_pos.entry(state.clone()).or_default();
-                if Self::cg_trans_step(atoms, pos, vi) {
-                    match label {
-                        Some(_) => out.push((state, bin.kind)),
-                        None => hit = true,
-                    }
-                }
-            }
-            if hit {
-                out.push((base, bin.kind));
-            }
-        }
-        out
     }
 
     /// The product bins (one bin index per axis) a sampled value tuple hits.

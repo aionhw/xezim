@@ -957,6 +957,7 @@ mod constraint_solver;
 mod constraint_targets;
 mod construction;
 mod coverage;
+mod coverage_transitions;
 mod coverage_implicit;
 mod coverage_option_access;
 mod coverage_with_warning;

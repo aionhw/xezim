@@ -455,3 +455,4 @@ mod delay_stage_listings;
 mod coverage_access;
 mod coverage_db_load;
 mod pla_tasks;
+mod coverage_ignored_transitions;
