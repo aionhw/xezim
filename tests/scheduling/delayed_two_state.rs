@@ -2,9 +2,12 @@
 //! value to the target's type as the undelayed one does. A 2-state target,
 //! or a 2-state element or member, takes 0 for an x or z bit; widths, sign
 //! extension, real and integer conversion, enum and packed struct targets
-//! are the same in every form. Each design runs undelayed, with `#0` and
-//! with `#1` (the `DLY` token), compared once every delay has passed.
+//! are the same in every form. Each design runs undelayed, with `#0`,
+//! updated at once and late (`--late-zero-delays`), and with `#1` (the `DLY`
+//! token), compared once every delay has passed.
 use xezim::simulate;
+
+use super::explicit_zero_delay::lines as late_lines;
 
 fn run(src: &str, delay: &str) -> Vec<String> {
     let src = src.replace("DLY", delay);
@@ -79,6 +82,11 @@ fn delayed_assignments_convert_as_undelayed_ones_do() {
         "`#0` differs from the undelayed form"
     );
     assert_eq!(
+        late_lines(&CONVERSIONS.replace("DLY", "#(0, 0)")),
+        plain,
+        "a late `#(0, 0)` differs from the undelayed form"
+    );
+    assert_eq!(
         run(CONVERSIONS, "#1"),
         plain,
         "`#1` differs from the undelayed form"
@@ -138,4 +146,5 @@ endmodule
         "T5 00 00 000 00 00 00 00",
     ];
     assert_eq!(run(src, ""), want);
+    assert_eq!(late_lines(src), want);
 }

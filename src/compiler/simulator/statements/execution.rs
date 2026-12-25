@@ -142,6 +142,9 @@ impl Simulator {
         }
         let target = self.force_target(lvalue);
         let vpi_target = target.as_ref().map(|(_, id)| *id);
+        if let Some((_, Some(id))) = &target {
+            self.note_late_override_hit(*id);
+        }
 
         if is_force {
             if let Some((_, Some(id))) = &target {
@@ -2252,6 +2255,9 @@ impl Simulator {
             StatementKind::ProceduralContinuous(pc) => match pc {
                 ProceduralContinuous::Assign { lvalue, rvalue }
                 | ProceduralContinuous::Force { lvalue, rvalue } => {
+                    // §4.4.2.2: this may end a loop that the late rounds
+                    // stopped (`note_late_overrides`).
+                    self.override_stmts += 1;
                     // §10.6.2: the target's indices are evaluated once, when
                     // the statement runs. An x or z index selects nothing
                     // (§11.5.1), so the statement does nothing.
@@ -2348,6 +2354,9 @@ impl Simulator {
                     }
                     let target = self.force_target(lvalue);
                     let vpi_target = target.as_ref().map(|(_, id)| *id);
+                    if let Some((_, Some(id))) = &target {
+                        self.note_late_override_hit(*id);
+                    }
 
                     if is_force {
                         // Force wins over any existing procedural assign:
@@ -2464,6 +2473,9 @@ impl Simulator {
                         self.release_noop_skips += 1;
                         return;
                     }
+                    // §4.4.2.2: this may end a loop that the late rounds
+                    // stopped (`note_late_overrides`).
+                    self.override_stmts += 1;
                     // §10.6.2, §11.4.1: the release takes the bits its indices
                     // select when it runs, each index evaluated once and in
                     // order, as the force took them; with nothing to release

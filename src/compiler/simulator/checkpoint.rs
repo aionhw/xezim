@@ -99,7 +99,9 @@ use serde::ser::{SerializeSeq, Serializer};
 // §12.4–12.6: compiled case checks, delayed violations and pattern types.
 // §40.3.2: per-instance coverage controls and assertion counts.
 // §16.14.6.1: per-attempt automatic locals and timing metadata.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x54";
+// §4.9.1, §10.3.3: CombItem::ContAssign records whether the source gives a delay.
+// §4.4.2.2: Simulator::late_dirty, the nets a zero-delay loop left stopped.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x55";
 
 #[derive(Default)]
 struct Session {
@@ -1305,6 +1307,9 @@ impl Simulator {
             count.set(0);
         }
         super::super::interrupt::publish_sim_time(self.time);
+        // §4.4.2.2: what the stopped loops keep beside `late_dirty`, from
+        // the restored entry table and overrides.
+        self.rebuild_late_records();
         self.checkpoint_restored = true;
         audit::write_digests(self, &format!("{path}.restore"));
         Ok(())
@@ -1736,6 +1741,7 @@ checkpoint_state!(
     join_waiters,
     killed_pids,
     last_vif_return,
+    late_dirty,
     late_resume_epoch,
     lhs_leaf_width_cache,
     local_coll_rows_live,

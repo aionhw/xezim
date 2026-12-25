@@ -93,6 +93,20 @@ impl Simulator {
         if !self.proc_assign_exprs.is_empty() {
             self.refresh_proc_assigns();
         }
+        // §4.4.2.2: once the slot's late rounds saturate, each signal that
+        // changes for the first time lets the stopped nets run their drivers
+        // again (`redrive_reached_late_nets`).
+        if !self.settling && !self.late_dirty.is_empty() && self.late_slot_saturated() {
+            for &id in &self.dirty_list {
+                if self.dirty_signals[id] && self.late_slot_inputs.insert(id) {
+                    self.late_fresh += 1;
+                }
+            }
+        }
+        // The late rounds note what changed from outside a loop.
+        if !self.late_seen.is_empty() && !self.settling {
+            self.note_late_inputs();
+        }
         // §9.4.2: a continuous assignment is no process's own write, so the
         // blocks waiting on its target must wake, whichever ran last.
         let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
@@ -149,6 +163,21 @@ impl Simulator {
         // released net has been re-driven.
         if self.vpi_cb_mask != 0 {
             self.vpi_checkpoint();
+        }
+        // §4.4.2.2: the settle ran the drivers of nets a zero-delay loop
+        // left stopped, or a statement set or lifted an override on one.
+        if self.override_stmts != self.late_overrides_seen && !self.settling {
+            self.note_late_overrides();
+        }
+        if !(self.late_gates.is_empty()
+            && self.late_gate_segs.is_empty()
+            && self.late_gate_ranges.is_empty())
+            && !self.settling
+        {
+            self.note_late_gates();
+        }
+        if !self.late_noted.is_empty() && !self.settling {
+            self.redrive_reached_late_nets();
         }
     }
 
@@ -918,7 +947,13 @@ impl Simulator {
                 delay: explicit_delay,
                 delay_target,
                 delay_exprs,
+                hdl_delay,
             } => {
+                if *hdl_delay {
+                    for &w in &entry.cold.write_signal_ids {
+                        self.note_late_driver(w as usize);
+                    }
+                }
                 if let Some(c) = entry.cold.cov {
                     self.cov_count(c);
                 }
@@ -986,6 +1021,7 @@ impl Simulator {
                 // evaluate `f(args)` ONCE and scatter its result across every leaf signal,
                 // rather than re-running `f` N times inside per-member drivers.
                 if *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && matches!(rhs.kind, ExprKind::Call(_))
                     && entry.cold.write_signal_ids.len() >= 2
@@ -1031,6 +1067,7 @@ impl Simulator {
                 // there is no delay — a delayed assign must stay on the
                 // collapse path (which is what it did before).
                 if *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && packed_pattern.is_none()
                     && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
@@ -1043,7 +1080,7 @@ impl Simulator {
                 }
                 // §10.3.3, §10.9.1: delayed, the pattern's leaves take the
                 // values the spread above gives them, each on its own signal.
-                if (*explicit_delay > 0 || delay_exprs.is_some())
+                if (*explicit_delay > 0 || *hdl_delay || delay_exprs.is_some())
                     && packed_pattern.is_none()
                     && matches!(rvalue_unpacked.kind, ExprKind::AssignmentPattern(_))
                     && let Some(leaves) = self.delayed_pattern_leaves(lhs, rhs)
@@ -1055,7 +1092,7 @@ impl Simulator {
                         _ => *explicit_delay,
                     };
                     let runtime = runtime.map(|[_, fall, off]| (fall, off));
-                    self.schedule_delayed_leaves(lhs, leaves, delay, delay_target, runtime);
+                    self.schedule_delayed_leaves(lhs, leaves, delay, delay_target, runtime, *hdl_delay);
                     *self.name_resolve_hint.borrow_mut() = saved_hint;
                     self.prof_ast_ca(&t_entry);
                     return;
@@ -1066,6 +1103,7 @@ impl Simulator {
                 };
                 if rhs_is_call
                     && *explicit_delay == 0
+                    && !*hdl_delay
                     && delay_exprs.is_none()
                     && self.pending_ret_collection.is_some()
                     && self.assign_pending_ret_collection(lhs)
@@ -1122,7 +1160,7 @@ impl Simulator {
                     let value = self.fit_value_to_signal(id, &val);
                     self.schedule_sdf_interconnect_bits(id, value);
                 } else if !initialize_sdf_input
-                    && (runtime.is_some() || delay > 0
+                    && (runtime.is_some() || delay > 0 || *hdl_delay
                         || delay_target.is_some_and(|t| t.select_delays.is_some())
                         || lhs_id.is_some_and(|id| {
                             self.gate_fall_delay_by_id.contains_key(&id)
@@ -1144,7 +1182,7 @@ impl Simulator {
                         if self.signal_table[id] != val {
                             if !self.delayed_update_pending_is(id, &val) {
                                 self.schedule_delayed_transition(id, val, delay, delay_target,
-                                    runtime.map(|[_, fall, off]| (fall, off)));
+                                    runtime.map(|[_, fall, off]| (fall, off)), *hdl_delay);
                             }
                         } else {
                             self.cancel_delayed(id);
@@ -1156,6 +1194,7 @@ impl Simulator {
                             delay,
                             delay_target,
                             runtime.map(|[_, fall, off]| (fall, off)),
+                            *hdl_delay,
                         );
                     }
                 } else if let Some(id) = lhs_id {
@@ -1239,10 +1278,11 @@ impl Simulator {
         rise: u64,
         target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         match &lhs.kind {
             ExprKind::Paren(inner) => {
-                self.schedule_delayed_cont_lhs(inner, value, rise, target, runtime);
+                self.schedule_delayed_cont_lhs(inner, value, rise, target, runtime, hdl);
                 return;
             }
             ExprKind::Concatenation(parts) => {
@@ -1251,7 +1291,7 @@ impl Simulator {
                     let width = self.infer_lhs_width(part) as usize;
                     if width != 0 {
                         let bits = value.range_select(low + width - 1, low);
-                        self.schedule_delayed_cont_lhs(part, &bits, rise, None, runtime);
+                        self.schedule_delayed_cont_lhs(part, &bits, rise, None, runtime, hdl);
                         low += width;
                     }
                 }
@@ -1301,16 +1341,16 @@ impl Simulator {
                 (plain || width == self.infer_lhs_width(lhs)).then_some((id, lo, width))
             });
         if let Some((id, lo, width)) = slice {
-            self.schedule_delayed_bits(id, lo, width, value, rise, target, runtime);
+            self.schedule_delayed_bits(id, lo, width, value, rise, target, runtime, hdl);
         } else if let Some(id) = self.delayed_whole_target(lhs) {
             let value = self.fit_value_to_signal(id, value);
             if self.signal_table[id] == value {
                 self.cancel_delayed(id);
             } else if !self.delayed_update_pending_is(id, &value) {
-                self.schedule_delayed_transition(id, value, rise, target, runtime);
+                self.schedule_delayed_transition(id, value, rise, target, runtime, hdl);
             }
-        } else if !self.schedule_delayed_placed(lhs, key, vals, value, rise, target, runtime) {
-            self.drive_unplaced_delayed(lhs, value, rise, runtime);
+        } else if !self.schedule_delayed_placed(lhs, key, vals, value, rise, target, runtime, hdl) {
+            self.drive_unplaced_delayed(lhs, value, rise, runtime, hdl);
         }
     }
 
@@ -1326,6 +1366,7 @@ impl Simulator {
         rise: u64,
         target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         let value = self.two_state_fit(id, value.resize(width));
         let fall_off = runtime
@@ -1346,7 +1387,7 @@ impl Simulator {
         } else {
             rise
         };
-        self.schedule_delayed_slice(id, lo, width, &value, delay);
+        self.schedule_delayed_slice(id, lo, width, &value, delay, hdl);
     }
 
     /// The signal a delayed target names whole: a name, or a select or member
@@ -1442,6 +1483,7 @@ impl Simulator {
         rise: u64,
         target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) -> bool {
         let key = (at, start, end, self.name_resolve_hint.borrow().clone(), vals);
         let bits = match self.delayed_target_bits.get(&key) {
@@ -1476,7 +1518,7 @@ impl Simulator {
         let value = value.resize(bits.0);
         for &(cell, lo, n, at) in &bits.1 {
             let part = value.range_select((at + n - 1) as usize, at as usize);
-            self.schedule_delayed_bits(cell, lo, n, &part, rise, target, runtime);
+            self.schedule_delayed_bits(cell, lo, n, &part, rise, target, runtime, hdl);
         }
         true
     }
@@ -1807,10 +1849,11 @@ impl Simulator {
         value: &Value,
         rise: u64,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         let zero = rise == 0
             && runtime.is_none_or(|(f, o)| f.unwrap_or(0) == 0 && o.unwrap_or(0) == 0);
-        if !zero {
+        if !(zero && hdl) {
             self.warn_delayed_target(
                 lhs,
                 "cannot be delayed; it takes the value at once (§10.3.3)",
@@ -1843,6 +1886,7 @@ impl Simulator {
         rise: u64,
         target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         for (name, value) in leaves {
             match self.resolve_signal_id(&name) {
@@ -1852,18 +1896,18 @@ impl Simulator {
                     if self.signal_table[id] == value {
                         self.cancel_delayed(id);
                     } else if !self.delayed_update_pending_is(id, &value) {
-                        self.schedule_delayed_transition(id, value, rise, None, fall_off);
+                        self.schedule_delayed_transition(id, value, rise, None, fall_off, hdl);
                     }
                 }
                 Some(id) if !is_packed_id(id) => {
                     let value = self.fit_value_to_signal(id, &value);
                     let width = self.signal_widths[id];
-                    self.schedule_delayed_bits(id, 0, width, &value, rise, target, runtime);
+                    self.schedule_delayed_bits(id, 0, width, &value, rise, target, runtime, hdl);
                 }
                 _ => {
                     let zero = rise == 0
                         && runtime.is_none_or(|(f, o)| f.unwrap_or(0) == 0 && o.unwrap_or(0) == 0);
-                    if !zero {
+                    if !(zero && hdl) {
                         self.warn_delayed_target(
                             lhs,
                             "cannot be delayed; it takes the value at once (§10.3.3)",
@@ -1918,7 +1962,7 @@ impl Simulator {
             if self.signal_table[dst] == val {
                 self.cancel_delayed(dst);
             } else if !self.delayed_update_pending_is(dst, &val) {
-                self.schedule_delayed_transition(dst, val, rise, None, None);
+                self.schedule_delayed_transition(dst, val, rise, None, None, false);
             }
             k += 1;
         }
@@ -2768,6 +2812,9 @@ impl Simulator {
                             }
                         }
                         if let Some(rdeps) = Self::sig_range_deps_in(&sig_range_deps, id) {
+                            if !self.late_gate_ranges.is_empty() {
+                                self.note_late_gate_cell(id);
+                            }
                             for &eidx_u32 in rdeps {
                                 let eidx = eidx_u32 as usize;
                                 if skip_deferred_at_t0 && entries[eidx].defer_at_time0 {
@@ -3186,6 +3233,9 @@ impl Simulator {
                 if __chg != 0
                     && let Some(__rdeps) = Self::sig_range_deps_in(&sig_range_deps, __tid)
                 {
+                    if !self.late_gate_ranges.is_empty() {
+                        self.note_late_gate_cell(__tid);
+                    }
                     for &__dep_u32 in __rdeps {
                         let __dep = __dep_u32 as usize;
                         if __dep == $eidx
@@ -4750,15 +4800,7 @@ impl Simulator {
         // first three hits verbosely, then every 1000th with the running
         // count; `finish_diagnostics` prints a final total.
         if total_iters >= limit && !converged && !self.settle_triggered_list.is_empty() {
-            self.settle_limit_hits += 1;
-            self.settle_limit_last_time = self.time;
-            if self.settle_limit_hits <= 3 || self.settle_limit_hits % 1000 == 0 {
-                eprintln!(
-                    "[WARN] settle limit hit ({} iters) at time {} — signals may not have converged (hit #{}) . Use --settle-limit to increase.",
-                    limit, self.time, self.settle_limit_hits
-                );
-                self.report_settle_churn(&churn, CHURN_TAIL);
-            }
+            self.note_settle_limit(limit, &churn, CHURN_TAIL);
         }
         if total_iters > self.max_settle_iters {
             self.max_settle_iters = total_iters;
@@ -4769,6 +4811,21 @@ impl Simulator {
             self.self_latch.end_settle();
         }
         self.settling = false;
+    }
+
+    /// Count a settle that ran out of its `limit` iterations, and warn for
+    /// the first three and every 1000th, naming the signals in `churn` that
+    /// were still changing in its last `tail` iterations.
+    pub(super) fn note_settle_limit(&mut self, limit: u64, churn: &[(usize, usize)], tail: u64) {
+        self.settle_limit_hits += 1;
+        self.settle_limit_last_time = self.time;
+        if self.settle_limit_hits <= 3 || self.settle_limit_hits % 1000 == 0 {
+            eprintln!(
+                "[WARN] settle limit hit ({} iters) at time {} — signals may not have converged (hit #{}) . Use --settle-limit to increase.",
+                limit, self.time, self.settle_limit_hits
+            );
+            self.report_settle_churn(churn, tail);
+        }
     }
 
     /// Attribution for the settle-limit warning: name the signals that were

@@ -8,6 +8,21 @@ use crate::{log_eprintln as eprintln, log_println as println};
 // independently after a checkpoint. Keep their derived frame cache cold.
 pub(super) const SYNCHRONOUS_FORK_FRAME_KIND: u8 = 9;
 
+/// The late rounds before the settle limit whose commits the warning names.
+const LATE_CHURN_TAIL: u64 = 3;
+/// Past this many times the settle limit of late rounds in a time slot,
+/// every late update counts against the settle limit, so a loop through a
+/// process stops as well.
+const LATE_LOOP_ROUNDS: u64 = 100;
+/// The rounds a catch-up lets the loops it runs go on past one for each of
+/// their bits (`catch_up_stopped_late_nets`).
+const LATE_CATCH_UP_MARGIN: u64 = 1;
+/// The catch-ups of one loop in a time slot.
+const LATE_CATCH_UPS: u64 = 3;
+/// How often in a time slot a loop at the settle limit goes on because a
+/// net that reaches it has just changed (`give_up_late_updates`).
+const LATE_FEEDER_PASSES: u64 = 2;
+
 impl Simulator {
     /// §9.6.2: identity of a statement frame (its address).
     pub(super) fn frame_key(f: &Arc<[Statement]>) -> usize {
@@ -6065,6 +6080,1138 @@ impl Simulator {
         true
     }
 
+    /// §4.4.2.2, §4.9.1: one round of the updates explicit zero delays hold
+    /// (`assign #0`, a run-time delay that is 0 now). The Active region's
+    /// events run in any order; these run last, so a process the source's
+    /// edge wakes reads its operands before a zero-delay copy of the source
+    /// moves. The round first finishes the Active work already there:
+    /// settling, due updates and edges, until their writes are done, so a
+    /// pulse that ends there cancels its update. Processes queued for this
+    /// time come first as well: the caller runs them and calls again. The
+    /// round then commits its updates together, and runs their fan-out and
+    /// the processes their edges wake. An update that fan-out schedules
+    /// waits for the next round. Returns whether an update was applied.
+    #[inline(never)]
+    pub(super) fn apply_late_updates(&mut self) -> bool {
+        if !self.delayed_updates.has_late() || self.finished {
+            self.late_round_time = None;
+            self.late_catch = None;
+            return false;
+        }
+        self.finish_active_writes();
+        if self.finished || !self.delayed_updates.has_late() || self.active_work_queued_now() {
+            return false;
+        }
+        // Each bit counts how often the updates the fan-out of a round
+        // queued (`late_fanout`) change it, against the settle limit: a loop
+        // of zero-delay drivers stops once one of its own bits has changed
+        // that often, and a net on no loop runs to its end, a chain of `#0`
+        // hops that changes a bit once or twice (a ripple through a vector,
+        // an adder's carry) or a net it feeds that changes at every hop. An
+        // update a process's write queued starts the net's count again, as
+        // a new settle does with no delay, so a loop through a process runs
+        // as the process does. The count restarts once no late update is
+        // left, as a settle ends. Past `LATE_LOOP_ROUNDS` times the settle
+        // limit of rounds in the slot, every update counts and the count no
+        // longer restarts, so a loop through a process that never ends
+        // stops too.
+        let limit = u64::from(self.settle_limit.max(1));
+        if self.late_round_time != Some(self.time) {
+            self.late_round_time = Some(self.time);
+            if self.late_slot.0 != self.time {
+                self.late_slot = (self.time, 0);
+                self.late_slot_inputs.clear();
+                self.late_slot_redriven.clear();
+                self.late_warned.clear();
+                self.late_passed.clear();
+            }
+            if !self.late_slot_saturated() {
+                self.late_rounds = 0;
+                self.late_seen.clear();
+                self.late_churn.clear();
+                self.late_written.clear();
+                self.late_frozen.clear();
+                self.late_loop.clear();
+                self.late_feeders.clear();
+                self.late_feeder_vals.clear();
+                self.late_inputs.clear();
+                self.late_count_round = self.late_round_no;
+            }
+        }
+        if self.late_rounds >= limit {
+            self.give_up_late_updates(limit);
+        }
+        if self.late_caught_up.0 != self.time {
+            self.late_catch = None;
+        }
+        if self
+            .late_catch
+            .as_ref()
+            .is_some_and(|(left, ..)| *left == 0)
+        {
+            self.stop_late_catch_up();
+        }
+        self.late_round_no += 1;
+        if self.late_when.len() < self.signal_table.len() {
+            self.late_when.resize(self.signal_table.len(), 0);
+        }
+        let saturated = self.late_slot_saturated();
+        let was_in_edge_cont = std::mem::replace(&mut self.in_edge_cont, true);
+        let was_no_writer = std::mem::replace(&mut self.edge_exec_no_writer, true);
+        let mut applied = false;
+        let tail = self.late_rounds + LATE_CHURN_TAIL >= limit || !self.late_loop.is_empty();
+        let mut fed = false;
+        let mut off = false;
+        while let Some((_, id, val, mask)) = self.delayed_updates.take_late() {
+            let queued = !self.late_from_fanout.is_empty() && self.late_from_fanout.contains(&id);
+            let from_fanout = saturated || queued;
+            // A stopped net drops the updates of zero-delay drivers alone; one
+            // that a process's write queued commits.
+            if from_fanout && !self.late_frozen.is_empty() && self.late_frozen.contains(&id) {
+                continue;
+            }
+            // A net's first commit in a count is only noted; from the second
+            // on, each bit counts its changes.
+            let old = (from_fanout && self.late_seen.contains_key(&id))
+                .then(|| self.signal_table[id].clone());
+            if !self.commit_delayed_update(id, val, mask) {
+                continue;
+            }
+            applied = true;
+            if let Some(when) = self.late_when.get_mut(id) {
+                *when = self.late_round_no;
+            }
+            off |= self
+                .late_catch
+                .as_ref()
+                .is_none_or(|(.., m)| m.binary_search(&id).is_err());
+            // A change from outside the stopped loops that reaches one, or a
+            // process's write to one, starts them over, with a new count.
+            if !self.late_loop.is_empty()
+                && (self.late_feeders.contains(&id) || (!queued && self.late_loop.contains(&id)))
+            {
+                fed = true;
+            }
+            if !from_fanout {
+                self.late_seen.remove(&id);
+                if tail {
+                    self.late_written.push(id);
+                }
+                continue;
+            }
+            let Some(old) = old else {
+                self.late_seen.insert(id, Vec::new());
+                continue;
+            };
+            // A forced net the commit leaves as it was counts on every bit.
+            let new = &self.signal_table[id];
+            let held = old == *new;
+            let counts = self.late_seen.entry(id).or_default();
+            counts.resize(new.width as usize, 0);
+            let mut most = 0;
+            for (i, n) in counts.iter_mut().enumerate() {
+                if held || old.get_bit_code(i) != new.get_bit_code(i) {
+                    *n += 1;
+                    most = most.max(*n);
+                }
+            }
+            if most > 1 {
+                self.late_rounds = self.late_rounds.max(u64::from(most - 1));
+                if tail {
+                    let writer = self.comb_writers_of(id).first().copied();
+                    self.late_churn.push((id, writer));
+                }
+            }
+        }
+        if fed {
+            self.restart_late_loops();
+        }
+        self.late_from_fanout.clear();
+        self.late_slot.1 += u64::from(applied);
+        self.late_off += u64::from(off);
+        if self.delayed_updates.is_empty() {
+            self.delayed_slice_chains = false;
+        }
+        self.edge_exec_no_writer = was_no_writer;
+        if applied {
+            self.dirty_any = true;
+            self.late_fanout = true;
+            self.settle_combinatorial();
+            self.apply_due_delayed_now();
+            self.late_fanout = false;
+            if let Some((left, ..)) = self.late_catch.as_mut() {
+                *left = left.saturating_sub(1);
+            }
+            self.drain_edge_exec_rescan();
+        }
+        self.in_edge_cont = was_in_edge_cont;
+        if applied && !self.finished {
+            // The processes the round woke have run; their writes' fan-out
+            // is Active work too, and an update it schedules is the next
+            // round's.
+            self.finish_active_writes();
+            self.resume_waiters_after_late_round();
+        }
+        if !self.delayed_updates.has_late() {
+            self.late_round_time = None;
+            self.late_catch = None;
+        }
+        applied
+    }
+
+    /// §9.4.3: a `wait` the round made true resumes before the next round
+    /// and before `#0` continuations, as after any other Active work: what
+    /// one round shows can be gone after the next (`wait (y && !z)` with
+    /// `assign #0 z = y;`). Its writes' fan-out is Active work too. A nested
+    /// scheduler leaves waiters to its own pass at the end of the slot.
+    fn resume_waiters_after_late_round(&mut self) {
+        if (self.condition_waiters.is_empty() && self.ready_condition_waiters.is_empty())
+            || (self.stmts_depth != 0 && self.dpi_export_depth == 0)
+            || self.finished
+            || !self.promote_true_ungated_waiters()
+        {
+            return;
+        }
+        let prev = std::mem::replace(&mut self.in_edge_cont, true);
+        self.drain_condition_waiters(true, false);
+        self.in_edge_cont = prev;
+        self.drain_edge_exec_rescan();
+        if !self.finished {
+            self.finish_active_writes();
+        }
+    }
+
+    /// Whether the late rounds of the current slot have passed
+    /// `LATE_LOOP_ROUNDS` times the settle limit.
+    pub(super) fn late_slot_saturated(&self) -> bool {
+        let limit = u64::from(self.settle_limit.max(1));
+        self.late_slot.0 == self.time && self.late_slot.1 >= limit.saturating_mul(LATE_LOOP_ROUNDS)
+    }
+
+    /// The signals written since the last settle, a process's write among
+    /// them, that changed since a settle last saw them (`late_inputs`; the
+    /// first time in the slot, any) take the late round's number in
+    /// `late_when`, as a late commit does: a loop they reach does not stop
+    /// while their change may still be running through it
+    /// (`give_up_late_updates`). The round's own commits already have it.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_inputs(&mut self) {
+        let round = self.late_round_no;
+        for &id in &self.dirty_list {
+            if !self.dirty_signals[id] || self.late_when.get(id).is_none_or(|&w| w == round) {
+                continue;
+            }
+            let now = &self.signal_table[id];
+            if self.late_inputs.get(&id) != Some(now) {
+                self.late_inputs.insert(id, now.clone());
+                self.late_when[id] = round;
+            }
+        }
+    }
+
+    /// §4.4.2.2: a settle runs the zero-delay driver of `id`, or evaluates
+    /// its forced expression again (§10.6.2); a stopped net (`late_dirty`)
+    /// runs again once it ends (`redrive_reached_late_nets`).
+    #[inline]
+    pub(super) fn note_late_driver(&mut self, id: usize) {
+        if !self.late_dirty.is_empty() && self.late_dirty.contains(&id) {
+            self.late_noted.push(id);
+        }
+    }
+
+    /// §10.6.1, §10.6.2: a force, a procedural `assign` or a release that
+    /// sets, replaces or lifts the override on a net that reaches a stopped
+    /// net (`late_dirty`) through comb drivers changes what drives that net,
+    /// though no value may change: the stopped nets it reaches catch up again
+    /// (`catch_up_stopped_late_nets`), in any slot, with a new count of
+    /// catch-ups until the slot saturates. One that reaches a net of the
+    /// loops of a running catch-up gives that catch-up the rounds to go round
+    /// them again, until the slot saturates. An override set or lifted on any
+    /// other net starts no stopped loop, nor does a release while nothing is
+    /// forced (it is skipped). Through VPI and `uvm_hdl_force` too: each
+    /// counts in `override_stmts`, which this follows. A release of a net
+    /// that nothing forces while something else is forced still re-drives
+    /// that net (`release_override`), and the settle that follows runs the
+    /// drivers of the stopped nets, as any settle that runs them does.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_overrides(&mut self) {
+        self.late_overrides_seen = self.override_stmts;
+        let hits = std::mem::take(&mut self.late_override_hits);
+        if self.late_dirty.is_empty() && self.late_catch.is_none() {
+            self.late_forced.clear();
+            return;
+        }
+        let now: HashSet<usize> = self.forced_signals.keys().copied().collect();
+        // A force that replaces another sets a new override too.
+        let mut changed: Vec<usize> = now
+            .symmetric_difference(&self.late_forced)
+            .copied()
+            .collect();
+        changed.extend(hits.into_iter().filter(|n| now.contains(n)));
+        self.late_forced = now;
+        if changed.is_empty() {
+            return;
+        }
+        let cone = self.comb_cone_of(&changed);
+        let fresh = !self.late_slot_saturated();
+        let nets: Vec<usize> = self
+            .late_dirty
+            .iter()
+            .copied()
+            .filter(|n| cone.contains(n))
+            .collect();
+        if fresh {
+            for n in &nets {
+                self.late_caught_nets.remove(n);
+            }
+        }
+        // The override may have broken the cycle through them.
+        self.late_overridden.extend(nets.iter().copied());
+        self.late_stale.extend(nets);
+        let Some((left, _, members)) = &mut self.late_catch else {
+            return;
+        };
+        if fresh && members.iter().any(|n| cone.contains(n)) {
+            let bits: u64 = members
+                .iter()
+                .map(|&n| u64::from(self.signal_widths[n]))
+                .sum();
+            *left = (*left).max(bits + LATE_CATCH_UP_MARGIN);
+        }
+    }
+
+    /// A force or procedural `assign` sets an override on `id`, which may
+    /// have had one (`note_late_overrides`).
+    #[inline]
+    pub(super) fn note_late_override_hit(&mut self, id: usize) {
+        if !self.late_dirty.is_empty() || self.late_catch.is_some() {
+            self.late_override_hits.push(id);
+        }
+    }
+
+    /// §4.4.2.2: a signal off a stopped loop that a comb driver of the loop
+    /// reads has changed since a settle last looked (`keep_late_gates`):
+    /// the stopped nets it reaches run their drivers again
+    /// (`redrive_reached_late_nets`), though the net of the loop that the
+    /// driver writes keeps its value (`a` of `a = f & ~w; w = g ? a : 0;`
+    /// once `g` falls while `w` is 0).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_gates(&mut self) {
+        if self.late_dirty.is_empty() {
+            self.late_gates.clear();
+            self.late_gate_segs.clear();
+            self.late_gate_ranges.clear();
+            return;
+        }
+        for (&g, v) in &mut self.late_gates {
+            if let Some(now) = self.signal_table.get(g)
+                && now != v
+            {
+                *v = now.clone();
+                self.late_noted.push(g);
+            }
+        }
+    }
+
+    /// §4.4.2.2: a cell changed of packed array `seg`, which a comb driver
+    /// of a stopped loop reads through a variable index (`keep_late_gates`),
+    /// whoever wrote it, a process or another comb driver: as for a signal
+    /// that one reads, the stopped nets that the loop's net reaches run
+    /// their drivers again at the settle's end, whatever the cell. Each
+    /// array's nets are noted once until the redrive takes them
+    /// (`late_noted_gen`), however many of its cells change.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_gate_seg(&mut self, seg: usize) {
+        let now = self.late_noted_gen;
+        if let Some((nets, at)) = self.late_gate_segs.get_mut(&seg)
+            && *at != now
+        {
+            *at = now;
+            self.late_noted.extend_from_slice(nets);
+        }
+    }
+
+    /// As `note_late_gate_seg`, for signal `id` of a large array held as a
+    /// run of signals, which woke the comb drivers that read the run.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_gate_cell(&mut self, id: usize) {
+        let now = self.late_noted_gen;
+        for (range, nets, at) in &mut self.late_gate_ranges {
+            if *at != now && range.contains(&id) {
+                *at = now;
+                self.late_noted.extend_from_slice(nets);
+            }
+        }
+    }
+
+    /// Signal `id` was marked dirty though its value did not change, as it
+    /// stands for data held elsewhere that changed (`mark_proxy_dirty`): as
+    /// a change of `id`, if a comb driver of a stopped loop reads it
+    /// (`keep_late_gates`).
+    #[cold]
+    #[inline(never)]
+    pub(super) fn note_late_gate_touch(&mut self, id: usize) {
+        if self.late_gates.contains_key(&id) && self.late_noted.last() != Some(&id) {
+            self.late_noted.push(id);
+        }
+    }
+
+    /// Keep the signals off stopped loop `members` that its comb drivers
+    /// read, with their values now, and the large arrays they read, with the
+    /// net of the loop that reads each (`note_late_gates`,
+    /// `note_late_gate_seg`, `note_late_gate_cell`): a change of a cell of
+    /// one counts, whatever the cell, so that a large array costs no more
+    /// than a signal. An array that gains a net is noted again on its next
+    /// write, though it was noted since the redrive last ran.
+    fn keep_late_gates(&mut self, members: &[usize]) {
+        let on: HashSet<usize> = members.iter().copied().collect();
+        for &m in members {
+            for e in self.comb_writers_of(m) {
+                let cold = &self.comb_entries[e].cold;
+                let mut segs: Vec<usize> = cold.read_packed_segs.clone();
+                for &r in &cold.read_signal_ids {
+                    let r = r as usize;
+                    if is_packed_id(r) {
+                        segs.push(packed_seg_idx(r));
+                    } else if !on.contains(&r)
+                        && let Some(v) = self.signal_table.get(r)
+                    {
+                        self.late_gates.insert(r, v.clone());
+                    }
+                }
+                for &(lo, hi) in &cold.read_sig_ranges {
+                    let k = match self.late_gate_ranges.iter().position(|r| r.0 == (lo..hi)) {
+                        Some(k) => k,
+                        None => {
+                            self.late_gate_ranges.push((lo..hi, Vec::new(), u64::MAX));
+                            self.late_gate_ranges.len() - 1
+                        }
+                    };
+                    let (_, nets, at) = &mut self.late_gate_ranges[k];
+                    if !nets.contains(&m) {
+                        nets.push(m);
+                        *at = u64::MAX;
+                    }
+                }
+                for seg in segs {
+                    let (nets, at) = self
+                        .late_gate_segs
+                        .entry(seg)
+                        .or_insert((Vec::new(), u64::MAX));
+                    if !nets.contains(&m) {
+                        nets.push(m);
+                        *at = u64::MAX;
+                    }
+                }
+            }
+        }
+    }
+
+    /// After a restore from a checkpoint: the stopped loops keep again what
+    /// they kept when they stopped (`keep_late_gates`, `keep_late_forced`),
+    /// with the values there are now, which a settle had noted before the
+    /// checkpoint was taken, so no override already there counts as new.
+    pub(super) fn rebuild_late_records(&mut self) {
+        self.late_gates.clear();
+        self.late_gate_segs.clear();
+        self.late_gate_ranges.clear();
+        self.late_forced.clear();
+        self.late_override_hits.clear();
+        self.late_overridden.clear();
+        if self.late_dirty.is_empty() {
+            return;
+        }
+        let nets: Vec<usize> = self.late_dirty.iter().copied().collect();
+        let (cycle_of, cycles) = self.comb_cycles_through(&nets);
+        let mut loops: Vec<usize> = nets
+            .iter()
+            .filter_map(|n| cycle_of.get(n).copied())
+            .collect();
+        loops.sort_unstable();
+        loops.dedup();
+        for c in loops {
+            self.keep_late_gates(&cycles[c]);
+        }
+        self.late_forced = self.forced_signals.keys().copied().collect();
+    }
+
+    /// The loops that stop see the overrides there are now
+    /// (`note_late_overrides`), once those set or lifted since a settle last
+    /// looked have been noted.
+    fn keep_late_forced(&mut self) {
+        if self.override_stmts != self.late_overrides_seen {
+            self.note_late_overrides();
+        }
+        if self.late_dirty.is_empty() {
+            self.late_forced = self.forced_signals.keys().copied().collect();
+        }
+    }
+
+    /// The nets the late rounds stopped stay apart from their drivers: once
+    /// a settle has run the driver of one (`note_late_driver`), the stopped
+    /// nets that net reaches through comb drivers run theirs again, so they
+    /// follow the change (`b` of `a = e & ~b; b = a;` once `e` falls, which
+    /// leaves `a` as it is), and start it again. Once the slot's late rounds
+    /// have saturated (`late_slot_saturated`), a net does so again only once
+    /// a signal changes that had not since, so a loop through a process that
+    /// never ends stays stopped, and a write that ends it still takes
+    /// effect.
+    pub(super) fn redrive_reached_late_nets(&mut self) {
+        let mut noted = std::mem::take(&mut self.late_noted);
+        self.late_noted_gen += 1;
+        if self.late_slot_saturated() {
+            let fresh = self.late_fresh;
+            noted.retain(|&n| self.late_slot_redriven.insert(n, fresh) != Some(fresh));
+        }
+        let cone = self.comb_cone_of(&noted);
+        // In a late round, the stopped loops (`late_loop`) still there have
+        // changed only from inside, which does not start them again, unless
+        // a net off them that reaches one has changed since they stopped;
+        // any other change that reaches one starts them over, with a new
+        // count.
+        let late = self.late_fanout && !self.late_feeder_moved();
+        let nets: Vec<usize> = self
+            .late_dirty
+            .iter()
+            .copied()
+            .filter(|n| cone.contains(n) && !(late && self.late_loop.contains(n)))
+            .collect();
+        if nets.is_empty() {
+            return;
+        }
+        if !late {
+            self.restart_late_loops();
+        }
+        self.run_late_drivers(&nets);
+    }
+
+    /// The stopped loops start over: their nets lose their counts.
+    fn restart_late_loops(&mut self) {
+        for n in std::mem::take(&mut self.late_loop) {
+            self.late_seen.remove(&n);
+        }
+        self.late_feeders.clear();
+        self.late_feeder_vals.clear();
+    }
+
+    /// Whether a net off the stopped loops that reaches one has changed
+    /// since it stopped, however it changed (a process's write, a force, a
+    /// release, a write through an export).
+    fn late_feeder_moved(&self) -> bool {
+        self.late_feeder_vals
+            .iter()
+            .any(|(f, v)| self.signal_table.get(*f).is_some_and(|now| now != v))
+    }
+
+    /// The signals off cycle `members` that reach it through comb drivers.
+    fn comb_feeders_of(&mut self, members: &[usize]) -> HashSet<usize> {
+        let mut seen: HashSet<usize> = members.iter().copied().collect();
+        let mut work = members.to_vec();
+        while let Some(id) = work.pop() {
+            for e in self.comb_writers_of(id) {
+                for &r in &self.comb_entries[e].cold.read_signal_ids {
+                    if seen.insert(r as usize) {
+                        work.push(r as usize);
+                    }
+                }
+            }
+        }
+        for n in members {
+            seen.remove(n);
+        }
+        seen
+    }
+
+    /// Run the zero-delay drivers of stopped nets `nets` again, and only
+    /// those: their late updates go to the next round. An `always_comb`
+    /// writing other bits of a net runs when its own inputs change.
+    fn run_late_drivers(&mut self, nets: &[usize]) {
+        for n in nets {
+            self.late_dirty.remove(n);
+            self.late_frozen.remove(n);
+        }
+        let mut entries: Vec<usize> = Vec::new();
+        for &n in nets {
+            let writers = self.comb_writers_of(n);
+            entries.extend(writers.into_iter().filter(|&e| {
+                matches!(
+                    self.comb_entries[e].item,
+                    CombItem::ContAssign {
+                        hdl_delay: true,
+                        ..
+                    } | CombItem::CompiledContAssign { .. }
+                )
+            }));
+        }
+        entries.sort_unstable();
+        entries.dedup();
+        let saved_hint = self.name_resolve_hint.borrow().clone();
+        for e in entries {
+            let entry = self.comb_entries[e].clone();
+            *self.name_resolve_hint.borrow_mut() = entry.cold.scope_hint.clone();
+            self.eval_released_comb_entry(&entry);
+        }
+        *self.name_resolve_hint.borrow_mut() = saved_hint;
+        self.dirty_any = true;
+    }
+
+    /// Queue late update `e` (`apply_late_updates`), noting whether it
+    /// comes from the fan-out of a late round.
+    fn push_late_update(&mut self, e: super::delayed_queue::DelayedEntry) {
+        if self.late_fanout {
+            self.late_from_fanout.insert(e.1);
+        }
+        self.delayed_updates.push_late(e);
+    }
+
+    /// Settle, apply the updates due now and run the edges, until their
+    /// writes are done.
+    fn finish_active_writes(&mut self) {
+        let mut fuel = 1000u32;
+        loop {
+            if self.dirty_any {
+                self.settle_combinatorial();
+            }
+            self.apply_due_delayed_now();
+            self.check_edges();
+            fuel -= 1;
+            if !self.dirty_any || fuel == 0 || self.finished {
+                break;
+            }
+        }
+    }
+
+    /// Late-update rounds (see `apply_late_updates`) until none is left, or
+    /// processes queued for this time have to run first. Returns whether an
+    /// update was applied. The settle limit bounds the changes of zero-delay
+    /// drivers alone: each time a bit's count reaches it, one more net stops
+    /// changing.
+    pub(super) fn drain_late_updates(&mut self) -> bool {
+        let mut applied = false;
+        while self.apply_late_updates() {
+            applied = true;
+        }
+        applied
+    }
+
+    /// A bit's count of late changes reached the settle limit. A net on a
+    /// cycle of comb drivers with a bit within one change of the limit stops,
+    /// and with it every other net of its cycle (each one it reaches that
+    /// reaches it) still changing (changed a bit again in the last rounds),
+    /// whatever its own count: a loop stops as a whole, so the next change of
+    /// a slower net of it does not start it again. Another net of it goes on,
+    /// and so does, at the loop's first stop, one with an update in flight: a
+    /// change of a slower net, and the last changes of a loop that would end,
+    /// then commit. A loop that a net off the cycle reaches through comb
+    /// drivers, and that net changed in the rounds the loop takes to go
+    /// round, does not stop: that change runs through it, and it starts a new
+    /// count, `LATE_FEEDER_PASSES` times a slot at most. Past that it stops
+    /// with its updates in flight: what keeps that net changing is the loop
+    /// itself (a process it wakes that writes other bits of a vector it
+    /// reads). Warn as a settle does, naming the nets still changing, and drop
+    /// the stopped nets' late updates of zero-delay drivers until the count
+    /// restarts. They wait in `late_dirty` for a change that reaches them
+    /// (`redrive_reached_late_nets`). The nets of a stopped loop keep their
+    /// counts (`late_loop`): a change from inside it that runs one again, or
+    /// one in flight at the first stop, lets it change once more, and it
+    /// stops again with no new warning; a change from outside it, or a
+    /// process's write, starts it over. The other nets' updates still commit,
+    /// those queued later in the slot and the ones they cause included. A net
+    /// on no cycle changes only as its inputs do, however often (the parity
+    /// of a long chain of `#0` hops), and goes on with no warning. So does a
+    /// net that a process's write in the last rounds reaches through comb
+    /// drivers: it changes again because of that write, as it does with no
+    /// delay, and is no loop of its own; that write reaches all the nets of a
+    /// cycle or none. The other nets at the limit start a new count and the
+    /// rest keep theirs, so a loop still reaches the limit though a net it
+    /// feeds changes faster. A net is on a cycle when any of its bits reaches
+    /// it: the bits of one vector that drive each other (`v[i+1] = v[i]`)
+    /// stop too once they carry a net that changes as often as the limit.
+    /// Past the slot's bound of rounds (`late_slot_saturated`), the sign of a
+    /// loop through a process, the nets still changing stop though none is on
+    /// a cycle. The stopped nets catch up at the slot's end
+    /// (`catch_up_stopped_late_nets`), and a loop the slot's warnings already
+    /// named stops with no new one.
+    #[cold]
+    fn give_up_late_updates(&mut self, limit: u64) {
+        // A net off the stopped loops that changed since they stopped
+        // without a late commit (`fed` takes those) starts them over too.
+        if !self.late_loop.is_empty() && self.late_feeder_moved() {
+            self.restart_late_loops();
+        }
+        let mut churn = std::mem::take(&mut self.late_churn);
+        let written = std::mem::take(&mut self.late_written);
+        let reached = if written.is_empty() {
+            HashSet::default()
+        } else {
+            self.comb_cone_of(&written)
+        };
+        churn.retain(|&(id, _)| !reached.contains(&id));
+        let mut nets: Vec<usize> = churn.iter().map(|&(id, _)| id).collect();
+        nets.sort_unstable();
+        nets.dedup();
+        let saturated = self.late_slot_saturated();
+        let warn;
+        if saturated {
+            self.late_rounds = 0;
+            self.late_seen.clear();
+            let (cycle_of, cycles) = self.comb_cycles_through(&nets);
+            if nets.iter().any(|id| cycle_of.contains_key(id)) {
+                nets.retain(|id| cycle_of.contains_key(id));
+            }
+            let mut stopped: Vec<usize> = nets
+                .iter()
+                .filter_map(|n| cycle_of.get(n).copied())
+                .collect();
+            stopped.sort_unstable();
+            stopped.dedup();
+            for c in stopped {
+                self.keep_late_gates(&cycles[c]);
+            }
+            warn = nets.iter().any(|n| !self.late_warned.contains(n));
+            self.late_warned.extend(nets.iter().copied());
+        } else {
+            let full: HashSet<usize> = self
+                .late_seen
+                .iter()
+                .filter(|(_, counts)| counts.iter().any(|&n| u64::from(n) >= limit))
+                .map(|(&id, _)| id)
+                .collect();
+            let changing: HashSet<usize> = nets.iter().copied().collect();
+            nets.retain(|id| full.contains(id));
+            let (cycle_of, cycles) = self.comb_cycles_through(&nets);
+            let mut taken = vec![false; cycles.len()];
+            let mut stop: Vec<usize> = Vec::new();
+            let mut first = false;
+            for id in &nets {
+                let Some(&c) = cycle_of.get(id) else {
+                    continue;
+                };
+                if std::mem::replace(&mut taken[c], true) {
+                    continue;
+                }
+                let new = !cycles[c].iter().all(|n| self.late_loop.contains(n));
+                let mut flight = new;
+                if new {
+                    let feeders = self.comb_feeders_of(&cycles[c]);
+                    // A change from outside it, a process's write among them,
+                    // in the rounds it takes to go round the cycle, one for
+                    // each bit, may still be running through it.
+                    let bits: u64 = cycles[c]
+                        .iter()
+                        .map(|&n| u64::from(self.signal_widths[n]))
+                        .sum();
+                    let since =
+                        (self.late_round_no.saturating_sub(bits + 1)).max(self.late_count_round);
+                    // A net that a process the loop wakes keeps changing does
+                    // so too: past `LATE_FEEDER_PASSES` times, the loop stops
+                    // with its updates in flight, which would wake it again.
+                    if feeders
+                        .iter()
+                        .any(|&f| self.late_when.get(f).is_some_and(|&w| w > since))
+                    {
+                        let passed = cycles[c]
+                            .iter()
+                            .filter_map(|n| self.late_passed.get(n))
+                            .max()
+                            .copied()
+                            .unwrap_or(0);
+                        if passed < LATE_FEEDER_PASSES {
+                            for &n in &cycles[c] {
+                                *self.late_passed.entry(n).or_default() += 1;
+                            }
+                            continue;
+                        }
+                        flight = false;
+                    }
+                    self.keep_late_feeders(feeders);
+                }
+                let held = |n: &usize| {
+                    changing.contains(n) && !(flight && self.delayed_updates.count_of(*n) > 0)
+                };
+                stop.extend(cycles[c].iter().copied().filter(held));
+                self.keep_late_gates(&cycles[c]);
+                first |= new && cycles[c].iter().any(|n| !self.late_warned.contains(n));
+                self.late_warned.extend(cycles[c].iter().copied());
+                self.late_loop.extend(cycles[c].iter().copied());
+            }
+            self.late_seen
+                .retain(|id, _| !full.contains(id) || self.late_loop.contains(id));
+            self.late_rounds = self
+                .late_seen
+                .iter()
+                .filter(|(id, _)| !self.late_loop.contains(id))
+                .filter_map(|(_, counts)| counts.iter().max())
+                .map(|&n| u64::from(n.saturating_sub(1)))
+                .max()
+                .unwrap_or(0);
+            nets = stop;
+            warn = first;
+        }
+        if warn {
+            let named: Vec<(usize, usize)> = churn
+                .iter()
+                .filter_map(|&(id, writer)| Some((id, writer?)))
+                .collect();
+            self.note_settle_limit(limit, &named, LATE_CHURN_TAIL);
+        }
+        if !nets.is_empty() {
+            self.keep_late_forced();
+        }
+        for &id in &nets {
+            self.late_frozen.insert(id);
+            self.late_dirty.insert(id);
+        }
+        self.late_stale.extend(nets);
+    }
+
+    /// Keep the nets off a stopped loop that reach it (`comb_feeders_of`),
+    /// with their values now (`late_feeder_moved`).
+    fn keep_late_feeders(&mut self, feeders: HashSet<usize>) {
+        for &f in &feeders {
+            if let Some(v) = self.signal_table.get(f) {
+                self.late_feeder_vals.push((f, v.clone()));
+            }
+        }
+        self.late_feeders.extend(feeders);
+    }
+
+    /// §4.4.2.2: once the slot's Active, Inactive and NBA work is done
+    /// (`drain_edge_cascade`), and before time moves on or the run ends, the
+    /// nets the late rounds stopped (`late_stale`) run their drivers again,
+    /// in a new count, and their loops go round: a loop that something
+    /// ended, however it did (a force, a store into an array cell, a write
+    /// to other bits of its vector), settles before the Observed region. A
+    /// change runs through a loop in one round for each of its bits, so past
+    /// those and `LATE_CATCH_UP_MARGIN` more, the nets of one that has not
+    /// ended stop again, with no new warning (`stop_late_catch_up`). A
+    /// process the catch-up wakes can end a loop, or start it again: a write
+    /// from outside a stopped loop that reaches its drivers runs them again,
+    /// as for any stopped loop (`redrive_reached_late_nets`), and a loop that
+    /// then stops at the settle limit, that such a write reached as the
+    /// catch-up ran out, or that the catch-up stopped though something that
+    /// may have ended it ran since it began (`late_mark`), catches up again,
+    /// up to `LATE_CATCH_UPS` times a slot for each loop, the loops of one
+    /// catch-up together. A force or release on a net that reaches a stopped
+    /// loop runs it again in any slot (`note_late_overrides`).
+    /// Until then, a `#0` continuation or a nonblocking assignment may see a
+    /// stopped loop's values, as it sees a loop's values at the settle limit.
+    /// The nets a saturated slot stopped that are on no cycle of comb
+    /// drivers, a loop through a process, catch up once a slot, under the
+    /// settle limit, and go on in the next, unless such an override reached
+    /// them: then they catch up again, `LATE_CATCH_UPS` times at most once
+    /// the slot has saturated. Returns whether nets ran.
+    #[inline]
+    pub(super) fn catch_up_stopped_late_nets(&mut self) -> bool {
+        // Nothing stopped, catching up or pending: a design whose loops
+        // never reach the settle limit pays these checks only.
+        if self.late_stale.is_empty()
+            && self.late_catch.is_none()
+            && self.late_quiet.is_none()
+            && self.late_overridden.is_empty()
+            && self.override_stmts == self.late_overrides_seen
+        {
+            return false;
+        }
+        self.catch_up_stopped_late_nets_now()
+    }
+
+    /// The work of `catch_up_stopped_late_nets`, once a net may need it:
+    /// picks the stopped nets that may run again now, counts the catch-up
+    /// against each loop, and runs their drivers with a round budget.
+    #[inline(never)]
+    fn catch_up_stopped_late_nets_now(&mut self) -> bool {
+        // No late update is left: the last catch-up is over.
+        self.late_catch = None;
+        // The counts of catch-ups are per time slot.
+        if self.late_caught_up.0 != self.time {
+            self.late_caught_up = (self.time, 0);
+            self.late_caught_nets.clear();
+            self.late_quiet = None;
+        }
+        if self.override_stmts != self.late_overrides_seen {
+            self.note_late_overrides();
+        }
+        // The loops the last catch-up stopped wait until something that may
+        // end them has run (`late_mark`).
+        if let Some((mark, quiet)) = self.late_quiet.take() {
+            if mark == self.late_mark() {
+                self.late_quiet = Some((mark, quiet));
+            } else {
+                self.late_stale.extend(quiet);
+            }
+        }
+        let overridden = std::mem::take(&mut self.late_overridden);
+        if self.late_stale.is_empty() {
+            return false;
+        }
+        let done = self.late_caught_up.1;
+        let mut nets = std::mem::take(&mut self.late_stale);
+        nets.sort_unstable();
+        nets.dedup();
+        // A net whose driver has run since it stopped is up to date.
+        nets.retain(|n| self.late_dirty.contains(n));
+        // `run` gets the nets on a cycle of comb drivers, which catch up as a
+        // loop, and `other` those on none: they stopped with a loop through a
+        // process, which no cycle shows, and go by the count of the slot.
+        let (cycle_of, cycles) = self.comb_cycles_through(&nets);
+        // Once a loop has caught up as often as it may in the slot, its nets
+        // wait in `late_dirty` for a change that reaches them.
+        let (mut run, other): (Vec<usize>, Vec<usize>) =
+            nets.into_iter().partition(|n| cycle_of.contains_key(n));
+        run.retain(|n| self.late_may_catch_up(n));
+        // The slot's first catch-up runs `other` too. Later ones run only
+        // those that a force or release has reached since, and leave the rest
+        // for the next slot: the loop through the process would otherwise
+        // start over at each catch-up.
+        if done == 0 {
+            run.extend(other);
+        } else {
+            let (now, wait): (Vec<usize>, Vec<usize>) = other
+                .into_iter()
+                .partition(|n| overridden.contains(n) && self.late_may_catch_up(n));
+            for &n in &now {
+                *self.late_caught_nets.entry(n).or_default() += 1;
+            }
+            run.extend(now);
+            self.late_stale = wait;
+        }
+        if run.is_empty() {
+            return false;
+        }
+        self.late_caught_up.1 += 1;
+        // Every net of a loop that runs counts this catch-up, not only those
+        // that were behind, so whichever of them stops next, the loop has
+        // used the same number of its `LATE_CATCH_UPS`.
+        let mut loops: Vec<usize> = run
+            .iter()
+            .filter_map(|n| cycle_of.get(n).copied())
+            .collect();
+        loops.sort_unstable();
+        loops.dedup();
+        let mut members: Vec<usize> = loops
+            .into_iter()
+            .flat_map(|c| cycles[c].iter().copied())
+            .collect();
+        members.sort_unstable();
+        for &n in &members {
+            *self.late_caught_nets.entry(n).or_default() += 1;
+        }
+        // A change goes round a loop in one round per bit at most (a loop
+        // through the bits of one vector takes that many). A loop still
+        // changing after that many rounds and the margin has not ended, and
+        // `stop_late_catch_up` stops it again.
+        let bits: u64 = members
+            .iter()
+            .map(|&n| u64::from(self.signal_widths[n]))
+            .sum();
+        let from = self.late_off;
+        self.late_catch =
+            (!members.is_empty()).then(|| (bits + LATE_CATCH_UP_MARGIN, from, members));
+        self.late_rounds = 0;
+        self.late_seen.clear();
+        self.late_churn.clear();
+        self.late_written.clear();
+        self.run_late_drivers(&run);
+        self.settle_combinatorial();
+        self.drain_late_updates();
+        true
+    }
+
+    /// A catch-up (`catch_up_stopped_late_nets`) has had the rounds for a
+    /// change to run through the loops it runs, and the processes the last
+    /// of them woke have run. Those loops still changing stop again, as a
+    /// loop stops at the settle limit, with no new warning: their nets with
+    /// an update queued drop it, and every net of them waits for a change
+    /// from outside them that runs the driver of one of them
+    /// (`redrive_reached_late_nets`), though that net's own value may not
+    /// change (the first net of a ring that a falling enable leaves at 0).
+    /// A change from outside them in those rounds, a process's write among
+    /// them, may still be running through them: they go round again, as a
+    /// catch-up of its own (`LATE_CATCH_UPS`). What runs in those rounds or
+    /// after they stop may end them through a force or an array cell that no
+    /// feeder shows: they catch up again once `late_mark` moves
+    /// (`late_quiet`).
+    #[cold]
+    fn stop_late_catch_up(&mut self) {
+        let Some((_, from, members)) = self.late_catch.take() else {
+            return;
+        };
+        if !members
+            .iter()
+            .any(|&n| self.delayed_updates.count_of(n) > 0)
+        {
+            return;
+        }
+        let feeders = self.comb_feeders_of(&members);
+        let bits: u64 = members
+            .iter()
+            .map(|&n| u64::from(self.signal_widths[n]))
+            .sum();
+        let since = self.late_round_no.saturating_sub(bits + 1);
+        if members.iter().all(|n| self.late_may_catch_up(n))
+            && feeders
+                .iter()
+                .any(|&f| self.late_when.get(f).is_some_and(|&w| w > since))
+        {
+            self.late_caught_up.1 += 1;
+            for &n in &members {
+                *self.late_caught_nets.entry(n).or_default() += 1;
+            }
+            self.late_catch = Some((bits + LATE_CATCH_UP_MARGIN, from, members));
+            return;
+        }
+        self.keep_late_feeders(feeders);
+        self.keep_late_gates(&members);
+        self.keep_late_forced();
+        for &id in &members {
+            if self.delayed_updates.count_of(id) > 0 {
+                self.late_frozen.insert(id);
+            }
+            self.late_dirty.insert(id);
+        }
+        let mut quiet = self.late_quiet.take().map_or_else(Vec::new, |(_, q)| q);
+        quiet.extend(members.iter().copied());
+        let mark = from + self.late_resume_epoch + self.active_force_evals;
+        self.late_quiet = Some((mark, quiet));
+        self.late_loop.extend(members);
+    }
+
+    /// Whether the loop of net `n` may catch up again in the slot.
+    fn late_may_catch_up(&self, n: &usize) -> bool {
+        self.late_caught_nets
+            .get(n)
+            .is_none_or(|&k| k < LATE_CATCH_UPS)
+    }
+
+    /// Moves when something that may end a loop a catch-up stopped runs: a
+    /// late round that commits a net off the loops of the running catch-up
+    /// (`late_off`), a process resumed in a later region of the slot
+    /// (`late_resume_epoch`), or a forced expression evaluated again
+    /// (§10.6). Each only grows. The first counts from the start of the
+    /// catch-up (`late_catch`), the others from its stop, as its own rounds
+    /// may move them (a forced expression that reads a net of the loop). A
+    /// force or release of a net of the loop goes another way
+    /// (`note_late_overrides`).
+    fn late_mark(&self) -> u64 {
+        self.late_off + self.late_resume_epoch + self.active_force_evals
+    }
+
+    /// The signals that the comb drivers reading signal `id` write.
+    fn comb_successors(&self, id: usize) -> Vec<usize> {
+        let Some(&hi) = self.comb_dep_offsets.get(id + 1) else {
+            return Vec::new();
+        };
+        let lo = self.comb_dep_offsets[id] as usize;
+        self.comb_dep_entries[lo..hi as usize]
+            .iter()
+            .filter_map(|&e| self.comb_entries.get(e as usize))
+            .flat_map(|entry| entry.cold.write_signal_ids.iter().map(|&w| w as usize))
+            .collect()
+    }
+
+    /// The cycles of comb drivers among the signals `from` reaches, found in
+    /// one pass, linear in what it reaches (Tarjan's strongly connected
+    /// components): each signal on a cycle maps to the index of its cycle in
+    /// the list of the cycles' signals. A signal on none is absent.
+    fn comb_cycles_through(&self, from: &[usize]) -> (HashMap<usize, usize>, Vec<Vec<usize>>) {
+        // Each signal reached: its visit number and the lowest one it reaches
+        // back to on the stack.
+        let mut order: HashMap<usize, (usize, usize)> = HashMap::default();
+        let mut stack: Vec<usize> = Vec::new();
+        let mut on_stack: HashSet<usize> = HashSet::default();
+        let mut looped: HashSet<usize> = HashSet::default();
+        let mut cycle_of: HashMap<usize, usize> = HashMap::default();
+        let mut cycles: Vec<Vec<usize>> = Vec::new();
+        for &root in from {
+            if order.contains_key(&root) {
+                continue;
+            }
+            order.insert(root, (order.len(), order.len()));
+            stack.push(root);
+            on_stack.insert(root);
+            let mut calls = vec![(root, self.comb_successors(root), 0usize)];
+            while let Some(top) = calls.len().checked_sub(1) {
+                let (v, i) = (calls[top].0, calls[top].2);
+                if let Some(&w) = calls[top].1.get(i) {
+                    calls[top].2 += 1;
+                    if w == v {
+                        looped.insert(v);
+                    }
+                    match order.get(&w).copied() {
+                        None => {
+                            order.insert(w, (order.len(), order.len()));
+                            stack.push(w);
+                            on_stack.insert(w);
+                            calls.push((w, self.comb_successors(w), 0));
+                        }
+                        Some((seen, _)) if on_stack.contains(&w) => {
+                            if let Some(o) = order.get_mut(&v) {
+                                o.1 = o.1.min(seen);
+                            }
+                        }
+                        Some(_) => {}
+                    }
+                    continue;
+                }
+                calls.pop();
+                let (seen, low) = order[&v];
+                if let Some(&(u, _, _)) = calls.last()
+                    && let Some(o) = order.get_mut(&u)
+                {
+                    o.1 = o.1.min(low);
+                }
+                if low != seen {
+                    continue;
+                }
+                let mut members = Vec::new();
+                while let Some(w) = stack.pop() {
+                    on_stack.remove(&w);
+                    members.push(w);
+                    if w == v {
+                        break;
+                    }
+                }
+                if members.len() > 1 || looped.contains(&v) {
+                    for &w in &members {
+                        cycle_of.insert(w, cycles.len());
+                    }
+                    cycles.push(members);
+                }
+            }
+        }
+        (cycle_of, cycles)
+    }
+
+    /// The signals that `from` reaches through comb drivers, `from`
+    /// included.
+    fn comb_cone_of(&self, from: &[usize]) -> HashSet<usize> {
+        let mut seen: HashSet<usize> = from.iter().copied().collect();
+        let mut work = from.to_vec();
+        while let Some(id) = work.pop() {
+            let Some(&hi) = self.comb_dep_offsets.get(id + 1) else {
+                continue;
+            };
+            let lo = self.comb_dep_offsets[id] as usize;
+            for &e in &self.comb_dep_entries[lo..hi as usize] {
+                let Some(entry) = self.comb_entries.get(e as usize) else {
+                    continue;
+                };
+                for &w in &entry.cold.write_signal_ids {
+                    if seen.insert(w as usize) {
+                        work.push(w as usize);
+                    }
+                }
+            }
+        }
+        seen
+    }
+
     /// §4.4, §30.4: a delayed update already due now (a module path or SDF
     /// delay that rounds to zero ticks, or a path-delayed net with no enabled
     /// path) is a change of this slot's Active region. Apply it, and any
@@ -6186,7 +7333,25 @@ impl Simulator {
 
     /// Schedule a delayed signal update with an explicit delay (inertial delay model).
     pub(super) fn schedule_delayed_with_delay(&mut self, id: usize, val: Value, delay: u64) {
-        self.schedule_delayed_transition(id, val, delay, None, None);
+        self.schedule_delayed_transition(id, val, delay, None, None, false);
+    }
+
+    /// Queue a delayed update due `delay` ticks from now. §4.4.2.2, §4.9.1: a
+    /// zero delay the source gives (`hdl`: `assign #0`, a run-time delay that
+    /// is 0 now) commits late in the Active region with `--late-zero-delays`;
+    /// one that only an annotation or a module path makes zero commits with
+    /// the other due updates.
+    fn push_delayed_update(
+        &mut self,
+        e: super::delayed_queue::DelayedEntry,
+        delay: u64,
+        hdl: bool,
+    ) {
+        if hdl && delay == 0 && late_zero_delays() {
+            self.push_late_update(e);
+        } else {
+            self.delayed_updates.push(e);
+        }
     }
 
     /// §10.3.3 / §28.16: the delay of a change from `old` to `new` with the
@@ -6243,6 +7408,7 @@ impl Simulator {
         delay: u64,
         delay_target: Option<DelayTarget>,
         runtime: Option<(Option<u64>, Option<u64>)>,
+        hdl: bool,
     ) {
         let val = self.two_state_fit(id, val);
         // §30.4 path-delayed net: the module paths pick the delay.
@@ -6286,7 +7452,7 @@ impl Simulator {
         let target_time = self.time + delay;
         // Inertial delay: remove any pending update for this signal
         self.delayed_updates.cancel(id);
-        self.delayed_updates.push((target_time, id, val, None));
+        self.push_delayed_update((target_time, id, val, None), delay, hdl);
     }
 
     /// Schedule a delayed update to a SLICE of `id`, composing against the
@@ -6317,6 +7483,7 @@ impl Simulator {
         sel_w: u32,
         sel_val: &Value,
         delay: u64,
+        hdl: bool,
     ) {
         let two_state;
         let sel_val = if self.signal_two_state.get(id).copied().unwrap_or(false) && sel_val.has_xz()
@@ -6350,9 +7517,26 @@ impl Simulator {
                 }
             };
             if !merges {
-                self.schedule_delayed_slice_chain(id, lo as usize, sel_w as usize, sel_val, target);
+                let late = hdl && delay == 0 && late_zero_delays();
+                self.schedule_delayed_slice_chain(
+                    id,
+                    lo as usize,
+                    sel_w as usize,
+                    sel_val,
+                    target,
+                    late,
+                );
                 return;
             }
+        }
+        // The slice already holds these bits in the pending update, or in
+        // the net with none pending: nothing new to schedule, and an update
+        // keeps its time (see `delayed_update_pending_is`).
+        let held = first.map_or(&self.signal_table[id], |k| &self.delayed_updates[k].2);
+        if (0..sel_w as usize)
+            .all(|i| held.get_bit_code(lo as usize + i) == sel_val.get_bit_code(i))
+        {
+            return;
         }
         let mut mask = first.map_or_else(
             || {
@@ -6367,24 +7551,14 @@ impl Simulator {
             }
         }
         let pending = first.map(|k| self.delayed_updates[k].2.clone());
-        let in_flight = pending.is_some();
         let mut merged = pending.unwrap_or_else(|| self.signal_table[id].clone());
-        // The slice already holds these bits in the pending update: nothing
-        // new to schedule, and the update keeps its time (see
-        // `delayed_update_pending_is`).
-        if in_flight
-            && (0..sel_w as usize)
-                .all(|i| merged.get_bit_code(lo as usize + i) == sel_val.get_bit_code(i))
-        {
-            return;
-        }
         for i in 0..sel_w as usize {
             merged.set_bit_code(lo as usize + i, sel_val.get_bit_code(i));
         }
         if merged == self.signal_table[id] {
             self.cancel_delayed(id);
         } else {
-            self.schedule_delayed_with_delay(id, merged, delay);
+            self.schedule_delayed_transition(id, merged, delay, None, None, hdl);
             if !self.module_paths.as_ref().is_some_and(|mp| mp.table_of(id).is_some()) {
                 // Scheduling left `id` exactly one pending update.
                 if let Some(k) = self.delayed_updates.first_of(id) {
@@ -6410,6 +7584,7 @@ impl Simulator {
         sel_w: usize,
         sel_val: &Value,
         target: u64,
+        late: bool,
     ) {
         let mut chain: Vec<(u64, usize)> = self
             .delayed_updates
@@ -6459,7 +7634,12 @@ impl Simulator {
             for bit in lo..lo + sel_w {
                 mask.set_bit_code(bit, 1);
             }
-            self.delayed_updates.push((target, id, base, Some(mask)));
+            let e = (target, id, base, Some(mask));
+            if late {
+                self.push_late_update(e);
+            } else {
+                self.delayed_updates.push(e);
+            }
             chain.sort_unstable();
         }
         let mut prev = current;

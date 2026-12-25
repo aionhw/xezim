@@ -1096,7 +1096,7 @@ impl Simulator {
             if base_code != new_code {
                 let mut sel = Value::new(1);
                 sel.set_bit_code(0, new_code);
-                self.schedule_delayed_slice(id, bit as u32, 1, &sel, delay);
+                self.schedule_delayed_slice(id, bit as u32, 1, &sel, delay, false);
             }
         } else if self.time > 0 && self.sdf_delays.get(id).is_some_and(|&delay| delay > 0) {
             // §30.4/§30.5: a UDP that directly drives a module output is

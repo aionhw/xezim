@@ -6710,7 +6710,14 @@ impl Simulator {
                             ..
                         } => (Cow::Borrowed(lhs.as_str()), Cow::Borrowed(rhs.as_str())),
                         crate::compiler::elaborate::ContinuousAssignment::Full(f) => {
-                            if f.delay != 0 {
+                            // §10.3.3, §4.9.1: an explicit zero delay
+                            // (`assign #0 y = x;`, `buf #0`) keeps `y` a net
+                            // of its own, updated late in the Active region.
+                            if f.delay != 0
+                                || f.delay_fall().is_some()
+                                || f.delay_off().is_some()
+                                || f.gate_delay_fall().is_some()
+                            {
                                 return None;
                             }
                             let (ExprKind::Ident(lh), ExprKind::Ident(rh)) =

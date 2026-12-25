@@ -268,6 +268,11 @@ fn print_usage() {
     eprintln!("                   changes two or more logic levels later in the same time");
     eprintln!("                   step, so the second run reads the new value (§4.7, §9.2.2).");
     eprintln!("                   Also enabled by XEZIM_ALWAYS_RERUN_LATE_INPUTS=1.");
+    eprintln!("  --late-zero-delays  Update the target of a continuous assignment with an");
+    eprintln!("                   explicit zero delay (`assign #0 y = x;`) after the other");
+    eprintln!("                   active events of the time step and before `#0` waits and");
+    eprintln!("                   nonblocking assignments (§4.4.2.2, §4.7, §10.3.3).");
+    eprintln!("                   Also enabled by XEZIM_LATE_ZERO_DELAYS=1.");
     eprintln!("  --keywords <ver> Keyword set outside `begin_keywords` regions (§22.14):");
     eprintln!("                   1364-1995 ... 1800-2023, each also with -noconfig.");
     eprintln!("                   Also XEZIM_KEYWORDS=<ver>.");
@@ -3538,6 +3543,10 @@ fn run_main() -> i32 {
             // §4.7, §9.2.2: rerun a self-latching always block for a late input.
             "--always-rerun-late-inputs" => {
                 xezim::compiler::simulator::set_always_rerun_late_inputs(true);
+            }
+            // §4.7, §10.3.3: explicit zero delays update late in the Active region.
+            "--late-zero-delays" => {
+                xezim::compiler::simulator::set_late_zero_delays(true);
             }
             // Retain source texts, macro line maps, and adopted-library records
             // in `--compile -o` artifacts so artifact runs keep `file:line`

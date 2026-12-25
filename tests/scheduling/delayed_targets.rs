@@ -2,10 +2,12 @@
 //! of an unpacked array element or structure member, here or in an element
 //! of an array of instances, updates the bits it names, with a zero delay
 //! as with any other, and takes the same values as its undelayed form once
-//! the delay has passed. Each design here runs undelayed, with `#0` and
-//! with `#1` (the `DLY` token), and the runs are compared at times when
-//! every delay has passed.
+//! the delay has passed. Each design here runs undelayed, with `#0`, updated
+//! at once and late (`--late-zero-delays`), and with `#1` (the `DLY` token),
+//! and the runs are compared at times when every delay has passed.
 use xezim::simulate;
+
+use super::explicit_zero_delay::lines as late_lines;
 
 fn run(src: &str, delay: &str) -> Vec<String> {
     let src = src.replace("DLY", delay);
@@ -13,7 +15,7 @@ fn run(src: &str, delay: &str) -> Vec<String> {
     sim.output.iter().map(|l| l.message.clone()).collect()
 }
 
-/// Runs `src` in its three forms; the `#1` run leaves out the lines a
+/// Runs `src` in its forms; the `#1` run leaves out the lines a
 /// `$monitor` prints, which come a time step later.
 fn same_in_every_form(src: &str) -> Vec<String> {
     let plain = run(src, "");
@@ -22,6 +24,11 @@ fn same_in_every_form(src: &str) -> Vec<String> {
         run(src, "#0"),
         plain,
         "`#0` differs from the undelayed form"
+    );
+    assert_eq!(
+        late_lines(&src.replace("DLY", "#(0, 0)")),
+        plain,
+        "a late `#(0, 0)` differs from the undelayed form"
     );
     let late =
         |v: Vec<String>| -> Vec<String> { v.into_iter().filter(|l| !l.starts_with('M')).collect() };
@@ -418,4 +425,5 @@ endmodule
     for delay in ["#0", "#3", "#(dl)"] {
         assert_eq!(run(src, delay), want, "{delay}");
     }
+    assert_eq!(late_lines(&src.replace("DLY", "#(0, 0)")), want);
 }

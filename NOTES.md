@@ -468,6 +468,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   widths such as `%02d`. The default follows IEEE 1800 §21.2.1.3.
 - Use `--always-rerun-late-inputs` to re-evaluate selected level-sensitive
   blocks after a later input changes in the same settle.
+- Use `--late-zero-delays` to update the target of a continuous assignment
+  with an explicit zero delay after the other events of the Active region
+  and before `#0` waits and nonblocking assignments (§4.7, §10.3.3).
 - Recompile artifacts and regenerate checkpoints for the updated format.
 
 - **BREAKING:** a `.v`/`.vh` file is now read with the Verilog-2005

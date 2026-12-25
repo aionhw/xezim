@@ -273,7 +273,7 @@ impl Simulator {
         if sdf_any && self.sdf_delays.get(id).copied().unwrap_or(0) > 0 && self.time > 0 {
             let mut bit = Value::new(1);
             bit.set_bit_code(0, new_bit);
-            self.schedule_delayed_slice(id, dst.bit, 1, &bit, self.sdf_delays[id]);
+            self.schedule_delayed_slice(id, dst.bit, 1, &bit, self.sdf_delays[id], false);
             return false;
         }
         if self.signal_table[id].set_bit_code(dst.bit as usize, new_bit) {
@@ -2554,6 +2554,9 @@ impl Simulator {
     #[inline]
     pub(super) fn note_packed_seg_dirty(&mut self, id: usize) {
         let seg = packed_seg_idx(id);
+        if !self.late_gate_segs.is_empty() {
+            self.note_late_gate_seg(seg);
+        }
         if seg < self.packed_seg_deps.len() && !self.packed_seg_deps[seg].is_empty() {
             if seg < self.packed_seg_dirty.len() && !self.packed_seg_dirty[seg] {
                 self.packed_seg_dirty[seg] = true;
@@ -3359,6 +3362,20 @@ impl Simulator {
     #[inline(always)]
     pub(super) fn has_sig_range_dep(&self, id: usize) -> bool {
         Self::sig_range_deps_in(&self.sig_range_deps, id).is_some()
+    }
+
+    /// Mark signal `id` dirty though its value did not change: it stands
+    /// for data held elsewhere that changed (the size signal of a queue, a
+    /// dynamic or an associative array whose element changed, the signal of
+    /// a static class array whose cell changed), to wake the comb entries
+    /// that read that data. A stopped zero-delay loop that reads it takes
+    /// it as a change too (`note_late_gate_touch`, §4.4.2.2).
+    #[inline]
+    pub(super) fn mark_proxy_dirty(&mut self, id: usize) {
+        self.mark_dirty_id(id);
+        if !self.late_gates.is_empty() {
+            self.note_late_gate_touch(id);
+        }
     }
 
     /// Mark a signal as dirty by ID.

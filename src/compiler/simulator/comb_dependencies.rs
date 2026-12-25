@@ -570,6 +570,7 @@ fn analyze<const COUNT: bool>(
             delay: 0,
             delay_target: None,
             delay_exprs: None,
+            hdl_delay: false,
         } => {
             let scope = entry.cold.scope_hint.as_deref();
             let dst = resolve_bit(lhs, scope).ok_or(Reason::UnsupportedEntry)?;

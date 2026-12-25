@@ -2662,6 +2662,11 @@ impl Simulator {
         let preserve_sdf_wiring = startup_tasks.sdf;
         if preserve_sdf_wiring {
             xezim_core::elaborate::stage_delayed_sdf_inputs(&mut module);
+        } else {
+            module
+                .continuous_assigns
+                .iter_mut()
+                .for_each(Self::drop_zero_delay);
         }
         let share_task_frames = !checkpoint_requested;
         // The simulator counts ticks of `module.tick_s` (the finest timescale
@@ -5753,6 +5758,44 @@ impl Simulator {
             settle_limit: 1000,
             settle_limit_hits: 0,
             settle_limit_last_time: 0,
+            late_round_time: None,
+            late_rounds: 0,
+            late_seen: Default::default(),
+            late_fanout: false,
+            late_from_fanout: Default::default(),
+            late_written: Vec::new(),
+            late_churn: Vec::new(),
+            late_frozen: Default::default(),
+            late_loop: Default::default(),
+            late_feeders: Default::default(),
+            late_feeder_vals: Vec::new(),
+            late_when: Vec::new(),
+            late_inputs: Default::default(),
+            late_round_no: 0,
+            late_count_round: 0,
+            late_slot: (0, 0),
+            late_slot_inputs: Default::default(),
+            late_fresh: 0,
+            late_slot_redriven: Default::default(),
+            late_dirty: Default::default(),
+            late_noted: Vec::new(),
+            late_stale: Vec::new(),
+            late_caught_up: (u64::MAX, 0),
+            late_caught_nets: HashMap::default(),
+            late_catch: None,
+            late_off: 0,
+            late_quiet: None,
+            override_stmts: 0,
+            late_overrides_seen: 0,
+            late_forced: HashSet::default(),
+            late_override_hits: Vec::new(),
+            late_overridden: HashSet::default(),
+            late_gates: HashMap::default(),
+            late_gate_segs: HashMap::default(),
+            late_gate_ranges: Vec::new(),
+            late_noted_gen: 0,
+            late_passed: HashMap::default(),
+            late_warned: HashSet::default(),
             proc_settle_defer: false,
             deferred_proc_entries: Vec::new(),
             deferred_proc_seen: Vec::new(),
