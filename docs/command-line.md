@@ -43,7 +43,7 @@ how to use them together, see the [user guide](user-guide.md).
 | `--sdf <file>` `--sdf-{min,typ,max}` | Annotate SDF delays (IOPATH/INTERCONNECT) and TIMINGCHECK limits |
 | `--upf <file>`, `--upf-top <instance>` | Apply IEEE 1801 power intent. See the [UPF guide](upf-guide.md) |
 | `--sim-debug` | Print `[DEBUG]` / `[OPT]` diagnostics (`--sim_debug` still accepted); implies `--verbose`'s engine lines |
-| `--verbose` | Internal engine lines, off by default: the version banner, `[PHASE]` timings, the end-of-run engine counters (`[PROF]`/`[FUSE]`/`[EVENT-EDGE]`/`[COV]`), compile-time notes such as `[EDGE-MERGE]` and `[CACHE]` hits, and `--compile`'s design summary; plus per-file compile progress (each file as it is parsed, and the modules/blocks it contributed). Same as `XEZIM_VERBOSE=1` |
+| `--verbose` | Show per-file compile progress, the design summary for `--compile`, phase timings, engine counters and cache diagnostics. Parse and compile modes also show the version and Git revision. Simulation prints those two lines by default. Equivalent to `XEZIM_VERBOSE=1`. |
 | `--dump-files-list` | Print the fully resolved file list after `-f` expansion, then exit — confirms *which* sources a build actually reads |
 | `--dump-merged-sv <file>` | Write the sources as one preprocessed, self-contained `.sv`. With `-s <top>`, keeps only the files that top needs. See the [user guide](user-guide.md#reducing-a-multi-file-build) |
 | `-o <file>` | With `--compile`, write the elaborated design to a compiled artifact; `xezim <file>` runs it. DPI C/C++ sources named among the files are not part of it: name them again when running it (`xezim design.xzc add.c`); `--compile` warns when it leaves them out |

@@ -125,8 +125,11 @@ The [feature list](docs/features.md) has the details.
 Recompile previously saved compiled designs when upgrading. See the
 [release notes](NOTES.md) for library macro options and the complete changes.
 
-### Recent changes on main
+## Recent changes on main
 
+- The standard build can run [VHDL and mixed-language designs](#try-vhdl-and-mixed-language-simulation)
+  with `--ena-vhd`. A SystemVerilog testbench can read VHDL record arrays
+  as packed vectors. Verilog and SystemVerilog remain the default.
 - Associative arrays preserve struct keys in `foreach` loops. Writes into
   struct elements create entries that `exists()` and `num()` can see.
   See [associative arrays of structs](docs/user-guide.md#associative-arrays-of-structs).
@@ -154,11 +157,17 @@ gate-level netlist with SDF timing, or a full UVM environment.
 
 ## Quick start
 
+Install the [build prerequisites](docs/building.md#requirements), then
+build the simulator and add it to the current shell's search path.
+
 ```bash
 git clone https://github.com/aionhw/xezim.git
 cd xezim
-cargo build --release          # or ./scripts/build-pgo.sh for a profile-guided build
+cargo build --release --bin xezim
+export PATH="$PWD/target/release:$PATH"
 ```
+
+Save this counter as `counter.sv`.
 
 ```systemverilog
 // counter.sv
@@ -175,23 +184,35 @@ module counter_tb;
 endmodule
 ```
 
+Run `xezim counter.sv`. After the version and Git revision, expect these lines.
+
 ```text
-$ ./target/release/xezim counter.sv
 t=15 count=0
 t=25 count=1
 t=35 count=2
 Simulation finished at time 35 ($finish called)
 ```
 
-A UVM testbench needs only the UVM sources on the command line:
+To save the same output while watching it in the terminal, run
+`xezim --tee run.log counter.sv`. The [user guide](docs/user-guide.md#checking-and-reusing-a-design)
+shows how to check syntax and save a compiled design for later runs.
+
+### Run a UVM testbench
+
+Set `XEZIM_UVM_DIR` to a UVM release directory containing
+`src/uvm_pkg.sv`. The `-uvm` flag adds the package and include path.
+Try the [sample testbench](tests/uvm/uvm_complete_test.sv) from the
+repository root.
 
 ```bash
-xezim -s top -I $UVM/src $UVM/src/uvm_pkg.sv <design and testbench files> \
-      +UVM_TESTNAME=my_test
+export XEZIM_UVM_DIR=/path/to/UVM/1.2
+xezim -uvm -s top tests/uvm/uvm_complete_test.sv
 ```
 
-See the [user guide](docs/user-guide.md) and the
-[UVM guide](docs/uvm-guide.md) for more.
+The test finishes at time 100 with zero UVM errors and fatal reports.
+For your own testbench, replace the sample file with `-f files.f` and
+select a test with `+UVM_TESTNAME=my_test`. See the [UVM guide](docs/uvm-guide.md)
+for library selection and file lists.
 
 ### Try VHDL and mixed-language simulation
 

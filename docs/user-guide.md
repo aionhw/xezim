@@ -3,11 +3,12 @@
 How to run simulations with xezim and use its main facilities. The full list
 of options and environment variables is in the
 [command-line reference](command-line.md). Topic guides cover
-[UVM](uvm-guide.md), [DPI-C and VPI](dpi-guide.md),
+[VHDL](vhdl-guide.md), [UVM](uvm-guide.md), [DPI-C and VPI](dpi-guide.md),
 [coverage](coverage-guide.md), [power intent (UPF)](upf-guide.md) and
 [debugging](DEBUGGING.md).
 
 * [Running a simulation](#running-a-simulation)
+  * [Checking and reusing a design](#checking-and-reusing-a-design)
 * [VHDL designs](#vhdl-designs)
 * [Saving a transcript](#saving-a-transcript)
 * [Cocotb Python testbenches](#cocotb-python-testbenches)
@@ -33,19 +34,19 @@ of options and environment variables is in the
 xezim <source files> [+plusargs] [options]
 ```
 
-One command preprocesses, parses, elaborates and simulates; there are no
-separate compile or library steps. Top modules are found automatically, or
-named with `-s <top>` (repeat it for several roots, e.g.
-`-s hdl_top -s hvl_top`). From a source checkout, `cargo run --release --
-<files>` builds and runs in one step.
+Xezim preprocesses, parses, elaborates and simulates in one invocation.
+It finds top modules automatically. Use `-s <top>` to choose one, or repeat
+the option for several roots, such as `-s hdl_top -s hvl_top`. From a source
+checkout, `cargo run --release --bin xezim -- counter.sv` builds and runs
+the [quick-start counter](../README.md#quick-start).
 
-A run prints the design's own output (`$display`, UVM messages, assertion
-failures), warnings and errors, and one closing line —
-`Simulation finished at time N`, with ` ($finish called)` when the design
-finished itself. The version banner, `[PHASE]` timings and engine counters are
-behind `--verbose` (or `--profile`). Parse, preprocessor and elaboration errors
-name the original file, line and column — the `include`d file a line came
-from, and the macro invocation for text a macro produced — and quote the line:
+Simulation prints the version and Git revision before the design's output.
+The closing line gives the final simulation time and indicates whether the
+design called `$finish`. Add `--verbose` for phase timings and engine counters,
+or `--profile` for a profiling report.
+
+Preprocessor, parser and elaboration diagnostics identify the source file,
+line and column. For included code, Xezim also shows the include location.
 
 ```text
 In file included from top.sv:2:
@@ -87,6 +88,23 @@ warns when it leaves them out. An image compiled with no C file and no
 it runs deposits values on driven nets with `vpi_put_value`. See the
 [DPI and VPI guide](dpi-guide.md#c-and-c-sources-in-the-file-list).
 
+### Checking and reusing a design
+
+Use the [quick-start counter](../README.md#quick-start) to try each stage.
+The first three commands stop before simulation.
+
+```bash
+xezim --parse counter.sv                    # Check syntax
+xezim --compile counter.sv                  # Check elaboration
+xezim --compile -o counter.xzc counter.sv   # Save the elaborated design
+xezim --tee run.log counter.xzc             # Start a new run and save its output
+```
+
+Each run of `counter.xzc` starts at time zero. Recompile after changing
+the sources, compile options or Xezim build. To resume a simulation at a
+saved time, use a [checkpoint](#checkpoints). For repeated source runs,
+the [warm design cache](#warm-design-cache) handles reuse automatically.
+
 ## VHDL designs
 
 Xezim defaults to Verilog and SystemVerilog. Add `--ena-vhd` whenever a
@@ -120,6 +138,28 @@ and any shared options for `--std`, `--work`, `--ieee-asserts` or
 
 The [VHDL guide](vhdl-guide.md) covers supported features, limitations and
 [how to read record arrays from SystemVerilog](vhdl-guide.md#reading-a-record-array-from-systemverilog).
+
+### Checking a shared clock across languages
+
+Run this example from the repository root with `xezim` on your search path.
+
+```bash
+xezim --ena-vhd tests/vhdl/mixed/mixed_clocked.sv tests/vhdl/mixed/mixed_clocked.vhd
+```
+
+The [SystemVerilog testbench](../tests/vhdl/mixed/mixed_clocked.sv) and
+[VHDL counter](../tests/vhdl/mixed/mixed_clocked.vhd) sample each other's
+registers on the rising edge. The testbench prints the settled values on
+the falling edge. The first two samples are
+
+```text
+20 q=1 dec=14 svq=0 svc=9 seen=8
+30 q=2 dec=13 svq=1 svc=10 seen=9
+```
+
+At time 30, `svq=1` holds the previous VHDL count and `seen=9` holds the
+previous SystemVerilog count. Both sides sampled the values from before
+the rising edge.
 
 ## Saving a transcript
 
