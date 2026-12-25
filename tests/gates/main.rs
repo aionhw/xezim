@@ -79,6 +79,7 @@ mod sdf_scond_ccond;
 mod sdf_nothing_annotated;
 
 mod sdf_output_reg;
+mod path_condition_terms;
 mod specify_shared_cells;
 
 mod sdf_port_device_netdelay;
