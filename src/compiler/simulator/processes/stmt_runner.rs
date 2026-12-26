@@ -2148,6 +2148,7 @@ impl Simulator {
                         ProcCont::from_frame(frame),
                     );
                 }
+                self.queue_ready_condition_waiters_first();
                 self.auto_loop_vars.truncate(saved_auto_len);
                 if fork_has_scope
                     && let Some(sv) = self.block_scope_saves.pop()

@@ -439,6 +439,7 @@ mod port_packed_comb_sensitivity;
 mod always_star_const_port_time0;
 
 mod self_latching_star;
+mod blocked_process_wakeups;
 mod compiled_prop_store_wakes_waiter;
 
 mod assignment_runner;

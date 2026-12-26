@@ -63,6 +63,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   returned another object, so UVM 1.2 instance overrides were not applied
   (§8.4, §11.4.11).
 
+- A `wait (cond)` resumes when a write made `cond` true, also when the writer
+  then releases another process that makes it false again, with a mailbox call,
+  its own end under a `join` or `kill()` (§4.7, §9.4.3). The wait was lost.
 - SDF `INTERCONNECT` uses separate rise and fall delays, including a
   zero rise with a nonzero fall (§32.4.4). Starting coverage on a partially
   instrumented hierarchy reports `SV_COV_PARTIAL` (§40.3.2.1).
