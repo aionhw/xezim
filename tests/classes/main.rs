@@ -920,6 +920,7 @@ mod property_named_like_class_receiver;
 mod rand_sub_object_dist_weight_scope;
 
 mod type_param_struct_formal_forward;
+mod type_param_struct_formal_compiled;
 
 mod covergroup_item_options;
 
