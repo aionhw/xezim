@@ -109,3 +109,40 @@ endmodule
         );
     }
 }
+
+/// §32.4.4: INTERCONNECT lists rise before fall, including a zero rise.
+#[test]
+fn c32_interconnect_separate_rise_fall() {
+    check_files(
+        "32_interconnect",
+        r#"
+`timescale 1ns/1ps
+`celldefine
+module bufc(output Z, input I);
+  buf (Z, I);
+  specify (I => Z) = (0, 0); endspecify
+endmodule
+`endcelldefine
+module top;
+  reg a = 0;
+  wire n, m, k, u, v, w;
+  bufc u1(n,a), u2(u,n), v1(m,a), v2(v,m), w1(k,a), w2(w,k);
+  initial begin
+    $sdf_annotate("32_interconnect.sdf", top);
+    #1 a = 1; #1 a = 0; #1 $finish;
+  end
+  always @(u) if ($realtime >= 1) $display("T|u %0t", $realtime);
+  always @(v) if ($realtime >= 1) $display("T|v %0t", $realtime);
+  always @(w) if ($realtime >= 1) $display("T|w %0t", $realtime);
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|w 1000", "T|u 1010", "T|v 1030", "T|v 2010", "T|w 2020", "T|u 2030",
+        ],
+        &[],
+        &["+maxdelays"],
+        &["32_interconnect.sdf"],
+    );
+}

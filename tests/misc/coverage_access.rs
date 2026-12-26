@@ -96,6 +96,9 @@ endmodule"
 fn check_and_start_report_what_the_run_collects() {
     let src = format!(
         "{TREE}
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, $root));
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, tb));
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, m0));
     $display(\"C %0d\", $coverage_control(`SV_COV_CHECK, `SV_COV_STATEMENT, `SV_COV_HIER, $root));
     $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_MODULE, l2));
     $display(\"C %0d\", $coverage_control(`SV_COV_CHECK, `SV_COV_TOGGLE, `SV_COV_HIER, $root));
@@ -106,15 +109,15 @@ fn check_and_start_report_what_the_run_collects() {
 endmodule"
     );
     let all = run_once("check_all", &src, &["--code-coverage=statement"]);
-    assert_eq!(all, ["1", "1", "0", "0", "-1"]);
+    assert_eq!(all, ["1", "1", "1", "1", "1", "0", "0", "-1"]);
     let some = run_once(
         "check_some",
         &src,
         &["--code-coverage=statement", "--code-coverage-scope", "tb.m0"],
     );
-    assert_eq!(some, ["2", "0", "0", "0", "-1"]);
+    assert_eq!(some, ["2", "2", "1", "2", "0", "0", "0", "-1"]);
     let none = run_once("check_none", &src, &[]);
-    assert_eq!(none, ["0", "0", "0", "0", "-1"]);
+    assert_eq!(none, ["0", "0", "0", "0", "0", "0", "0", "-1"]);
 }
 
 #[test]

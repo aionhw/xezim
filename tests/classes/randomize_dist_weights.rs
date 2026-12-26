@@ -196,3 +196,31 @@ endmodule
     within(&c, "c1", 0, 15);
     within(&c, "c2", 1840, 2160);
 }
+
+/// §18.5.10: a remainder leaves the quotient free to vary.
+#[test]
+fn modulo_does_not_concentrate_at_the_residue() {
+    for (modulus, residue) in [(4, 0), (7, 3)] {
+        let c = counts(&format!(
+            "class Sample;
+          rand bit [31:0] x;
+          constraint aligned {{ x % {modulus} == {residue}; }}
+        endclass
+        module top;
+          initial begin
+            Sample s = new;
+            int low = 0, high = 0, bad = 0;
+            repeat (256) begin
+              if (!s.randomize() || s.x % {modulus} != {residue}) bad++;
+              if (s.x == {residue}) low++;
+              if (s.x[31]) high++;
+            end
+            $display(\"low=%0d high=%0d bad=%0d\", low, high, bad);
+          end
+        endmodule"
+        ));
+        assert_eq!(get(&c, "bad"), 0);
+        within(&c, "low", 0, 1);
+        within(&c, "high", 80, 176);
+    }
+}

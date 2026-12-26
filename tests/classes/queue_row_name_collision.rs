@@ -63,3 +63,42 @@ fn whole_row_update_is_visible_inside_the_owning_method() {
             .collect::<Vec<_>>()
     );
 }
+
+/// §7.10.2, §23.9: a caller's bit local cannot narrow the element handle
+/// returned to the compiled callee. Exercise both ends of the queue.
+#[test]
+fn pop_handle_shadows_caller_bit() {
+    let src = r#"
+class Box;
+  int value = 7;
+endclass
+class Demo;
+  Box q[$];
+  function void outer();
+    bit x = 1;
+    Box b;
+    b = new;
+    q.push_back(b);
+    if (x) inner();
+  endfunction
+  function void inner();
+    Box x;
+    while (q.size() > 0) begin
+      x = q.pop_front();
+      $display("T|value=%0d", x.value);
+    end
+  endfunction
+endclass
+module top;
+  initial begin
+    Demo d;
+    d = new;
+    d.outer();
+    $finish;
+  end
+endmodule
+"#;
+    for design in [src.to_string(), src.replace("pop_front", "pop_back")] {
+        super::spec_width_paths::check_cli_paths(&design, &[], &["T|value=7"]);
+    }
+}

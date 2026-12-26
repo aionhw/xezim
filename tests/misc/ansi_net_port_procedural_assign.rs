@@ -67,3 +67,17 @@ endmodule
         sim.output
     );
 }
+
+/// §13.4.1, §6.5: the result exists only inside its function.
+#[test]
+fn function_result_shadows_unrelated_net() {
+    for result in ["f = a;", "f[0] = a;"] {
+        let src = format!(
+            "function automatic logic [1:0] f(input logic a);
+            {result} endfunction module top; wire [1:0] f = 1; endmodule"
+        );
+        simulate(&src, 10).expect("legal function result");
+        let bad = src.replace("endmodule", "initial f = 0; endmodule");
+        assert!(simulate(&bad, 10).err().unwrap().contains("net 'f'"));
+    }
+}
