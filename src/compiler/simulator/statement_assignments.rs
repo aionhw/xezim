@@ -1440,6 +1440,25 @@ impl Simulator {
             self.assign_assoc_rows_concat(lname, &items, is_dyn);
             return;
         }
+        // §10.10: into a queue or dynamic array whose elements are themselves
+        // arrays (`q = {r1, row_t'{1, 2}}` of `row_t q[$]`), an item of the
+        // element type is ONE element. Flattened into element values, every
+        // row was lost.
+        if is_dyn
+            && !self.concat_has_non_array_elements(lname)
+            && let Some(rows) = self.concat_whole_row_items(exprs)
+        {
+            let span = exprs[0].span;
+            let pat = Expression::new(
+                ExprKind::AssignmentPattern(
+                    rows.into_iter().map(AssignmentPatternItem::Ordered).collect(),
+                ),
+                span,
+            );
+            if self.assign_whole_coll(lname, None, &pat) {
+                return;
+            }
+        }
         // Expand queue/array elements in concat (e.g. q = {q, 4})
         let (lo, hi, _w) = self.array_bounds_opt(lname)
             .unwrap_or((0, -1, 32));
