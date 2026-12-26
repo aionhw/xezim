@@ -2227,6 +2227,9 @@ pub struct Simulator {
     pub sdf_select: Option<super::sdf::DelaySelect>,
     /// Per-signal delay in sim ticks (0 = no delay). Indexed by signal_id.
     sdf_delays: Vec<u64>,
+    /// Actual INTERCONNECT rise when sdf_delays holds a larger maximum
+    /// so the delay fast paths still detect a nonzero fall.
+    sdf_interconnect_rise: HashMap<usize, u64>,
     /// SDF interconnect overrides keyed by receiver signal and packed bit.
     sdf_interconnect_bits: HashMap<usize, Arc<HashMap<usize, [u64; 12]>>>,
     /// Pending delayed signal updates: (time, signal_id, value)

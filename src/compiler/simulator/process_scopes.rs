@@ -7526,6 +7526,11 @@ impl Simulator {
             self.schedule_neg_delayed_net(id, val);
             return;
         }
+        let delay = if !hdl && runtime.is_none() && !self.sdf_interconnect_rise.is_empty() {
+            self.interconnect_rise(id, delay)
+        } else {
+            delay
+        };
         // §28.16: a gate declared `#(rise, fall)` uses the FALL value for a
         // transition to 0. The lowered cont-assign only carries the rise
         // delay, so consult the per-driver fall map here — this is the single

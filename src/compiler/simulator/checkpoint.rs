@@ -109,7 +109,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §40.5.3: per-directive assertion coverage controls.
 // §40.5.3: assertion masks now override the enclosing scope in either direction.
 // §23.8: process bytecode stores the scope of hierarchical function calls.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5c";
+// 0x5d adds the sparse INTERCONNECT rise delays.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5d";
 
 #[derive(Default)]
 struct Session {
@@ -1966,6 +1967,7 @@ checkpoint_state!(
     saw_stop,
     scope_hint_ids,
     sdf_delays,
+    sdf_interconnect_rise,
     sdf_interconnect_bits,
     select_store_copies,
     self_latch,

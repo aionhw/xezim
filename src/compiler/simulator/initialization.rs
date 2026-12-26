@@ -5823,6 +5823,7 @@ impl Simulator {
             sdf_annotation: None,
             sdf_select: None,
             sdf_delays: Vec::new(),
+            sdf_interconnect_rise: HashMap::default(),
             sdf_interconnect_bits: HashMap::default(),
             preserve_sdf_wiring,
             delayed_updates: super::delayed_queue::DelayedQueue::new(),
