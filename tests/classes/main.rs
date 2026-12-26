@@ -469,6 +469,7 @@ mod module_scope_handle_access;
 mod named_base_forward_matrix;
 mod nopack_member_array;
 mod package_class_nested_class;
+mod randc_array_cycles;
 mod parked_task_local_vif_alias;
 mod pkg_class_scope_types;
 mod rand_collection_element_signedness;
