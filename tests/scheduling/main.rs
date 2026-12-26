@@ -496,3 +496,4 @@ mod clocking_input_edges;
 mod clocking_output_skew_scopes;
 mod vif_arrays_and_nonblocking;
 mod struct_member_read_deps;
+mod sampled_own_clock;
