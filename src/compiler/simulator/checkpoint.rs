@@ -108,7 +108,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §20.16: Simulator::pla_calls.
 // §40.5.3: per-directive assertion coverage controls.
 // §40.5.3: assertion masks now override the enclosing scope in either direction.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5b";
+// §23.8: process bytecode stores the scope of hierarchical function calls.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5c";
 
 #[derive(Default)]
 struct Session {

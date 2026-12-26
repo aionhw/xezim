@@ -33,10 +33,6 @@ impl Simulator {
         }
     }
 
-    /// Refcounted handle to a module-scope function declaration. Clones the
-    /// AST at most once per name; every later call is a pointer copy. Returns
-    /// `None` for a name this module does not declare, exactly like the map
-    /// lookup it replaces.
     /// Park the scope of a hierarchical call a compiled body delegates
     /// (`CallFreeFunction` with a scope): names resolve and `$time` scales
     /// in the callee's instance for the call, as in `exec_scoped_fn_call`.
@@ -81,6 +77,10 @@ impl Simulator {
         r
     }
 
+    /// Refcounted handle to a module-scope function declaration. Clones the
+    /// AST at most once per name; every later call is a pointer copy. Returns
+    /// `None` for a name this module does not declare, exactly like the map
+    /// lookup it replaces.
     pub(super) fn fn_decl_rc(&mut self, name: &str) -> Option<std::rc::Rc<FunctionDeclaration>> {
         if let Some(rc) = self.fn_decl_cache.get(name) {
             return Some(rc.clone());

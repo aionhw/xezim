@@ -64,6 +64,8 @@ module top;
     $display("T|seq %0d%0d%0d%0d%0d%0d", out[0:7] == syncq, syncq == out[0:7],
       out[0:7] == out[0:7], out[0:7] == out[1:8], out[0:7] == out[0:6],
       out[0+:8] == syncq);
+    $display("T|paren %b%b%b%b", (dyn[1:2]) == dyn2, dyn2 == (dyn[1:2]),
+      (dyn[1:2]) == (dyn[0:1]), ((dyn[1:2])) == '{6,7});
     $display("T|kinds %0d%0d%0d%0d%0d%0d", dyn[1:2] == '{6,7}, dyn[1:2] == dyn2,
       fixed[1:2] == '{6,7}, fixed[1:2] == fixed2, desc[3:2] == '{10,20},
       out[5:2] == '{});
@@ -86,6 +88,7 @@ fn unpacked_slice_equality_compares_element_by_element() {
         "T|pat 101001",
         "T|ops 1011x",
         "T|seq 111001",
+        "T|paren 1101",
         "T|kinds 111111",
         "T|elem 1111",
         "T|if yes",

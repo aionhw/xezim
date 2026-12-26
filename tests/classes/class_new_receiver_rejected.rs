@@ -67,3 +67,22 @@ endmodule
         .join("\n");
     assert!(o.contains("A=5 B=4 C=4"), "output:\n{o}");
 }
+
+/// §5.6.1: an escaped keyword names an ordinary variable.
+#[test]
+fn escaped_new_is_a_legal_receiver() {
+    let sim = simulate(
+        r#"
+class C;
+  int x=42;
+endclass
+module top;
+ C \new ;
+ initial begin \new = new; $display("T|%0d",(\new ).x); end
+endmodule
+"#,
+        100,
+    )
+    .expect("escaped identifier");
+    assert!(sim.output.iter().any(|line| line.message == "T|42"));
+}

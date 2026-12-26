@@ -88,6 +88,7 @@ module top;
   leaf #(1) a ();
   leaf #(3) b ();
   mid m ();
+  leaf #(10) c (); // Same leaf name as m.c must not capture its call.
   logic clk = 0;
   int t, ra, rb, rm;
   always #5 clk = ~clk;
@@ -238,7 +239,9 @@ module top;
   always @(posedge clk) begin
     t++;
     r1 = u.both(t);
-    r2 = mine(t);
+    // Use hierarchical dispatch to exercise the free-function guard even
+    // when the caller can inline a direct call to mine.
+    r2 = top.mine(t);
     if (t == 200) begin
       $display("T|p total=%0d last=%0d", p::total, p::last);
       $display("T|u total=%0d last=%0d r1=%0d", u.total, u.last, r1);

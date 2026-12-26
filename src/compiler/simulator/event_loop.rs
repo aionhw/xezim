@@ -624,7 +624,6 @@ impl Simulator {
             // `changed_edge_pos` for the detect below.
             if waiter_settle_unseen && (!self.dirty_edge || self.dirty_edge_shadow) {
                 self.check_edges();
-                waiter_settle_unseen = false;
             }
             let t0 = self.profile_timing.then(std::time::Instant::now);
             self.snapshot_edge_signals();

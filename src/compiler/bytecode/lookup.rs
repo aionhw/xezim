@@ -342,11 +342,6 @@ impl<'a> BytecodeCompiler<'a> {
             .is_some_and(|(pkg, params)| params.contains_key(format!("{pkg}::{n}").as_str()))
     }
 
-    /// §26.3: the package whose names a bare name in the code being
-    /// compiled resolves in first, and the table holding its `pkg::name`
-    /// parameters: the innermost inlined callee's package, else the package
-    /// of the method-mode body. `None` in module code and in a callee
-    /// declared outside a package.
     /// §13.4, §23.6: whether `name`, a bare name in the body of a module-scope
     /// helper compiled in free-function mode, is a variable of the helper's
     /// own instance (or of the instance of a helper inlined into it). The
@@ -453,6 +448,11 @@ impl<'a> BytecodeCompiler<'a> {
         None
     }
 
+    /// §26.3: the package whose names a bare name in the code being
+    /// compiled resolves in first, and the table holding its `pkg::name`
+    /// parameters: the innermost inlined callee's package, else the package
+    /// of the method-mode body. `None` in module code and in a callee
+    /// declared outside a package.
     fn own_pkg_scope(&self) -> Option<(&str, &'a HashMap<String, Value>)> {
         let params = match &self.method_pkg {
             Some((_, params)) => *params,

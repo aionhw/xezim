@@ -812,3 +812,19 @@ endmodule
 "#);
     assert!(o.contains("V=7"), "output:\n{o}");
 }
+
+/// §8.14: a receiver inherits members through its full base chain.
+#[test]
+fn deep_return_class_retains_inherited_members() {
+    let mut src = String::from("class c0; int prop; endclass\n");
+    for i in 1..=129 {
+        src.push_str(&format!("class c{i} extends c{}; endclass\n", i - 1));
+    }
+    src.push_str(
+        "class Factory; function c129 make(); return null; endfunction endclass\n\
+         module top; initial begin Factory f; int x; if (0) x=f.make().prop; \
+         $display(\"ok\"); end endmodule",
+    );
+    assert_eq!(out(&src), "ok");
+    must_fail(&src.replace(".prop;", ".missing;"), "no member 'missing'");
+}
