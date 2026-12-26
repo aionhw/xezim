@@ -562,6 +562,7 @@ mod dynamic_outer_assoc;
 mod constraint_inside_cast_union;
 
 mod string_frame_teardown;
+mod interfaces_of_objects_in_instances;
 
 mod property_seed_order;
 
