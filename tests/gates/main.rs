@@ -31,6 +31,7 @@ mod opt_pass_equivalence;
 mod packed_member_nba_compiles;
 mod packed_member_nesting_compiles;
 mod review_instance_strengths_and_selects;
+mod udp_terminal_expressions;
 mod specify_flags;
 mod specify_path_delays;
 mod delay_mode_directives;

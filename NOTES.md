@@ -590,6 +590,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Calls such as `h.c.set_v(5)` bind `this` to the class handle stored in
   the unpacked structure member, including anonymous structures and
   structures declared at module scope (§7.2, §8.6, §8.11).
+- An instance array of a user-defined primitive drives every element, and an
+  input terminal can be an expression (xezim-core, §23.3.3.5, §28.3.5, §29.8).
+  The outputs stayed z.
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
