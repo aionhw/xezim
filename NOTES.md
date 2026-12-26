@@ -19,6 +19,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Equality on a slice of a queue, dynamic array or fixed unpacked array
+  (`q[0:7] == '{0,0,0,0,0,0,0,1}`, `q[0:7] == sync`, `q[0:7] == q[1:8]`)
+  compares element by element; against a pattern it read 0, against a
+  queue x, and against another slice always equal (§7.4.3, §7.10.1,
+  §11.4.5).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as

@@ -2463,7 +2463,18 @@ impl Simulator {
                 // §11.3.2: the struct and collection probes below resolve each
                 // operand several times. Run a receiver call (`get().q`) once,
                 // left operand first, and hold its value for the comparison.
+                // A slice of a collection-returning call is the exception:
+                // pinning runs both sides' calls into the one reserved
+                // return store before the slice comparison can snapshot
+                // the left slice, so the slices compared as one store.
+                let slice_of_coll_call = |e: &Expression| {
+                    matches!(&e.kind, ExprKind::RangeSelect(rs)
+                        if matches!(&rs.expr.kind, ExprKind::Call(c)
+                            if self.call_returns_collection(&c.func)))
+                };
                 if agg_cmp.is_some()
+                    && !slice_of_coll_call(agg_l)
+                    && !slice_of_coll_call(agg_r)
                     && let Some(base) = self.pin_stmt_recv_calls(&[agg_l, agg_r])
                 {
                     let v = self.eval_expr_ctx_inner(expr, ctx_width, unsigned_context);

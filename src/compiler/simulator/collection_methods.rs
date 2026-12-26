@@ -875,6 +875,243 @@ impl Simulator {
         Some(acc)
     }
 
+    /// A fresh queue store for a comparison snapshot of the collection
+    /// stored as `name` (element width `w`), element type carried along;
+    /// the caller drops it with `drop_slice_operand`.
+    fn make_cmp_tmp_store(&mut self, name: &str, w: u32) -> String {
+        let id = self.next_dyn_id;
+        self.next_dyn_id += 1;
+        let tmp = format!("__xz_slice_cmp_{id}__");
+        // A class-property collection's element type lives in the class,
+        // not in `var_decl_types` under its `<handle>#member` store name.
+        let dt = self
+            .p_elem_type(name)
+            .or_else(|| self.class_member_coll_type(name).cloned());
+        if let Some(dt) = dt {
+            class_metadata!(self.module.var_decl_types, insert(tmp.clone(), dt));
+        }
+        class_metadata!(self.module.arrays, insert(tmp.clone(), (0, -1, w)));
+        class_metadata!(self.module.dynamic_arrays, insert(tmp.clone()));
+        tmp
+    }
+
+    /// Copy the unpacked-struct elements `idx` of the collection `base`
+    /// names into the snapshot store `tmp`, leaf by leaf through the
+    /// read path: a class-property queue filled by its declaration
+    /// initializer holds its elements only in the object, so the
+    /// signal-table leaves the plain element copy reads are absent
+    /// until a leaf read (`c.q[0].x`). Only a plain name/member chain
+    /// is re-read; a call base would run again. Returns whether the
+    /// leaf copy ran.
+    fn copy_struct_leaves(
+        &mut self,
+        base: &Expression,
+        idx: &[i64],
+        tmp: &str,
+        su: &crate::ast::types::StructUnionType,
+    ) -> bool {
+        if !matches!(
+            base.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_)
+        ) {
+            return false;
+        }
+        let suffixes = self.struct_leaf_suffixes(su);
+        for (k, &i) in idx.iter().enumerate() {
+            let mut v = Value::from_u64(i as u64, 64);
+            v.is_signed = true;
+            let elem = Expression::new(
+                ExprKind::Index {
+                    expr: Box::new(base.clone()),
+                    index: Box::new(Expression::new(
+                        ExprKind::Number(Box::new(NumberLiteral::Integer {
+                            size: Some(64),
+                            signed: true,
+                            base: NumberBase::Binary,
+                            value: v.to_bin(),
+                            cached_val: crate::ast::cache::LiteralCache::new(
+                                v.inline_bits().map(|(b, xz)| (b, xz, 64)),
+                            ),
+                        })),
+                        base.span,
+                    )),
+                },
+                base.span,
+            );
+            // The packed element as well as its leaves: the pattern
+            // comparison reads the element value, the sequence
+            // comparison its leaves.
+            let packed = self.eval_expr(&elem);
+            self.set_signal_value_by_name(&format!("{tmp}[{k}]"), packed);
+            for s in &suffixes {
+                let mut leaf = elem.clone();
+                for seg in s.split('.') {
+                    leaf = Self::append_member_expr(&leaf, seg);
+                }
+                let value = self.eval_expr(&leaf);
+                self.write_struct_leaf(&format!("{tmp}[{k}].{s}"), value, false);
+            }
+        }
+        true
+    }
+
+    /// Snapshot a whole unpacked-struct-element sequence operand into a
+    /// fresh store (`copy_struct_leaves`), so its leaves compare like a
+    /// slice's; `None` for any other operand.
+    fn snapshot_struct_seq(
+        &mut self,
+        e: &Expression,
+        name: &str,
+        idx: &[i64],
+    ) -> Option<String> {
+        let su = self.queue_elem_struct(name)?;
+        let w = self.coll_elem_width(name).unwrap_or(32);
+        let tmp = self.make_cmp_tmp_store(name, w);
+        if !self.copy_struct_leaves(e, idx, &tmp, &su) {
+            self.drop_slice_operand(&tmp);
+            return None;
+        }
+        self.set_queue_size(&tmp, idx.len() as u64);
+        Some(tmp)
+    }
+
+    /// A one-dimensional unpacked sequence operand of an equality
+    /// comparison, resolved to its storage name and element indices in
+    /// comparison order, plus whether it was a SLICE of a collection
+    /// (§7.10.1: a queue slice is a queue, a dynamic-array slice a dynamic
+    /// array, a fixed-array slice an unpacked array — each compares
+    /// element by element, §11.4.5). A whole fixed array, dynamic array
+    /// or queue resolves the same way; `None` for any other operand
+    /// (a packed part-select included: its base is no collection).
+    fn seq_cmp_operand(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(String, Vec<i64>, bool, Option<String>)> {
+        if matches!(e.kind, ExprKind::RangeSelect(_)) {
+            // Snapshot the slice into a store of its own: the other
+            // operand's evaluation may reuse the slice's storage (two
+            // slices of collection-returning calls share the reserved
+            // return store, so `geta()[0:2] == getb()[0:2]` compared
+            // getb's elements with themselves) or write the source
+            // collection. The caller drops the store
+            // (`drop_slice_operand`) once the comparison is done.
+            let tmp = self.materialize_slice_store(e)?;
+            let len = self.get_queue_size(&tmp) as i64;
+            return Some((tmp.clone(), (0..len).collect(), true, Some(tmp)));
+        }
+        if let Some((name, lo, hi)) = self.fixed_array_operand(e) {
+            let idx: Vec<i64> = if self.is_descending_array(&name) {
+                (lo..=hi).rev().collect()
+            } else {
+                (lo..=hi).collect()
+            };
+            if let Some(tmp) = self.snapshot_struct_seq(e, &name, &idx) {
+                let len = idx.len() as i64;
+                return Some((tmp.clone(), (0..len).collect(), false, Some(tmp)));
+            }
+            return Some((name, idx, false, None));
+        }
+        let name = self.dyn_cmp_operand_name(e)?;
+        let len = self.get_queue_size(&name) as i64;
+        let idx: Vec<i64> = (0..len).collect();
+        if let Some(tmp) = self.snapshot_struct_seq(e, &name, &idx) {
+            return Some((tmp.clone(), (0..len).collect(), false, Some(tmp)));
+        }
+        Some((name, idx, false, None))
+    }
+
+    /// The element-wise comparison of two resolved sequence operands
+    /// (`seq_cmp_operand` storage names and index lists) under `mode`;
+    /// the caller has checked the lengths match. An unpacked-struct
+    /// element compares leaf by leaf (§7.2).
+    fn compare_seq_elements(
+        &mut self,
+        ln: &str,
+        li: &[i64],
+        rn: &str,
+        ri: &[i64],
+        mode: PatternCmpMode,
+    ) -> PatCmp {
+        let ew = self.coll_elem_width(ln).or_else(|| self.coll_elem_width(rn));
+        let su = self
+            .queue_elem_struct(ln)
+            .or_else(|| self.queue_elem_struct(rn));
+        let leaves = su.as_ref().map(|su| self.struct_leaf_suffixes(su));
+        let mut acc = PatCmp::Equal;
+        for (a, b) in li.iter().zip(ri.iter()) {
+            match &leaves {
+                Some(sfx) => {
+                    for s in sfx {
+                        let lv = self.struct_leaf_value(&format!("{ln}[{a}].{s}"));
+                        let rv = self.struct_leaf_value(&format!("{rn}[{b}].{s}"));
+                        acc = acc.and(match (lv, rv) {
+                            (Some(x), Some(y)) => Self::struct_leaf_cmp(&x, &y, mode),
+                            _ => PatCmp::Unequal,
+                        });
+                    }
+                }
+                None => {
+                    let w = ew.unwrap_or(32);
+                    let lv = self
+                        .get_signal_value_by_name(&format!("{ln}[{a}]"))
+                        .unwrap_or_else(|| Value::zero(w));
+                    let rv = self
+                        .get_signal_value_by_name(&format!("{rn}[{b}]"))
+                        .unwrap_or_else(|| Value::zero(w));
+                    acc = acc.and(Self::coll_elem_cmp(&lv, &rv, ew, mode));
+                }
+            }
+            if acc == PatCmp::Unequal {
+                break;
+            }
+        }
+        acc
+    }
+
+    /// §7.10.1, §11.4.5: an equality operator with a SLICE of an unpacked
+    /// collection on either side (`q[0:7] == sync`, `d[1:2] == d[3:4]`)
+    /// compares the slice's elements, in order, with the other operand's
+    /// — another slice, or a whole fixed/dynamic array or queue. The
+    /// slice resolved to no storage name in the whole-array comparators,
+    /// so it fell through to the packed-scalar path: against a queue it
+    /// read x, against another slice it always read equal. `None` unless
+    /// one operand is a collection slice and the other a sequence.
+    fn compare_slice_sequences(
+        &mut self,
+        left: &Expression,
+        right: &Expression,
+        mode: PatternCmpMode,
+    ) -> Option<PatCmp> {
+        // A direct collection-returning call is
+        // `compare_ret_collections`' operand; resolving it here would
+        // run it into the reserved return store the other operand's
+        // evaluation may reuse.
+        if matches!(left.kind, ExprKind::Call(_)) || matches!(right.kind, ExprKind::Call(_)) {
+            return None;
+        }
+        let (ln, li, l_slice, l_tmp) = self.seq_cmp_operand(left)?;
+        let Some((rn, ri, r_slice, r_tmp)) = self.seq_cmp_operand(right) else {
+            if let Some(tmp) = &l_tmp {
+                self.drop_slice_operand(tmp);
+            }
+            return None;
+        };
+        let r = if !l_slice && !r_slice {
+            None
+        } else if li.len() != ri.len() {
+            Some(PatCmp::Unequal)
+        } else {
+            Some(self.compare_seq_elements(&ln, &li, &rn, &ri, mode))
+        };
+        if let Some(tmp) = &l_tmp {
+            self.drop_slice_operand(tmp);
+        }
+        if let Some(tmp) = &r_tmp {
+            self.drop_slice_operand(tmp);
+        }
+        r
+    }
+
     /// The element-wise comparison of two unpacked arrays — fixed,
     /// multi-dimensional, associative, dynamic or queue — under `mode`;
     /// `None` unless both operands are one (§7.4.3, §11.4.5).
@@ -884,6 +1121,16 @@ impl Simulator {
         right: &Expression,
         mode: PatternCmpMode,
     ) -> Option<PatCmp> {
+        // A slice operand is claimed before the whole-array comparators
+        // probe it: probing a slice of a collection-returning call runs
+        // the call into the reserved return store and leaves it pending,
+        // after which the slice itself no longer resolves.
+        if (matches!(left.kind, ExprKind::RangeSelect(_))
+            || matches!(right.kind, ExprKind::RangeSelect(_)))
+            && let Some(c) = self.compare_slice_sequences(left, right, mode)
+        {
+            return Some(c);
+        }
         if let Some(c) = self.compare_nd_arrays(left, right, mode) {
             return Some(c);
         }
@@ -927,31 +1174,6 @@ impl Simulator {
         if !lc && !rc {
             return None;
         }
-        // The other operand: its elements in order, by storage name.
-        let side = |me: &mut Self, e: &Expression, call: bool| -> Option<(String, Vec<i64>)> {
-            if call {
-                return None;
-            }
-            if let Some((n, lo, hi)) = me.fixed_array_operand(e) {
-                let idx = if me.is_descending_array(&n) {
-                    (lo..=hi).rev().collect()
-                } else {
-                    (lo..=hi).collect()
-                };
-                return Some((n, idx));
-            }
-            let n = me.dyn_cmp_operand_name(e)?;
-            let len = me.get_queue_size(&n) as i64;
-            Some((n, (0..len).collect()))
-        };
-        let lside = side(self, left, lc);
-        if !lc && lside.is_none() {
-            return None;
-        }
-        let rside = side(self, right, rc);
-        if !rc && rside.is_none() {
-            return None;
-        }
         // A returned collection lives in a reserved store the other call
         // may reuse: keep the left one's elements under a store of its own.
         let ret_seq = |me: &mut Self, e: &Expression, keep: Option<&str>| -> (String, Vec<i64>) {
@@ -986,53 +1208,46 @@ impl Simulator {
             let len = me.get_queue_size(&src) as i64;
             (src, (0..len).collect())
         };
-        let (ln, li) = match lside {
-            Some(s) => s,
-            None => ret_seq(self, left, rc.then_some("__xz_cmp_ret__")),
+        // Evaluate the operands left first. The non-call operand is a
+        // whole array or queue, or a slice of one (§7.10.1, snapshotted
+        // by `seq_cmp_operand`); a left call's returned collection is
+        // kept under its own store whenever the right operand's
+        // evaluation may reuse the reserved return store (another call,
+        // or a slice of one).
+        let (ln, li, l_tmp) = if lc {
+            let keep = (rc || matches!(right.kind, ExprKind::RangeSelect(_)))
+                .then_some("__xz_cmp_ret__");
+            let (n, idx) = ret_seq(self, left, keep);
+            (n, idx, None)
+        } else {
+            let (n, idx, _slice, tmp) = self.seq_cmp_operand(left)?;
+            (n, idx, tmp)
         };
-        let (rn, ri) = match rside {
-            Some(s) => s,
-            None => ret_seq(self, right, None),
+        let right_side = if rc {
+            let (n, idx) = ret_seq(self, right, None);
+            Some((n, idx, None))
+        } else {
+            self.seq_cmp_operand(right)
+                .map(|(n, idx, _slice, tmp)| (n, idx, tmp))
         };
-        if li.len() != ri.len() {
-            return Some(PatCmp::Unequal);
-        }
-        let ew = self
-            .coll_elem_width(&ln)
-            .or_else(|| self.coll_elem_width(&rn));
-        let su = self
-            .queue_elem_struct(&ln)
-            .or_else(|| self.queue_elem_struct(&rn));
-        let leaves = su.as_ref().map(|su| self.struct_leaf_suffixes(su));
-        let mut acc = PatCmp::Equal;
-        for (a, b) in li.iter().zip(ri.iter()) {
-            match &leaves {
-                Some(sfx) => {
-                    for s in sfx {
-                        let lv = self.struct_leaf_value(&format!("{ln}[{a}].{s}"));
-                        let rv = self.struct_leaf_value(&format!("{rn}[{b}].{s}"));
-                        acc = acc.and(match (lv, rv) {
-                            (Some(x), Some(y)) => Self::struct_leaf_cmp(&x, &y, mode),
-                            _ => PatCmp::Unequal,
-                        });
-                    }
-                }
-                None => {
-                    let w = ew.unwrap_or(32);
-                    let lv = self
-                        .get_signal_value_by_name(&format!("{ln}[{a}]"))
-                        .unwrap_or_else(|| Value::zero(w));
-                    let rv = self
-                        .get_signal_value_by_name(&format!("{rn}[{b}]"))
-                        .unwrap_or_else(|| Value::zero(w));
-                    acc = acc.and(Self::coll_elem_cmp(&lv, &rv, ew, mode));
-                }
+        let Some((rn, ri, r_tmp)) = right_side else {
+            if let Some(tmp) = &l_tmp {
+                self.drop_slice_operand(tmp);
             }
-            if acc == PatCmp::Unequal {
-                break;
-            }
+            return None;
+        };
+        let r = if li.len() != ri.len() {
+            PatCmp::Unequal
+        } else {
+            self.compare_seq_elements(&ln, &li, &rn, &ri, mode)
+        };
+        if let Some(tmp) = &l_tmp {
+            self.drop_slice_operand(tmp);
         }
-        Some(acc)
+        if let Some(tmp) = &r_tmp {
+            self.drop_slice_operand(tmp);
+        }
+        Some(r)
     }
 
     /// IEEE 1800-2017 §11.4.5 / §7.2: `==` and `!=` on unpacked structs compare
@@ -1047,6 +1262,13 @@ impl Simulator {
         rhs: &Expression,
         mode: PatternCmpMode,
     ) -> Option<PatCmp> {
+        // A slice is an unpacked array (§7.4.6), never one struct
+        // element: `c.q[0:1] == c.q[0:1]` is the array comparison.
+        if matches!(lhs.kind, ExprKind::RangeSelect(_))
+            || matches!(rhs.kind, ExprKind::RangeSelect(_))
+        {
+            return None;
+        }
         // An ELEMENT of a class-property collection (`q[i] == q[j]`) keeps its
         // leaves under the instance: compare leaf by leaf through the read path.
         if let Some(su) = self
@@ -1180,6 +1402,78 @@ impl Simulator {
         Some(Self::pat_cmp_of(&mode.eq(&l, &r)).value(want_eq))
     }
 
+    /// Copy a collection slice's elements (`q[0:7]`, §7.10.1) into a
+    /// fresh queue store and return the store's name (for
+    /// `drop_slice_operand`), so the whole-queue comparison paths can
+    /// take the slice as an operand. The element type rides along, so
+    /// unpacked-struct and string elements keep their member-wise /
+    /// textual comparison. `None` when `x` is not a slice of a
+    /// one-dimensional unpacked collection (a slice of a
+    /// multi-dimensional array, whose elements are rows, is not
+    /// claimed here).
+    fn materialize_slice_store(&mut self, x: &Expression) -> Option<String> {
+        let (name, idx, w) = self.collection_slice_indices(x)?;
+        if self.has_array_2d_or_nd(&name) {
+            return None;
+        }
+        let tmp = self.make_cmp_tmp_store(&name, w);
+        let leaf_copied = match (&x.kind, self.queue_elem_struct(&name)) {
+            (ExprKind::RangeSelect(rs), Some(su)) => {
+                self.copy_struct_leaves(&rs.expr, &idx, &tmp, &su)
+            }
+            _ => false,
+        };
+        if !leaf_copied {
+            for (k, i) in idx.iter().enumerate() {
+                self.queue_copy_elem(&name, i, &tmp, k as u64);
+            }
+        }
+        self.set_queue_size(&tmp, idx.len() as u64);
+        Some(tmp)
+    }
+
+    /// `materialize_slice_store`, as an expression naming the store.
+    fn materialize_slice_operand(&mut self, x: &Expression) -> Option<(Expression, String)> {
+        let tmp = self.materialize_slice_store(x)?;
+        let span = x.span;
+        let held = Expression::new(
+            ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                root: None,
+                module_scoped: false,
+                path: vec![crate::ast::expr::HierPathSegment {
+                    name: crate::ast::Identifier {
+                        name: tmp.clone(),
+                        span,
+                    },
+                    selects: Vec::new(),
+                    scoped: false,
+                }],
+                span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            })),
+            span,
+        );
+        Some((held, tmp))
+    }
+
+    /// Drop a store `materialize_slice_store` made: a slice compared
+    /// inside a loop must not leave a queue store (and its element
+    /// signals) behind per iteration.
+    fn drop_slice_operand(&mut self, tmp: &str) {
+        for k in self.sig_elem_keys(tmp) {
+            self.sig_remove(&k);
+            self.widths.remove(&k);
+        }
+        let size_key = format!("{tmp}.size");
+        self.sig_remove(&size_key);
+        self.widths.remove(&size_key);
+        class_metadata!(self.module.arrays, remove(tmp));
+        class_metadata!(self.module.dynamic_arrays, remove(tmp));
+        class_metadata!(self.module.var_decl_types, remove(tmp));
+    }
+
     /// The element-wise comparison of `x` with the pattern `items`; `None`
     /// when `x` is not an unpacked array, queue or struct.
     pub(super) fn pattern_cmp(
@@ -1217,6 +1511,21 @@ impl Simulator {
                     .collect(),
             };
             return Some(self.pattern_cmp_dims(x, &dims, &descending, items, mode));
+        }
+        // §7.10.1: a SLICE of a queue, dynamic array or fixed unpacked
+        // array is itself such a collection, so it compares with a
+        // pattern element by element like the whole collection. It
+        // resolved to no storage name above and fell through to the
+        // packed-scalar path, where `q[0:7] == '{0,0,0,0,0,0,0,1}` read
+        // 0. Materialize the slice's elements under a queue store of
+        // their own (the base expression — a call, a member — runs once,
+        // in `collection_slice_indices`) and compare that.
+        if matches!(x.kind, ExprKind::RangeSelect(_))
+            && let Some((held, tmp)) = self.materialize_slice_operand(x)
+        {
+            let r = self.pattern_cmp(&held, items, mode);
+            self.drop_slice_operand(&tmp);
+            return r;
         }
         // Queue / dynamic array: as many elements as the pattern has items.
         if !matches!(x.kind, ExprKind::Index { .. }) {
