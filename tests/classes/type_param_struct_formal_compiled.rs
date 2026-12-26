@@ -65,11 +65,9 @@ fn struct_type_param_formal_forwarders_compile() {
             "{m} did not report runs-compiled:\n{out}"
         );
     }
-    // A body that reads a member of the formal still declines.
-    assert!(
-        out.contains("reason=formal_type_param_struct scope=bumper.see"),
-        "{out}"
-    );
+    // §13.5.2: a body that reads a member of the formal compiles too, its
+    // leaves seeded from the frame (`struct_formal_member_reads`).
+    assert!(out.contains("runs-compiled scope=bumper.see\n"), "{out}");
     assert!(!out.contains("TAG_FAIL"), "{out}");
     assert!(out.contains("TAG_PASS"), "no TAG_PASS:\n{out}");
 }

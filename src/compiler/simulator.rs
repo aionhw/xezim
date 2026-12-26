@@ -357,7 +357,9 @@ thread_local! {}
 // 3279: retain opaque handles in collection reads.
 // 5453: an input formal of a type parameter bound to an unpacked struct compiles when the body only
 // passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5453;
+// 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
+// bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

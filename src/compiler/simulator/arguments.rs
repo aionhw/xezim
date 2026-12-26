@@ -2414,52 +2414,7 @@ impl Simulator {
         // so an `output`/`inout`/`ref` formal can be written back member-wise
         // (the whole-value `output_bindings` path can't see per-member locals
         // `o.a`, `o.b`). `None` ⇒ not a member-wise struct formal.
-        // Decide by borrow first: most formals are integral or class
-        // handles, and cloning the declared type to learn that was a
-        // per-formal, per-call copy.
-        match Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types) {
-            DataType::Struct(su) if Self::spreads_member_wise(su) => {}
-            DataType::TypeReference { .. } => {}
-            _ => return None,
-        }
-        let dt_resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
-        let dt_resolved = match dt_resolved {
-            DataType::TypeReference { name, .. } => {
-                let tn = &name.name.name;
-                // A TYPE-PARAMETER formal (`class C #(type T); new(T f)`, or a
-                // method `function int rd(T f)`) names the parameter, not a
-                // typedef. Resolve it to the concrete bound type, preferring
-                // the CALLEE instance's own `type_bindings` (authoritative for
-                // regular method calls, where no class specialization is on
-                // `current_spec`) and falling back to `current_spec` (set for
-                // a constructor call). Without this the struct actual is never
-                // bound member-wise and the body reads every member as x.
-                let concrete = self
-                    .heap
-                    .get(handle.unwrap_or(0))
-                    .and_then(|o| o.as_ref())
-                    .and_then(|i| i.type_bindings().get(tn).cloned())
-                    .or_else(|| self.resolve_type_param_with(tn, &self.current_spec))
-                    .unwrap_or_else(|| tn.clone());
-                self.module
-                    .typedef_types
-                    .get(concrete.as_str())
-                    .cloned()
-                    .unwrap_or_else(|| DataType::TypeReference {
-                        name: name.clone(),
-                        dimensions: vec![],
-                        type_args: vec![],
-                        span: name.span,
-                    })
-            }
-            other => other,
-        };
-        let DataType::Struct(su) = dt_resolved else {
-            return None;
-        };
-        if !Self::spreads_member_wise(&su) {
-            return None;
-        }
+        let su = self.method_struct_formal_type(dt, handle)?;
         // §11.4.11, §13.5: a conditional actual, as in
         // `bind_unpacked_struct_formal`.
         let selected;
@@ -2615,6 +2570,65 @@ impl Simulator {
             }
         }
         Some(entries)
+    }
+
+    /// §7.2, §13.5.2: the unpacked struct a class-method formal of type `dt`
+    /// binds member-wise (`bind_unpacked_struct_arg`), with a type-parameter
+    /// formal resolved to its concrete bound type, or None when the formal
+    /// is not such a struct. The method compiler reads the same answer to
+    /// lay out the formal's leaves.
+    pub(super) fn method_struct_formal_type(
+        &self,
+        dt: &DataType,
+        handle: Option<usize>,
+    ) -> Option<crate::ast::types::StructUnionType> {
+        // Decide by borrow first: most formals are integral or class
+        // handles, and cloning the declared type to learn that was a
+        // per-formal, per-call copy.
+        match Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types) {
+            DataType::Struct(su) if Self::spreads_member_wise(su) => {}
+            DataType::TypeReference { .. } => {}
+            _ => return None,
+        }
+        let dt_resolved = Self::resolve_type_ref(dt, &self.module.typedef_types);
+        let dt_resolved = match dt_resolved {
+            DataType::TypeReference { name, .. } => {
+                let tn = &name.name.name;
+                // A TYPE-PARAMETER formal (`class C #(type T); new(T f)`, or a
+                // method `function int rd(T f)`) names the parameter, not a
+                // typedef. Resolve it to the concrete bound type, preferring
+                // the CALLEE instance's own `type_bindings` (authoritative for
+                // regular method calls, where no class specialization is on
+                // `current_spec`) and falling back to `current_spec` (set for
+                // a constructor call). Without this the struct actual is never
+                // bound member-wise and the body reads every member as x.
+                let concrete = self
+                    .heap
+                    .get(handle.unwrap_or(0))
+                    .and_then(|o| o.as_ref())
+                    .and_then(|i| i.type_bindings().get(tn).cloned())
+                    .or_else(|| self.resolve_type_param_with(tn, &self.current_spec))
+                    .unwrap_or_else(|| tn.clone());
+                self.module
+                    .typedef_types
+                    .get(concrete.as_str())
+                    .cloned()
+                    .unwrap_or_else(|| DataType::TypeReference {
+                        name: name.clone(),
+                        dimensions: vec![],
+                        type_args: vec![],
+                        span: name.span,
+                    })
+            }
+            other => other,
+        };
+        let DataType::Struct(su) = dt_resolved else {
+            return None;
+        };
+        if !Self::spreads_member_wise(&su) {
+            return None;
+        }
+        Some(su)
     }
 
     /// Build a member-access lvalue for the write-back of a struct formal.

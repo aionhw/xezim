@@ -112,7 +112,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // 0x5d adds the sparse INTERCONNECT rise delays.
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
 // §31: TcCold::site, shared by the checks of an instance.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa1";
+// §13.5.2: PreboundCompiledMethod::frame_leaves.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa8";
 
 #[derive(Default)]
 struct Session {
