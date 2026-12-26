@@ -72,6 +72,74 @@ impl Simulator {
         false
     }
 
+    /// §8.9, §8.25: the class a type parameter stands for as the type of
+    /// property `expr` reached from outside its class, by a specialization
+    /// (`C#(leaf)::st`), a typedef of one or a handle. The parameter is that
+    /// specialization's, not one of the code that names the property. None for
+    /// any other property.
+    pub(super) fn scoped_type_param_class(&self, expr: &Expression) -> Option<String> {
+        let of_name = |head: &str| match self.eval_ident_handle(head).filter(|&h| h != 0) {
+            Some(h) => self.heap.get(h)?.as_ref()?.spec().cloned(),
+            None => self.resolve_class_scope_prefix(head).and_then(|(b, s)| Some((b, s?))),
+        };
+        let plain = |s: &HierPathSegment| s.selects.is_empty();
+        let ((base, sig), prop) = match &expr.kind {
+            ExprKind::MemberAccess(m) => {
+                let spec = match &m.expr.kind {
+                    ExprKind::Specialization(_) => self.resolve_call_spec_params(
+                        Self::extract_call_spec(&m.expr),
+                        &self.current_spec,
+                    )?,
+                    ExprKind::Ident(h) if h.path.len() == 1 && plain(&h.path[0]) => {
+                        of_name(&h.path[0].name.name)?
+                    }
+                    _ => return None,
+                };
+                (spec, &m.member.name)
+            }
+            ExprKind::Ident(h) if h.path.len() == 2 && h.path.iter().all(plain) => {
+                (of_name(&h.path[0].name.name)?, &h.path[1].name.name)
+            }
+            _ => return None,
+        };
+        let cd = self.get_class_def(&base)?;
+        let DataType::TypeReference { name, .. } = cd.property_types.get(prop)? else {
+            return None;
+        };
+        let param = &name.name.name;
+        if name.has_scope() || !cd.type_param_names.contains(param) {
+            return None;
+        }
+        let slot = cd.param_order.iter().position(|p| p == param)?;
+        let args = self.canonicalize_spec_sig(&base, &sig);
+        Self::split_spec_args(&args)
+            .get(slot)
+            .map(|a| a.trim().to_string())
+            .filter(|a| !a.is_empty())
+            .or_else(|| {
+                let (_, frag) = cd.type_param_defaults.iter().find(|(n, _)| n == param)?;
+                Some(frag.clone())
+            })
+    }
+
+    /// The class of handle `expr`, a property of the object that such a
+    /// property holds (`C#(leaf)::st.next`), at any depth.
+    pub(super) fn below_type_param_class(&self, expr: &Expression) -> Option<String> {
+        let (holder, prop) = match &expr.kind {
+            ExprKind::MemberAccess(m) => (m.expr.as_ref().clone(), &m.member.name),
+            ExprKind::Ident(h) if h.path.len() > 2 && h.path.iter().all(|s| s.selects.is_empty()) => (
+                Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), expr.span),
+                &h.path.last()?.name.name,
+            ),
+            _ => return None,
+        };
+        let class = self
+            .scoped_type_param_class(&holder)
+            .or_else(|| self.below_type_param_class(&holder))?;
+        let class = class.split('#').next()?.trim();
+        self.prop_class_type_from_class(class, prop, None)
+    }
+
     pub(super) fn get_expr_type_name(&self, expr: &Expression) -> Option<String> {
         match &expr.kind {
             ExprKind::Ident(hier) => {

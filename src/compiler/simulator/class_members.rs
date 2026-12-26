@@ -4967,6 +4967,22 @@ impl Simulator {
             .and_then(read)
     }
 
+    /// §8.9, §8.25: the handle in static property `prop` of the class that
+    /// `head` names, itself or as a typedef of a specialization. None when
+    /// `head` is a variable or `prop` no such property.
+    pub(super) fn scoped_static_handle(&self, head: &str, prop: &str) -> Option<usize> {
+        if !self.class_member_names().static_or_param.contains(prop)
+            || !self.class_member_names().scope_prefixes.contains(head)
+            || self.frame_declares(head)
+        {
+            return None;
+        }
+        let (base, sig) = self.resolve_class_scope_prefix(head)?;
+        let spec = sig.map(|s| (base.clone(), s));
+        let key = self.static_prop_key_spec(&base, prop, spec.as_ref())?;
+        self.class_statics.get(&key)?.to_u64().and_then(|h| usize::try_from(h).ok())
+    }
+
     pub(super) fn eval_handle_expr(&self, expr: &Expression) -> Option<usize> {
         match &expr.kind {
             // `this` resolves to the current object handle. Needed so
@@ -5041,6 +5057,14 @@ impl Simulator {
                 {
                     return Some(found);
                 }
+                // §8.9, §8.23: the head names a class, so the next segment is
+                // a static property of it (`nl::st.next`, `nl` a typedef of
+                // `node #(leaf)`).
+                if let Some(handle) =
+                    self.scoped_static_handle(&h.path[0].name.name, &h.path[1].name.name)
+                {
+                    return walk(handle, &h.path[2..]);
+                }
                 // §23.6 / §23.8: the head is an INSTANCE, not a variable — a
                 // hierarchical handle (`u_n.obj`, or an upward name the
                 // elaborator rewrote to its absolute path). An instance name
@@ -5081,6 +5105,21 @@ impl Simulator {
                             .and_then(|v| v.to_u64())
                             .map(|h| h as usize);
                     }
+                    if bh.path.len() == 1
+                        && let Some(handle) =
+                            self.scoped_static_handle(&bh.path[0].name.name, &member.name)
+                    {
+                        return Some(handle);
+                    }
+                }
+                // §8.25: a static property of the class `C#(args)` names.
+                if matches!(base.kind, ExprKind::Specialization(_))
+                    && let Some(spec) = self
+                        .resolve_call_spec_params(Self::extract_call_spec(base), &self.lexical_spec())
+                {
+                    let key = self.static_prop_key_spec(&spec.0, &member.name, Some(&spec))?;
+                    let handle = self.class_statics.get(&key)?.to_u64()?;
+                    return usize::try_from(handle).ok();
                 }
                 // §7.2, §8.4: a class-handle member of an unpacked-struct
                 // property (`r.h`, `this.r.h`, `o.r.in.h`): the struct is no
