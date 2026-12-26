@@ -55,6 +55,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Equality operators compare queue, dynamic array and fixed unpacked array
   slices element by element. Both operands can be slices, as in
   `q[0:7] == q[1:8]` (§7.4.3, §7.10.1, §11.4.5).
+- A write outside the declared range of a fixed-size array local to a
+  block or subroutine is ignored (§7.4.6).
 - Streaming concatenations use the bit width of a type given as the slice
   size. For example, `{<<bit[3:0]{a}}` reverses the order of four-bit
   groups without reversing bits inside each group (§11.4.14).

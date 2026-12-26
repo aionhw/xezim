@@ -1773,6 +1773,16 @@ impl Simulator {
             let idx_str = idx_val.to_u64().unwrap_or(0).to_string();
             // Check if this is an array element assignment
             if self.has_array_entry(&*name) {
+                // §7.4.6: a write with an x/z index, or outside a fixed
+                // array's declared range, is ignored. An array local to a
+                // block or subroutine has no table cells to miss, so its
+                // write created the element.
+                let Some(label) = idx_val.to_index() else {
+                    return false;
+                };
+                if self.fixed_array_has_label(&name, label) == Some(false) {
+                    return false;
+                }
                 // Compact-resolver fast path for 1D arrays: compute
                 // signal_id directly without `format!()` + HashMap
                 // lookup. Required for correctness now that 1D
