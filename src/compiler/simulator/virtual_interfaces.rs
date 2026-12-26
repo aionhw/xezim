@@ -574,6 +574,10 @@ impl Simulator {
     /// nested receiver (`e.d.vif`); anything else yields None and the
     /// caller falls back to its non-vif path.
     pub(super) fn chain_handle(&self, expr: &Expression) -> Option<usize> {
+        self.member_chain_handle(expr).or_else(|| self.instance_handle(expr))
+    }
+
+    fn member_chain_handle(&self, expr: &Expression) -> Option<usize> {
         match &expr.kind {
             // §8.11: `this.cfg.vif` roots the chain at the live object; with
             // no handle the operand was unclassifiable and a bound vif
@@ -600,7 +604,7 @@ impl Simulator {
                 Some(oh)
             }
             ExprKind::MemberAccess(bx_member_access8) => {let (expr, member) = (&bx_member_access8.expr, &bx_member_access8.member);
-                let base = self.chain_handle(expr)?;
+                let base = self.member_chain_handle(expr)?;
                 self.heap
                     .get(base)?
                     .as_ref()?
@@ -2332,9 +2336,12 @@ impl Simulator {
                     })
             }
             // `a.b.d` / `g[0].a.d` — a nested interface instance.
+            // `u.cfg.v` — a virtual interface of an object that an instance
+            // holds.
             ExprKind::Ident(_) => self
                 .iface_instance_by_path(rvalue)
-                .or_else(|| self.nested_iface_instance(rvalue)),
+                .or_else(|| self.nested_iface_instance(rvalue))
+                .or_else(|| self.vif_recv_target(rvalue).map(|(bound, _)| bound)),
             // `INT[i]` — an element of an interface-instance array
             // (`interrupt_if INT[N]()`). Bind to the element's name so
             // `vif.member` resolves to `INT[<i>].member` (interrupt examples set
@@ -3940,7 +3947,7 @@ impl Simulator {
         &'a self,
         segs: &'a [crate::ast::expr::HierPathSegment],
     ) -> Option<(&'a str, usize)> {
-        let (first, rest) = segs.split_first()?;
+        let (first, mut rest) = segs.split_first()?;
         let head = first.name.name.as_str();
         let mut h = match first.selects.as_slice() {
             [] if head == "this" => self.this_stack.last().copied().flatten()?,
@@ -3959,7 +3966,12 @@ impl Simulator {
                 {
                     return Some((rest[0].name.name.as_str(), 0));
                 }
-                _ => return None,
+                // §23.6: `u.cfg` — a handle that an instance holds.
+                _ => {
+                    let owner = Self::hier_ident_expr(segs.to_vec(), first.name.span);
+                    rest = &[];
+                    self.instance_handle(&owner)?
+                }
             },
             // An element of a handle collection (`ag[0].cfg`).
             [sel] => {

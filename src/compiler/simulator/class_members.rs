@@ -5000,7 +5000,7 @@ impl Simulator {
     /// under the current resolve or process scope hint, or with the top
     /// module's name stripped (§23.6). A name the heuristics would have to
     /// guess at is not a handle here.
-    fn hier_var_handle(&self, name: &str) -> Option<usize> {
+    pub(super) fn hier_var_handle(&self, name: &str) -> Option<usize> {
         let read = |key: &str| -> Option<usize> {
             if let Some(&id) = self.signal_name_to_id.get(key) {
                 return self.signal_table[id].to_u64().map(|h| h as usize);
@@ -5075,6 +5075,46 @@ impl Simulator {
             let key = self.static_prop_key_spec(&spec.0, prop, Some(&spec))?;
             return self.class_statics.get(&key)?.to_u64().map(|h| h as usize);
         }
+        self.eval_handle_chain(expr).or_else(|| self.instance_handle(expr))
+    }
+
+    /// §23.6: the object that a member chain names through an instance
+    /// (`u.cfg`, `g[1].u.cfgs[0].sub`): the longest start that names a
+    /// variable is a handle, and the names after it are properties.
+    pub(super) fn instance_handle(&self, expr: &Expression) -> Option<usize> {
+        if self.no_class_objects() {
+            return None;
+        }
+        let mut head = expr;
+        let head = loop {
+            match &head.kind {
+                ExprKind::MemberAccess(m) => head = &m.expr,
+                ExprKind::Index { expr, .. } => head = expr,
+                ExprKind::Ident(h) if h.path.len() > 1 || !std::ptr::eq(head, expr) => {
+                    break h.path[0].name.name.as_str();
+                }
+                _ => return None,
+            }
+        };
+        if self.frame_declares(head) || self.module.var_decl_types.contains_key(head) {
+            return None;
+        }
+        let segs = self.hier_segments(expr)?;
+        (2..=segs.len()).rev().find_map(|k| {
+            let handle = self.hier_var_handle(&segs[..k].join("."))?;
+            segs[k..].iter().try_fold(handle, |handle, seg| match seg.split_once('[') {
+                _ if handle == 0 => None,
+                None => self.member_handle(handle, seg),
+                Some((name, index)) => {
+                    let coll = self.handle_collection_name(handle, name)?;
+                    let elem = self.get_signal_value_by_name(&format!("{coll}[{index}"))?;
+                    elem.to_u64().map(|h| h as usize)
+                }
+            })
+        })
+    }
+
+    fn eval_handle_chain(&self, expr: &Expression) -> Option<usize> {
         match &expr.kind {
             // `this` resolves to the current object handle. Needed so
             // `this.member` selects/associative-writes resolve to
