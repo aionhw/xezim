@@ -360,6 +360,7 @@ mod inout_part_select_port_selects;
 mod typed_array_ports;
 
 mod package_body_names;
+mod packed_member_port_actuals;
 
 mod config_declarations;
 
