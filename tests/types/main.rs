@@ -467,6 +467,7 @@ mod real_relational_unknown_bits;
 mod struct_param_localparam_type;
 mod wide_packed_select_store;
 mod nd_struct_array_members_1240;
+mod streams_of_struct_containers;
 mod nettype_driver_delays_1204;
 mod inside_compiled_forms;
 mod nettype_declaration_initializer_drivers;
