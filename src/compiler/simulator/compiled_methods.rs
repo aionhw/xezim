@@ -3834,6 +3834,15 @@ impl Simulator {
                             .cloned()
                             .collect();
                         facts.instance_field_signed.insert(class.clone(), signed);
+                        let ranges = fields
+                            .iter()
+                            .filter_map(|f| {
+                                let range =
+                                    self.class_prop_range(class, f, widths.get(f).copied())?;
+                                Some((f.clone(), range))
+                            })
+                            .collect();
+                        facts.instance_field_ranges.insert(class.clone(), ranges);
                         facts.instance_field_widths.insert(class.clone(), widths);
                         if let Some(cd) = self.module.classes.get(class.as_str()) {
                             let mut chain = vec![std::sync::Arc::clone(cd)];

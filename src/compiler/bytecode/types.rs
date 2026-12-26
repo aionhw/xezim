@@ -151,6 +151,32 @@ impl<'a> BytecodeCompiler<'a> {
         false
     }
 
+    /// §7.4.1: whether the declared type `dt` (written in `scope`) is a
+    /// packed array of a named type or of an enum, through its typedefs as
+    /// `resolved_decl_type` follows them: unsigned as a whole.
+    pub(super) fn decl_is_named_packed_array<'b>(
+        &'b self,
+        dt: &'b crate::ast::types::DataType,
+        scope: Option<&str>,
+    ) -> bool {
+        use crate::ast::types::DataType;
+        let mut owner = scope.map(str::to_string);
+        is_named_packed_array(dt, |t| {
+            let DataType::TypeReference {
+                name, type_args, ..
+            } = t
+            else {
+                return None;
+            };
+            if !type_args.is_empty() || name.has_specialized_scope() {
+                return None;
+            }
+            let (key, next) = self.typedef_type_entry(name, owner.as_deref())?;
+            owner = Some(key.to_string());
+            Some(next)
+        })
+    }
+
     pub(super) fn resolved_decl_type<'b>(
         &'b self,
         dt: &'b crate::ast::types::DataType,

@@ -297,6 +297,9 @@ impl<'a> BytecodeCompiler<'a> {
                         .filter(|&i| ports[i].dimensions.is_empty())
                         .map(|i| Self::port_effective_type(ports, i).clone())
                 });
+                if let Some(dt) = &dt {
+                    self.note_local_decl_type(r, dt);
+                }
                 if let Some(kind) = dt.as_ref().and_then(|dt| {
                     let unpacked_alias = matches!(dt,
                         crate::ast::types::DataType::TypeReference { name, .. }
@@ -452,6 +455,9 @@ impl<'a> BytecodeCompiler<'a> {
                 // the AST interpreter, which allocates.
                 if rname != "new" {
                     self.local_var_regs.insert(rname.to_string(), (r, rw));
+                    if let Some(dt) = self.method_return_type {
+                        self.note_local_decl_type(r, dt);
+                    }
                     if !is_class && !is_string && !ret_is_collection && rw > 0 {
                         if let Some(dt) = self.method_return_type {
                             if !self.class_alias_dynamic_width(dt) {

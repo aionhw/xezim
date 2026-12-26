@@ -596,3 +596,6 @@ mod enum_ch6_semantics;
 mod member_select_width;
 mod cast_operand_width;
 mod inlined_name_widths;
+mod packed_field_select_range;
+mod member_chain_width;
+mod frame_names_hide_signals;

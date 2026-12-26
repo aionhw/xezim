@@ -188,6 +188,7 @@ impl<'a> BytecodeCompiler<'a> {
         // makes the call itself, so the compiled one must not stay.
         let call_start =
             matches!(expr.kind, ExprKind::Call(_)).then(|| (self.insns.len(), self.next_reg));
+        let start = self.insns.len();
         let Some(result) = self.compile_expr_inner(expr, ctx_width, unsigned_context) else {
             if let Some((start, first_reg)) = call_start {
                 self.truncate_insns(start);
@@ -195,9 +196,27 @@ impl<'a> BytecodeCompiler<'a> {
             }
             return None;
         };
+        // §6.21, §13.4: a select chain rooted in a formal or local reads it,
+        // never a design signal of its name.
+        if matches!(
+            expr.kind,
+            ExprKind::Ident(_)
+                | ExprKind::Index { .. }
+                | ExprKind::RangeSelect(_)
+                | ExprKind::MemberAccess(_)
+        ) && self.frame_chain_hides(expr, start)
+        {
+            return None;
+        }
         // §7.4.1: an element of a packed array of a named signed type
         // (`lane_t [0:8] x; x[1]`) is signed; the slice that read it is not.
-        if matches!(expr.kind, ExprKind::Index { .. }) && self.packed_named_select_signed(expr) {
+        // A select of a member reached through member selects
+        // (`a.R[k].ts[1]`) is signed in the same way, as
+        // `member_select_signed` tells the sign lookup.
+        if matches!(expr.kind, ExprKind::Index { .. })
+            && (self.packed_named_select_signed(expr)
+                || self.member_select_signed(expr) == Some(true))
+        {
             self.emit(Insn::SetSigned(result));
         }
         let propagates = matches!(
@@ -2048,6 +2067,28 @@ impl<'a> BytecodeCompiler<'a> {
                         }
                     }
                 }
+                // §7.2.1, §7.4.1: an index into a member with more than one
+                // packed dimension (`a.R[1].m[k]` on `logic [2:1][0:3] m`)
+                // selects an element of the next dimension, at the labels the
+                // member is declared with.
+                // §13.4: a chain rooted in a formal or local of unknown type
+                // cannot be placed.
+                if self.member_chain_local_unplaced(expr) {
+                    self.bail("member_chain_local_type");
+                    return None;
+                }
+                // §7.4.1: an index into a member that is a packed array of
+                // structures selects a whole element at its label.
+                if let Some(dims) = self.member_chain_struct_elem_dims(expr) {
+                    return self.compile_member_elem_select(whole, ctx_width, expr, index, &dims);
+                }
+                if self.member_range_unresolved(expr) {
+                    self.bail("member_range_unknown");
+                    return None;
+                }
+                if let Some(dims) = self.member_chain_dims(expr).filter(|d| d.len() > 1) {
+                    return self.compile_member_elem_select(whole, ctx_width, expr, index, &dims);
+                }
                 // §7.4.1: a base whose labels need mapping compiles only when
                 // that map is known here; the rest keep the AST path, which
                 // applies the mapping itself.
@@ -2171,6 +2212,20 @@ impl<'a> BytecodeCompiler<'a> {
                         self.bail("range_sel_base_maps");
                         return None;
                     }
+                    // §7.4.3: a part-select of a member with more than one
+                    // packed dimension selects elements.
+                    if self.member_chain_local_unplaced(expr) {
+                        self.bail("member_chain_local_type");
+                        return None;
+                    }
+                    if self.member_range_unresolved(expr) {
+                        self.bail("member_range_unknown");
+                        return None;
+                    }
+                    if self.member_chain_dims(expr).is_some_and(|d| d.len() > 1) {
+                        self.bail("range_sel_member_elements");
+                        return None;
+                    }
                     // §7.4.1, §11.6.1: on an element of an unpacked array of
                     // `[0:N]` vectors the bounds are taken at their own width
                     // and sign; bounds that do not fold keep the interpreter.
@@ -2290,8 +2345,11 @@ impl<'a> BytecodeCompiler<'a> {
                         if self.packed_elem_width_of(h).is_some_and(|w| w > 1))
                         || matches!(&expr.kind, ExprKind::Index { .. }
                             if self.part_select_elem(expr).is_some());
-                    let plain =
-                        !elems && matches!(&expr.kind, ExprKind::Ident(_) | ExprKind::Index { .. });
+                    let plain = !elems
+                        && matches!(
+                            &expr.kind,
+                            ExprKind::Ident(_) | ExprKind::Index { .. } | ExprKind::MemberAccess(_)
+                        );
                     let dim = self.sel_base_dim(expr).filter(|_| plain);
                     let interpreted = if elems {
                         Some("range_sel_dyn_elements")
@@ -2329,6 +2387,18 @@ impl<'a> BytecodeCompiler<'a> {
                 RangeKind::IndexedUp | RangeKind::IndexedDown => {
                     if self.sel_base_needs_ast(expr) && self.sel_base_dim(expr).is_none() {
                         self.bail("range_sel_base_maps");
+                        return None;
+                    }
+                    if self.member_chain_local_unplaced(expr) {
+                        self.bail("member_chain_local_type");
+                        return None;
+                    }
+                    if self.member_range_unresolved(expr) {
+                        self.bail("member_range_unknown");
+                        return None;
+                    }
+                    if self.member_chain_dims(expr).is_some_and(|d| d.len() > 1) {
+                        self.bail("range_sel_member_elements");
                         return None;
                     }
                     // §7.4.1, §11.6.1: on an element of an unpacked array of
@@ -2405,6 +2475,8 @@ impl<'a> BytecodeCompiler<'a> {
                             // An index has already selected an element; what
                             // remains is a vector of bits or of elements.
                             ExprKind::Index { .. } => true,
+                            // §7.2.1: a member of known range is a vector of bits.
+                            ExprKind::MemberAccess(_) => self.sel_base_dim(expr).is_some(),
                             _ => false,
                         };
                         if (plain || elem.is_some()) && r >= 0 {
@@ -3417,6 +3489,19 @@ impl<'a> BytecodeCompiler<'a> {
                 let member_start = self.insns.len();
                 let member_reg = self.next_reg;
                 if let Some(dest) = self.compile_indexed_packed_member(base, &member.name) {
+                    // §7.2.1: the member keeps its declared type's sign, the
+                    // one the sign lookup gives. A select with run-time
+                    // bounds leaves its width unknown to the JIT, which then
+                    // cannot sign-extend it; a resize to the member's width
+                    // gives the JIT that width.
+                    if self.packed_member_read_signed(expr) == Some(true) {
+                        if matches!(self.insns.last(), Some(Insn::RangeSelect(s)) if s.dest == dest)
+                            && let Some(w) = self.member_chain_width(expr)
+                        {
+                            self.emit(Insn::Resize(dest, w));
+                        }
+                        self.emit(Insn::SetSigned(dest));
+                    }
                     return Some(dest);
                 }
                 self.truncate_insns(member_start);
@@ -3455,11 +3540,15 @@ impl<'a> BytecodeCompiler<'a> {
                     let (off, width) = (f.offset, f.width);
                     let dest = self.alloc_reg();
                     self.emit(Insn::RangeSelectConst(RangeSelectConstData::boxed(dest, root, off + width - 1, off)));
-                    // §7.2.1: the member keeps its declared type's sign.
+                    // §7.2.1: the member keeps its declared type's sign, also
+                    // through an element select of a member (`a.R[k].sd`,
+                    // whose element is keyed `a.R`), as the sign lookup
+                    // (`packed_member_read_signed`) gives it.
                     let var = Self::hier_raw_name(&hier);
                     if self
                         .packed_member_signed(&key, &member.name)
                         .or_else(|| self.packed_member_signed(&var, &member.name))
+                        .or_else(|| self.member_chain_signed(expr))
                         == Some(true)
                     {
                         self.emit(Insn::SetSigned(dest));
@@ -4963,7 +5052,11 @@ impl<'a> BytecodeCompiler<'a> {
         let pq = match (nm.rsplit_once('.'), self.params) {
             (Some((scope, _)), Some(base)) => crate::compiler::elaborate::type_query_dims_of(
                 dt,
-                Some(&InstanceParams { scope, base }),
+                Some(&InstanceParams {
+                    scope,
+                    pkg: None,
+                    base,
+                }),
                 self.typedefs,
                 self.typedef_types,
             ),
@@ -5067,9 +5160,22 @@ impl<'a> BytecodeCompiler<'a> {
 /// §23.10, §27.5: parameters as a declaration in `scope` sees them. A name
 /// is the innermost enclosing scope's (`u.g.W`, then `u.W` for a declaration
 /// in the generate block `u.g`), then the design's bare one.
-struct InstanceParams<'a> {
+pub(super) struct InstanceParams<'a> {
     scope: &'a str,
+    /// §26.3: the package a typedef's body is in, whose parameters its
+    /// names see before the design's bare ones.
+    pkg: Option<&'a str>,
     base: &'a HashMap<String, Value>,
+}
+
+impl<'a> InstanceParams<'a> {
+    pub(super) fn new(
+        scope: &'a str,
+        pkg: Option<&'a str>,
+        base: &'a HashMap<String, Value>,
+    ) -> Self {
+        InstanceParams { scope, pkg, base }
+    }
 }
 
 impl InstanceParams<'_> {
@@ -5096,6 +5202,9 @@ impl InstanceParams<'_> {
 
 impl crate::compiler::elaborate::ParamLookup for InstanceParams<'_> {
     fn get(&self, key: &str) -> Option<&Value> {
+        if let Some(v) = self.pkg.and_then(|p| self.base.get(&format!("{p}::{key}"))) {
+            return Some(v);
+        }
         self.scopes()
             .find_map(|scope| self.base.get(&cat_dot(scope, key)))
             .or_else(|| self.base.get(key))

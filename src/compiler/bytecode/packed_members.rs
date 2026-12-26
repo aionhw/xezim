@@ -1172,11 +1172,103 @@ impl<'a> BytecodeCompiler<'a> {
             .and_then(|d| d.first().copied())
     }
 
+    /// §13.4: notes the declared type of the formal or local held in `reg`
+    /// when it can hold a member, for `member_chain_dims`.
+    pub(super) fn note_local_decl_type(&mut self, reg: RegId, dt: &crate::ast::types::DataType) {
+        use crate::ast::types::DataType as D;
+        if matches!(dt, D::TypeReference { .. } | D::Struct(_)) {
+            self.local_decl_types.insert(reg, dt.clone());
+        }
+    }
+
+    /// §13.5.1: notes an input formal held in `reg` that was copied from a
+    /// whole design signal of the formal's own named type, when the body
+    /// `items` never writes the formal. The callee is pure and writes no
+    /// design signal, so for the whole call a read of that signal is a read
+    /// of the formal, as `frame_chain_hides` allows.
+    pub(super) fn note_formal_actual(
+        &mut self,
+        reg: RegId,
+        formal: &crate::ast::decl::FunctionPort,
+        actual: &Expression,
+        items: &[Statement],
+    ) {
+        if let Some(id) = self.formal_actual_signal(formal, actual, items) {
+            self.formal_actual_signals.insert(reg, id);
+        }
+    }
+
+    /// §13.5.1: the design signal that `formal` stays equal to during the call,
+    /// for `note_formal_actual`. There is one only if all of these hold:
+    /// - `formal` is an input of a named type, with no dimensions of its own;
+    /// - `actual` is the plain name of a design signal, not a select, a member
+    ///   or a formal or local of the calling frame;
+    /// - that signal is declared with the same named type, with no dimensions;
+    /// - the body `items` never writes the formal.
+    fn formal_actual_signal(
+        &self,
+        formal: &crate::ast::decl::FunctionPort,
+        actual: &Expression,
+        items: &[Statement],
+    ) -> Option<usize> {
+        use crate::ast::types::DataType as D;
+        if !matches!(formal.direction, PortDirection::Input) || !formal.dimensions.is_empty() {
+            return None;
+        }
+        let D::TypeReference {
+            name: formal_ty,
+            dimensions,
+            ..
+        } = &formal.data_type
+        else {
+            return None;
+        };
+        let ExprKind::Ident(h) = &actual.kind else {
+            return None;
+        };
+        if !dimensions.is_empty()
+            || h.root.is_some()
+            || h.path.len() != 1
+            || !h.path[0].selects.is_empty()
+        {
+            return None;
+        }
+        let raw = h.path[0].name.name.as_str();
+        if self.frame_binds(raw) {
+            return None;
+        }
+        let id = self.lookup_signal_id(h)?;
+        let scoped = self.scope_hint.as_deref().map(|s| cat_dot(s, raw));
+        let name = scoped
+            .into_iter()
+            .chain([raw.to_string()])
+            .find(|n| self.signal_name_to_id.get(n.as_str()) == Some(&id))?;
+        let decls = self.var_decl_types?;
+        let D::TypeReference {
+            name: actual_ty,
+            dimensions,
+            ..
+        } = crate::compiler::packed_assignment_pattern_plan::declared_type(
+            &name,
+            decls,
+            self.port_aliases,
+        )?
+        else {
+            return None;
+        };
+        let body: Vec<&Statement> = items.iter().collect();
+        (dimensions.is_empty()
+            && actual_ty.name.name == formal_ty.name.name
+            && super::locals::static_local_never_written(&body, 0, &formal.name.name, false))
+        .then_some(id)
+    }
+
     pub(super) fn record_local_packed_type(
         &mut self,
         reg: RegId,
         dt: &crate::ast::types::DataType,
     ) {
+        self.note_local_decl_type(reg, dt);
         let (Some(params), Some(types)) = (self.params, self.typedef_types) else {
             return;
         };
@@ -1848,6 +1940,15 @@ impl<'a> BytecodeCompiler<'a> {
                 .iter()
                 .find(|m| m.declarators.iter().any(|d| d.name.name == segment))?
                 .data_type;
+        }
+        // §7.4.1: a packed array of a named type is unsigned as a whole.
+        if is_named_packed_array(dt, |t| match t {
+            D::TypeReference { name, .. } => {
+                crate::compiler::elaborate::lookup_scoped_type(name, types)
+            }
+            _ => None,
+        }) {
+            return Some(false);
         }
         let resolved = crate::compiler::elaborate::resolve_typedef_chain(dt, types);
         match resolved {

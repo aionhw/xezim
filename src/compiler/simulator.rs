@@ -359,7 +359,9 @@ thread_local! {}
 // passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
 // 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
 // bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
+// 5f54: selects of members and class properties take their declared ranges, widths and signs, and a
+// local or a formal hides a design signal of its name (§7.4.1, §8.5, §11.8.1, §13.4).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f54;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -918,7 +920,8 @@ macro_rules! write_sig {
 // §23.8: CallFreeFunction carries the callee instance scope.
 // §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
 // §10.6.2: a continuous assign to a select below a member lists its signal as a write.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T2";
+// §7.4.1, §11.8.1: a member reached through an element select has its declared range, width and sign.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T5";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.

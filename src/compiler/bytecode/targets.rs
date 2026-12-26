@@ -923,7 +923,12 @@ impl<'a> BytecodeCompiler<'a> {
         if h.root.is_some() || h.path.len() != 1 {
             return false;
         }
-        let name = h.path[0].name.name.as_str();
+        self.frame_bound_name(h.path[0].name.name.as_str())
+    }
+
+    /// Whether `name` is bound in the compiled frame: a formal or local of
+    /// the block or an inlined subroutine, or a member of the method's class.
+    pub(super) fn frame_bound_name(&self, name: &str) -> bool {
         self.local_var_regs.contains_key(name)
             || self.local_var_array.contains_key(name)
             || self.local_array_regs.contains_key(name)
@@ -931,6 +936,154 @@ impl<'a> BytecodeCompiler<'a> {
                 && (self.bare_member_names.contains(name)
                     || self.static_member_names.contains(name)
                     || self.class_shadow_names.contains(name)))
+    }
+
+    /// §6.21, §13.4: whether `name` is bound in the compiled frame in any
+    /// way: as `frame_bound_name` finds it, as a struct formal bound member
+    /// by member or kept in the frame, as a process or block local, or as an
+    /// unrolled loop variable.
+    pub(super) fn frame_binds(&self, name: &str) -> bool {
+        self.frame_bound_name(name)
+            || self.local_var_struct.contains_key(name)
+            || self.local_var_struct_elems.contains_key(name)
+            || self.process_local_names.contains(name)
+            || self.decl_local_regs.contains(name)
+            || self.local_const_vars.contains_key(name)
+            || self.method_frame_formal_names.contains(name)
+    }
+
+    /// §6.21, §13.4: the design signals a select chain rooted in a name
+    /// bound in the frame could be taken for: a variable, net, port, or
+    /// instance or generate block member spelt as the root, alone or followed
+    /// by the chain's members, in the code's scope or a scope above it. Each
+    /// is `(name, first id, id count)`; none when the root is not bound in
+    /// the frame.
+    fn frame_hidden_signals(&self, e: &Expression) -> Vec<(String, usize, usize)> {
+        let mut members = Vec::new();
+        let mut cur = e;
+        let h = loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => cur = expr,
+                ExprKind::RangeSelect(r) => cur = &r.expr,
+                ExprKind::MemberAccess(m) => {
+                    members.push(m.member.name.as_str());
+                    cur = &m.expr;
+                }
+                ExprKind::Paren(inner) => cur = inner,
+                ExprKind::Ident(h) => break h,
+                _ => return Vec::new(),
+            }
+        };
+        let Some(first) = h.path.first() else {
+            return Vec::new();
+        };
+        if h.root.is_some() || h.module_scoped || !self.frame_binds(first.name.name.as_str()) {
+            return Vec::new();
+        }
+        let scope = self.scope_hint.as_deref().unwrap_or("");
+        let mut prefixes = vec![""];
+        prefixes.extend(scope.match_indices('.').map(|(i, _)| &scope[..i]));
+        if !scope.is_empty() {
+            prefixes.push(scope);
+        }
+        let names = h
+            .path
+            .iter()
+            .map(|s| s.name.name.as_str())
+            .chain(members.into_iter().rev());
+        let mut chain = String::new();
+        let mut out = Vec::new();
+        for name in names {
+            if !chain.is_empty() {
+                chain.push('.');
+            }
+            chain.push_str(name);
+            for p in &prefixes {
+                let full = if p.is_empty() {
+                    chain.clone()
+                } else {
+                    format!("{p}.{chain}")
+                };
+                if let Some(&id) = self.signal_name_to_id.get(full.as_str()) {
+                    out.push((full.clone(), id, 1));
+                }
+                if let Some(&(id, lo, hi)) = self.array_first_id.and_then(|a| a.get(full.as_str()))
+                {
+                    out.push((full.clone(), id, (hi - lo).unsigned_abs() as usize + 1));
+                }
+                if let Some((id, dims)) = self.array_nd_first_id.and_then(|a| a.get(full.as_str()))
+                {
+                    let count = dims
+                        .iter()
+                        .map(|(l, r)| (l - r).unsigned_abs() as usize + 1)
+                        .product();
+                    out.push((full, *id, count));
+                }
+            }
+        }
+        out
+    }
+
+    /// §6.21, §13.4: a select chain rooted in a formal or local names that
+    /// variable even where a design signal of its name is visible. Whether
+    /// the code emitted from `start` for `e` reads or writes such a signal
+    /// (`frame_hidden_signals`) instead; that code is then dropped, and the
+    /// statement keeps the interpreter. A local `v` read as `v.R[1]` loaded
+    /// the module's `v`, and a store through it overwrote that variable.
+    pub(super) fn frame_chain_hides(&mut self, e: &Expression, start: usize) -> bool {
+        if self.frame_chain_hit(e, start) != Some(false) {
+            return false;
+        }
+        self.truncate_insns(start);
+        self.bail("frame_name_hides_signal");
+        true
+    }
+
+    /// `frame_chain_hides`'s test: None when the code touches no signal the
+    /// chain's root hides, `Some(true)` when it reads only the signal an
+    /// input formal root was copied from (`note_formal_actual`), which holds
+    /// the formal's value for the whole call, and `Some(false)` otherwise.
+    fn frame_chain_hit(&self, e: &Expression, start: usize) -> Option<bool> {
+        let (mut spans, mut names) = (Vec::new(), Vec::new());
+        for insn in &self.insns[start..] {
+            insn_signal_refs(insn, &mut spans, &mut names);
+        }
+        if spans.is_empty() && names.is_empty() {
+            return None;
+        }
+        let touched: Vec<(String, usize, usize)> = self
+            .frame_hidden_signals(e)
+            .into_iter()
+            .filter(|(name, first, count)| {
+                names.contains(name)
+                    || spans
+                        .iter()
+                        .any(|&(f, n)| f < first + count && *first < f + n)
+            })
+            .collect();
+        if touched.is_empty() {
+            return None;
+        }
+        let copied = Self::chain_root_ident(e)
+            .and_then(|h| self.local_var_regs.get(h.path[0].name.name.as_str()))
+            .and_then(|(reg, _)| self.formal_actual_signals.get(reg));
+        let stores = self.insns[start..].iter().any(insn_stores_signal);
+        Some(copied.is_some_and(|&id| !stores && touched.iter().all(|t| t.1 == id && t.2 == 1)))
+    }
+
+    /// The identifier a select chain starts from.
+    fn chain_root_ident(e: &Expression) -> Option<&HierarchicalIdentifier> {
+        let mut cur = e;
+        loop {
+            match &cur.kind {
+                ExprKind::Index { expr, .. } => cur = expr,
+                ExprKind::RangeSelect(r) => cur = &r.expr,
+                ExprKind::MemberAccess(m) => cur = &m.expr,
+                ExprKind::Paren(inner) => cur = inner,
+                ExprKind::Ident(h) if !h.path.is_empty() => return Some(h),
+                _ => return None,
+            }
+        }
     }
 
     /// §7.4.6: `arr[i]` on a one-dimensional unpacked array names a whole
@@ -1104,7 +1257,23 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// §6.21, §13.4: a target rooted in a formal or local stores to it,
+    /// never to a design signal of its name (`frame_chain_hides`).
     pub(super) fn compile_nba_target(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        width: u32,
+    ) -> bool {
+        let start = self.insns.len();
+        self.compile_nba_target_unchecked(lhs, val_reg, width)
+            && !self.frame_chain_hides(lhs, start)
+    }
+
+    /// Emits the store of `val_reg` to `lhs` (`lhs <= v`), or returns false if
+    /// it can't be compiled. It doesn't check whether the store touches a design
+    /// signal that a formal or local hides: `compile_nba_target` does.
+    fn compile_nba_target_unchecked(
         &mut self,
         lhs: &Expression,
         val_reg: RegId,
@@ -2477,7 +2646,23 @@ impl<'a> BytecodeCompiler<'a> {
             })
     }
 
+    /// §6.21, §13.4: a target rooted in a formal or local stores to it,
+    /// never to a design signal of its name (`frame_chain_hides`).
     pub(super) fn compile_blocking_target(
+        &mut self,
+        lhs: &Expression,
+        val_reg: RegId,
+        width: u32,
+    ) -> bool {
+        let start = self.insns.len();
+        self.compile_blocking_target_unchecked(lhs, val_reg, width)
+            && !self.frame_chain_hides(lhs, start)
+    }
+
+    /// Emits the store of `val_reg` to `lhs` (`lhs = v`), or returns false if
+    /// it can't be compiled. It doesn't check whether the store touches a design
+    /// signal that a formal or local hides: `compile_blocking_target` does.
+    fn compile_blocking_target_unchecked(
         &mut self,
         lhs: &Expression,
         val_reg: RegId,
@@ -3867,4 +4052,87 @@ impl<'a> BytecodeCompiler<'a> {
             false
         }
     }
+}
+
+/// The signals `insn` reads or writes, as id spans `(first, count)`, and the
+/// names of the arrays it addresses.
+fn insn_signal_refs(insn: &Insn, spans: &mut Vec<(usize, usize)>, names: &mut Vec<String>) {
+    let sig = match insn {
+        Insn::LoadSignal(_, s)
+        | Insn::LoadSignalSigned(_, s)
+        | Insn::LoadSignalBit(_, s, _)
+        | Insn::BranchIfSignalFalse(s, _, _)
+        | Insn::BlockingAssign(s, _, _)
+        | Insn::BlockingAssignBitDyn(s, _, _)
+        | Insn::BlockingAssignString(s, _)
+        | Insn::NbaAssign(s, _, _)
+        | Insn::NbaAssignBitDyn(s, _, _) => Some(*s),
+        Insn::LoadSignalRange(d) => Some(d.signal_id),
+        Insn::LoadSignalRangeDyn(d) => Some(d.signal_id),
+        Insn::BlockingAssignRange(d) => Some(d.signal_id),
+        Insn::BlockingAssignRangeDyn(d) => Some(d.signal_id),
+        Insn::NbaAssignRange(d) => Some(d.signal_id),
+        Insn::NbaAssignRangeDyn(d) => Some(d.signal_id),
+        Insn::NbaAssignConst(d) => Some(d.signal_id),
+        Insn::BlockingAssignDelayed(d) => Some(d.signal_id),
+        Insn::BlockingAssignDelayedReg(d) => Some(d.signal_id),
+        Insn::BlockingAssignDelayedSliceReg(d) => Some(d.signal_id),
+        Insn::NbaAssignDelayedReg(d) => Some(d.signal_id),
+        Insn::NbaAssignArrayRead(d) => {
+            spans.push((d.idx_sig as usize, 1));
+            Some(d.dst_sig)
+        }
+        _ => None,
+    };
+    if let Some(s) = sig {
+        spans.push((s as usize, 1));
+    }
+    let array = match insn {
+        Insn::LoadArrayElem(d) => &d.array,
+        Insn::BlockingAssignArray(d) => &d.array,
+        Insn::NbaAssignArray(d) => &d.array,
+        Insn::BlockingAssignArrayRange(d) => &d.array,
+        Insn::NbaAssignArrayRange(d) => &d.array,
+        Insn::NbaAssignArrayRead(d) => &d.array,
+        _ => return,
+    };
+    match &**array {
+        ArrayOperand::Dense {
+            name,
+            first_id,
+            lo,
+            hi,
+            ..
+        } => {
+            spans.push((*first_id, (hi - lo).unsigned_abs() as usize + 1));
+            names.push(name.clone());
+        }
+        ArrayOperand::Named(name) => names.push(name.clone()),
+    }
+}
+
+/// Whether `insn` writes a signal.
+fn insn_stores_signal(insn: &Insn) -> bool {
+    matches!(
+        insn,
+        Insn::BlockingAssign(..)
+            | Insn::BlockingAssignBitDyn(..)
+            | Insn::BlockingAssignString(..)
+            | Insn::BlockingAssignRange(_)
+            | Insn::BlockingAssignRangeDyn(_)
+            | Insn::BlockingAssignDelayed(_)
+            | Insn::BlockingAssignDelayedReg(_)
+            | Insn::BlockingAssignDelayedSliceReg(_)
+            | Insn::BlockingAssignArray(_)
+            | Insn::BlockingAssignArrayRange(_)
+            | Insn::NbaAssign(..)
+            | Insn::NbaAssignBitDyn(..)
+            | Insn::NbaAssignRange(_)
+            | Insn::NbaAssignRangeDyn(_)
+            | Insn::NbaAssignConst(_)
+            | Insn::NbaAssignDelayedReg(_)
+            | Insn::NbaAssignArray(_)
+            | Insn::NbaAssignArrayRange(_)
+            | Insn::NbaAssignArrayRead(_)
+    )
 }
