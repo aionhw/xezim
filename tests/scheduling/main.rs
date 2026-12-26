@@ -96,6 +96,7 @@ mod intra_assignment_array_capture;
 mod intra_assignment_delay;
 mod intra_assignment_event_identifier;
 mod intra_event_list_multiterm;
+mod event_formal_actuals;
 mod intra_delay_assignment_pattern;
 mod intra_delay_unpacked_array_shapes;
 mod issue_237_mixed_clock_configs;
