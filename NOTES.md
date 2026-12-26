@@ -19,23 +19,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
-- Equality on a slice of a queue, dynamic array or fixed unpacked array
-  (`q[0:7] == '{0,0,0,0,0,0,0,1}`, `q[0:7] == sync`, `q[0:7] == q[1:8]`)
-  compares element by element; against a pattern it read 0, against a
-  queue x, and against another slice always equal (§7.4.3, §7.10.1,
-  §11.4.5).
-- A streaming concatenation whose slice size is a type (`{<<bit{a}}`,
-  `{<<bit[3:0]{a}}`, `{<<nib_t{a}}`) slices at the number of bits in that
-  type (§11.4.14). It was read as the value 0, so each use reported "Zero or
-  negative slice size is not allowed" and clamped to a 1-bit slice — one
-  spurious error per `uvm_field_int` field on UVM pack/unpack, and silently
-  bit-reversed results for wider types.
-- A block waiting on an event control wakes when a continuous update later
-  in the same time step changes one of its signals again, also when the
-  design has a level-sensitive `wait` process (§9.2, §9.4.2, §10.3). Checking
-  the `wait` conditions settled the continuous assignments without the edge
-  detect that follows a settle, so in a chain of stages the next stage kept
-  the value it computed from the stale input.
+- Equality operators compare queue, dynamic array and fixed unpacked array
+  slices element by element. Both operands can be slices, as in
+  `q[0:7] == q[1:8]` (§7.4.3, §7.10.1, §11.4.5).
+- Streaming concatenations use the bit width of a type given as the slice
+  size. For example, `{<<bit[3:0]{a}}` reverses the order of four-bit
+  groups without reversing bits inside each group (§11.4.14).
+- A continuous assignment can wake an event control again in the same
+  time step even when a separate process uses `wait`. This keeps chains
+  of combinational stages up to date (§9.2, §9.4.2, §10.3).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
@@ -301,23 +293,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   running after `n` passes ends the simulation with an error naming it,
   and an explicit `XEZIM_LOOP_LIMIT=0` (like an unset value) disables the
   guard (§12.7).
-- Reject a member select on a class constructor (`(new txn).set_a(7)`);
-  `class_new` is not an expression and used to evaluate to a null handle
-  (§8.7).
-- Type a chained receiver by the callee's declared return type: a
-  subclass-only member after a base-typed link, and any member of a `void`
-  or scalar call result, are compile errors, and a non-virtual method
-  after a base-typed link or through a base-typed property binds to the
-  base body. Built-in `pre_randomize`/`post_randomize` and class enum
-  literals stay selectable through a chain, and an inherited property, a
-  for-loop variable or a block-local shadow is not typed by an outer name
-  (§6.13, §6.19, §8.14, §8.16, §18.6.2). A `local`/`protected` member
-  reached through an indexed collection element is rejected like a plain
-  member access (§8.18).
-- Bind `this` correctly for a method call on a class handle stored in an
-  unpacked-struct member (`h.c.set_v(5)`, `o.h.c.set_v(3)`), including
-  module-scope and anonymous structs; it fatalled on a null dereference
-  or silently lost the write (§7.2, §8.6, §8.11).
+- The parser rejects member selections on class constructors such as
+  `(new txn).set_a(7)`. An escaped identifier named `\new` remains a
+  valid receiver (§5.6.1, §8.7).
+- Chained calls resolve members using the declared return type. The
+  compiler diagnoses missing members and selections on scalar or
+  `void` results. Nonvirtual methods use the declared class even when
+  the object belongs to a subclass (§6.13, §8.14, §8.16).
+- Access checks for `local` and `protected` members also apply through
+  indexed collections (§8.18).
+- Calls such as `h.c.set_v(5)` bind `this` to the class handle stored in
+  the unpacked structure member, including anonymous structures and
+  structures declared at module scope (§7.2, §8.6, §8.11).
 - Preserve equal strings and handles in unknown conditionals while evaluating
   both arms. Accept wide positive streaming slice sizes and reject tagged
   union parameter initializers in child instances (§6.20, §11.4.11, §11.4.14).
@@ -495,13 +482,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   VPI call of a gate-level design makes the model of every cell instance: for
   5,000 cells with 16 paths and checks each it took 237 MB and now takes 26 MB
   (§37, #2612).
-- Compile a module-scope helper function that reads its own instance's
-  variables, or calls a child instance's function (`u.f(...)`), as bytecode
-  (§13.4, §23.8). Every such read declined the compiled body, so a helper
-  called on each event ran statement by statement through the interpreter,
-  about five times the instructions of the compiled body. A package
-  function's names, and those of a helper of a top-level module, still
-  decline.
+- The bytecode compiler can run module helper functions that access their
+  own instance's variables or call a child instance's function. Calls
+  across instances use the callee's scope and timescale (§13.4, §20.3,
+  §23.8).
 - Find the checks an SDF `TIMINGCHECK` entry names by instance and by cell
   type. Every entry scanned every timing check of the design, so annotation
   time grew with the square of a gate-level design's size (§32.4.2).
