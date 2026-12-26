@@ -35,6 +35,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   array properties (§20.7).
 - Array query functions report the declared dimensions of a static array
   property reached through a handle, `this` or a subclass (§8.9, §20.7).
+- `$typename` prints a descending unpacked dimension of a class property in
+  its declared direction (§7.4.2, §20.6.1).
 - Constrained random enum properties stay within the declared set of named
   values (§18.3). Continuous assignments use signed vector labels and only
   update the overlapping part of an out-of-range select (§11.5.1).
