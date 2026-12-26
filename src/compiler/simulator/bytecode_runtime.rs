@@ -4627,6 +4627,15 @@ impl Simulator {
                         break;
                     }
                 }
+                // §10.6.1, §10.6.2: a `release` or `deassign` with nothing to
+                // lift, without the interpreter's set-up.
+                Insn::StmtFallback(payload)
+                    if payload.2.is_empty() && self.skip_idle_release(&payload.0) =>
+                {
+                    if self.finished {
+                        break;
+                    }
+                }
                 Insn::StmtFallback(payload) => {
                     self.prof_fallback_insns += 1;
                     // The `[PROF] fallback_reason` table's time and count, kept
