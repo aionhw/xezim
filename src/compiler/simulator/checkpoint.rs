@@ -122,7 +122,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // Virtual interface declarations in the method admission table.
 // Struct cells, formatted output operands and method admission layouts.
 // Clock event lists, sampled sites and the original clock for output skew.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb5";
+// §14.3, §4.4.2: clocking blocks tick again in the late passes of a slot.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xb6";
 
 #[derive(Default)]
 struct Session {

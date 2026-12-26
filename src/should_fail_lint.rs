@@ -3728,11 +3728,26 @@ fn check_disable_of_repeated_label(scopes: &DisableScopes, errs: &mut Vec<String
 // §24.3 — constructs illegal inside a program block.
 // ---------------------------------------------------------------------------
 
+/// Is this the body of the process that the parser adds for a clocking event
+/// which is not one edge of a signal (`CLOCKING_EVENT_PREFIX`)?
+pub(crate) fn counts_clocking_events(body: &Statement) -> bool {
+    let StatementKind::TimingControl { stmt, .. } = &body.kind else {
+        return false;
+    };
+    matches!(&stmt.kind, StatementKind::NonblockingAssign { lvalue, .. }
+    if matches!(&lvalue.kind, ExprKind::Ident(h) if h.path.last().is_some_and(|s| {
+        let name = s.name.name.rsplit('.').next().unwrap_or_default();
+        name.starts_with(crate::ast::decl::CLOCKING_EVENT_PREFIX)
+    })))
+}
+
 /// §24.3: a program block may not contain always procedures or module/gate
 /// instantiations.
 fn check_program_items(items: &[ModuleItem], errs: &mut Vec<String>) {
     for it in items {
         match it {
+            // The parser's own process for a clocking event (§14.3).
+            ModuleItem::AlwaysConstruct(ac) if counts_clocking_events(&ac.stmt) => {}
             ModuleItem::AlwaysConstruct(_) => errs.push(
                 "an always procedure is not allowed in a program block (LRM 1800-2017 §24.3)"
                     .to_string(),

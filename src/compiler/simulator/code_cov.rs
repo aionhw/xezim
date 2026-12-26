@@ -1947,6 +1947,10 @@ impl Simulator {
             }
             self.module.final_blocks = fin;
             for ab in always.iter_mut() {
+                // Not in the source.
+                if crate::should_fail_lint::counts_clocking_events(&ab.stmt) {
+                    continue;
+                }
                 if let Some(sc) =
                     Self::cov_instance_scope(&self.module, &mut cov, &inst_paths, &ab.scope)
                 {
