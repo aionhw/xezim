@@ -1790,7 +1790,7 @@ impl Simulator {
             // of another `$sformatf`, etc. (riscv-dv's branch-label code uses
             // the ternary form.) Later string-valued arguments emit their
             // text: `$fwrite(fd, {str, "\n"})` writes text, not a number.
-            if i == 0 && self.expr_is_string_valued(a) {
+            if i == 0 && (self.expr_is_string_valued(a) || self.builtin_method_returns_string(a)) {
                 let fmt = self.eval_expr(a).to_sv_string();
                 let (s, used) = self.format_string_consumed(&fmt, &args[1..], tn);
                 result.push_str(&s);
@@ -1798,7 +1798,7 @@ impl Simulator {
                 continue;
             }
             let v = self.eval_expr(a);
-            if self.expr_is_string_valued(a) {
+            if self.expr_is_string_valued(a) || self.builtin_method_returns_string(a) {
                 result.push_str(&v.to_sv_string());
             } else {
                 // A real argument prints as a real under every default
@@ -1845,6 +1845,62 @@ impl Simulator {
         match &expr.kind {
             ExprKind::Index { expr: base, .. } => !self.string_char_receiver_is_scalar(base),
             _ => true,
+        }
+    }
+
+    /// A call of a built-in method whose result type is `string`: `substr`,
+    /// `toupper` and `tolower` on a string receiver (§6.16.8 to §6.16.10),
+    /// or `name` on an enumeration receiver (§6.19.5.6), with or without
+    /// parentheses (§13.5.5). Such a result is a string, so a display task
+    /// prints it as text when no format specification consumes it
+    /// (§21.2.1.2), not as one decimal number made of its bytes.
+    pub(super) fn builtin_method_returns_string(&mut self, expr: &Expression) -> bool {
+        let (recv, method, nargs): (std::borrow::Cow<Expression>, &str, usize) = match &expr.kind {
+            ExprKind::Paren(inner) => return self.builtin_method_returns_string(inner),
+            ExprKind::Call(call) => match &call.func.kind {
+                ExprKind::MemberAccess(ma) => {
+                    (std::borrow::Cow::Borrowed(&*ma.expr), ma.member.name.as_str(), call.args.len())
+                }
+                ExprKind::Ident(h) if h.path.len() >= 2 && h.root.is_none() => {
+                    let mut r = h.clone();
+                    let last = r.path.pop().expect("path has two segments");
+                    if !last.selects.is_empty() {
+                        return false;
+                    }
+                    let m = h.path.last().map(|s| s.name.name.as_str()).unwrap_or("");
+                    (
+                        std::borrow::Cow::Owned(Expression::new(ExprKind::Ident(r), call.func.span)),
+                        m,
+                        call.args.len(),
+                    )
+                }
+                _ => return false,
+            },
+            // A parenless `e.name` (§13.5.5).
+            ExprKind::MemberAccess(ma) if ma.member.name == "name" => {
+                (std::borrow::Cow::Borrowed(&*ma.expr), "name", 0)
+            }
+            ExprKind::Ident(h)
+                if h.path.len() >= 2
+                    && h.root.is_none()
+                    && h.path.last().is_some_and(|s| s.name.name == "name" && s.selects.is_empty()) =>
+            {
+                let mut r = h.clone();
+                r.path.pop();
+                (
+                    std::borrow::Cow::Owned(Expression::new(ExprKind::Ident(r), expr.span)),
+                    "name",
+                    0,
+                )
+            }
+            _ => return false,
+        };
+        match method {
+            "substr" | "toupper" | "tolower" => {
+                self.expr_is_string_valued(&recv) || self.builtin_method_returns_string(&recv)
+            }
+            "name" if nargs == 0 => self.enum_receiver_type(&recv).is_some(),
+            _ => false,
         }
     }
 
@@ -1913,6 +1969,8 @@ impl Simulator {
                     || self.ident_type_is_string(h, expr, &name, frame.is_some(), task_string)
                     || self.local_struct_member_is_string(h)
                     || self.member_chain_is_string(expr)
+                    // §13.5.5: a method call written without parentheses.
+                    || (h.path.len() >= 2 && self.call_returns_string(expr))
             }
             ExprKind::Index { expr: base, .. } => {
                 (if let ExprKind::Ident(h) = &base.kind {
@@ -3320,12 +3378,11 @@ impl Simulator {
                 // then static type, then assume it's a class name
                 // for `ClassName::method()` calls.
                 let first = &h.path[0].name.name;
+                // The receiver is the path without the method's name.
+                let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), h.span);
                 let cn = self
-                    .runtime_recv_class(&Expression {
-                        kind: ExprKind::Ident(Box::new(*h.clone())),
-                        span: h.span,
-                        cached_width: crate::ast::cache::WidthCache::new(None),
-                    })
+                    .runtime_recv_class(&recv)
+                    .or_else(|| self.get_expr_type_name(&recv))
                     .or_else(|| self.var_class_types.get(first).cloned())
                     .or_else(|| Some(first.clone()));
                 let mn = h.path.last().unwrap().name.name.clone();
@@ -3346,13 +3403,7 @@ impl Simulator {
                     | ClassMethodKind::Extern(fd)
                     | ClassMethodKind::PureVirtual(fd) = &cm.kind
                     {
-                        return matches!(
-                            &fd.return_type,
-                            DataType::Simple {
-                                kind: SimpleType::String,
-                                ..
-                            }
-                        );
+                        return self.method_return_is_string(&fd.return_type);
                     }
                     // Task → never returns a string.
                     return false;

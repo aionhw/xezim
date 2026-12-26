@@ -836,6 +836,10 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Initialize packed typedef and packed struct checker free variables with
   an unconstrained draw (§17.7.2, core #513).
 
+- Print the result of a string method (`toupper`, `tolower`, `substr`) or
+  of an enumeration's `name()` as text when a display task gives it no
+  format specification (§21.2.1.2, §6.16, §6.19.5.6), and that of a class
+  method that returns `string`, called through a handle.
 - Keep an input port's declared packed shape when its actual is a
   multi-dimensional packed element select; the formal keeps its own net
   driven by the connection assign instead of substituting the actual
