@@ -160,6 +160,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   only, so `@(posedge x[1].a)` never returned.
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
+- A static method called through a null array element, function result or
+  object member runs (§8.10, §8.23). The call was skipped and gave 0.
 - A `'1` label of a `case` has the width of the widest of the labels and the
   selector (§5.7.1, §12.5), so it does not match a narrower selector. It took
   the selector's width, or was read as 1 in a `case` of constant labels.
