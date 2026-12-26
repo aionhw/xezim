@@ -5405,14 +5405,17 @@ impl Simulator {
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
-                // §13.5.2: an interface or instance collection has its
-                // own hierarchical store. Bind it before probing a handle.
-                let path = self.resolve_hier_name(h);
-                if self.has_dynamic_array(&path) {
-                    return Some(path.into_owned());
-                }
                 let head = &h.path[0].name.name;
                 let leaf = h.path.last().unwrap().name.name.clone();
+                // §13.5: a class receiver owns its member even when a module
+                // array has the same leaf name. Hierarchical lookup can fall
+                // back to that leaf, which is not a binding for the full path.
+                if !self.bare_name_is_class_channel(head) {
+                    let path = self.resolve_hier_name(h);
+                    if path.as_ref() != leaf && self.has_dynamic_array(&path) {
+                        return Some(path.into_owned());
+                    }
+                }
                 let mut handle = self.eval_ident_handle(head)?;
                 for seg in h.path.iter().take(h.path.len() - 1).skip(1) {
                     handle = self.member_handle(handle, &seg.name.name)?;
