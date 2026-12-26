@@ -5767,6 +5767,448 @@ impl Simulator {
         }
     }
 
+    /// §8.14: the DECLARED class of a receiver expression, never the
+    /// runtime class of the object it holds: a variable's declared type, a
+    /// property's declared type, or a call's declared return type
+    /// (resolved recursively, so `b.vself()` where `b` is base-typed and
+    /// holds a derived object still yields the base return type, not the
+    /// covariant override's). `None` when it cannot be pinned.
+    /// True when `tn` names a type parameter (or a class-local alias
+    /// of one) anywhere in `start`'s extends chain (§8.25): such a
+    /// type has no declared class and must not resolve to a global
+    /// class of the same name.
+    fn type_name_is_type_param_in_chain(&self, start: &str, tn: &str) -> bool {
+        let mut cur = Some(start.split('#').next().unwrap_or(start));
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            guard += 1;
+            if guard > 64 {
+                return true;
+            }
+            let Some(cd) = self.module.classes.get(cname) else {
+                return false;
+            };
+            if cd.type_param_names.iter().any(|n| n == tn) {
+                return true;
+            }
+            if let Some(crate::ast::types::DataType::TypeReference {
+                name: tname, ..
+            }) = cd.typedef_targets.get(tn)
+                && cd.type_param_names.contains(&tname.name.name)
+            {
+                return true;
+            }
+            cur = cd
+                .extends
+                .as_deref()
+                .map(|e| e.split('#').next().unwrap_or(e));
+        }
+        false
+    }
+
+    /// The declared class of a property, or `None` when the property
+    /// is declared with a type parameter (§8.25): that is a final
+    /// answer, never a fall-through to a global class of the same name.
+    fn prop_declared_class(&self, cls: &str, member: &str) -> Option<String> {
+        let mut cur = Some(cls.split('#').next().unwrap_or(cls));
+        let mut guard = 0;
+        while let Some(cname) = cur {
+            guard += 1;
+            if guard > 64 {
+                return None;
+            }
+            let cd = self.module.classes.get(cname)?;
+            if let Some(dt) = cd.property_types.get(member) {
+                if let crate::ast::types::DataType::TypeReference { name, .. } = dt
+                    && self.type_name_is_type_param_in_chain(cname, &name.name.name)
+                {
+                    return None;
+                }
+                break;
+            }
+            cur = cd.extends.as_deref();
+        }
+        self.prop_class_type_from_class(cls, member, None)
+    }
+
+    pub(super) fn declared_receiver_class(&mut self, expr: &Expression) -> Option<String> {
+        // A receiver reached through a struct member (`h.c`, `this.h.c`
+        // inside a class) has no class-typed intermediate property;
+        // the dotted-prefix walk resolves it (§7.2, §8.14).
+        fn flatten(e: &Expression, out: &mut Vec<String>) -> bool {
+            match &e.kind {
+                ExprKind::This => {
+                    out.push("this".to_string());
+                    true
+                }
+                ExprKind::Ident(h) => {
+                    if h.path.iter().any(|s| !s.selects.is_empty()) {
+                        return false;
+                    }
+                    out.extend(h.path.iter().map(|s| s.name.name.clone()));
+                    true
+                }
+                ExprKind::MemberAccess(bx) => {
+                    flatten(&bx.expr, out) && {
+                        out.push(bx.member.name.clone());
+                        true
+                    }
+                }
+                ExprKind::Paren(inner) => flatten(inner, out),
+                _ => false,
+            }
+        }
+        let mut segs = Vec::new();
+        if flatten(expr, &mut segs) && segs.len() >= 2 {
+            if let Some(c) = self.declared_class_of_dotted_prefix(&segs) {
+                return Some(c);
+            }
+        }
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.declared_receiver_class(inner),
+            ExprKind::This => self
+                .class_context_stack
+                .last()
+                .and_then(|c| c.clone())
+                .or_else(|| {
+                    self.this_stack
+                        .last()
+                        .copied()
+                        .flatten()
+                        .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                        .map(|i| i.class_name.to_string())
+                }),
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = &h.path[0].name.name;
+                if name == "super" {
+                    let ctx = self.class_context_stack.last().and_then(|c| c.clone())?;
+                    return self
+                        .module
+                        .classes
+                        .get(&ctx)
+                        .and_then(|cd| cd.extends.clone());
+                }
+                // No property fallback: a shadowing non-class local
+                // must not be re-typed as the property it shadows.
+                // `class_of_var` already resolves properties of `this`,
+                // except a type-parameter property, which has no
+                // declared class (§8.25).
+                if let Some(ctx) = self
+                    .class_context_stack
+                    .last()
+                    .and_then(|c| c.as_deref())
+                    .map(str::to_string)
+                    && self.prop_declared_class(&ctx, name).is_none()
+                    && self
+                        .module
+                        .classes
+                        .get(ctx.split('#').next().unwrap_or(&ctx))
+                        .is_some_and(|cd| {
+                            let mut cur = Some(cd);
+                            let mut found = false;
+                            let mut guard = 0;
+                            while let Some(c) = cur {
+                                guard += 1;
+                                if guard > 64 {
+                                    break;
+                                }
+                                if c.property_types.contains_key(name) {
+                                    found = true;
+                                    break;
+                                }
+                                cur = c
+                                    .extends
+                                    .as_deref()
+                                    .and_then(|e| {
+                                        self.module
+                                            .classes
+                                            .get(e.split('#').next().unwrap_or(e))
+                                    });
+                            }
+                            found
+                        })
+                {
+                    return None;
+                }
+                self.class_of_var(name)
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                let mut cls = self.declared_receiver_class(&Expression::new(
+                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
+                        root: h.root.clone(),
+                        module_scoped: h.module_scoped,
+                        path: h.path[..1].to_vec(),
+                        span: h.span,
+                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                        cached_resolved_name: crate::ast::cache::NameCache::new(),
+                        bound: crate::ast::binding::Bound::UNSET,
+                    })),
+                    expr.span,
+                ))?;
+                for seg in &h.path[1..] {
+                    if !seg.selects.is_empty() {
+                        return None;
+                    }
+                    cls = self.prop_declared_class(&cls, &seg.name.name)?;
+                }
+                Some(cls)
+            }
+            ExprKind::MemberAccess(bx) => {
+                let base_cls = self.declared_receiver_class(&bx.expr)?;
+                self.prop_declared_class(&base_cls, &bx.member.name)
+            }
+            ExprKind::Call(_) => match self.call_return_datatype_static(expr)? {
+                crate::ast::types::DataType::TypeReference { name, .. } => {
+                    self.class_through_typedefs(&name.name.name)
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+        .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string())
+    }
+
+    /// The declared class at the end of a dotted receiver prefix
+    /// (`o.h.c`), walking class property types and struct member types
+    /// (typedef'd or anonymous, at module, local or property scope).
+    /// `None` unless every step is declared and the last names a class,
+    /// so a plain integer member is never taken for a handle.
+    pub(super) fn declared_class_of_dotted_prefix(&self, segs: &[String]) -> Option<String> {
+        // Walk state: a named type, or an anonymous struct type whose
+        // members are read directly.
+        enum Walk {
+            Named(String),
+            Struct(DataType),
+        }
+        fn walk_of(dt: &DataType) -> Option<Walk> {
+            match dt {
+                DataType::TypeReference { name, .. } => {
+                    Some(Walk::Named(name.name.name.clone()))
+                }
+                DataType::Struct(_) => Some(Walk::Struct(dt.clone())),
+                _ => None,
+            }
+        }
+        let root = segs.first()?;
+        let ctx = self
+            .class_context_stack
+            .last()
+            .and_then(|c| c.as_deref())
+            .map(str::to_string)
+            .or_else(|| {
+                self.this_stack
+                    .last()
+                    .copied()
+                    .flatten()
+                    .and_then(|h| self.heap.get(h).and_then(|o| o.as_ref()))
+                    .map(|i| i.class_name.to_string())
+            });
+        // An anonymous struct variable at module scope may have no
+        // whole-variable declared type, while its member does
+        // (`h.c` -> `cnt` in the dotted declaration table).
+        // A property of `this`, own or inherited, possibly an
+        // anonymous struct. It shadows a same-name module variable,
+        // so it is resolved before the module tables below (§8.14).
+        let prop_walk = |this: &Self| -> Option<Walk> {
+            let ctx = ctx.as_deref()?;
+            let mut cur = Some(ctx);
+            while let Some(cname) = cur {
+                let cd = this.module.classes.get(cname)?;
+                if let Some(dt) = cd.property_types.get(root) {
+                    return walk_of(dt);
+                }
+                cur = cd.extends.as_deref();
+            }
+            None
+        };
+        let mut skip = 0usize;
+        let mut walk = if root == "this" {
+            Walk::Named(ctx.clone()?)
+        } else if root == "super" {
+            let ctx = ctx?;
+            Walk::Named(self.module.classes.get(&ctx)?.extends.clone()?)
+        } else if let Some(tn) = self.local_typedef_type_of(root) {
+            // A struct local shadowing a property keeps its own type;
+            // the frame overlay only holds live locals, never module
+            // variables.
+            Walk::Named(tn)
+        } else if let Some(tn) = self.class_of_var(root) {
+            Walk::Named(tn)
+        } else if let Some(w) = prop_walk(self) {
+            w
+        } else if segs.len() >= 2
+            && !self.var_typedef_types.contains_key(root)
+            && self.module.var_decl_types.get(root).is_none()
+            && let Some(dt) = self
+                .module
+                .var_decl_types
+                .get(&format!("{}.{}", root, segs[1]))
+        {
+            // An anonymous struct variable at module scope may have no
+            // whole-variable declared type, while its member does
+            // (`h.c` -> `cnt` in the dotted declaration table).
+            skip = 1;
+            walk_of(dt)?
+        } else if let Some(tn) = self.var_typedef_types.get(root) {
+            Walk::Named(tn.clone())
+        } else if let Some(dt) = self.module.var_decl_types.get(root) {
+            // A module-scope variable: `holder_t h;` or an anonymous
+            // `struct { cnt c; } h;` (§7.2).
+            walk_of(dt)?
+        } else if let Some(tn) = self
+            .module
+            .signals
+            .get(root)
+            .and_then(|sig| sig.type_name.clone())
+        {
+            Walk::Named(tn.to_string())
+        } else {
+            return None;
+        };
+        for seg in &segs[1 + skip..] {
+            // A named type may be a typedef chain ending at a struct;
+            // resolve through it before reading the segment.
+            for _ in 0..8 {
+                let Walk::Named(tn) = &walk else { break };
+                if self.module.classes.contains_key(tn.split('#').next().unwrap_or(tn)) {
+                    break;
+                }
+                let Some(dt) = self.module.typedef_types.get(tn) else {
+                    break;
+                };
+                let resolved = Self::resolve_type_ref_borrowed(dt, &self.module.typedef_types);
+                match walk_of(resolved) {
+                    Some(w) => walk = w,
+                    None => return None,
+                }
+            }
+            walk = match &walk {
+                Walk::Struct(dt) => {
+                    let DataType::Struct(su) = dt else {
+                        return None;
+                    };
+                    let mut found = None;
+                    for m in &su.members {
+                        if m.declarators.iter().any(|d| &d.name.name == seg) {
+                            found = walk_of(&m.data_type);
+                            break;
+                        }
+                    }
+                    found?
+                }
+                Walk::Named(tn) => {
+                    let base = tn.split('#').next().unwrap_or(tn);
+                    let mut cur = Some(base);
+                    let mut found = None;
+                    while let Some(cname) = cur {
+                        let cd = self.module.classes.get(cname)?;
+                        if let Some(dt) = cd.property_types.get(seg) {
+                            // A type-parameter property (§8.25) has no
+                            // declared class: `T` must not resolve to a
+                            // global class named `T`.
+                            if let crate::ast::types::DataType::TypeReference {
+                                name, ..
+                            } = dt
+                                && self
+                                    .type_name_is_type_param_in_chain(cname, &name.name.name)
+                            {
+                                return None;
+                            }
+                            found = walk_of(dt);
+                            break;
+                        }
+                        cur = cd.extends.as_deref();
+                    }
+                    found?
+                }
+            };
+        }
+        match walk {
+            Walk::Named(tn) => self
+                .class_through_typedefs(&tn)
+                .map(|c| c.split('#').next().unwrap_or(&c).trim().to_string()),
+            Walk::Struct(_) => None,
+        }
+    }
+
+    /// §13.4/§8.14: the declared return `DataType` of a call, resolving
+    /// the callee against the receiver's DECLARED class (unlike
+    /// `call_return_datatype`, whose receiver resolution prefers the
+    /// runtime class and so picks a covariant override's return type).
+    pub(super) fn call_return_datatype_static(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<DataType> {
+        let (dt, declaring) = self.call_return_datatype_and_class(expr)?;
+        // A return type naming a type parameter of the declaring
+        // class (§8.25) has no declared class: `T` must not resolve
+        // to a global class named `T`.
+        if let crate::ast::types::DataType::TypeReference { name, .. } = &dt
+            && let Some(decl) = &declaring
+        {
+            if self.type_name_is_type_param_in_chain(decl, &name.name.name) {
+                return None;
+            }
+        }
+        Some(dt)
+    }
+
+    fn call_return_datatype_and_class(
+        &mut self,
+        expr: &Expression,
+    ) -> Option<(DataType, Option<String>)> {
+        let ExprKind::Call(bx_call) = &expr.kind else {
+            return None;
+        };
+        let func = &bx_call.func;
+        match &func.kind {
+            ExprKind::Paren(inner) => {
+                let wrapped = Expression::new(
+                    ExprKind::Call(Box::new(crate::ast::expr::CallData {
+                        func: Box::new((**inner).clone()),
+                        args: bx_call.args.clone(),
+                    })),
+                    expr.span,
+                );
+                self.call_return_datatype_and_class(&wrapped)
+            }
+            ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                let name = &h.path[0].name.name;
+                if let Some(ctx) = self.class_context_stack.last().and_then(|c| c.as_deref()) {
+                    if let Some(dt) = self.class_method_return_type(ctx, name) {
+                        return Some((dt, Some(ctx.to_string())));
+                    }
+                }
+                self.fn_decl_rc(name).map(|fd| (fd.return_type.clone(), None))
+            }
+            ExprKind::Ident(h) if h.path.len() >= 2 => {
+                let method = &h.path.last()?.name.name;
+                if h.path.len() == 2 {
+                    let head = &h.path[0].name.name;
+                    if self.module.classes.contains_key(head) {
+                        if let Some(dt) = self.class_method_return_type(head, method) {
+                            return Some((dt, Some(head.to_string())));
+                        }
+                    }
+                    let pkg_fn = format!("{head}::{method}");
+                    if let Some(fd) = self.fn_decl_rc(&pkg_fn) {
+                        return Some((fd.return_type.clone(), None));
+                    }
+                }
+                let recv = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), func.span);
+                let cls = self.declared_receiver_class(&recv)?;
+                self.class_method_return_type(&cls, method)
+                    .map(|dt| (dt, Some(cls)))
+            }
+            ExprKind::MemberAccess(bx) => {
+                let cls = self.declared_receiver_class(&bx.expr)?;
+                self.class_method_return_type(&cls, &bx.member.name)
+                    .map(|dt| (dt, Some(cls)))
+            }
+            _ => None,
+        }
+    }
+
     /// The class of a receiver: its object's runtime class when it is live,
     /// else its declared class.
     fn receiver_class_of(&self, recv: &Expression) -> Option<String> {

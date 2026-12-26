@@ -2076,46 +2076,66 @@ impl Simulator {
                 if let Some(idx) = self.cg_index(handle) {
                     return self.exec_cg_method_call(idx, &member.name, args);
                 }
-                // §8.20: a NON-virtual method binds to the receiver's DECLARED
-                // type, not the object's runtime type. Dispatch always started
-                // at the runtime class, so `base_h.nonvirt()` on a handle
-                // holding a Derived ran Derived's override. Only divert when
-                // everything is certain: the receiver is a plain variable with
-                // a known declared class, the method is found in that class's
-                // chain with a real body, and NO definition in the chain is
-                // virtual (an override of a virtual method is virtual even
-                // without the keyword, §8.20).
+                // §8.14/§8.20: a NON-virtual method binds to the receiver's
+                // DECLARED type, not the object's runtime type. Dispatch
+                // always started at the runtime class, so `base_h.nonvirt()`
+                // on a handle holding a Derived ran Derived's override, and
+                // so did a chain through a base-typed call result
+                // (`e.self().who()` where `self()` returns the base class).
+                // Only divert when everything is certain: the receiver's
+                // declared class is known (a plain variable, or a call's
+                // declared return type), the method is found in that
+                // class's chain with a real body, and NO definition in the
+                // chain is virtual (an override of a virtual method is
+                // virtual even without the keyword, §8.20).
                 let mut static_cls: Option<String> = None;
-                if let ExprKind::Ident(h) = &expr.kind {
-                    if h.path.len() == 1 && h.path[0].selects.is_empty() {
-                        if let Some(decl_cls) = self.class_of_var(&h.path[0].name.name) {
-                            let decl_base =
-                                decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
-                            let runtime = self
-                                .heap
-                                .get(handle)
-                                .and_then(|o| o.as_ref())
-                                .map(|i| i.class_name.to_string());
-                            let on_chain = runtime
+                let mut recv_expr = expr;
+                while let ExprKind::Paren(inner) = &recv_expr.kind {
+                    recv_expr = inner;
+                }
+                let decl_cls = match &recv_expr.kind {
+                    ExprKind::Ident(h) if h.path.len() == 1 && h.path[0].selects.is_empty() => {
+                        self.declared_receiver_class(recv_expr)
+                    }
+                    ExprKind::Call(_) => match self.call_return_datatype_static(recv_expr) {
+                        Some(crate::ast::types::DataType::TypeReference { name, .. }) => {
+                            self.class_through_typedefs(&name.name.name)
+                        }
+                        _ => None,
+                    },
+                    // §8.14: a property receiver (`e.self().child.who()`,
+                    // `(w.p).who()`) binds by the property's declared
+                    // class, like a plain variable receiver.
+                    _ => self.declared_receiver_class(recv_expr),
+                };
+                if let Some(decl_cls) = decl_cls {
+                    let decl_base =
+                        decl_cls.split('#').next().unwrap_or(&decl_cls).to_string();
+                    let runtime = self
+                        .heap
+                        .get(handle)
+                        .and_then(|o| o.as_ref())
+                        .map(|i| i.class_name.to_string());
+                    let on_chain = runtime
+                        .as_deref()
+                        .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
+                    if on_chain {
+                        if let Some(target) =
+                            self.nonvirtual_target_class(&decl_base, &member.name)
+                        {
+                            let target_on_chain = runtime
                                 .as_deref()
-                                .is_some_and(|rt| decl_base == rt || self.class_is_a(rt, &decl_base));
-                            if let Some(target) =
-                                self.nonvirtual_target_class(&decl_base, &member.name)
-                            {
-                                let target_on_chain = runtime
-                                    .as_deref()
-                                    .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
-                                if target_on_chain && runtime.as_deref() != Some(target.as_str()) {
-                                    return self.exec_method_in_class_hierarchy(
-                                        handle,
-                                        &target,
-                                        &member.name,
-                                        args,
-                                    );
-                                }
-                            } else if on_chain {
-                                static_cls = Some(decl_base);
+                                .is_some_and(|rt| target == rt || self.class_is_a(rt, &target));
+                            if target_on_chain && runtime.as_deref() != Some(target.as_str()) {
+                                return self.exec_method_in_class_hierarchy(
+                                    handle,
+                                    &target,
+                                    &member.name,
+                                    args,
+                                );
                             }
+                        } else {
+                            static_cls = Some(decl_base);
                         }
                     }
                 }
@@ -3279,6 +3299,72 @@ impl Simulator {
                             .and_then(|v| v.to_u64())
                             .unwrap_or(0) as usize;
                     }
+                    // §7.2/§8.6/§8.11: the walk only follows class-handle
+                    // properties, so a receiver reached through an unpacked
+                    // STRUCT member (`h.c.set_v(5)`, `o.h.c.set_v(3)`) ends
+                    // at 0 even though the handle is live — the struct is
+                    // not a heap object and its member is not a property
+                    // cell the walk can read. The receiver prefix as an
+                    // ordinary expression does resolve it (as the
+                    // parenthesized `(h.c).set_v(5)` already did), so
+                    // evaluate that before treating the receiver as null.
+                    // The prefix must be DECLARED with a class type: a
+                    // plain integer member holding a small value is not a
+                    // handle, however plausible the heap index looks.
+                    let mut struct_recv_static: Option<String> = None;
+                    if handle == 0 && !self.module.classes.contains_key(head) {
+                        let prefix: Vec<String> = hier.path[..last_seg]
+                            .iter()
+                            .map(|s| s.name.name.clone())
+                            .collect();
+                        if let Some(decl) = self.declared_class_of_dotted_prefix(&prefix) {
+                            // Evaluate as nested member accesses, not a
+                            // flattened Ident: a module-scope anonymous
+                            // struct member (`h.c`) reads through the
+                            // member-access path, while the flattened
+                            // name reads a phantom leaf.
+                            let mut recv_expr = Expression::new(
+                                ExprKind::Ident(Box::new(
+                                    crate::ast::expr::HierarchicalIdentifier {
+                                        root: hier.root.clone(),
+                                        module_scoped: hier.module_scoped,
+                                        path: hier.path[..1].to_vec(),
+                                        span: hier.span,
+                                        cached_signal_id:
+                                            crate::ast::cache::SignalCache::new(None),
+                                        cached_resolved_name:
+                                            crate::ast::cache::NameCache::new(),
+                                        bound: crate::ast::binding::Bound::UNSET,
+                                    },
+                                )),
+                                func.span,
+                            );
+                            for seg in &hier.path[1..last_seg] {
+                                recv_expr = Expression::new(
+                                    ExprKind::MemberAccess(Box::new(
+                                        crate::ast::expr::MemberAccessData {
+                                            scoped: seg.scoped,
+                                            expr: Box::new(recv_expr),
+                                            member: seg.name.clone(),
+                                        },
+                                    )),
+                                    func.span,
+                                );
+                            }
+                            let h =
+                                self.eval_expr(&recv_expr).to_u64().unwrap_or(0) as usize;
+                            if h != 0
+                                && ((h < self.heap.len() && self.heap[h].is_some())
+                                    || h as u64 >= PROCESS_HANDLE_BASE
+                                    || self.cg_index(h).is_some())
+                            {
+                                handle = h;
+                                struct_recv_static = Some(
+                                    decl.split('#').next().unwrap_or(&decl).to_string(),
+                                );
+                            }
+                        }
+                    }
                     // §8.23: the walk ended at a NULL handle — an
                     // unallocated intermediate object (`h.null_h.m()`). A
                     // STATIC method needs no object, so dispatch it on the
@@ -3349,7 +3435,44 @@ impl Simulator {
                         && ((handle < self.heap.len() && self.heap[handle].is_some())
                             || handle as u64 >= PROCESS_HANDLE_BASE)
                     {
-                        return self.exec_method_call(handle, method_name, args);
+                        // §8.14: a dotted receiver binds a non-virtual
+                        // method to its declared class — a struct member
+                        // (`h.c.m()`) and a class property (`w.p.m()`)
+                        // alike.
+                        let decl_static = struct_recv_static.clone().or_else(|| {
+                            let prefix: Vec<String> = hier.path[..last_seg]
+                                .iter()
+                                .map(|s| s.name.name.clone())
+                                .collect();
+                            self.declared_class_of_dotted_prefix(&prefix)
+                        });
+                        if let Some(decl) = decl_static.as_deref()
+                            && let Some(target) =
+                                self.nonvirtual_target_class(decl, method_name)
+                        {
+                            let runtime = self
+                                .heap
+                                .get(handle)
+                                .and_then(|o| o.as_ref())
+                                .map(|i| i.class_name.to_string());
+                            if runtime.as_deref().is_some_and(|rt| {
+                                target == rt || self.class_is_a(rt, &target)
+                            }) && runtime.as_deref() != Some(target.as_str())
+                            {
+                                return self.exec_method_in_class_hierarchy(
+                                    handle,
+                                    &target,
+                                    method_name,
+                                    args,
+                                );
+                            }
+                        }
+                        return self.exec_method_call_with_static(
+                            handle,
+                            method_name,
+                            args,
+                            decl_static.as_deref(),
+                        );
                     }
                 }
                 let obj_val = if let Some(locals) = self.local_stack.last() {
