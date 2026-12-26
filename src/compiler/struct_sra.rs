@@ -628,7 +628,7 @@ impl Ctx<'_> {
         let span = s.span;
         let mk = |k| vec![Statement::new(k, span)];
         Some(match &s.kind {
-            StatementKind::Null => vec![s.clone()],
+            StatementKind::Null | StatementKind::Import(_) => vec![s.clone()],
             StatementKind::SeqBlock { name, stmts } => mk(StatementKind::SeqBlock {
                 name: name.clone(),
                 stmts: self.stmts(stmts)?.into(),

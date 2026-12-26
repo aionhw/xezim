@@ -3482,6 +3482,7 @@ impl Simulator {
                         StatementKind::VarDecl { .. }
                             | StatementKind::ParamDecl { .. }
                             | StatementKind::Typedef(_)
+                            | StatementKind::Import(_)
                     )
                 };
                 let first_idx = stmts.iter().position(|s| !decl_or_typedef(s));

@@ -4812,6 +4812,7 @@ impl Simulator {
                 ..
             } => false,
             StatementKind::Null
+            | StatementKind::Import(_)
             | StatementKind::VarDecl { .. }
             | StatementKind::ParamDecl { .. } => true,
             StatementKind::Break | StatementKind::Continue => true,

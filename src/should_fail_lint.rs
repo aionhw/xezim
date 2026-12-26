@@ -2539,6 +2539,7 @@ fn is_leading_nonexec(s: &Statement) -> bool {
         StatementKind::VarDecl { .. }
             | StatementKind::ParamDecl { .. }
             | StatementKind::Typedef(_)
+            | StatementKind::Import(_)
             | StatementKind::Null
             | StatementKind::ScopePop
     )
@@ -3493,6 +3494,7 @@ fn block_declares(stmts: &[Statement]) -> bool {
             StatementKind::VarDecl { .. }
                 | StatementKind::ParamDecl { .. }
                 | StatementKind::Typedef(_)
+                | StatementKind::Import(_)
         )
     })
 }

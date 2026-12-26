@@ -1226,6 +1226,7 @@ impl Simulator {
         let st = |sub: &crate::ast::stmt::Statement| Self::ref_stmt_may_name(sub, storages, aliases);
         match &s.kind {
             StatementKind::Null
+            | StatementKind::Import(_)
             | StatementKind::Break
             | StatementKind::Continue
             | StatementKind::ParamDecl { .. } => false,

@@ -115,3 +115,40 @@ endmodule
     .expect("no import in the second block");
     assert!(err.contains("Undeclared identifier 'cfg'"), "{err}");
 }
+
+/// §8.15, A.2.8: an import is a declaration, so `super.new` after it is still
+/// the constructor's first statement.
+#[test]
+fn a_constructor_may_import_before_super_new() {
+    let out = messages(
+        r#"
+class base; int b; function new(int k); b = k; endfunction endclass
+class D extends base; function new(); import p::*; super.new(7); b += 1; endfunction endclass
+class E extends base; function new(); int q; import p::plain; super.new(9); endfunction endclass
+module top;
+  D d; E e;
+  initial begin d = new; e = new; $display("%0d %0d", d.b, e.b); end
+endmodule
+"#,
+    );
+    assert_eq!(out, ["8 9"]);
+}
+
+/// §8.15: a statement before `super.new` is still an error, import or not.
+#[test]
+fn a_statement_before_super_new_is_still_rejected() {
+    let err = xezim::simulate(
+        &format!(
+            "{PKG}{}",
+            r#"
+class base; int b; function new(int k); b = k; endfunction endclass
+class D extends base; function new(); import p::*; $display("x"); super.new(7); endfunction endclass
+module top; D d; initial d = new; endmodule
+"#
+        ),
+        1_000,
+    )
+    .err()
+    .expect("a statement before super.new");
+    assert!(err.contains("super.new"), "{err}");
+}

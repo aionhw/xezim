@@ -1569,6 +1569,7 @@ impl Simulator {
         if matches!(
             stmt.kind,
             StatementKind::Null
+                | StatementKind::Import(_)
                 | StatementKind::ScopePop
                 | StatementKind::LoopStep
                 | StatementKind::ForeachTail(_)
