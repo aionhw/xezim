@@ -416,3 +416,38 @@ fn enum_members_of_parameters_are_members_of_the_class() {
     .expect("PC is not declared");
     assert!(e.contains("'PC' is not a member of class 'a1'"), "{e}");
 }
+
+/// §18.3: explicit constraints intersect the named values of a random enum.
+#[test]
+fn sparse_enum_scalar_domains() {
+    for condition in [
+        "op > IDLE",
+        "op inside {[1:7]}",
+        "op dist {[1:7] := 1}",
+        "enable -> op > IDLE",
+        "op == n",
+    ] {
+        let src = format!(
+            r#"
+module top;
+  typedef enum bit [2:0] {{IDLE=0, READ=1, WRITE=2, FLUSH=5}} op_t;
+  class C;
+    rand op_t op; rand bit [2:0] n; bit enable = 1;
+    constraint c {{ {condition}; n > 0; }}
+  endclass
+  class E; rand op_t op = FLUSH; constraint c {{ op == 3; }} endclass
+  C c; E e; int bad, ok;
+  initial begin
+    c = new; e = new;
+    repeat (64) begin
+      if (!c.randomize() || !(c.op inside {{READ, WRITE, FLUSH}})) bad++;
+    end
+    ok = e.randomize();
+    $display("T|%0d %0d %0d", bad, ok, e.op);
+  end
+endmodule
+"#
+        );
+        assert_eq!(run(&src), ["T|0 0 5"], "{condition}");
+    }
+}

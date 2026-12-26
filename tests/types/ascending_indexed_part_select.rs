@@ -59,3 +59,38 @@ endmodule
     assert_eq!(u(&sim, "d_bit"), 1);
     assert_eq!(u(&sim, "d_wr"), 0x00f0);
 }
+
+/// §11.5.1: invalid bit writes do nothing and partial selects drive only
+/// overlapping bits, preserving their original positions in the RHS.
+#[test]
+fn continuous_constant_select_bounds() {
+    let src = r#"
+module top;
+  logic [15:0] a, b;
+  logic [17:2] c;
+  logic [2:17] d;
+  logic [10:-5] e;
+  logic y = 1;
+  logic [3:0] z = 4'b1101;
+  assign a[-4'sd1] = y;
+  assign b[3'sd5] = y;
+  assign c[2'b0 +: 4] = z;
+  assign d[2'b0 +: 4] = z;
+  assign e[-5'sd5 + 5'sd0] = y;
+  initial begin
+    #1 $display("%b %b %b %b", a, b, c, d);
+    z = 4'b0010;
+    #1 $display("%b %b %b", c, d, e);
+  end
+endmodule
+"#;
+    let sim = simulate(src, 1000).unwrap();
+    assert_eq!(
+        sim.output[0].message,
+        "xxxxxxxxxxxxxxxx xxxxxxxxxxxxxxxx xxxxxxxxxxxxxx11 01xxxxxxxxxxxxxx"
+    );
+    assert_eq!(
+        sim.output[1].message,
+        "xxxxxxxxxxxxxx00 10xxxxxxxxxxxxxx xxxxxxxxxxxxxxx1"
+    );
+}

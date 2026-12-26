@@ -121,3 +121,28 @@ endmodule
         "got {msgs:?}"
     );
 }
+
+/// §26.3: a module task hides a package function even with a wildcard import.
+#[test]
+fn local_task_precedes_package_function() {
+    for import in ["", "import p::*;"] {
+        let src = format!(
+            r#"
+package p;
+  function automatic void put(int d); $display("pkg %0d", d); endfunction
+endpackage
+module top;
+  {import}
+  task automatic put(int d); #1 $display("local %0d", d); endtask
+  initial begin put(1); p::put(2); end
+endmodule
+"#
+        );
+        for design in [src.replace("#1 ", ""), src] {
+            assert_eq!(
+                outs(&simulate(&design, 1000).unwrap()),
+                ["local 1", "pkg 2"]
+            );
+        }
+    }
+}
