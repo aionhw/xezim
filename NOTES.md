@@ -369,6 +369,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   the Cranelift JIT (§11.4.10, #2258, #2263).
 - Run calls with writable formals once in audited conditions (§12.4, §13.5, #2252).
 - Snapshot only the initialized time words in VPI array writes (§38.35, #2255).
+- An array member of a structure that a class property, an array element or a
+  queue holds is a DPI open-array actual (§35.5.6.1, §7.2). The C code got one
+  element.
 - Declare supply nets and ports in the scope of their named power domain
   (IEEE 1801 §6.20, #2253).
 - Stop the named task activation when `disable` uses an instance path,
