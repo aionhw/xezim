@@ -4,6 +4,11 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+enum OpenArrayTargets {
+    Names(Vec<Option<String>>, u32),
+    Member(Box<Expression>, Vec<Vec<i64>>),
+}
+
 impl Simulator {
     pub(super) fn load_dpi_libraries(&mut self) {
         // §35.5.4 DPI EXPORT: a user DPI library references each exported SV
@@ -984,13 +989,59 @@ impl Simulator {
         }
     }
 
-    pub(super) fn dpi_collect_open_array(
+    // §35.5.6.1: a fixed array within an unpacked struct may live in
+    // object or collection storage without a signal-table entry. Keep the
+    // original bounds and capture the containing element once for copy-out.
+    fn dpi_struct_array(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(Vec<Value>, Vec<(i64, i64)>, OpenArrayTargets)> {
+        let (ty, _, dims, member, unpacked, _) = self.struct_member_chain_decl(e)?;
+        if !member
+            || !unpacked
+            || dims.is_empty()
+            || dims.len() > 4
+            || self.unpacked_struct_of(&ty).is_some()
+        {
+            return None;
+        }
+        let mut indices = self.member_dim_indices(&dims)?;
+        let mut bounds = Vec::with_capacity(indices.len());
+        for labels in &mut indices {
+            let (left, right) = (*labels.first()?, *labels.last()?);
+            bounds.push((left, right));
+            // The DPI buffer is indexed from svLow even for descending ranges.
+            if left > right {
+                labels.reverse();
+            }
+        }
+        let base = self.freeze_lvalue_indices(e);
+        let values = Self::cartesian_indices(&indices)
+            .into_iter()
+            .map(|tuple| {
+                let target = tuple
+                    .into_iter()
+                    .fold(base.clone(), |expr, i| Self::append_index_expr(&expr, i));
+                self.eval_expr(&target)
+            })
+            .collect();
+        Some((
+            values,
+            bounds,
+            OpenArrayTargets::Member(Box::new(base), indices),
+        ))
+    }
+
+    fn dpi_collect_open_array(
         &mut self,
         expr: Option<&Expression>,
-    ) -> (Vec<Value>, Vec<(i64, i64)>, Option<(Vec<Option<String>>, u32)>) {
+    ) -> (Vec<Value>, Vec<(i64, i64)>, Option<OpenArrayTargets>) {
         let Some(e) = expr else {
             return (Vec::new(), vec![(0, -1)], None);
         };
+        if let Some((values, bounds, targets)) = self.dpi_struct_array(e) {
+            return (values, bounds, Some(targets));
+        }
         if let Some(name) = self.dpi_open_array_actual_name(e) {
             // §35.5.6.1: a multi-dimensional actual (`int a[2][3]`) — every
             // element, row-major.
@@ -1054,7 +1105,7 @@ impl Simulator {
         // Captures element storage names once so `inout`/`output` writeback
         // never re-evaluates side-effecting slice indices.
         if let Some((vals, shape, names, elem_w)) = self.dpi_collect_open_array_slice(e) {
-            return (vals, shape, Some((names, elem_w)));
+            return (vals, shape, Some(OpenArrayTargets::Names(names, elem_w)));
         }
         // §10.9.1: an assignment pattern (`'{1, 2, 3}`, `'{'{1, 2}, '{3, 4}}`)
         // is an unpacked array value — every element, not just the last.
@@ -1166,13 +1217,22 @@ impl Simulator {
 
     /// Write an output open array back to its actual, element by element
     /// in the order `dpi_collect_open_array` read them.
-    pub(super) fn dpi_writeback_open_array(
+    fn dpi_writeback_open_array(
         &mut self,
         expr: &Expression,
         data: &[Value],
-        captured: Option<&(Vec<Option<String>>, u32)>,
+        captured: Option<&OpenArrayTargets>,
     ) {
-        if let Some((names, elem_w)) = captured {
+        if let Some(OpenArrayTargets::Member(base, indices)) = captured {
+            for (tuple, value) in Self::cartesian_indices(indices).into_iter().zip(data) {
+                let target = tuple.into_iter().fold((**base).clone(), |expr, i| {
+                    Self::append_index_expr(&expr, i)
+                });
+                self.assign_value(&target, value);
+            }
+            return;
+        }
+        if let Some(OpenArrayTargets::Names(names, elem_w)) = captured {
             let elem_w = (*elem_w).max(1);
             for (name_opt, d) in names.iter().zip(data) {
                 let Some(en) = name_opt.as_deref() else {
@@ -1690,7 +1750,7 @@ impl Simulator {
         let mut ptr_vals: Vec<Box<*mut c_void>> = Vec::with_capacity(2 * arg_kinds.len());
         let mut string_ptr_cells: Vec<Box<*const std::ffi::c_char>> =
             Vec::with_capacity(arg_kinds.len());
-        let mut open_arrays: Vec<(DpiOpenArrayArg, Option<(Vec<Option<String>>, u32)>)> =
+        let mut open_arrays: Vec<(DpiOpenArrayArg, Option<OpenArrayTargets>)> =
             Vec::with_capacity(arg_kinds.len());
         let mut cstrings: Vec<CString> = Vec::with_capacity(arg_kinds.len());
         let mut logic_aval: Vec<Vec<u32>> = Vec::with_capacity(arg_kinds.len());
