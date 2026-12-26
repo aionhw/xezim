@@ -384,6 +384,9 @@ impl Simulator {
         }
         match cmd {
             SV_COV_STOP | SV_COV_RESET => SV_COV_OK,
+            // §40.3.2.1: START reports availability after enabling all
+            // collected sites. It cannot enable a scope omitted at build time.
+            SV_COV_START if sites > 0 && sel.limited => SV_COV_PARTIAL,
             SV_COV_START if sites > 0 => SV_COV_OK,
             SV_COV_START | SV_COV_CHECK if active == 0 => SV_COV_NOCOV,
             SV_COV_CHECK if active < sites || sel.limited => SV_COV_PARTIAL,
