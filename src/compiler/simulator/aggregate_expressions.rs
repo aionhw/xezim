@@ -7081,6 +7081,10 @@ impl Simulator {
                         if self.proc_sampled {
                             self.block_static_names(&e, &mut names);
                         }
+                        let mut statics = Vec::new();
+                        self.sampled_static_names(&e, &mut statics);
+                        self.sample_statics_from_now(&statics, e.span);
+                        names.append(&mut statics);
                         ids.sort_unstable();
                         ids.dedup();
                         names.sort_unstable();

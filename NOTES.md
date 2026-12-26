@@ -294,6 +294,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A known 1 in the condition of `?:` selects the first arm when other bits
   of the condition are x or z. Compiled continuous assignments and clocked
   blocks merged the two arms (§11.4.11).
+- `$sampled` and concurrent assertions read a static class property from before
+  the time step, like any variable (§16.5.1, §16.9.3). They read the value that
+  the clocked block had just written.
 - Parse and evaluate IEEE 1800-2023 §12.6.2/.3 `cond_predicate` chains —
   pattern `matches` clauses and `&&&`-joined sequential-conjunction predicates —
   in both `if` conditions and conditional `?:` predicates. Each successful clause

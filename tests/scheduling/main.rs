@@ -31,6 +31,7 @@ mod bare_clocking_event;
 mod bit_sensitivity;
 mod block_local_decl_ast_fallback;
 mod blocking_loop_break_continue;
+mod sampled_static_properties;
 mod c910_biu_bresp_capture_race;
 mod c910_settle_miri;
 mod case_wait_in_task;
