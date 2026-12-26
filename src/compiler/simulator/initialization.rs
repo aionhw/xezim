@@ -5917,6 +5917,7 @@ impl Simulator {
             spec_scope_stack: Vec::new(),
             gate_fall_delay_by_id: HashMap::default(),
             gate_off_delay_by_id: HashMap::default(),
+            sdf_rise_delay_by_id: HashMap::default(),
             hint_string_pool: Vec::new(),
             cycle_mode: match std::env::var("XEZIM_CYCLE_MODE").as_deref() {
                 Ok("cycle") => true,

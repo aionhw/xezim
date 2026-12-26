@@ -644,15 +644,26 @@ impl Simulator {
                     continue;
                 }
                 hit = true;
+                let rise = self.sdf_rise_delay(id);
                 if let Some(bit) = bit {
                     let bits = self.sdf_interconnect_bits.entry(id).or_default();
                     let delay = Arc::make_mut(bits)
                         .entry(bit)
-                        .or_insert([self.sdf_delays[id]; 12]);
+                        .or_insert([rise; 12]);
                     *delay = annotate_path_delays(*delay, arc);
                 } else {
-                    let delays = annotate_path_delays([self.sdf_delays[id]; 12], arc);
-                    self.sdf_delays[id] = delays.into_iter().max().unwrap_or(0);
+                    let mut current = [rise; 12];
+                    if let Some(&fall) = self.gate_fall_delay_by_id.get(&id) {
+                        current[1] = fall;
+                    }
+                    let delays = annotate_path_delays(current, arc);
+                    let longest = delays.into_iter().max().unwrap_or(0);
+                    self.sdf_delays[id] = longest;
+                    if delays[0] == longest {
+                        self.sdf_rise_delay_by_id.remove(&id);
+                    } else {
+                        self.sdf_rise_delay_by_id.insert(id, delays[0]);
+                    }
                     self.gate_fall_delay_by_id.insert(id, delays[1]);
                 }
             }
@@ -792,10 +803,19 @@ impl Simulator {
         !self.sdf_interconnect_bits.is_empty() && self.sdf_interconnect_bits.contains_key(&id)
     }
 
+    /// The rise delay annotated on net `id`; 0 when it has none.
+    pub(super) fn sdf_rise_delay(&self, id: usize) -> u64 {
+        self.sdf_rise_delay_by_id
+            .get(&id)
+            .or_else(|| self.sdf_delays.get(id))
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// Keep the per-bit transition delay and the pending pulse state independent
     /// for each bit. The same scheduler handles transitions of a specify path.
     pub(super) fn schedule_sdf_interconnect_bits(&mut self, id: usize, value: Value) {
-        let rise = self.sdf_delays[id];
+        let rise = self.sdf_rise_delay(id);
         let fall = self.gate_fall_delay_by_id.get(&id).copied().unwrap_or(rise);
         let delays = self.sdf_interconnect_bits[&id].clone();
         self.schedule_transition_bits(id, value, |bit, transition| {

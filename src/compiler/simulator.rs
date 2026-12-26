@@ -2520,6 +2520,10 @@ pub struct Simulator {
     /// §28.16 / §10.3.3 fall delays by driven signal id: a private driver
     /// stage for a resolved net, otherwise the net itself.
     gate_fall_delay_by_id: HashMap<usize, u64>,
+    /// §32.4.4: the rise delay of an SDF interconnect load whose fall delay is
+    /// larger. `sdf_delays` keeps the larger one, as nonzero there marks a
+    /// delayed net.
+    sdf_rise_delay_by_id: HashMap<usize, u64>,
     /// `assign #(rise, fall, turnoff)` (§10.3.3): per-driver turn-off delay,
     /// used for a transition to z. Empty unless some assign used the
     /// three-delay form.

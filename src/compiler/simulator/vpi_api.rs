@@ -2126,7 +2126,7 @@ fn net_delays(sim: &mut Simulator, id: usize, sdf_only: bool) -> [u64; 3] {
         // The net's own delay is none: its module paths carry the delays.
         return [0; 3];
     }
-    let mut rise = sim.sdf_delays.get(id).copied().unwrap_or(0);
+    let mut rise = sim.sdf_rise_delay(id);
     let mut fall = sim.gate_fall_delay_by_id.get(&id).copied();
     let mut off = sim.gate_off_delay_by_id.get(&id).copied();
     if !sdf_only && let Some(&index) = delayed_drivers(sim, id).first() {
@@ -2225,6 +2225,7 @@ fn set_net_delays(
             sim.sdf_delays.resize(n, 0);
         }
         sim.sdf_delays[id] = rise;
+        sim.sdf_rise_delay_by_id.remove(&id);
         // Gate edges assume no delays (`comb_entry_read_masks`, `CtlGate`):
         // rebuild them at the next settle.
         sim.comb_dep_edges.clear();

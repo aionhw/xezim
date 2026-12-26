@@ -1383,7 +1383,7 @@ impl Simulator {
         hdl: bool,
     ) {
         let value = self.two_state_fit(id, value.resize(width));
-        let rise = if rise == 0 { self.sdf_delays.get(id).copied().unwrap_or(0) } else { rise };
+        let rise = if rise == 0 { self.sdf_rise_delay(id) } else { rise };
         let fall_off = runtime
             .or(target.and_then(|t| t.select_delays))
             .or_else(|| {

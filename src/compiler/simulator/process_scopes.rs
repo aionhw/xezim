@@ -7553,6 +7553,11 @@ impl Simulator {
             let old_value = selected
                 .as_ref()
                 .map_or(&self.signal_table[id], |(_, old)| old);
+            let delay = if runtime.is_none() && self.sdf_delays.get(id) == Some(&delay) {
+                self.sdf_rise_delay(id)
+            } else {
+                delay
+            };
             let (fall, off) = runtime.unwrap_or_else(|| (
                 self.gate_fall_delay_by_id.get(&id).copied(),
                 self.gate_off_delay_by_id.get(&id).copied(),

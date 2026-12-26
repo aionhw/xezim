@@ -108,7 +108,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §20.16: Simulator::pla_calls.
 // §40.5.3: per-directive assertion coverage controls.
 // §40.5.3: assertion masks now override the enclosing scope in either direction.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5b";
+// §32.4.4: Simulator::sdf_rise_delay_by_id.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\x5c";
 
 #[derive(Default)]
 struct Session {
@@ -1966,6 +1967,7 @@ checkpoint_state!(
     scope_hint_ids,
     sdf_delays,
     sdf_interconnect_bits,
+    sdf_rise_delay_by_id,
     select_store_copies,
     self_latch,
     semaphore_get_waiters,
