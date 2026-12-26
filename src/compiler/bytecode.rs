@@ -393,6 +393,18 @@ pub(super) struct PreboundCompiledMethod {
     /// relational/arith operands): the interpreter routes those through the
     /// `string_signals` registry, which the compiled block cannot see.
     pub string_formals: std::rc::Rc<HashSet<String>>,
+    /// §7.2, §13.5.2: input formals stored member-wise in the activation
+    /// frame (a type parameter bound to an unpacked struct). The body only
+    /// passes them whole to subroutine calls, whose binder reads them from
+    /// the frame by name (`CallMethodData::frame_args`).
+    #[serde(default)]
+    pub frame_formals: std::rc::Rc<HashSet<String>>,
+    /// §7.2, §13.5.2: the leaves of the frame formals that the body reads
+    /// member by member (`t.a`), as (frame key, kind), in register order
+    /// after the formals. Each is seeded from the frame entry of its key,
+    /// which the binder filled (`frame_leaf_seeds`).
+    #[serde(default)]
+    pub frame_leaves: std::rc::Rc<Vec<(String, LocalKind)>>,
     /// class-perf collection-return: the return type is a queue / unsized
     /// dynamic array — the body returns via the `pending_ret_collection`
     /// side channel; the result cell is a width-0 passthrough.
@@ -836,6 +848,19 @@ pub struct BytecodeCompiler<'a> {
     pkg_enum_consts_ref: Option<&'a HashMap<String, Value>>,
     /// Enum literals visible in the method's lexical class (before global names).
     pub(crate) method_enum_constants: HashMap<String, Value>,
+    /// §13.5.2: the method's frame formals (`PreboundCompiledMethod::
+    /// frame_formals`), and the register each was bound to. A call actual
+    /// naming one whole becomes a frame argument of the call; any other
+    /// read of it bails.
+    pub(crate) method_frame_formal_names: HashSet<String>,
+    method_frame_formals: HashMap<String, RegId>,
+    /// §7.2, §13.5.2: the leaves of the method's struct frame formals the
+    /// body reads (`PreboundCompiledMethod::frame_leaves`), as (frame key,
+    /// kind). The body names each as a one-segment identifier
+    /// (`struct_formal_leaves::leaf_local_name`); it is a register local
+    /// seeded from the frame entry of its key, laid out right after the
+    /// formals.
+    pub(crate) method_frame_leaves: Vec<(String, LocalKind)>,
     /// `Class::MEMBER` enum literals of every class (method mode).
     pub(crate) class_scoped_enums: Option<std::rc::Rc<HashMap<String, Value>>>,
     /// Process-FSM mode (roadmap 11-12): statement-level `#delay` and
@@ -1505,6 +1530,9 @@ impl<'a> BytecodeCompiler<'a> {
             scope_hint: None,
             pkg_enum_consts_ref: None,
             method_enum_constants: HashMap::default(),
+            method_frame_formal_names: HashSet::default(),
+            method_frame_formals: HashMap::default(),
+            method_frame_leaves: Vec::new(),
             class_scoped_enums: None,
             allow_waits: false,
             delegate_calls: false,

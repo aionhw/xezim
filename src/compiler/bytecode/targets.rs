@@ -2484,6 +2484,11 @@ impl<'a> BytecodeCompiler<'a> {
         val_reg: RegId,
         width: u32,
     ) -> bool {
+        // §13.5.2: a frame formal lives in the activation frame only.
+        if self.targets_frame_formal(lhs) {
+            self.bail("frame_formal_target");
+            return false;
+        }
         // §7.4.2: an element of a two-dimensional local bank; any other
         // shape over one (a row, a select inside an element) stays on the
         // interpreter.

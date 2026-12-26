@@ -352,7 +352,11 @@ thread_local! {}
 // §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
 // 3275: module helpers read instance signals and streams accept type slice sizes.
 // 3276: class handle assignments ignore widths from outer frames (§23.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3276;
+// 5453: an input formal of a type parameter bound to an unpacked struct compiles when the body only
+// passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
+// 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
+// bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
@@ -899,7 +903,8 @@ macro_rules! write_sig {
 // §7.4: an array too large to save for a two-state bail journals its stores (`TsElemOp::journal`).
 // §4.9.1, §10.3.3: ContAssign items record whether the source gives a delay.
 // §23.8: CallFreeFunction carries the callee instance scope.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB174";
+// §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T1";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
