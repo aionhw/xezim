@@ -19,6 +19,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Compiled class methods preserve the handle width in conditional assignments
+  and queue pops. A module task takes precedence over a package function
+  of the same name, including with wildcard imports (§23.9, §26.3).
+- Constrained random enum properties stay within the declared set of named
+  values (§18.3). Continuous assignments use signed vector labels and only
+  update the overlapping part of an out-of-range select (§11.5.1).
+
 - Class array writes ignore invalid indices and preserve dynamic array
   lengths. Unpacked structures support computed indices and wide associative
   keys (§7.4.5, §7.4.6, §7.8.4).
