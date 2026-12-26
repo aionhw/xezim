@@ -1383,7 +1383,7 @@ impl Simulator {
             // specialization bound; the cycle guard above covers a
             // self-referential initializer.
             if let Some(init) = local_init {
-                let value = self.eval_expr(&init);
+                let value = self.eval_class_constant(&base, &init);
                 return Some(self.fit_named_class_value_param(&base, name, value));
             }
             // Declared by an ANCESTOR: `return W;` in a method inherited
@@ -1430,7 +1430,7 @@ impl Simulator {
                     if let Some(init) = ancestor_init {
                         let saved = self.current_spec.clone();
                         self.current_spec = Some((anc.clone(), asig));
-                        let v = self.eval_expr(&init);
+                        let v = self.eval_class_constant(&anc, &init);
                         let v = self.fit_named_class_value_param(&anc, name, v);
                         self.current_spec = saved;
                         return Some(v);
@@ -1464,17 +1464,24 @@ impl Simulator {
             .iter()
             .find(|(n, _)| n == name)
             .and_then(|(_, e)| e.clone())?;
-        // The class's scope only: no caller local or `this` member of the
-        // same name may answer for an earlier parameter.
+        let v = self.eval_class_constant(&base, &init);
+        Some(self.fit_named_class_value_param(&base, name, v))
+    }
+
+    /// §23.9: the value of `init`, the initializer of a constant that `class`
+    /// declares. It sees the scope of that class only: a local or a formal of
+    /// the method that reads the constant, or a property of its object, may
+    /// have the name of a parameter in it.
+    fn eval_class_constant(&mut self, class: &str, init: &Expression) -> Value {
         let frame = self.take_pooled_frame();
-        self.class_context_stack.push(Some(base.clone()));
+        self.class_context_stack.push(Some(class.to_string()));
         self.this_stack.push(None);
         self.push_local_frame(frame);
-        let v = self.eval_expr(&init);
+        let v = self.eval_expr(init);
         self.pop_local_frame();
         self.this_stack.pop();
         self.class_context_stack.pop();
-        Some(self.fit_named_class_value_param(&base, name, v))
+        v
     }
 
     /// Fragment `idx` of `split_spec_args(sig)`, borrowed: the same

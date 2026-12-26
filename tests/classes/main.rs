@@ -971,6 +971,7 @@ mod extern_method_class_only;
 mod bare_param_class_scope_default_spec;
 
 mod abstract_factory_registration;
+mod class_constant_scope;
 mod property_specialization_width;
 
 mod class_element_stores;
