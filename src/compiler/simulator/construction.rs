@@ -5655,9 +5655,21 @@ impl Simulator {
         let base = decl.split('#').next().unwrap_or(decl).trim();
         if method_name == "new"
             || !self.class_has_method(base, method_name)
-            || self.is_static_method(base, method_name)
         {
             return None;
+        }
+        // §8.10, §8.23: a static method needs no object, so it runs on the
+        // declared class of any null receiver: a variable, an element of a
+        // collection or a function's result.
+        if self.is_static_method(base, method_name) {
+            let saved = self
+                .spec_for_null_receiver(var, decl)
+                .map(|s| std::mem::replace(&mut self.current_spec, Some(s)));
+            let v = self.exec_static_method_via_object(base, method_name, args, 0);
+            if let Some(prev) = saved {
+                self.current_spec = prev;
+            }
+            return v;
         }
         // A virtual method through null is illegal (§8.4); the caller's own
         // handling (a report, or its later fallbacks) stays in charge.
@@ -5686,6 +5698,30 @@ impl Simulator {
             .or_else(|| self.receiver_static_class(expr, 0))
             .or_else(|| self.call_return_class(expr))
             .or_else(|| self.get_expr_type_name(expr))
+            .or_else(|| {
+                // An element of an array of handles that an object holds.
+                let mut array = expr;
+                while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &array.kind {
+                    array = expr;
+                }
+                if let ExprKind::Ident(h) = &array.kind
+                    && let [.., holder, last] = h.path.as_slice()
+                    && holder.selects.is_empty()
+                    && (!last.selects.is_empty() || !std::ptr::eq(array, expr))
+                {
+                    let holder = Expression::new(ExprKind::Ident(Box::new(hier_prefix(h))), expr.span);
+                    let member = MemberAccessData {
+                        expr: Box::new(holder),
+                        member: last.name.clone(),
+                        scoped: false,
+                    };
+                    let member = ExprKind::MemberAccess(Box::new(member));
+                    return self.receiver_static_class(&Expression::new(member, expr.span), 0);
+                }
+                let member = matches!(array.kind, ExprKind::MemberAccess(_));
+                (member && !std::ptr::eq(array, expr))
+                    .then(|| self.receiver_static_class(array, 0))?
+            })
             .and_then(|t| self.class_through_typedefs(&t))
     }
 
