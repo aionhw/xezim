@@ -7172,6 +7172,16 @@ impl Simulator {
         {
             aname = Some(std::borrow::Cow::Owned(nm));
         }
+        // §8.9, §20.7: a multidimensional static array reached through a
+        // handle (`h.m`) has a store that `array_operand_name` does not name.
+        if aname.as_deref().is_none_or(|n| {
+            !self.has_fixed_array_dims(n) && self.coll_shape_of(n).is_none()
+        }) && let Some(nm) = self
+            .expr_assoc_name(arg)
+            .filter(|n| self.has_fixed_array_dims(n))
+        {
+            aname = Some(std::borrow::Cow::Owned(nm));
+        }
         aname
     }
 
