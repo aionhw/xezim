@@ -698,6 +698,17 @@ fn dpi_open_array_class_member_test() {
 }
 
 #[test]
+fn dpi_open_array_struct_member_test() {
+    // IEEE 1800-2023 §35.5.6.1, §7.2: an array member of a struct that a class
+    // property, an array element or a queue holds.
+    assert_dpi_pass(
+        "tests/dpi/open_array_struct_member_dpi.c",
+        "open_array_struct_member_dpi",
+        "tests/dpi/open_array_struct_member_dpi.sv",
+    );
+}
+
+#[test]
 fn dpi_open_array_unresolved_nonscalar_warns_once() {
     // Verify the 1-element fallback warns once per call site when a non-scalar
     // actual cannot be resolved, and does not warn for resolved arrays.

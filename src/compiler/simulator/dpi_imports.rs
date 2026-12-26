@@ -1112,6 +1112,10 @@ impl Simulator {
         if let Some((vals, shape)) = self.dpi_collect_pattern(e) {
             return (vals, shape, None);
         }
+        if let Some((elems, shape)) = self.dpi_array_elements(e) {
+            let vals = elems.iter().map(|x| self.eval_expr(x)).collect();
+            return (vals, shape, None);
+        }
         if !self.dpi_open_array_fallback_is_scalar(e) {
             let key = format!("dpi_open_array:{}:{}", e.span.start, e.span.end);
             if !self.warned_system_tasks.contains(&key) {
@@ -1127,6 +1131,66 @@ impl Simulator {
             }
         }
         (vec![self.eval_expr(e)], vec![(0, 0)], None)
+    }
+
+    /// §35.5.6.1, §7.2: the elements (row-major) and shape of an unpacked
+    /// array that has no storage name of its own: a member of a struct held in
+    /// a class property (`c.st.a`), in an array element or in a queue. Each
+    /// element is an expression, read and written as such.
+    fn dpi_array_elements(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(Vec<Expression>, Vec<(i64, i64)>)> {
+        const MAX: i64 = 1 << 24;
+        let (_, rank) = self.receiver_decl_type(e, 0)?;
+        if rank.is_element() {
+            return None;
+        }
+        let mut shape = Vec::new();
+        let mut elems = vec![e.clone()];
+        // A dimension of a queue or dynamic array is asked of the array itself.
+        while let Some(first) = elems.first().cloned() {
+            let (_, rank) = self.receiver_decl_type(&first, 0)?;
+            if rank.is_element() {
+                break;
+            }
+            let left = self.dpi_dimension_bound("$left", &first)?;
+            let right = self.dpi_dimension_bound("$right", &first)?;
+            let (lo, hi) = (left.min(right), left.max(right));
+            if hi - lo >= MAX || shape.len() >= 8 {
+                return None;
+            }
+            let empty = left == 0 && right == -1;
+            shape.push((left, right));
+            if empty {
+                elems.clear();
+                break;
+            }
+            elems = elems
+                .iter()
+                .flat_map(|base| {
+                    (lo..=hi).map(move |i| {
+                        let mut index = Value::from_u64(i as u64, 64);
+                        index.is_signed = true;
+                        let index = Self::literal_of(&index, base.span);
+                        Expression::new(
+                            ExprKind::Index {
+                                expr: Box::new(base.clone()),
+                                index: Box::new(index),
+                            },
+                            base.span,
+                        )
+                    })
+                })
+                .collect();
+        }
+        Some((elems, shape))
+    }
+
+    /// `$left` or `$right` (`query`) of array `e`.
+    fn dpi_dimension_bound(&mut self, query: &str, e: &Expression) -> Option<i64> {
+        let call = SystemCallData { name: query.to_string(), args: vec![e.clone()] };
+        self.eval_expr(&Expression::new(ExprKind::SystemCall(Box::new(call)), e.span)).to_i64()
     }
 
     /// The elements (row-major) and shape of a positional assignment
@@ -1342,6 +1406,13 @@ impl Simulator {
                 }
                 return;
             }
+        }
+        if let Some((elems, _)) = self.dpi_array_elements(expr) {
+            for (elem, v) in elems.iter().zip(data) {
+                let v = if v.is_real { v.clone() } else { v.resize(self.infer_lhs_width(elem)) };
+                self.assign_value(elem, &v);
+            }
+            return;
         }
         if let Some(v0) = data.first() {
             let w = self.infer_lhs_width(expr);
