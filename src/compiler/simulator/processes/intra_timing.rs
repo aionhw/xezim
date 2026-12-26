@@ -460,6 +460,13 @@ impl Simulator {
         rhs: &Expression,
         span: crate::ast::Span,
     ) -> PendingIntraRhs {
+        // §25.9: the interface instance the right-hand side names now.
+        if let Some(bound) = self.capture_vif_rhs(lvalue, rhs) {
+            return PendingIntraRhs::Expr {
+                expr: Self::bound_iface_expr(bound.as_deref(), span),
+                release: None,
+            };
+        }
         // §9.4.5: capture a computed receiver once before the array
         // probes. Leaf lookup can then use the held handle after the call.
         let rhs = Self::unparen(rhs);
@@ -609,6 +616,7 @@ impl Simulator {
                                         .as_deref()
                                         .and_then(|c| c.root_frame.clone()),
                                     local_rename: None,
+                                    virtual_iface: None,
                                 })),
                             },
                             0,

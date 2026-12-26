@@ -3028,6 +3028,34 @@ impl Simulator {
             }
             return;
         }
+        // §25.9: a virtual interface is bound in the NBA region to the
+        // instance that the right-hand side names now.
+        let bound = match self.capture_vif_rhs(lvalue, rvalue) {
+            Some(inst) => Some(vec![(lvalue.clone(), inst)]),
+            None => self.capture_vif_array(lvalue, rvalue, 1),
+        };
+        if let Some(bound) = bound {
+            let d = intra_d.unwrap_or_else(|| delay.map_or(0, |e| self.eval_delay_ticks(e)));
+            for (target, inst) in bound {
+                let entry = NbaEntry {
+                    value: Value::zero(1),
+                    resolved_id: None,
+                    slow: Some(Box::new(NbaSlow {
+                        elements: None,
+                        lhs: Some(self.freeze_lvalue_indices(&target)),
+                        static_key: None,
+                        static_slice: None,
+                        this_handle: self.this_stack.last().copied().flatten(),
+                        class_context: self.class_context_stack.last().cloned().flatten(),
+                        root_frame: self.nba_root_frame(lvalue),
+                        local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                        virtual_iface: Some(inst),
+                    })),
+                };
+                self.enqueue_context_nba(entry, d);
+            }
+            return;
+        }
         // §10.9 / §10.4.2: read every value before posting the writes.
         // Use the ordinary NBA path so ordering and lvalue capture match
         // individual assignments.
@@ -3083,6 +3111,7 @@ impl Simulator {
                         class_context: self.class_context_stack.last().cloned().flatten(),
                         root_frame,
                         local_rename,
+                        virtual_iface: None,
                     })),
                 },
                 d,
@@ -3455,6 +3484,7 @@ impl Simulator {
                         class_context: None,
                         root_frame: self.nba_root_frame(lvalue),
                         local_rename: None,
+                        virtual_iface: None,
                     })),
                 },
                 d,
@@ -3510,6 +3540,7 @@ impl Simulator {
                         class_context,
                         root_frame: self.nba_root_frame(lvalue),
                         local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                        virtual_iface: None,
                     })),
                 });
             }
@@ -3546,6 +3577,7 @@ impl Simulator {
                         class_context,
                         root_frame: self.nba_root_frame(lvalue),
                         local_rename: self.nba_local_rename_for_lvalue(lvalue),
+                        virtual_iface: None,
                     })),
                 },
                 d,

@@ -5089,6 +5089,7 @@ impl Simulator {
                     this_handle: None,
                     class_context: None,
                     local_rename: None,
+                    virtual_iface: None,
                 })),
             },
             delay,
@@ -5797,7 +5798,17 @@ impl Simulator {
             } else {
                 entry.value
             };
-            if let Some(elements) = slow.elements {
+            if let Some(bound) = slow.virtual_iface {
+                let rhs = Self::bound_iface_expr(bound.as_deref(), lhs.span);
+                let stmt = Statement::new(
+                    StatementKind::BlockingAssign {
+                        lvalue: lhs.clone(),
+                        rvalue: rhs.clone(),
+                    },
+                    lhs.span,
+                );
+                self.exec_stmt_blocking_assign(&stmt, &lhs, &rhs);
+            } else if let Some(elements) = slow.elements {
                 let rhs = self.saved_array_pattern(elements, lhs.span);
                 let stmt = Statement::new(StatementKind::BlockingAssign {
                     lvalue: lhs.clone(), rvalue: rhs.clone(),
