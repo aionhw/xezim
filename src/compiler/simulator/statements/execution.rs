@@ -3251,7 +3251,11 @@ impl Simulator {
             }
         }
         let cb_base_flat;
-        if let Some(f) = Self::member_chain_as_flat_ident(cb_base) {
+        // §14.3, §27.6: the block of an element of an instance array or of a
+        // generate loop (`i[1].cb.o`) is named through the scope's index.
+        if let Some(f) = Self::member_chain_as_flat_ident(cb_base)
+            .or_else(|| self.clocking_indexed_term_as_ident(cb_base))
+        {
             cb_base_flat = f;
             cb_base = &cb_base_flat;
         }
@@ -3374,15 +3378,9 @@ impl Simulator {
                         ));
                         return;
                     }
-                    let skew = self
-                        .clocking_sig_out_skew
-                        .get(&cb)
-                        .and_then(|m| m.get(raw_sig).or_else(|| m.get(&net)))
-                        .copied()
-                        .or_else(|| self.clocking_out_skew.get(&cb).copied())
-                        .unwrap_or(0);
+                    let skew = self.clocking_drive_skew(&cb, raw_sig);
                     if self.clocking_last_edge.get(&cb).copied() == Some(self.time) {
-                        if let Some((edge, d)) = self.clocking_drive_edge(&cb, raw_sig, &net) {
+                        if let Some((edge, d)) = self.clocking_drive_edge(&cb, raw_sig) {
                             self.clocking_edge_out_pending
                                 .entry(cb)
                                 .or_default()
