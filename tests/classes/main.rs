@@ -551,6 +551,7 @@ mod struct_class_prop_patterns;
 mod class_in_module_instance;
 mod static_task_bare_call;
 mod static_class_event;
+mod interface_member_results;
 mod static_new_initializer_once;
 mod static_actual_caller_spec;
 mod member_shadows_package_var;
