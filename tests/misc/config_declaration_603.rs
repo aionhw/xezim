@@ -1,5 +1,6 @@
-//! IEEE 1800-2017 §33.4: a configuration declaration is read and set aside
-//! (xezim takes its tops from `-s` and maps no libraries), with a warning.
+//! IEEE 1800-2017 §33.4: a configuration declaration that `-s` does not name
+//! is read and set aside, with a warning (tests/hierarchy/config_declarations.rs
+//! covers `-s cfg`).
 //! It was a stream of "unexpected token" errors (#603, reported by
 //! amal-khailtash).
 use xezim::simulate;

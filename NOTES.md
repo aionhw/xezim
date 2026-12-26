@@ -83,6 +83,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A drive takes the output skew of its own clocking block in an instance, in
   a generate block and beside a block of the same name in another scope
   (§14.4). It landed at the clocking event with no skew.
+- `-s cfg` naming a configuration elaborates its design with its instance,
+  cell and nested-configuration bindings and its parameter values (§33.4).
+  Every source file is in the library `work`; library maps are not read.
+  The configuration was set aside, and `-s cfg` failed.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
