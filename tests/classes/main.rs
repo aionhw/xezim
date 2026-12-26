@@ -973,3 +973,4 @@ mod class_typedef_cast;
 mod static_callee_same_type_param;
 mod type_param_return_width;
 mod queue_element_semantics;
+mod static_type_param_new;

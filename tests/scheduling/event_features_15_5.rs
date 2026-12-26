@@ -141,3 +141,46 @@ endmodule
 "#);
     assert!(out.iter().any(|m| m == "ARR=1 Q=1"), "output: {:?}", out);
 }
+
+/// §15.5.4 (#2817): a wait and its triggers name the same instance.
+#[test]
+fn wait_order_instance_and_hierarchical_names() {
+    let out = run(r#"
+module child;
+  event a, b;
+  int seen;
+  initial begin #1; wait_order(a, b) seen = 1; else seen = 2; end
+endmodule
+module top;
+  child x(), y();
+  int seq;
+  initial wait_order(x.a, y.b) seq = 1; else seq = 2;
+  initial begin
+    #2 -> x.a;
+    #1 -> y.b;
+    #1 -> x.b;
+    #1 -> y.a;
+    #1 $display("%0d %0d %0d", x.seen, y.seen, seq);
+  end
+endmodule
+"#);
+    assert_eq!(out, ["1 2 1"]);
+}
+
+/// §15.5.4: an earlier event may repeat, but a later one must not arrive early.
+#[test]
+fn wait_order_distinguishes_same_slot_triggers() {
+    let out = run(r#"
+module top;
+  event a, b, c, d;
+  int x, y;
+  initial wait_order(a, b) x = 1; else x = 2;
+  initial wait_order(c, d) y = 1; else y = 2;
+  initial begin
+    #2 ->a; ->a; ->b; ->d; ->c;
+    #1 $display("%0d %0d", x, y);
+  end
+endmodule
+"#);
+    assert_eq!(out, ["1 2"]);
+}
