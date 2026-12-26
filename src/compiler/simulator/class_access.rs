@@ -1430,8 +1430,6 @@ impl Simulator {
                 loop {
                     let scoped = format!("{}.{}", scope, raw);
                     if self.signal_name_to_id.contains_key(scoped.as_str()) {
-                        let parent = parent_of(&scoped).to_string();
-                        *self.name_resolve_hint.borrow_mut() = Some(parent);
                         return scoped;
                     }
                     match scope.rsplit_once('.') {
@@ -1443,10 +1441,6 @@ impl Simulator {
         }
         // Exact dotted name match first.
         if self.signal_name_to_id.contains_key(raw.as_str()) {
-            if raw.contains('.') {
-                let parent = parent_of(&raw).to_string();
-                *self.name_resolve_hint.borrow_mut() = Some(parent);
-            }
             return raw;
         }
         // Fast paths to avoid the O(N) suffix scan below. Critical for tight
@@ -1473,10 +1467,6 @@ impl Simulator {
                 || this.module.var_decl_types.contains_key(name)
         };
         if check_known_or_signal(&raw, self) {
-            if raw.contains('.') {
-                let parent = parent_of(&raw).to_string();
-                *self.name_resolve_hint.borrow_mut() = Some(parent);
-            }
             return raw;
         }
         if let Some((head, rest)) = raw.split_once('.') {
@@ -1490,12 +1480,7 @@ impl Simulator {
                     // §23.6: `top.u.s.m` names member `m` of `u.s`.
                     || (head == self.module.name && self.packed_leaf_of_hier(rest).is_some()))
             {
-                let out = rest.to_string();
-                if out.contains('.') {
-                    let parent = parent_of(&out).to_string();
-                    *self.name_resolve_hint.borrow_mut() = Some(parent);
-                }
-                return out;
+                return rest.to_string();
             }
         }
         let leaf = hier
@@ -1578,8 +1563,6 @@ impl Simulator {
                     }
                 }
                 if let Some(k) = best {
-                    let parent = parent_of(k).to_string();
-                    *self.name_resolve_hint.borrow_mut() = Some(parent);
                     return k.to_string();
                 }
             }
@@ -1703,8 +1686,6 @@ impl Simulator {
                     }
                 }
                 if let Some(k) = best {
-                    let parent = parent_of(k).to_string();
-                    *self.name_resolve_hint.borrow_mut() = Some(parent);
                     return k.to_string();
                 }
             }
@@ -1781,8 +1762,6 @@ impl Simulator {
                             format!("{}.{}", p, rest)
                         };
                         if exists(&full, self) {
-                            let parent = parent_of(&full).to_string();
-                            *self.name_resolve_hint.borrow_mut() = Some(parent);
                             return full;
                         }
                     }
@@ -1795,8 +1774,6 @@ impl Simulator {
                     if self.instance_by_path(&inst).is_some() {
                         let full = format!("{}.{}", inst, rest);
                         if exists(&full, self) {
-                            let parent = parent_of(&full).to_string();
-                            *self.name_resolve_hint.borrow_mut() = Some(parent);
                             return full;
                         }
                     }
