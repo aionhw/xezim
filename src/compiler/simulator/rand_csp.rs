@@ -233,6 +233,8 @@ struct Lin {
 
 /// Coefficients stay far below i128 overflow for 64-bit domains.
 const COEF_MAX: i128 = 1 << 40;
+/// Signed dividends one relation is split on (`csp_dividend_split`).
+const DIVIDEND_SPLIT_MAX: usize = 2;
 const KONST_MAX: i128 = 1 << 100;
 
 impl Lin {
@@ -753,6 +755,11 @@ struct LinCx<'a> {
     soft_node_indices: &'a [usize],
     base: usize,
     allow_affine_products: bool,
+    /// See `dividend_is_neg`.
+    dividend_neg: Vec<(Lin, bool)>,
+    split_on: Option<Lin>,
+    /// The quotients made under a sign assumed for their dividend.
+    assumed: Vec<Assumed>,
     /// The next free variable number.
     next: usize,
     carries: Vec<Carry>,
@@ -773,6 +780,9 @@ impl<'a> LinCx<'a> {
             soft_node_indices: &csp.soft_node_indices,
             base: csp.vars.len(),
             allow_affine_products: false,
+            dividend_neg: Vec::new(),
+            split_on: None,
+            assumed: Vec::new(),
             next: csp.vars.len(),
             carries: Vec::new(),
             prods: Vec::new(),
@@ -852,11 +862,12 @@ impl<'a> LinCx<'a> {
         Some(sv)
     }
 
-    /// §11.4.3: unsigned division is acc = divisor*q + r, 0 <= r < divisor.
+    /// §11.4.3: division that rounds toward minus infinity is
+    /// acc = divisor*q + r, 0 <= r < divisor, for either sign of acc.
     /// Reuse the carry pair so both quotient and remainder propagate.
     fn quotient(&mut self, acc: &Lin, divisor: i128) -> Option<(usize, usize)> {
         let (lo, hi) = self.range(acc)?;
-        if lo < 0 || divisor <= 0 || divisor > COEF_MAX {
+        if divisor <= 0 || divisor > COEF_MAX {
             return None;
         }
         if let Some(c) = self
@@ -872,12 +883,32 @@ impl<'a> LinCx<'a> {
             acc: acc.clone(),
             w: 64,
             s: false,
-            k: (lo / divisor, hi / divisor),
+            k: (floor_div(lo, divisor), floor_div(hi, divisor)),
             modulus: divisor,
             remainder: (0, divisor - 1),
             sv,
         });
         Some((sv + 1, sv))
+    }
+
+    /// §11.4.3: signed division truncates toward zero, so the quotient and
+    /// the remainder of a negative dividend are those of its negation,
+    /// negated. Whether the dividend `acc` is negative: by its range, or by
+    /// the arm of the split that is being translated (`Env::dividend_neg`).
+    /// None leaves `acc` in `split_on`, for `csp_rel` to split on.
+    fn dividend_is_neg(&mut self, acc: &Lin) -> Option<bool> {
+        let (lo, hi) = self.range(acc)?;
+        if lo >= 0 {
+            return Some(false);
+        }
+        if hi <= 0 {
+            return Some(true);
+        }
+        let known = self.dividend_neg.iter().find(|(l, _)| l == acc);
+        if known.is_none() {
+            self.split_on = Some(acc.clone());
+        }
+        known.map(|(_, neg)| *neg)
     }
 
     /// Bounds established by earlier unconditional single-variable constraints.
@@ -1029,6 +1060,9 @@ struct Env {
     guards: Vec<Node>,
     /// `Some(false)` under a disjunct or soft item the solver may skip.
     mask_note: Option<bool>,
+    /// The signs assumed for the dividends of signed divisions, in one arm of
+    /// the split that `csp_rel` makes on them: true for a negative one.
+    dividend_neg: Vec<(Lin, bool)>,
 }
 
 impl Env {
@@ -1061,8 +1095,8 @@ enum Ae {
     Sub(Box<Ae>, Box<Ae>),
     Mul(Box<Ae>, Box<Ae>),
     Shl(Box<Ae>, u64),
-    /// Constant unsigned divisor, result selects quotient (false) or remainder.
-    Quot(Box<Ae>, Value, bool),
+    /// Division by a constant (§11.4.3, §11.4.10).
+    Quot(Box<Ae>, Value, QuotPart),
     /// Array reduction accumulated at its own `(w, s)` (§7.12.3).
     Sum {
         terms: Vec<Ae>,
@@ -1078,6 +1112,40 @@ enum Ae {
         w: u32,
         s: bool,
     },
+}
+
+impl Ae {
+    /// Whether the value is computed from a quotient or remainder that
+    /// truncates toward zero.
+    fn divides(&self) -> bool {
+        match self {
+            Ae::Quot(l, _, part) => *part != QuotPart::Floor || l.divides(),
+            Ae::Neg(x) | Ae::Shl(x, _) => x.divides(),
+            Ae::Add(l, r) | Ae::Sub(l, r) | Ae::Mul(l, r) => l.divides() || r.divides(),
+            _ => false,
+        }
+    }
+}
+
+/// `acc = divisor*q + r` with `acc` not negative, in the arm of a split that
+/// assumes so (`LinCx::dividend_is_neg`).
+struct Assumed {
+    acc: Lin,
+    divisor: i128,
+    q: usize,
+    r: usize,
+}
+
+/// What a division by a constant gives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QuotPart {
+    /// `/`, which truncates toward zero.
+    Quotient,
+    /// `%`, which takes the sign of the dividend.
+    Remainder,
+    /// `>>> k`: division by `2**k` that rounds toward minus infinity. The
+    /// width is the shifted operand's own.
+    Floor,
 }
 
 /// Search state: current domains plus an undo trail.
