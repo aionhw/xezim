@@ -113,6 +113,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§6.19, §8.23).
 - What reads a net that nothing drives takes its undriven value when a force
   of the net is released. It kept the forced value (§6.6.1, §10.6.2).
+- An event control on an expression of class properties (`@(c.p + c.q[1])`,
+  `@(c.b[2])`), on an edge of a virtual interface expression in parentheses,
+  or, in a task, on an expression of signals of an instance wakes
+  (§9.4.2, §25.9). It never did.
 - A store of one element into a packed local of a compiled function
   (`t[k] = v` on `logic [3:0][3:0][7:0] t`) writes that element only. A
   signed value was widened with its sign and filled the elements above, and

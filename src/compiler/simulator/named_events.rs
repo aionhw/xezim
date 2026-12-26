@@ -1068,12 +1068,24 @@ impl Simulator {
         }
     }
 
+    /// `event_reads_class_state` of an expression that is no reference to an
+    /// event, whose trigger is waited for and not its value (§15.5.2).
+    fn event_reads_class_value(&mut self, expr: &Expression) -> bool {
+        let leaf = match &expr.kind {
+            ExprKind::MemberAccess(m) => Some(m.member.name.as_str()),
+            ExprKind::Ident(h) => h.path.last().map(|s| s.name.name.as_str()),
+            _ => None,
+        };
+        if self.event_is_class_scoped_static(expr) {
+            return self.static_class_event_key(expr).is_none();
+        }
+        !leaf.is_some_and(|n| n == "triggered" || self.class_event_names().contains(n))
+            && self.event_reads_class_state(expr)
+    }
+
     fn class_prop_value_change_expr(&mut self, event: &EventControl) -> Option<Expression> {
         let expr = Self::event_control_single_expr(event)?;
-        if !self.expr_has_non_event_prop(&expr)
-            && !(self.event_is_class_scoped_static(&expr)
-                && self.static_class_event_key(&expr).is_none())
-        {
+        if !self.expr_has_non_event_prop(&expr) && !self.event_reads_class_value(&expr) {
             return None;
         }
         Some(expr)
@@ -1277,7 +1289,7 @@ impl Simulator {
         {
             return false;
         }
-        if self.selected_receiver_value_property(e) {
+        if self.selected_receiver_value_property(e) || self.event_reads_class_value(e) {
             return true;
         }
         if let Some((h, f)) = self.expr_handle_prop_any(e) {
