@@ -476,6 +476,16 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§8.25, §13.5.1, §13.5.2). These methods ran on the interpreter; a UVM
   mixed-signal testbench that writes a struct through an analysis port on
   every boundary crossing runs in 5% fewer instructions.
+- Compile a class method that reads members of an unpacked-struct input
+  formal (`t.kind`, `t.v`, `t.inner.a`), whether the formal is declared as
+  the struct (a scoreboard's `write(xact_t t)`) or is a type parameter
+  bound to it. Each member the body names is a register seeded from the
+  frame entry the argument binder fills, so a write to it stays in the
+  callee (§7.2, §13.5.1, §13.5.2). A member that is an unpacked array, a
+  dynamic member, an enum, a class handle or a packed struct, and a body
+  that both reads members and passes the formal whole, keep the
+  interpreter. The UVM mixed-signal testbench above runs in 16%
+  fewer instructions.
 - Compile module subroutines that do real arithmetic. A task whose locals
   include a two-dimensional array (`real m [0:2][0:1]`) or that stores into a
   2-D module array at run-time indices (`m[i][j] = v`) now inlines into the

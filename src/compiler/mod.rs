@@ -19,6 +19,7 @@ pub(crate) mod packed_assignment_pattern_plan;
 pub mod prof_sampler;
 pub(crate) mod scoped_arrays;
 pub mod simulator;
+pub(crate) mod struct_formal_leaves;
 pub(crate) mod struct_layout;
 pub(crate) mod struct_sra;
 pub(crate) mod temp_build_dir;

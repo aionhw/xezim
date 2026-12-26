@@ -342,6 +342,43 @@ impl<'a> BytecodeCompiler<'a> {
                 }
             }
         }
+        // §7.2, §13.5.1, §13.5.2: each leaf of a struct frame formal the
+        // body reads is a register local, laid out right after the formals
+        // (the runtime seeds `this_reg + 1 + formals.len() + j` from the
+        // frame entry of leaf `j`'s key) and typed like a formal of the
+        // member's type. A string leaf is bound unresized like a string
+        // formal and takes the string-formal guards. Writes stay in the
+        // register: an input formal is the callee's own copy.
+        let mut leaf_layout_ok = true;
+        let leaf_base = this_reg as usize + 1 + formals.len();
+        for (j, (key, kind)) in std::mem::take(&mut self.method_frame_leaves)
+            .into_iter()
+            .enumerate()
+        {
+            let r = self.alloc_reg();
+            let name = crate::compiler::struct_formal_leaves::leaf_local_name(&key);
+            if r as usize != leaf_base + j || self.local_var_regs.contains_key(&name) {
+                self.bail("frame_leaf_layout");
+                leaf_layout_ok = false;
+            }
+            let w = match kind {
+                LocalKind::Int { width, .. } => width,
+                _ => 0,
+            };
+            self.local_var_regs.insert(name.clone(), (r, w));
+            self.local_kinds.insert(r, kind);
+            match kind {
+                LocalKind::Real => {
+                    self.local_var_is_real.insert(name);
+                }
+                LocalKind::Str => {
+                    self.local_var_is_string.insert(name.clone());
+                    self.string_formal_names.insert(name);
+                }
+                _ => {}
+            }
+            self.method_frame_leaves.push((key, kind));
+        }
         // Step 6: class-typed LOCAL declarations the simulator pre-identified
         // (the compiler cannot see the class table). Stash the names so the
         // VarDecl arm treats them as handle locals.
@@ -496,8 +533,8 @@ impl<'a> BytecodeCompiler<'a> {
         // Compile every body statement. One the compiler cannot lower runs
         // as a statement fallback where it can carry what it touches;
         // anything else fails the whole body.
-        let mut ok = true;
-        for stmt in body {
+        let mut ok = leaf_layout_ok;
+        for stmt in body.iter().take_while(|_| leaf_layout_ok) {
             if matches!(
                 stmt.kind,
                 StatementKind::VarDecl { .. } | StatementKind::ParamDecl { .. }

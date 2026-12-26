@@ -354,7 +354,9 @@ thread_local! {}
 // 3276: class handle assignments ignore widths from outer frames (§23.9).
 // 5453: an input formal of a type parameter bound to an unpacked struct compiles when the body only
 // passes it whole to method calls, which bind it by name from the frame (§13.5.2, `frame_args`).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5453;
+// 5f52: a method reading members of an unpacked-struct input formal (declared, or a type parameter
+// bound to one) compiles, each read leaf a register seeded from the frame (§13.5.2, `frame_leaves`).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f52;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
