@@ -1385,8 +1385,8 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Paren(inner) => self.compile_expr_typed(inner, ctx_width, unsigned_context),
             ExprKind::Index { expr, index } => {
                 if self.method_mode && self.member_coll_elem_width(expr) == Some(0) {
-                    // Sizing comparisons and concatenations needs the actual specialization.
-                    self.bail("specialized_collection_element");
+                    // Keep opaque and specialization-dependent values out of integral sizing.
+                    self.bail("unresolved_collection_element_width");
                     return None;
                 }
                 // A register-bound formal shadows every other reading of

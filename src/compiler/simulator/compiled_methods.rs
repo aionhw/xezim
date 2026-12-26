@@ -3661,8 +3661,12 @@ impl Simulator {
                                 };
                                 let type_param = matches!(dt, DataType::TypeReference { name, .. }
                                     if !name.has_scope() && cd.type_param_names.contains(&name.name.name));
-                                if type_param {
-                                    // §8.25: the shared plan cannot assume the default T.
+                                // §8.25, §6.14: neither a specialization-dependent
+                                // element nor an opaque handle can be sized as a bit.
+                                if type_param || matches!(self.resolve_dt_ref(dt),
+                                    DataType::Simple { kind: crate::ast::types::SimpleType::Chandle, .. }
+                                    | DataType::Interface { .. })
+                                {
                                     colls.elem_widths.insert(m.clone(), 0);
                                     continue;
                                 }

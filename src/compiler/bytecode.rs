@@ -179,7 +179,7 @@ pub(crate) struct ClassColls {
     /// Collections of integral elements, by the elements' declared sign.
     pub signed_elems: HashSet<String>,
     pub unsigned_elems: HashSet<String>,
-    /// Declared integral element width, or zero for a specialization-dependent type.
+    /// Declared integral element width, or zero for reads requiring the interpreter.
     pub elem_widths: HashMap<String, u32>,
 }
 
