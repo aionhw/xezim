@@ -1,6 +1,6 @@
 //! IEEE 1800-2023 clause 11: operators and expressions.
 
-use crate::harness::{Order, check, check_error, t_lines};
+use crate::harness::{Order, check, check_error, check_no_error, t_lines};
 
 // §11.4.8 / §11.8.1: signed bitwise results keep `is_signed` (both operands
 // signed) and sign-extend a narrower signed operand. Exercises the 4-state
@@ -485,6 +485,95 @@ endmodule
         "top",
         Order::Exact,
         &["T|small=4b large=d2 unpack=4b"],
+        &[],
+    );
+}
+
+/// §11.4.14: `slice_size ::= simple_type | constant_expression` — a type
+/// slice size slices at the number of bits in that type, and only a zero
+/// or negative constant expression is an error. The vector types
+/// (`bit`/`logic`/`reg`, with packed dimensions), a typedef name, a
+/// package-scoped typedef, and a class type parameter were evaluated as
+/// the value 0, so each reported "Zero or negative slice size is not
+/// allowed" and clamped to a 1-bit slice (the shape UVM's
+/// `{<<bit{__array}}` pack/unpack macros expand to, one spurious error
+/// per `uvm_field_int` field). A local variable shadowing the typedef
+/// name keeps its value meaning (§23.8).
+#[test]
+fn c11_4_14_stream_slice_size_simple_type() {
+    check_no_error(
+        "stream_slice_size_simple_type",
+        r#"
+package p;
+  typedef bit [3:0] nib_t;
+  localparam int N = 2;
+endpackage
+class C #(parameter int W = 4, parameter type T = bit [3:0]);
+  bit [15:0] x = 16'hABCD;
+  function bit [15:0] f1(); return {<<bit[W-1:0]{x}}; endfunction
+  function bit [15:0] f2(); return {<<T{x}}; endfunction
+endclass
+class D #(parameter int M = 2);
+  bit [15:0] x = 16'hABCD;
+  function bit [15:0] f(); return {<<M{x}}; endfunction
+endclass
+class SC;
+  static const int N = 2;
+  static function bit [15:0] f(bit [15:0] x); return {<<N{x}}; endfunction
+endclass
+class Base; typedef bit [3:0] T; endclass
+class E extends Base;
+  bit [15:0] x = 16'hABCD;
+  function bit [15:0] f(); return {<<T{x}}; endfunction
+endclass
+class obj; typedef bit [3:0] N; endclass
+class Dd; static const int N = 2; endclass
+module top;
+  typedef bit [3:0] nib_t;
+  typedef bit [3:0] N;
+  typedef bit [3:0] M;
+  typedef enum bit [1:0] {EA, EB, EC} e_t;
+  bit [15:0] T;
+  bit [7:0] v = 8'hA5, w;
+  bit arr[];
+  bit [15:0] x = 16'hABCD, y, z, q, e, l;
+  function automatic bit [15:0] shadow();
+    int nib_t;
+    nib_t = 2;
+    return {<<nib_t{x}};
+  endfunction
+  function automatic bit [15:0] shadow_outer();
+    int nib_t;
+    nib_t = 2;
+    begin
+      return {<<nib_t{x}};
+    end
+  endfunction
+  initial begin
+    C c = new;
+    D d = new;
+    E e2 = new;
+    Dd obj = new;
+    {<<bit{arr}} = v;
+    w = {<<bit{arr}};
+    y = {<<nib_t{x}};
+    z = {<<bit[3:0]{x}};
+    q = {<<p::nib_t{x}};
+    e = {<<e_t{x}};
+    l = {<<logic{x}};
+    begin : unrelated
+      static int nib_t = 2;
+    end
+    $display("T|arr=%0d w=%h y=%h z=%h q=%h e=%h l=%h f1=%h f2=%h shadow=%h outer=%h qv=%h cv=%h sc=%h inh=%h mem=%h sctp=%h st=%h",
+      arr.size(), w, y, z, q, e, l, c.f1(), c.f2(), shadow(), shadow_outer(),
+      {<<p::N{x}}, d.f(), SC::f(x), e2.f(), {<<obj.N{x}},
+      {<<C#(.T(bit[7:0]))::T{x}}, {<<nib_t{x}});
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &["T|arr=8 w=a5 y=dcba z=dcba q=dcba e=73ea l=b3d5 f1=dcba f2=dcba shadow=73ea outer=73ea qv=73ea cv=73ea sc=73ea inh=dcba mem=73ea sctp=cdab st=dcba"],
         &[],
     );
 }
