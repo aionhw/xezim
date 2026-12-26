@@ -4084,6 +4084,29 @@ impl Simulator {
         }
     }
 
+    /// §6.21, §16.9.3: the static variables of a block that `e`, the operand
+    /// of a procedural `$sampled`, reads. They are stored by name and have no
+    /// signal of their own.
+    pub(super) fn block_static_names(&self, e: &Expression, out: &mut Vec<String>) {
+        super::elaborate::for_each_sub_expr(e, &mut |x| {
+            if let ExprKind::Ident(h) = &x.kind {
+                let name = self.resolve_hier_name(h);
+                if self.signal_name_to_id.contains_key(name.as_ref()) {
+                    return;
+                }
+                if self.sig_get(&name).is_some() {
+                    out.push(name.into_owned());
+                } else if let Some((lo, hi, _)) = self.array_bounds_opt(&name) {
+                    out.extend(
+                        (lo..=hi)
+                            .map(|i| format!("{name}[{i}]"))
+                            .filter(|n| self.sig_get(n).is_some()),
+                    );
+                }
+            }
+        });
+    }
+
     /// LRM §16.5.1 — walk an SVA property body and collect the ids of every
     /// referenced signal (base ids of index/part-selects included). These are
     /// the signals whose Preponed slot-entry values must be sampled when the
@@ -4598,6 +4621,7 @@ impl Simulator {
                 *self.activation_scope.borrow_mut() = Some(scope);
                 let (mut ids, mut names) = (Vec::new(), Vec::new());
                 self.sva_all_cells_with_names(&e, &mut ids, &mut names);
+                self.block_static_names(&e, &mut names);
                 for name in names {
                     if let Some(v) = self.get_signal_value_by_name(&name) {
                         self.sva_preponed_names.insert(name, v);

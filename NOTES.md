@@ -19,6 +19,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Return the Preponed-region value from `$sampled` of a static variable
+  of a block or task in procedural code, not the current value
+  (§16.9.3, §6.21).
 - Class array writes ignore invalid indices and preserve dynamic array
   lengths. Unpacked structures support computed indices and wide associative
   keys (§7.4.5, §7.4.6, §7.8.4).

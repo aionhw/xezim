@@ -87,3 +87,37 @@ module top; p u(); endmodule
 "#);
     assert!(out.contains("program 9 7"), "{out}");
 }
+
+/// §6.21: a static variable of a block or a task keeps its value from one
+/// slot to the next, and has a Preponed value too, in each instance and for
+/// each element of a static array.
+#[test]
+fn sampled_of_a_static_variable_of_a_block() {
+    let out = text(
+        r#"
+module sub(input logic clk);
+  always @(posedge clk) begin static int n = 5; n = n + 1; $display("sub %0d %0d", $sampled(n), n); end
+endmodule
+module t;
+  logic clk = 0; always #5 clk = !clk;
+  sub s1(clk);
+  always @(posedge clk) begin : bk
+    static int n = 4; static logic [7:0] m[2] = '{1, 2};
+    n += 1; m[1] += 1;
+    $display("blk %0d %0d / %0d %0d", $sampled(n), n, $sampled(m[1]), m[1]);
+    $display("sum %0d", $sampled(n + 1));
+  end
+  task tk(); static int c = 2; c++; $display("task %0d %0d", $sampled(c), c); endtask
+  always @(posedge clk) begin begin static int z = 9; z++; $display("nest %0d %0d", $sampled(z), z); end tk(); end
+  initial begin static int q = 7; #5 q = 8; $display("init %0d %0d", $sampled(q), q); #1 $display("init %0d", $sampled(q)); end
+  initial #17 $finish;
+endmodule
+"#,
+    );
+    for want in [
+        "sub 5 6", "sub 6 7", "blk 4 5 / 2 3", "blk 5 6 / 3 4", "sum 5", "sum 6", "task 2 3",
+        "task 3 4", "nest 9 10", "nest 10 11", "init 7 8", "init 8",
+    ] {
+        assert!(out.lines().any(|l| l == want), "missing `{want}` in:\n{out}");
+    }
+}
