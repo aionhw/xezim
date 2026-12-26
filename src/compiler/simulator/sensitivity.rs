@@ -1518,7 +1518,19 @@ impl Simulator {
         };
         rev_indices.reverse();
         if module.dynamic_arrays.contains(&name) || module.queue_vars.contains(&name) {
-            return Some(vec![format!("{}.size", name)]);
+            // §9.2.2.2.1: for d[i][bit], track the unpacked element
+            // as well as resizing. A packed write dirties the element.
+            let mut cells = vec![format!("{name}.size")];
+            if let Some(&(lo, hi, _)) = module.arrays.get(&name) {
+                if let Some(i) = Self::constant_array_index(rev_indices[0], module) {
+                    if (lo..=hi).contains(&i) {
+                        cells.push(format!("{name}[{i}]"));
+                    }
+                } else {
+                    cells.extend((lo..=hi).map(|i| format!("{name}[{i}]")));
+                }
+            }
+            return Some(cells);
         }
         let shape: Vec<(i64, i64)> = if let Some(&(a, b, _)) = module.arrays_2d.get(&name) {
             vec![a, b]
@@ -2001,6 +2013,12 @@ impl Simulator {
                     let resizable = module.dynamic_arrays.contains(base)
                         || module.queue_vars.contains(base)
                         || module.associative_arrays.contains_key(base);
+                    // §7.9.3: exists() reads membership. Insertion and
+                    // deletion dirty the associative array's size proxy.
+                    if meth == "exists" && module.associative_arrays.contains_key(base) {
+                        reads.insert(format!("{base}.size"));
+                        return;
+                    }
                     if matches!(
                         meth,
                         "sum" | "product" | "min" | "max" | "and" | "or" | "xor" | "size" | "num"
