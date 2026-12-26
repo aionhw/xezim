@@ -71,6 +71,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - `$showvars` and toggle coverage leave out the nets elaboration adds to
   carry the delays of a net with several drivers (`u$drv0`), as waveform
   dumps and VPI scope listings do.
+- An event control through a virtual interface names the instance the
+  variable holds when the wait starts (§9.4.2, §25.9). A process that waits
+  in a loop kept the instance of its first wait after `vif` was assigned
+  again, and a pending `wait (vif.a)` did not look again.
+- Assigning an element of a module's array of virtual interfaces
+  (`x[1] = bus`) in a compiled process, or any virtual interface in an
+  `always` block with an edge, binds it (§25.10). The store copied a value
+  only, so `@(posedge x[1].a)` never returned.
 - Two `case` items with the same label: the first one is taken (§12.5). Where
   every arm assigns a constant to one variable, the last one was.
 - A `'1` label of a `case` has the width of the widest of the labels and the

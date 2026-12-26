@@ -6863,6 +6863,7 @@ impl Simulator {
             flat_task_frame_cache: HashMap::default(),
             class_task_frame_cache: HashMap::default(),
             forever_sens_cache: HashMap::default(),
+            vif_sens_cache: Default::default(),
             exec_cache_pids: HashSet::default(),
             constraint_cmp_unsigned: false,
             stall_iters: 0,

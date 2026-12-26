@@ -1896,12 +1896,16 @@ impl Simulator {
     pub(super) fn expr_touches_viface(&self, e: &Expression) -> bool {
         let mut names: HashSet<String> = HashSet::default();
         Self::collect_expr_reads(e, &self.module, &mut names);
+        // The variable is a leading part of the name: `v`, `u.v` in an
+        // instance, `v[1]` for an element of an array of them (§25.10).
         names.iter().any(|n| {
-            let base = n.split('.').next().unwrap_or(n);
-            self.module
-                .var_decl_types
-                .get(base)
-                .is_some_and(|dt| self.is_virtual_iface_type(dt))
+            let ends = n.match_indices(['.', '[']).map(|(i, _)| i);
+            ends.chain([n.len()]).any(|end| {
+                self.module
+                    .var_decl_types
+                    .get(&n[..end])
+                    .is_some_and(|dt| self.is_virtual_iface_type(dt))
+            })
         })
     }
 

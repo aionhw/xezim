@@ -332,6 +332,13 @@ impl Simulator {
             return terms.clone();
         }
         let slot = &mut f.waits[ix];
+        // §25.9: a term read through a virtual interface names whatever
+        // instance the variable holds now, which the process may change
+        // between two waits.
+        if self.event_follows_handles(&slot.0) {
+            let sens = self.event_to_sens(&slot.0);
+            return self.resolve_sens_ids(&sens);
+        }
         if slot.1.is_none() {
             slot.1 = Some(self.event_to_sens(&slot.0));
         }
