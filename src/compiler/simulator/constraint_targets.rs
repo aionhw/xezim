@@ -4,9 +4,6 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
-/// Cycle key, bit width, optional enum and fixed-array element.
-type CyclicTarget<'a> = (String, u32, Option<String>, Option<(&'a RandColl, i64)>);
-
 /// Result of picking a trial length for a dynamic array in `solve_array_sizes`.
 pub(super) enum PickedSize {
     Unconstrained,
@@ -238,6 +235,60 @@ impl Simulator {
         }
     }
 
+    /// Is `c` a collection of `randc` elements?
+    pub(super) fn randc_coll(c: &RandColl, randc: &HashSet<String>) -> bool {
+        randc.contains(c.nd_base.as_ref().map_or(&c.prop, |(base, _)| base))
+    }
+
+    /// Can `randc_joint_solve` take a set with collection `c`? A `randc` one
+    /// needs elements that exist before the solve, to hold each to its cycle.
+    pub(super) fn randc_coll_joins(
+        &self,
+        c: &RandColl,
+        randc: &HashSet<String>,
+        constraints: &[ClassConstraint],
+    ) -> bool {
+        !c.is_object_elem
+            && (!Self::randc_coll(c, randc)
+                || (c.member.is_none()
+                    && c.row_tail.is_none()
+                    && !c.nested
+                    && match c.kind {
+                        CollKind::Fixed => true,
+                        CollKind::Dyn => !Self::csp_size_solved(c, constraints),
+                        _ => false,
+                    }))
+    }
+
+    /// §18.4.2: the randc cycles of an object: one for each variable and one
+    /// for each element of an array, as its name, width and enum type.
+    pub(super) fn randc_cycles(
+        &self,
+        rand_props: &[(String, u32)],
+        rand_colls: &[RandColl],
+        randc_set: &HashSet<String>,
+        enum_prop_types: &HashMap<String, String>,
+        array_enums: &HashMap<String, String>,
+    ) -> Vec<(String, u32, Option<String>)> {
+        let is_array = |n: &String| {
+            rand_colls.iter().any(|c| c.nd_base.as_ref().map_or(&c.prop, |(base, _)| base) == n)
+        };
+        let mut cycles: Vec<(String, u32, Option<String>)> = rand_props
+            .iter()
+            .filter(|(n, _)| randc_set.contains(n) && !is_array(n))
+            .map(|(n, w)| (n.clone(), *w, enum_prop_types.get(n).cloned()))
+            .collect();
+        for c in rand_colls.iter().filter(|c| Self::randc_coll(c, randc_set)) {
+            let elems = match c.kind {
+                CollKind::Dyn => 0..=self.get_queue_size(&c.scoped) as i64 - 1,
+                _ => c.lo..=c.hi,
+            };
+            let enum_type = array_enums.get(&c.prop);
+            cycles.extend(elems.map(|i| (format!("{}[{i}]", c.prop), c.width, enum_type.cloned())));
+        }
+        cycles
+    }
+
     /// §18.4.2, §18.5.10: solve the `randc` variables of `handle` jointly
     /// with the rest of the set. The randc variables of a set that ties them
     /// to each other (`c == b; b < d;`) cannot be drawn one at a time from
@@ -257,27 +308,36 @@ impl Simulator {
         constraints: &[ClassConstraint],
         constraint_depth: &[usize],
         rand_props: &[(String, u32)],
-        randc: &[CyclicTarget<'_>],
         colls: &[RandColl],
+        randc: &[(String, u32, Option<String>)],
         signed_props: &HashSet<String>,
         enum_props: &HashMap<String, String>,
         array_enums: &HashMap<String, String>,
     ) -> bool {
         let span = crate::ast::Span::new(0, 0);
-        let lit = |v: u64| {
-            Expression::new(
+        let lit = |v: i64| {
+            let digits = Expression::new(
                 ExprKind::Number(Box::new(NumberLiteral::Integer {
                     size: None,
-                    signed: false,
+                    signed: true,
                     base: NumberBase::Decimal,
-                    value: v.to_string(),
+                    value: v.unsigned_abs().to_string(),
                     cached_val: crate::ast::cache::LiteralCache::new(None),
                 })),
+                span,
+            );
+            if v >= 0 {
+                return digits;
+            }
+            Expression::new(
+                ExprKind::Unary { op: UnaryOp::Minus, operand: Box::new(digits) },
                 span,
             )
         };
         let ident = |n: &str| {
-            Expression::new(
+            // An element is named `a[1]` or `m[0][1]`.
+            let (n, selects) = n.split_once('[').unwrap_or((n, ""));
+            let base = Expression::new(
                 ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
                     root: None,
                     module_scoped: false,
@@ -295,21 +355,37 @@ impl Simulator {
                     bound: crate::ast::binding::Bound::UNSET,
                 })),
                 span,
-            )
+            );
+            selects.split(['[', ']']).filter(|i| !i.is_empty()).fold(base, |base, i| {
+                let index = lit(i.parse().unwrap_or(0));
+                Expression::new(
+                    ExprKind::Index { expr: Box::new(base), index: Box::new(index) },
+                    span,
+                )
+            })
         };
+        let domains: Vec<Vec<u64>> = randc
+            .iter()
+            .map(|(n, w, et)| self.randc_domain(n, *w, et.as_deref(), None))
+            .collect();
+        if domains.iter().any(|d| d.is_empty()) {
+            return false;
+        }
         self.randc_rollback_all();
         let mut limits = Vec::new();
-        for (n, width, et, element) in randc {
-            let dom = self.randc_domain(n, *width, et.as_deref(), None);
-            if dom.is_empty() {
-                return false;
-            }
+        for ((n, w, _), dom) in randc.iter().zip(&domains) {
             let used = self.randc_used.get(&(handle, n.clone()));
-            let avail: Vec<u64> = dom
+            // §11.8.1: a signed variable compares by value, not by its bits.
+            let prop = n.split('[').next().unwrap_or(n);
+            let sign = (*w < 64 && self.class_prop_signed_of(handle, prop)).then(|| 1i64 << w >> 1);
+            let mut avail: Vec<i64> = dom
                 .iter()
                 .copied()
                 .filter(|v| used.is_none_or(|u| !u.contains(v)))
+                .map(|v| v as i64)
+                .map(|v| sign.filter(|s| v & s != 0).map_or(v, |s| v - 2 * s))
                 .collect();
+            avail.sort_unstable();
             // An exhausted cycle starts again with this draw.
             if avail.is_empty() || avail.len() == dom.len() {
                 continue;
@@ -332,10 +408,7 @@ impl Simulator {
                 i = j + 1;
             }
             limits.push(ConstraintItem::Inside {
-                expr: match element {
-                    Some((c, i)) => Self::append_index_expr(&ident(&c.prop), *i),
-                    None => ident(n),
-                },
+                expr: ident(n),
                 range,
                 is_dist: false,
                 dist_weights: Vec::new(),
@@ -345,12 +418,6 @@ impl Simulator {
         // Try all limits together first. If they conflict, rebuild a
         // feasible set one limit at a time so independent fields keep
         // their cycles. Each probe is rolled back before the next one.
-        // A probe also writes fixed-array cells outside the object's property map.
-        let saved_cells: Vec<_> = colls
-            .iter()
-            .flat_map(|c| self.coll_elem_keys(c))
-            .filter_map(|k| self.read_coll_elem(&k).map(|v| (k, v)))
-            .collect();
         let mut items = limits.clone();
         for pass in 0..=limits.len() + 1 {
             let probe = (1..=limits.len()).contains(&pass);
@@ -376,6 +443,12 @@ impl Simulator {
                 .get(handle)
                 .and_then(|o| o.as_ref())
                 .map(|i| i.snapshot_props());
+            let elems: Vec<(String, Option<Value>)> = randc
+                .iter()
+                .filter(|(n, _, _)| n.ends_with(']'))
+                .map(|(n, _, _)| format!("{handle}#{n}"))
+                .map(|key| (key.clone(), self.read_coll_elem(&key)))
+                .collect();
             let out = self.rand_csp_solve(
                 handle,
                 &cons,
@@ -390,17 +463,14 @@ impl Simulator {
             );
             let sat = matches!(out, rand_csp::CspOutcome::Sat);
             if sat && !probe && !self.randomize_budget_exhausted {
-                for (n, w, _, element) in randc {
-                    let value = match element {
-                        Some((c, i)) => self.read_coll_elem(&c.elem_key(i)),
-                        None => self
-                            .heap
-                            .get(handle)
-                            .and_then(|o| o.as_ref())
-                            .and_then(|i| i.read_prop(n))
-                            .map(|v| v.clone()),
+                for (n, w, _) in randc {
+                    let v = if n.ends_with(']') {
+                        self.read_coll_elem(&format!("{handle}#{n}"))
+                    } else {
+                        let object = self.heap.get(handle).and_then(|o| o.as_ref());
+                        object.and_then(|i| i.read_prop(n)).cloned()
                     };
-                    let Some(v) = value.and_then(|v| v.resize(*w).to_u64()) else {
+                    let Some(v) = v.and_then(|v| v.resize(*w).to_u64()) else {
                         continue;
                     };
                     let key = (handle, n.clone());
@@ -415,11 +485,13 @@ impl Simulator {
                 }
                 return true;
             }
-            for (key, value) in &saved_cells {
-                self.write_coll_elem(key, value.clone());
-            }
             if let (Some(p), Some(Some(inst))) = (saved.as_ref(), self.heap.get_mut(handle)) {
                 inst.restore_props(p);
+            }
+            for (key, v) in elems {
+                if let Some(v) = v {
+                    self.write_coll_elem(&key, v);
+                }
             }
             if self.randomize_budget_exhausted || matches!(out, rand_csp::CspOutcome::NotApplicable) {
                 return false;
