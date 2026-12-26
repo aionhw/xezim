@@ -364,26 +364,24 @@ impl Simulator {
                 )
             })
         };
-        let domains: Vec<Vec<u64>> = randc
-            .iter()
-            .map(|(n, w, et)| self.randc_domain(n, *w, et.as_deref(), None))
-            .collect();
-        if domains.iter().any(|d| d.is_empty()) {
-            return false;
-        }
         self.randc_rollback_all();
         let mut limits = Vec::new();
-        for ((n, w, _), dom) in randc.iter().zip(&domains) {
+        // Keep only one element's domain live, even for large arrays.
+        for (n, w, et) in randc {
+            let dom = self.randc_domain(n, *w, et.as_deref(), None);
+            if dom.is_empty() {
+                return false;
+            }
             let used = self.randc_used.get(&(handle, n.clone()));
             // §11.8.1: a signed variable compares by value, not by its bits.
             let prop = n.split('[').next().unwrap_or(n);
-            let sign = (*w < 64 && self.class_prop_signed_of(handle, prop)).then(|| 1i64 << w >> 1);
+            let signed = (1..64).contains(w) && self.class_prop_signed_of(handle, prop);
             let mut avail: Vec<i64> = dom
                 .iter()
                 .copied()
                 .filter(|v| used.is_none_or(|u| !u.contains(v)))
                 .map(|v| v as i64)
-                .map(|v| sign.filter(|s| v & s != 0).map_or(v, |s| v - 2 * s))
+                .map(|v| if signed { v << (64 - w) >> (64 - w) } else { v })
                 .collect();
             avail.sort_unstable();
             // An exhausted cycle starts again with this draw.
@@ -418,6 +416,16 @@ impl Simulator {
         // Try all limits together first. If they conflict, rebuild a
         // feasible set one limit at a time so independent fields keep
         // their cycles. Each probe is rolled back before the next one.
+        // A probe can change ordinary rand arrays coupled to the cyclic
+        // elements as well. Restore the entire collection state between probes.
+        let sizes: Vec<_> = colls.iter()
+            .filter(|c| c.kind == CollKind::Dyn)
+            .map(|c| (&c.scoped, self.get_queue_size(&c.scoped)))
+            .collect();
+        let elems: Vec<_> = colls.iter()
+            .flat_map(|c| self.coll_elem_keys(c))
+            .map(|key| (self.read_coll_elem(&key), key))
+            .collect();
         let mut items = limits.clone();
         for pass in 0..=limits.len() + 1 {
             let probe = (1..=limits.len()).contains(&pass);
@@ -443,12 +451,6 @@ impl Simulator {
                 .get(handle)
                 .and_then(|o| o.as_ref())
                 .map(|i| i.snapshot_props());
-            let elems: Vec<(String, Option<Value>)> = randc
-                .iter()
-                .filter(|(n, _, _)| n.ends_with(']'))
-                .map(|(n, _, _)| format!("{handle}#{n}"))
-                .map(|key| (key.clone(), self.read_coll_elem(&key)))
-                .collect();
             let out = self.rand_csp_solve(
                 handle,
                 &cons,
@@ -488,9 +490,16 @@ impl Simulator {
             if let (Some(p), Some(Some(inst))) = (saved.as_ref(), self.heap.get_mut(handle)) {
                 inst.restore_props(p);
             }
-            for (key, v) in elems {
-                if let Some(v) = v {
-                    self.write_coll_elem(&key, v);
+            for &(name, size) in &sizes {
+                if self.get_queue_size(name) != size {
+                    self.resize_coll(name, size);
+                }
+            }
+            for (v, key) in &elems {
+                if let Some(value) = v {
+                    self.write_coll_elem(key, value.clone());
+                } else {
+                    self.sig_remove(key);
                 }
             }
             if self.randomize_budget_exhausted || matches!(out, rand_csp::CspOutcome::NotApplicable) {
