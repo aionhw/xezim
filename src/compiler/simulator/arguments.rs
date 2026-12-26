@@ -3258,12 +3258,19 @@ impl Simulator {
         // copy back through `writeback_array_args`. Only the first dimension
         // was handled before: a 2-D formal read x and never wrote back.
         if dims.len() >= 2 {
-            if !self.has_array_2d_or_nd(&*caller) {
+            // §13.4.1: a call hands over the elements of such an array in one
+            // row, in order (`f(g())`).
+            let returned = !self.has_array_2d_or_nd(&*caller);
+            if returned && !matches!(Self::unparen(arg).kind, ExprKind::Call(_)) {
                 return None;
             }
-            let param = self.array_formal_key(port);
-            let callers = self.nd_formal_suffixes(&caller)?;
+            let callers = if returned {
+                (0..self.get_queue_size(&caller)).map(|i| format!("[{i}]")).collect()
+            } else {
+                self.nd_formal_suffixes(&caller)?
+            };
             let declared = self.declared_fixed_dims(&dims)?;
+            let param = self.array_formal_key(port);
             let numeric: Vec<_> = declared
                 .iter()
                 .map(|&(l, r)| (l.min(r), l.max(r)))
@@ -3272,7 +3279,8 @@ impl Simulator {
             let w = self
                 .array_2d_opt(&*caller)
                 .map(|s| s.2)
-                .or_else(|| self.array_nd_opt(&*caller).map(|s| s.1))?;
+                .or_else(|| self.array_nd_opt(&*caller).map(|s| s.1))
+                .or_else(|| self.array_bounds_opt(&*caller).map(|s| s.2))?;
             if numeric.len() == 2 {
                 class_metadata!(
                     self.module.arrays_2d,

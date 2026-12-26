@@ -1577,6 +1577,77 @@ impl Simulator {
         Some(format!("{}.{}", staged, sfx))
     }
 
+    /// §13.4.1, §7.4.5: `f()[i][j]`, `f()[i].m` of a call that returns an
+    /// array or queue, as the same selects on the store its result was
+    /// handed over in. The call runs once. `None`, with nothing evaluated,
+    /// for any other expression.
+    pub(super) fn held_call_select(&mut self, e: &Expression) -> Option<Expression> {
+        enum Link<'e> {
+            Member(&'e str),
+            Index(&'e Expression),
+        }
+        let mut links = Vec::new();
+        let mut call = e;
+        let func = loop {
+            match &call.kind {
+                ExprKind::MemberAccess(m) => {
+                    links.push(Link::Member(&m.member.name));
+                    call = &m.expr;
+                }
+                ExprKind::Index { expr, index } => {
+                    links.push(Link::Index(index));
+                    call = expr;
+                }
+                ExprKind::Paren(inner) => call = inner,
+                ExprKind::Call(c) => break &c.func,
+                _ => return None,
+            }
+        };
+        links.reverse();
+        let dims = self.call_ret_coll_dims(func)?;
+        if matches!(dims.first()?, crate::ast::types::UnpackedDimension::Associative { .. }) {
+            return None;
+        }
+        // The elements of a fixed array come in one row, left to right.
+        let fixed = self.declared_fixed_dims(&dims).unwrap_or_default();
+        let plain = fixed.is_empty() || matches!(fixed[..], [(0, right)] if right >= 0);
+        let elems = fixed.len().max(1);
+        if (plain && links.len() == 1)
+            || links.len() < elems
+            || links[..elems].iter().any(|l| matches!(l, Link::Member(_)))
+        {
+            return None;
+        }
+        let store = self.ret_collection_operand(call)?.unwrap_or_default();
+        let mut held = Self::bare_ident_expr(store, e.span);
+        let mut row = Some(0);
+        for (link, &(left, right)) in links.iter().zip(&fixed) {
+            let Link::Index(index) = link else {
+                return None;
+            };
+            let value = self.eval_expr(index);
+            let at = value.to_i64().map(|i| if left <= right { i - left } else { left - i });
+            let size = left.abs_diff(right) as i64 + 1;
+            row = row.zip(at.filter(|at| (0..size).contains(at))).map(|(row, at)| row * size + at);
+        }
+        if !fixed.is_empty() {
+            held = Self::index_expr(&held, row.unwrap_or(-1));
+        }
+        for link in &links[fixed.len()..] {
+            held = match link {
+                Link::Member(name) => Self::append_member_expr(&held, name),
+                Link::Index(index) => Expression::new(
+                    ExprKind::Index {
+                        expr: Box::new(held),
+                        index: Box::new((*index).clone()),
+                    },
+                    e.span,
+                ),
+            };
+        }
+        Some(held)
+    }
+
     /// Whether `e` reads a member or element of a call result that is an
     /// unpacked struct (`f().v`, `q.pop_front().v`), as
     /// `eval_unpacked_call_member` reads it.

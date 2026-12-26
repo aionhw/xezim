@@ -1323,6 +1323,10 @@ impl Simulator {
         ctx_width: u32,
     ) -> Option<Value> {
         let call = self.recv_call_to_memoize(expr)?;
+        // Nor has an array that the call returns.
+        if let Some(held) = self.held_call_select(expr) {
+            return Some(self.eval_expr_ctx(&held, ctx_width));
+        }
         let v = self.eval_expr(call);
         let key = call as *const Expression as usize;
         self.recv_call_memo.push((key, self.local_stack.len(), v));

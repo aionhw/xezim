@@ -1574,6 +1574,9 @@ impl Simulator {
                     // literal's elements into the reserved ret name and hand
                     // it through `pending_ret_collection` exactly as the
                     // Ident-return path does.
+                    if self.pending_ret_collection.is_none() {
+                        self.return_fixed_array_pattern(e);
+                    }
                     if self.pending_ret_collection.is_none()
                         && self
                             .fn_ret_collection_stack
