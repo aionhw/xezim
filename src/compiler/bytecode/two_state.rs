@@ -5775,6 +5775,14 @@ pub fn lower_two_state(
                 if let Some(k) = rc[*r as usize] {
                     rc[*r as usize] = Some(k & ts_mask(*w));
                 }
+                // A negative constant cut to fewer bits is negative only if its
+                // new sign bit is set (§6.24.1, §10.7).
+                if let Some(k) = rneg[*r as usize] {
+                    let k = k & ts_mask(*w);
+                    let neg = *w > 0 && (k >> (*w - 1)) & 1 == 1;
+                    rneg[*r as usize] = neg.then_some(k);
+                    rc[*r as usize] = (!neg).then_some(k);
+                }
             }
             Insn::BranchIfSignalFalse(sig, t, bit) => {
                 let sig = *sig as usize;
