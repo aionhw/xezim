@@ -432,6 +432,7 @@ mod elided_port_task_local_no_warning;
 mod percent_t_default_units;
 mod sdf_receiver_bits_hdl_delay;
 mod continuous_assign_time_scope;
+mod percent_p_of_class_state;
 mod release_member_of_packed_element;
 mod lifetime_virtual_interface;
 mod loop_const_range_store_compiled;
