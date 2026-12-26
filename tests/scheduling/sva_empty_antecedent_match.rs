@@ -66,3 +66,23 @@ endmodule
 "#);
     assert_eq!(out, ["T consumed"]);
 }
+
+/// §16.9.8: when the operand of `first_match` admits an empty match, that is
+/// its only first match, whatever longer matches follow. As an antecedent it
+/// starts no consequent (§16.12.7).
+#[test]
+fn first_match_keeps_the_empty_match_alone() {
+    let src = |ante: &str| {
+        format!(
+            "module t; logic clk = 0, c = 1; always #5 clk = !clk;\n\
+             ap: assert property (@(posedge clk) {ante} |-> 0) else $display(\"T %0t\", $time);\n\
+             initial #22 $finish; endmodule\n"
+        )
+    };
+    for ante in ["first_match(c[*0:2])", "first_match(c or c[*0:1])"] {
+        assert_eq!(lines(&src(ante)), Vec::<String>::new(), "{ante}");
+    }
+    for ante in ["first_match(c[*1:2])", "c[*0:2]"] {
+        assert_eq!(lines(&src(ante)).len(), 2, "{ante}");
+    }
+}
