@@ -4389,6 +4389,11 @@ impl Simulator {
             self.warn_invalid_queue_write(name, i, size);
             return None;
         }
+        // §7.4.6, §7.5: element writes never allocate a dynamic array.
+        // Only a queue may append at its current size (§7.10.1).
+        if self.has_dynamic_array(name) {
+            return None;
+        }
         // Other sequence stores retain their existing assignment behavior.
         if let Some(i) = i && i >= 0 {
             self.set_queue_size(name, i as u64 + 1);

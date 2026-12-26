@@ -621,7 +621,8 @@ impl Simulator {
         }
         let mut name = format!("{}#{}", handle, member);
         for index in idxs.iter().rev() {
-            let i = self.eval_expr(index).to_i64()?;
+            // §7.4.6: reject unknown bits and unrepresentable labels.
+            let i = self.eval_expr(index).to_index()?;
             name.push_str(&format!("[{}]", i));
         }
         Some(name)

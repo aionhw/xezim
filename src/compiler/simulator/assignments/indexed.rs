@@ -928,8 +928,15 @@ impl Simulator {
                 return changed;
             }
             let idx_val = self.eval_expr(index);
-            let idx_str = self.assoc_key_str(&an, &idx_val);
-            let elem_name = Self::name_with_key(&an, &idx_str);
+            // §7.4.6: a sequence uses a numeric index even for a wide
+            // expression. Invalid indices cannot alias a low-numbered cell.
+            let Some(label) = idx_val.to_index() else {
+                if self.is_queue_store(&an) {
+                    self.warn_invalid_queue_write(&an, None, self.get_queue_size(&an));
+                }
+                return false;
+            };
+            let elem_name = Self::name_with_key(&an, &label.to_string());
             let is_fixed_array = self.has_array_entry(&an)
                 && !self.has_dynamic_array(&an)
                 && !self.has_queue_var(&an);

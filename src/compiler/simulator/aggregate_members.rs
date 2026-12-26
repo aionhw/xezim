@@ -3107,7 +3107,7 @@ impl Simulator {
                     cur = expr;
                 }
                 ExprKind::Index { expr, index } => {
-                    let i = self.eval_expr(index).to_i64()?;
+                    let i = self.eval_expr(index).to_index()?;
                     parts.push(format!("[{}]", i));
                     cur = expr;
                 }
@@ -3234,7 +3234,7 @@ impl Simulator {
             let mut suffix = String::new();
             let mut ok = true;
             for sel in &h.path[k].selects {
-                match self.eval_expr(sel).to_i64() {
+                match self.eval_expr(sel).to_index() {
                     Some(i) => suffix.push_str(&format!("[{}]", i)),
                     None => {
                         ok = false;
@@ -3248,7 +3248,7 @@ impl Simulator {
                 }
                 suffix.push_str(&format!(".{}", seg.name.name));
                 for sel in &seg.selects {
-                    match self.eval_expr(sel).to_i64() {
+                    match self.eval_expr(sel).to_index() {
                         Some(i) => suffix.push_str(&format!("[{}]", i)),
                         None => {
                             ok = false;
@@ -5117,7 +5117,16 @@ impl Simulator {
                     let index = if self.is_associative_array(&key)
                         || self.assoc_struct_key_type(&key).is_some()
                     {
-                        self.eval_assoc_key(&key, index)?.to_canon_string()
+                        // §7.8.4: wide class keys use the same padded digits
+                        // as individual field reads. Module arrays use the
+                        // associative store's canonical key instead.
+                        if Self::class_storage_owner(&key).is_some()
+                            && self.assoc_index_width_for(&key).is_some_and(|(w, _)| w > 64)
+                        {
+                            self.nested_level_key_of(&key, &key, index)?
+                        } else {
+                            self.eval_assoc_key(&key, index)?.to_canon_string()
+                        }
                     } else {
                         let value = if Self::expr_contains_dollar(index) {
                             self.eval_index_of_queue(&key, index)
@@ -6657,6 +6666,14 @@ impl Simulator {
                     ) && pure(operand)
                 }
                 ExprKind::Binary { left, right, .. } => pure(left) && pure(right),
+                // §7.4.5: a structure element may have a computed index.
+                // Decompose only when each member can repeat the selection.
+                ExprKind::RangeSelect(r) => pure(&r.expr) && pure(&r.left) && pure(&r.right),
+                ExprKind::Concatenation(items) => items.iter().all(pure),
+                ExprKind::Replication(r) => pure(&r.count) && r.exprs.iter().all(pure),
+                ExprKind::Conditional { condition, then_expr, else_expr } => {
+                    pure(condition) && pure(then_expr) && pure(else_expr)
+                }
                 _ => false,
             }
         }
