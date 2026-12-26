@@ -4348,12 +4348,17 @@ impl Simulator {
                 // then the field write commit two different values per eval), which
                 // churns to the settle limit. Strip a read whose '.'-base prefix is
                 // in the write set — and a bare base that is read only through
-                // members this block writes (`self_written_read`).
+                // members this block writes (`self_written_read`), also when
+                // it reads a compilation-unit variable it writes as `x`
+                // through `$unit::x` (`self_written_unit_read`).
                 // Packed regions are excluded before resolving backing ids
                 // by the same origin collector as struct member reads (#844).
                 let sens_reads: HashSet<String> = reads
                     .iter()
-                    .filter(|r| !Self::self_written_read(r, &reads, &writes, &whole))
+                    .filter(|r| {
+                        !Self::self_written_read(r, &reads, &writes, &whole)
+                            && !self.self_written_unit_read(r, &ab.scope, &reads, &writes, &whole)
+                    })
                     .cloned()
                     .collect();
                 // A bare read may resolve BOTH to a top-level signal and to
@@ -4413,7 +4418,34 @@ impl Simulator {
                             record_rid(id, q.as_str(), &mut rids);
                         }
                     }
-                    let before = rids.len();
+                    // Whether the read resolved: the fallbacks below are for
+                    // a read that resolved nowhere. They asked only whether
+                    // `rids` grew, and it does not when the signal is listed
+                    // already: a struct for a member read after its whole
+                    // read (`s.m` after `s`), an array's cells for its whole
+                    // read after an element read, or an array that adds no
+                    // id at all (a range or a packed-arena segment). Such a
+                    // read went on to the upward reference below, which took
+                    // the whole dotted name as one segment and came back
+                    // with its first segment, the placeholder of a top-level
+                    // instance (`u` of `u.s.m`). With the flag a read listed
+                    // second resolves as the same read did when it came
+                    // first, so the result no longer depends on the order of
+                    // the reads. The placeholder was a dependency of every
+                    // such block of the instance, and a settle that defers a
+                    // process write re-dirties the reads of the entries it
+                    // skips: it woke all of those blocks at each such write
+                    // (§9.2.2.2).
+                    //
+                    // §23.6: an instance's or a generate block's placeholder
+                    // names a scope and nothing writes it, so no path below
+                    // lists it, and a match on it alone (`u.C.a`, a static
+                    // property of a class declared in `u`) is no resolution:
+                    // the read goes on to the fallbacks. Neither is a match
+                    // on an unpacked struct that holds the member read
+                    // (`a[0].q.size` on `a[0]`), whose members are signals of
+                    // their own.
+                    let mut hit = false;
                     // #1108, §9.2.2.2: a dotted whole unpacked-array read
                     // (`lane[0].payload` of an instance-array element,
                     // `u.mem`, `top.a`) stands for the array's element
@@ -4434,10 +4466,38 @@ impl Simulator {
                             &mut read_packed_segs,
                             &mut read_sig_ranges,
                         );
+                        hit = true;
                     }
                     if let Some((id, key)) = self.resolve_read_name_and_key(r.as_str(), &top_prefix)
+                        && !self.is_scope_placeholder(id, key)
                     {
-                        record_rid(id, key, &mut rids);
+                        let exact =
+                            key == r.as_str() || r.strip_prefix(top_prefix.as_str()) == Some(key);
+                        if exact || self.may_have_members(key) {
+                            record_rid(id, key, &mut rids);
+                            hit = exact || !self.is_unpacked_struct_holder(key);
+                        }
+                    }
+                    // §3.12.1: `$unit::x` names the compilation-unit
+                    // variable, which is stored under `x` unless a variable
+                    // of the top module takes the name. No lookup above
+                    // strips the prefix, so such a read had no dependency.
+                    if !hit && let Some(rest) = self.unit_read_name(r.as_str()) {
+                        if let Some(war) = self.resolve_whole_array_read(rest, &[], "") {
+                            Self::record_whole_array_read(
+                                war,
+                                &mut rids,
+                                &mut read_packed_segs,
+                                &mut read_sig_ranges,
+                            );
+                            hit = true;
+                        }
+                        if let Some((id, key)) = self.resolve_read_name_and_key(rest, "")
+                            && (key == rest || self.may_have_members(key))
+                        {
+                            record_rid(id, key, &mut rids);
+                            hit = hit || key == rest || !self.is_unpacked_struct_holder(key);
+                        }
                     }
                     // §23.8 / §23.10.1: a dotted read that resolved nowhere
                     // may be an UPWARD reference (a bound module reading its
@@ -4446,7 +4506,7 @@ impl Simulator {
                     // the full hierarchical resolution anchored at the
                     // block's own scope, or the entry gets no dependency
                     // edge at all and never re-fires after time 0.
-                    if rids.len() == before && r.contains('.') {
+                    if !hit && r.contains('.') {
                         let span = crate::ast::Span::dummy();
                         let ident = crate::ast::expr::HierarchicalIdentifier {
                             root: None,
@@ -4468,13 +4528,24 @@ impl Simulator {
                         *self.name_resolve_hint.borrow_mut() = (!ab.scope.is_empty()).then(|| ab.scope.clone());
                         let resolved = self.resolve_hier_name(&ident);
                         *self.name_resolve_hint.borrow_mut() = saved;
-                        if resolved != *r {
-                            if let Some(&id) = self.signal_name_to_id.get(resolved.as_ref()) {
-                                record_rid(id, resolved.as_ref(), &mut rids);
-                            }
+                        // A result that stops short of the read's last name
+                        // (`u` of `u.C.a`) is a member read of it only if it
+                        // can have members.
+                        let last = |n: &str| {
+                            let seg = n.rsplit('.').next().unwrap_or(n);
+                            seg.split('[').next().unwrap_or(seg).to_string()
+                        };
+                        if resolved != *r
+                            && let Some(&id) = self.signal_name_to_id.get(resolved.as_ref())
+                            && !self.is_scope_placeholder(id, resolved.as_ref())
+                            && (last(resolved.as_ref()) == last(r.as_str())
+                                || self.may_have_members(resolved.as_ref()))
+                        {
+                            record_rid(id, resolved.as_ref(), &mut rids);
+                            hit = true;
                         }
                     }
-                    if rids.len() == before && r.contains('.') {
+                    if !hit && r.contains('.') {
                         let own = (!ab.scope.is_empty()).then_some(ab.scope.as_str());
                         if let Some((skey, w, s)) = self.resolve_static_read_proxy_key(
                             r.as_str(),
@@ -4485,6 +4556,7 @@ impl Simulator {
                                 if !rids.contains(&id) {
                                     rids.push(id);
                                 }
+                                hit = true;
                             } else {
                                 pending_static_proxies.push((entries.len(), skey, w, s));
                             }
@@ -4498,27 +4570,32 @@ impl Simulator {
                     // enable computed from req.vld/req.id missed every
                     // request; state updates silently froze). Reads whose
                     // base the block writes were already stripped above.
-                    if rids.len() == before && r.contains('.') {
+                    if !hit && r.contains('.') {
                         let mut base: &str = r.as_str();
                         while let Some(pos) = base.rfind('.') {
                             base = &base[..pos];
                             let mut found = false;
                             if let Some(scope) = &scope_hint {
                                 let q = format!("{}.{}", scope, base);
-                                if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
+                                if let Some(&id) = self.signal_name_to_id.get(q.as_str())
+                                    && !self.is_scope_placeholder(id, q.as_str())
+                                {
                                     record_rid(id, q.as_str(), &mut rids);
                                     found = true;
                                 }
                             }
                             if !ab.scope.is_empty() && Some(&ab.scope) != scope_hint.as_ref() {
                                 let q = format!("{}.{}", ab.scope, base);
-                                if let Some(&id) = self.signal_name_to_id.get(q.as_str()) {
+                                if let Some(&id) = self.signal_name_to_id.get(q.as_str())
+                                    && !self.is_scope_placeholder(id, q.as_str())
+                                {
                                     record_rid(id, q.as_str(), &mut rids);
                                     found = true;
                                 }
                             }
                             if let Some((id, key)) =
                                 self.resolve_read_name_and_key(base, &top_prefix)
+                                && !self.is_scope_placeholder(id, key)
                             {
                                 record_rid(id, key, &mut rids);
                                 found = true;

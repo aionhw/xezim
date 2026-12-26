@@ -1682,6 +1682,154 @@ impl Simulator {
             .map(|(id, _)| id)
     }
 
+    /// §23.6, §27.6: elaboration gives each instance, instance array and
+    /// generate block a 1-bit placeholder signal under its name, so that
+    /// hierarchical names through it validate. The placeholder names a
+    /// scope: nothing writes it, and no read depends on it. It is made only
+    /// for a name that has no signal yet: a compilation-unit variable of the
+    /// same name (§3.12.1) keeps the signal, which is written like any
+    /// other. A name that a variable or net declaration owns is therefore
+    /// never a placeholder.
+    pub(super) fn is_scope_placeholder(&self, id: usize, name: &str) -> bool {
+        if self.signal_widths.get(id) != Some(&1)
+            || self.module.var_decl_types.get(name).is_some()
+            || self.module.nets.contains(name)
+        {
+            return false;
+        }
+        if self.instance_index_by_path(name).is_some() {
+            return true;
+        }
+        // An instance array: its elements carry the paths (`u[0]`).
+        let elems = format!("{name}[");
+        let order = &self.instance_path_order;
+        let pos =
+            order.partition_point(|&i| self.module.instances[i].path.as_str() < elems.as_str());
+        if order
+            .get(pos)
+            .is_some_and(|&i| self.module.instances[i].path.starts_with(elems.as_str()))
+        {
+            return true;
+        }
+        self.module
+            .signals
+            .get(name)
+            .and_then(|s| s.type_name.as_deref().map(String::as_str))
+            .is_some_and(|t| t == "$genblock" || self.module.interfaces.contains(t))
+    }
+
+    /// §7.2, §7.3, §8.4, §25.9: whether a dotted read that goes past `key`
+    /// can name an item of what is declared under it: a member of a struct
+    /// or union, a property of a class object, an item of an interface or a
+    /// virtual interface, or a method of an enum, a string or an array. An
+    /// integral or real variable has no such item. A compilation-unit
+    /// variable that keeps the name of an instance (§3.12.1) is one: a read
+    /// past it (`u.C.a`, a static property of a class declared in the
+    /// instance `u`) names an item of the instance. A name with no declared
+    /// type answers yes.
+    pub(super) fn may_have_members(&self, key: &str) -> bool {
+        self.module.var_decl_types.get(key).is_none_or(|dt| {
+            !matches!(
+                self.resolve_dt_ref(dt),
+                DataType::IntegerVector { .. }
+                    | DataType::IntegerAtom { .. }
+                    | DataType::Real { .. }
+                    | DataType::Implicit { .. }
+            )
+        })
+    }
+
+    /// §3.12.1: the name under which the variable that `$unit::x` (or
+    /// `$unit::x.m`) reads is kept, without the prefix. A read keeps the
+    /// prefix in some scopes (the top module's, for one), but elaboration
+    /// stores the compilation-unit variable as `$unit::x` only when a variable
+    /// of the top module takes `x`; otherwise it keeps `x`, also when an
+    /// instance or an interface instance has the name. None when no
+    /// declaration owns `x`, or when `$unit::x` is a signal of its own.
+    pub(super) fn unit_read_name<'a>(&self, r: &'a str) -> Option<&'a str> {
+        let rest = r.strip_prefix("$unit::")?;
+        let base = rest.split(['.', '[']).next()?;
+        if self
+            .signal_name_to_id
+            .contains_key(&format!("$unit::{base}"))
+        {
+            return None;
+        }
+        (self.signal_name_to_id.contains_key(base)
+            && (self.module.var_decl_types.get(base).is_some() || self.module.nets.contains(base)))
+        .then_some(rest)
+    }
+
+    /// §3.12.1, §9.2.2.2.1(b): `self_written_read` for a `$unit::x` read of
+    /// a block in `scope` that writes the compilation-unit variable as `x`
+    /// (`acc = 0; ...; y = $unit::acc;` in the top module). The names differ,
+    /// but the read and the write reach the same variable, which the block
+    /// must not wait on. Its reads, writes and their origins are judged in
+    /// the bare spelling, under which the variable is stored. A scope of the
+    /// block that declares its own `x` keeps the two apart: its `x` is the
+    /// local variable, not the compilation-unit one.
+    pub(super) fn self_written_unit_read(
+        &self,
+        r: &str,
+        scope: &str,
+        reads: &HashSet<String>,
+        writes: &HashSet<String>,
+        origins: &ImplicitReadOrigins,
+    ) -> bool {
+        let Some(rest) = self.unit_read_name(r) else {
+            return false;
+        };
+        let base = rest.split(['.', '[']).next().unwrap_or(rest);
+        let mut s = scope;
+        while !s.is_empty() {
+            if self.signal_name_to_id.contains_key(&format!("{s}.{base}")) {
+                return false;
+            }
+            s = s.rfind('.').map_or("", |p| &s[..p]);
+        }
+        let bare = |n: &String| self.unit_read_name(n).unwrap_or(n.as_str()).to_string();
+        let mut packed: HashMap<String, PackedAccesses> = HashMap::default();
+        for (name, access) in &origins.packed {
+            let own = packed.entry(bare(name)).or_default();
+            own.width = own.width.max(access.width);
+            own.reads.extend_from_slice(&access.reads);
+            own.writes.extend_from_slice(&access.writes);
+        }
+        let origins = ImplicitReadOrigins {
+            whole: origins.whole.iter().map(bare).collect(),
+            whole_writes: origins.whole_writes.iter().map(bare).collect(),
+            packed,
+        };
+        let reads: HashSet<String> = reads.iter().map(bare).collect();
+        let writes: HashSet<String> = writes.iter().map(bare).collect();
+        Self::self_written_read(rest, &reads, &writes, &origins)
+    }
+
+    /// §7.2: whether `name` is an unpacked struct, or an element of an
+    /// unpacked array of them, whose members are signals of their own.
+    pub(super) fn is_unpacked_struct_holder(&self, name: &str) -> bool {
+        if self.unpacked_struct_sens.contains_key(name) {
+            return true;
+        }
+        let mut base = name;
+        loop {
+            if let Some(dt) = self.module.var_decl_types.get(base) {
+                return matches!(
+                    self.resolve_dt_ref(dt),
+                    DataType::Struct(su) if !su.packed
+                        && matches!(su.kind, crate::ast::types::StructUnionKind::Struct)
+                );
+            }
+            match base
+                .strip_suffix(']')
+                .and_then(|b| b.rfind('[').map(|i| &b[..i]))
+            {
+                Some(b) => base = b,
+                None => return false,
+            }
+        }
+    }
+
     pub(super) fn resolve_read_name_and_key<'a>(
         &self,
         name: &'a str,

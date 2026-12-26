@@ -918,7 +918,9 @@ macro_rules! write_sig {
 // §23.8: CallFreeFunction carries the callee instance scope.
 // §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
 // §10.6.2: a continuous assign to a select below a member lists its signal as a write.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T2";
+// §9.2.2.2: a struct member or whole array read listed second no longer depends on the slot of
+// the top-level instance it sits in.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T3";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
