@@ -532,6 +532,7 @@ mod chapter6_nets_1638;
 mod typename_nested_pkg;
 
 mod elaboration_scope_and_value_width;
+mod constant_methods_and_arrays;
 
 mod ch07_struct_semantics;
 

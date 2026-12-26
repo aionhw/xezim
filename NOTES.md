@@ -543,6 +543,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Check procedural assertions per instance, preserve attempt-local values
   through `until`, and sample `$past` in sequence match items (§16.9.3,
   §16.10, §16.14.6).
+- The localparams of an instantiated module can call the built-in methods of a
+  parameter (`S.len()`, `A.sum()`) and constant functions with array and string
+  arguments (xezim-core, §6.16, §7.12, §11.2.1, §13.4.3). They were 0.
 - Link out-of-block class methods before creating instance copies and validate
   compilation-unit definitions (§8.24). Resolve class constants and property
   dimensions in their declaring specialization (§6.19, §8.25).
