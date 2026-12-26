@@ -19,6 +19,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- SDF `INTERCONNECT` uses separate rise and fall delays, including a
+  zero rise with a nonzero fall (§32.4.4). Starting coverage on a partially
+  instrumented hierarchy reports `SV_COV_PARTIAL` (§40.3.2.1).
+- A function's implicit result shadows an enclosing net (§13.4.1).
+  Queue pops into class handles keep their type when a caller has an
+  integral local with the same name (§7.10.2, §23.9).
+- Scalar remainder constraints sample across the solution space without
+  favoring the smallest residue (§18.5.10).
+
 - Equality operators compare queue, dynamic array and fixed unpacked array
   slices element by element. Both operands can be slices, as in
   `q[0:7] == q[1:8]` (§7.4.3, §7.10.1, §11.4.5).
