@@ -2622,8 +2622,14 @@ impl Simulator {
                         } else if self.is_associative_array(&an) {
                             self.coll_elem_read(&an, &an, idx_val, 32)
                         } else {
-                            let idx = idx_val.to_i64().unwrap_or(-1);
-                            if idx < 0 || idx as u64 >= self.get_queue_size(&an) {
+                            // §7.4.6: a fixed array's labels run over its
+                            // declared range, which need not start at 0.
+                            let exists = idx_val.to_index().is_some_and(|i| {
+                                self.fixed_array_has_label(&an, i).unwrap_or_else(|| {
+                                    i >= 0 && (i as u64) < self.get_queue_size(&an)
+                                })
+                            });
+                            if !exists {
                                 self.coll_missing_elem_value(&an)
                                     .unwrap_or_else(|| Value::zero(32))
                             } else {
@@ -2762,12 +2768,20 @@ impl Simulator {
                         }
                         return 1;
                     }
-                    let key = self.assoc_key_str(&an, &idx_val);
-                    // class-perf: pre-sized manual renderer, as in `LoadCollElem`.
-                    let elem_name = Self::name_with_key(&an, &key);
-                    if self.prepare_sequence_write(&an, &idx_val).is_none() {
+                    // §7.4.6: a write with an invalid index, or outside a
+                    // fixed array's declared range, is ignored.
+                    let Some(label) = idx_val.to_index() else {
+                        return 1;
+                    };
+                    let writable = match self.fixed_array_has_label(&an, label) {
+                        Some(in_range) => in_range,
+                        None => self.prepare_sequence_write(&an, &idx_val).is_some(),
+                    };
+                    if !writable {
                         return 1;
                     }
+                    // class-perf: pre-sized manual renderer, as in `LoadCollElem`.
+                    let elem_name = Self::name_with_key(&an, &label.to_string());
                     // §10.7: fit to the DECLARED element width when one
                     // was recorded; otherwise store as-is.
                     let mut fitted = match self.assoc_elem_width(&an) {

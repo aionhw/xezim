@@ -937,10 +937,12 @@ impl Simulator {
                 return false;
             };
             let elem_name = Self::name_with_key(&an, &label.to_string());
-            let is_fixed_array = self.has_array_entry(&an)
-                && !self.has_dynamic_array(&an)
-                && !self.has_queue_var(&an);
-            if !is_fixed_array && self.prepare_sequence_write(&an, &idx_val).is_none() {
+            // §7.4.6: a write outside a fixed array's declared range is ignored.
+            let writable = match self.fixed_array_has_label(&an, label) {
+                Some(in_range) => in_range,
+                None => self.prepare_sequence_write(&an, &idx_val).is_some(),
+            };
+            if !writable {
                 return false;
             }
             // §10.7: fit to the DECLARED element width when one was
