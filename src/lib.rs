@@ -287,6 +287,8 @@ fn design_cache_key_for(
     hash.text("delay-mode-directives-v1");
     // §8.7, §8.14: recheck constructors and the declared type of chained receivers.
     hash.text("class-receiver-validation-v1");
+    // §33.4: a configuration named as the top binds the design it configures.
+    hash.text("config-declarations-v1");
     hash.text(env!("CARGO_PKG_VERSION"));
     hash.text(&config.semantic_salt);
     hash.bytes(&xezim_core::elaborate::max_packed_width().to_le_bytes());
