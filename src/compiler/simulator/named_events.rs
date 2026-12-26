@@ -2857,6 +2857,19 @@ impl Simulator {
         }
         let event = self.event_triggered_time.intern(canon);
         let plan = self.named_event_plan(event);
+        // §15.5.4: a process may resume after several triggers in one
+        // time slot. Advance once per trigger, irrespective of aliases.
+        if !self.wait_order_remaining.is_empty() {
+            let fired = |id: &EventId| *id == event || plan.targets.iter().any(|t| t.stamp == *id);
+            for state in self.wait_order_remaining.values_mut() {
+                let Some(pending) = state else { continue };
+                if pending.last().is_some_and(fired) {
+                    pending.pop();
+                } else if pending.iter().any(fired) {
+                    *state = None;
+                }
+            }
+        }
         if !self.static_event_merges.is_empty() {
             self.toggle_static_event_merges(canon);
         }

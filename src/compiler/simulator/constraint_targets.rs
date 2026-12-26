@@ -573,6 +573,15 @@ impl Simulator {
             lvalue = expr;
             indexed = true;
         }
+        // §8.25: C#(T)::p and its typedef alias have no owner object.
+        // Resolve the declared type in the specialization naming the cell.
+        if let Some((spec, prop)) = self.specialized_static_member(lvalue) {
+            let cd = self.module.classes.get(&spec.0)?;
+            let ty = cd.properties.get(prop)?.type_name.as_deref()?;
+            if cd.type_param_names.contains(ty) {
+                return self.resolve_type_param_with(ty, &Some(spec));
+            }
+        }
         let (owner, prop) = match &lvalue.kind {
             ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
                 (self.eval_handle_expr(expr)?, member.name.as_str())

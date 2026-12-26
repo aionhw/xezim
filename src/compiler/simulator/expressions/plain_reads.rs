@@ -1385,6 +1385,27 @@ impl Simulator {
         {
             return None;
         }
+        // §8.25: an alias of a specialized class names the same static
+        // object for both reads and writes through Alias::handle.field.
+        if hier.path[1].scoped
+            && let Some(spec) = self.scope_prefix_spec(&hier.path[0].name.name)
+        {
+            let prop = &hier.path[1].name.name;
+            let ty = self.module.classes.get(&spec.0)?.properties.get(prop)?.type_name.as_deref()?;
+            let target = self.resolve_type_param_with(ty, &Some(spec.clone()))
+                .unwrap_or_else(|| ty.clone());
+            if self.resolved_class_key(&target).is_some()
+                || self.extract_spec_from_string(&target)
+                    .is_some_and(|(base, _)| self.module.classes.contains_key(&base))
+            {
+                let key = self.static_prop_key_spec(&spec.0, prop, Some(&spec))?;
+                let mut handle = self.class_statics.get(&key)?.to_u64()? as usize;
+                for seg in &hier.path[2..hier.path.len() - 1] {
+                    handle = self.member_handle(handle, &seg.name.name)?;
+                }
+                return (handle != 0).then_some(handle);
+            }
+        }
         let segs: Vec<&str> = hier.path.iter().map(|s| s.name.name.as_str()).collect();
         for split in (1..segs.len()).rev() {
             let dotted = segs[..split].join(".");

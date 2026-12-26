@@ -19,6 +19,13 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `wait_order` resolves dotted event names and distinguishes triggers in
+  the same time slot (§15.5.4). Static properties in assertions and
+  `$sampled` keep their value before the first write in each slot (§16.5.1).
+- Static handles use the owning specialization for construction and
+  member access through typedefs (§8.25). `%p` quotes string results
+  from built-in methods, conditional expressions and formatting calls.
+
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
   reference keep their storage (§7.10.1, §13.5). Nested array writes use

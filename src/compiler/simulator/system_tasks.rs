@@ -1828,6 +1828,25 @@ impl Simulator {
         result
     }
 
+    // §6.16, §6.19.5: classify built-in methods by receiver so a user
+    // function with the same name keeps its declared return type.
+    fn string_builtin_result(&mut self, func: &Expression) -> bool {
+        let name = match &func.kind {
+            ExprKind::MemberAccess(m) => m.member.name.as_str(),
+            ExprKind::Ident(h) if h.path.len() > 1 => h.path.last().unwrap().name.name.as_str(),
+            _ => return false,
+        };
+        if !matches!(name, "name" | "toupper" | "tolower" | "substr") {
+            return false;
+        }
+        let Some(recv) = Self::method_call_receiver(func) else { return false };
+        if name == "name" {
+            self.enum_receiver_type(&recv).is_some()
+        } else {
+            self.operand_is_string(&recv)
+        }
+    }
+
     /// Best-effort check that an expression evaluates to a SystemVerilog string
     /// (so `$write`/`$fwrite` without a format string emits text, not a number).
     /// [`Self::expr_is_string_valued`] for an OPERATOR operand, minus the
@@ -1836,6 +1855,11 @@ impl Simulator {
     pub(super) fn operand_is_string(&mut self, expr: &Expression) -> bool {
         if matches!(&expr.kind, ExprKind::Index { expr: base, .. } if matches!(base.kind, ExprKind::Index { .. }))
             && self.string_chain_scalar(expr)
+        {
+            return true;
+        }
+        if let ExprKind::Call(call) = &expr.kind
+            && self.string_builtin_result(&call.func)
         {
             return true;
         }
@@ -3685,14 +3709,16 @@ impl Simulator {
                                     result.push_str(&core);
                                     continue;
                                 }
-                                // A string-valued CALL or concatenation names no
-                                // variable for the typed paths below, so its bytes
-                                // printed as one huge decimal — UVM AVIPs log
-                                // `$sformatf("%0p", cfg.sprint())`.
-                                if matches!(
+                                // §21.2.1.7: preserve expression types even without
+                                // a named variable, including rebased interface members.
+                                let string_expr = matches!(
                                     arg.kind,
                                     ExprKind::Call(_) | ExprKind::Concatenation(_)
-                                ) && self.expr_is_string_valued(arg)
+                                        | ExprKind::SystemCall(_) | ExprKind::Conditional { .. }
+                                        | ExprKind::Paren(_) | ExprKind::Replication(_)
+                                ) && self.operand_has_string_type(arg);
+                                if string_expr || self.vif_rebase_expr(arg)
+                                    .is_some_and(|e| self.operand_has_string_type(&e))
                                 {
                                     let v = self.eval_expr(arg);
                                     result.push_str(&Self::render_p_value(&v, true));

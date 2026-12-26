@@ -490,12 +490,22 @@ impl Simulator {
         done
     }
 
+    pub(super) fn remember_static_sample(&mut self, key: &str) {
+        if (self.proc_sampled || !self.sva_sites.is_empty())
+            && !self.sva_static_before.contains_key(key)
+            && let Some(old) = self.class_statics.get(key)
+        {
+            self.sva_static_before.insert(key.to_owned(), old.clone());
+        }
+    }
+
     fn class_static_set_inner(&mut self, start_class: &str, prop: &str, val: Value) -> bool {
         if let Some(key) = self.static_prop_key(start_class, prop) {
             if !self.class_statics.contains_key(&key) {
                 let _ = self.class_static_get(start_class, prop);
             }
             let val = self.fit_static_cell(&key, prop, val);
+            self.remember_static_sample(&key);
             let prev = self.class_statics.insert(key.clone(), val.clone());
             if prev.as_ref() != Some(&val) {
                 self.notify_static_proxy_write(&key, &val);
@@ -4967,7 +4977,36 @@ impl Simulator {
             .and_then(read)
     }
 
+    /// §8.25: identify a static property through an explicit specialization
+    /// or a typedef, preserving the specialization for type and value lookup.
+    pub(super) fn specialized_static_member<'a>(
+        &self,
+        e: &'a Expression,
+    ) -> Option<((String, String), &'a str)> {
+        let (spec, prop) = match &e.kind {
+            ExprKind::MemberAccess(m) => {
+                let spec = match &m.expr.kind {
+                    ExprKind::Specialization(_) => self.resolve_call_spec_params(
+                        Self::extract_call_spec(&m.expr), &self.current_spec,
+                    )?,
+                    ExprKind::Ident(h) if m.scoped && h.path.len() == 1 =>
+                        self.scope_prefix_spec(&h.path[0].name.name)?,
+                    _ => return None,
+                };
+                (spec, m.member.name.as_str())
+            }
+            ExprKind::Ident(h) if h.path.len() == 2 && h.path[1].scoped =>
+                (self.scope_prefix_spec(&h.path[0].name.name)?, h.path[1].name.name.as_str()),
+            _ => return None,
+        };
+        self.class_declares_static_scalar(&spec.0, prop).then_some((spec, prop))
+    }
+
     pub(super) fn eval_handle_expr(&self, expr: &Expression) -> Option<usize> {
+        if let Some((spec, prop)) = self.specialized_static_member(expr) {
+            let key = self.static_prop_key_spec(&spec.0, prop, Some(&spec))?;
+            return self.class_statics.get(&key)?.to_u64().map(|h| h as usize);
+        }
         match &expr.kind {
             // `this` resolves to the current object handle. Needed so
             // `this.member` selects/associative-writes resolve to

@@ -918,6 +918,7 @@ impl Simulator {
                 };
                 let changed = self.class_statics.get(&key) != Some(&val);
                 if changed {
+                    self.remember_static_sample(&key);
                     self.class_statics.insert(key.clone(), val.clone());
                     self.notify_static_proxy_write(&key, &val);
                 }

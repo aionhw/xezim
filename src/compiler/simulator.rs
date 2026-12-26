@@ -1773,6 +1773,9 @@ pub struct Simulator {
     /// associative-array elements that live in `signals` / `assoc_tables`
     /// rather than `signal_table`.
     sva_preponed_names: HashMap<String, Value>,
+    // §16.5.1: first value before a static property changes in this slot.
+    sva_static_before: HashMap<String, Value>,
+    sva_sample_depth: usize,
     /// The time slot `sva_preponed` was captured for. The Preponed region
     /// runs once per slot (§4.4.2.1), so the later deltas of a slot (a VPI
     /// write from cbReadWriteSynch reopening the Active region) keep it.
@@ -4590,6 +4593,9 @@ pub struct Simulator {
     /// (i.e. the event has been triggered in the same time slot as the
     /// query). EventTrigger handler stamps this.
     event_triggered_time: EventStampStore,
+    // §15.5.4: remaining event IDs in reverse order by parked process.
+    // None denotes a sequence violation, an empty list denotes success.
+    wait_order_remaining: HashMap<usize, Option<Vec<EventId>>>,
     /// Processes waiting for signal edge events (@(posedge clk), etc.),
     /// with the per-signal index a drain picks the ones to examine by.
     event_waiters: event_waiters::EventWaiters,

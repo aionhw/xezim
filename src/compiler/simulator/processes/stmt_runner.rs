@@ -1293,13 +1293,8 @@ impl Simulator {
             }
 
             // Check for timing control — delay or event
-            // §15.5.3 wait_order (a, b, c) pass else fail — a state machine
-            // over the event list. Each step parks the process on ALL not-yet-
-            // expected events (so an out-of-order fire wakes us too), with the
-            // continuation re-entering this statement `armed`. On wake the
-            // `event_triggered_time` stamps identify which event fired: the
-            // expected one advances the sequence (completing it runs `pass`),
-            // any later one runs `fail` (or a loud warning without an else).
+            // §15.5.4: use trigger order, since a timestamp cannot
+            // distinguish a -> b from b -> a in the same slot.
             if let StatementKind::WaitOrder {
                 events,
                 pass,
@@ -1311,39 +1306,21 @@ impl Simulator {
             {
                 let k = *idx as usize;
                 let n = events.len();
-                let stamp_now = |sim: &Self, nm: &str| -> bool {
-                    let now = sim.time;
-                    let canon = sim.resolve_event_key(nm);
-                    if sim.event_triggered_time.get(canon.as_str()) == Some(&now) {
-                        return true;
-                    }
-                    let pref = format!("{}.{}", sim.module.name, canon);
-                    sim.event_triggered_time.get(pref.as_str()) == Some(&now)
-                };
                 let mut next_k = k;
-                let mut outcome: Option<bool> = None; // Some(true)=pass, Some(false)=fail
-                if *armed {
-                    let expected_fired = k < n && stamp_now(self, &events[k].name);
-                    let later_fired = events[k.saturating_add(1)..]
-                        .iter()
-                        .any(|e| stamp_now(self, &e.name));
-                    if expected_fired {
-                        if k + 1 == n {
-                            outcome = Some(true);
-                        } else {
-                            next_k = k + 1;
-                        }
-                    } else if later_fired {
-                        outcome = Some(false);
+                let mut outcome = None;
+                if *armed && let Some(state) = self.wait_order_remaining.remove(&pid) {
+                    match state {
+                        None => outcome = Some(false),
+                        Some(rest) if rest.is_empty() => outcome = Some(true),
+                        Some(rest) => next_k = n - rest.len(),
                     }
-                    // Neither fired this slot (spurious wake): re-park at k.
                 }
                 match outcome {
                     Some(ok) => {
                         let action = if ok { pass } else { fail };
                         if !ok && fail.is_none() {
                             eprintln!(
-                                "[xezim][warning] wait_order sequence violation at time {}: an event fired out of order and the construct has no else clause (IEEE 1800-2017 §15.5.3)",
+                                "[xezim][warning] wait_order sequence violation at time {}: an event fired out of order and the construct has no else clause (IEEE 1800-2017 §15.5.4)",
                                 self.time
                             );
                         }
@@ -1408,12 +1385,18 @@ impl Simulator {
                             })
                         {
                             {
+                                let remaining = events[next_k..].iter().rev().map(|id| {
+                                    let name = self.lexical_event_name(&id.name);
+                                    let canon = self.resolve_event_key(&name);
+                                    self.event_triggered_time.intern(&canon)
+                                }).collect();
+                                self.wait_order_remaining.insert(pid, Some(remaining));
                                 let w = self.make_event_waiter(pid, sens, cont);
                                 self.park_event_waiter(w);
                             }
                         } else {
                             eprintln!(
-                                "[xezim][warning] wait_order at time {}: none of the named events resolve to declared events; process will not resume (IEEE 1800-2017 §15.5.3)",
+                                "[xezim][warning] wait_order at time {}: none of the named events resolve to declared events; process will not resume (IEEE 1800-2017 §15.5.4)",
                                 self.time
                             );
                         }

@@ -214,6 +214,7 @@ impl Simulator {
             self.event_queue.remove_pid(p);
         }
         self.event_waiters.remove_pids(&to_kill);
+        for pid in &to_kill { self.wait_order_remaining.remove(pid); }
         self.instance_event_waiters.remove_pids(to_kill.iter());
         self.condition_waiters.retain(|(p, _)| !to_kill.contains(p));
         self.ready_condition_waiters

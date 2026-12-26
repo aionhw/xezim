@@ -5701,6 +5701,8 @@ impl Simulator {
             active_sva_site: None,
             sva_preponed: HashMap::default(),
             sva_preponed_names: HashMap::default(),
+            sva_static_before: HashMap::default(),
+            sva_sample_depth: 0,
             sva_preponed_slot: None,
             sva_preponed_sites: 0,
             sva_edge_counts: [0; 3],
@@ -6508,6 +6510,7 @@ impl Simulator {
             vc_saved: HashMap::default(),
             vc_saved_next: 0,
             event_triggered_time: EventStampStore::default(),
+            wait_order_remaining: HashMap::default(),
             event_waiters: Default::default(),
             // The index is told of a write where the dirty-driven edge scan
             // is, so it needs that scan's write notes.

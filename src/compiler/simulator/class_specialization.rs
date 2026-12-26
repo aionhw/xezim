@@ -5489,6 +5489,9 @@ impl Simulator {
 
     fn class_static_get_inner(&mut self, start_class: &str, prop: &str) -> Option<Value> {
         let key = self.static_prop_key(start_class, prop)?;
+        if self.sva_sample_depth > 0 && let Some(v) = self.sva_static_before.get(&key) {
+            return Some(v.clone());
+        }
         if !self.class_statics.contains_key(&key) {
             // Key head is `DeclClass` or `DeclClass#spec`; strip the spec
             // suffix to find the class whose initial value seeds the cell.

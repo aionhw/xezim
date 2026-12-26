@@ -3778,7 +3778,7 @@ impl Simulator {
             // §7.12: an array method (`m.sum()`, `m.and()`, `m[1].min()`)
             // reads the cells of its receiver.
             ExprKind::Call(bx_call4) => {let (func, args) = (&bx_call4.func, &bx_call4.args);
-                if let Some(recv) = Self::sva_method_receiver(func) {
+                if let Some(recv) = Self::method_call_receiver(func) {
                     sub(&recv);
                 }
                 args.iter().for_each(&mut sub);
@@ -3810,7 +3810,7 @@ impl Simulator {
     /// The receiver of method call `func` (`m` of `m.sum()`, `m[1]` of
     /// `m[1].min()`) as an expression `collect_sva_sels` can take: a select
     /// chain over the array's name. `None` when `func` names no receiver.
-    fn sva_method_receiver(func: &Expression) -> Option<Expression> {
+    pub(super) fn method_call_receiver(func: &Expression) -> Option<Expression> {
         match &func.kind {
             ExprKind::MemberAccess(bx_member_access8) => { let expr = &bx_member_access8.expr; Some((**expr).clone()) },
             ExprKind::Ident(h) if h.path.len() >= 2 => {
@@ -4563,6 +4563,7 @@ impl Simulator {
         let resync = self.sva_preponed_sites != self.sva_sites.len();
         self.sva_preponed_sites = self.sva_sites.len();
         self.sva_preponed_names.clear();
+        self.sva_static_before.clear();
         for i in 0..self.sva_sites.len() {
             let site = &self.sva_sites[i];
             let sels = !site.sels.is_empty();
@@ -4700,6 +4701,7 @@ impl Simulator {
         &mut self,
         names: &[String],
     ) -> Vec<(String, Option<Value>)> {
+        self.sva_sample_depth += 1;
         if self.sva_preponed_names.is_empty() || names.is_empty() {
             return Vec::new();
         }
@@ -4726,6 +4728,7 @@ impl Simulator {
 
     /// Restore the live named collection elements swapped out by `install_preponed_names`.
     pub(super) fn restore_preponed_names(&mut self, saved: Vec<(String, Option<Value>)>) {
+        self.sva_sample_depth -= 1;
         for (name, v) in saved.into_iter().rev() {
             if name.ends_with(']')
                 && let Some((base, rest)) = name.rsplit_once('[')
