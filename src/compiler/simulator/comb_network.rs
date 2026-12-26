@@ -733,8 +733,9 @@ impl CombEntry {
 /// Cold half of a `CombEntry` — see `CombEntry::cold`.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct CombEntryCold {
-    /// Lexical instance of a continuous RHS that may enter the interpreter.
-    /// An empty scope selects the top module independently of the waking process.
+    /// Lexical instance of an always block, or of a continuous RHS that may
+    /// enter the interpreter. An empty scope selects the top module
+    /// independently of the waking process.
     pub(super) rhs_time_scope: Option<Arc<str>>,
     /// Preferred hierarchical scope for resolving unqualified identifiers.
     pub(super) scope_hint: Option<String>,

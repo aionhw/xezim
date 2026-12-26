@@ -3704,6 +3704,13 @@ impl Simulator {
         None
     }
 
+    /// Is the bare name `name` a variable of the top module, read by one of
+    /// its own processes?
+    fn names_top_variable(&self, name: &str) -> bool {
+        self.activation_scope.borrow().as_deref() == Some("")
+            && self.signal_name_to_id.contains_key(name)
+    }
+
     pub(super) fn get_signal_value_by_name(&self, name: &str) -> Option<Value> {
         if self.name_stats_on {
             self.name_stats[0].set(self.name_stats[0].get() + 1);
@@ -3750,7 +3757,10 @@ impl Simulator {
                 }
             }
         }
-        if !name.contains('.') {
+        // §23.9: in a process of the top module its own variables are the bare
+        // names; the hint may name a scope an earlier hierarchical reference
+        // of the process entered (`ar[0].a = a.x`).
+        if !name.contains('.') && !self.names_top_variable(name) {
             // Every undotted read under a scope hint probed `<hint>.<name>`
             // through a fresh String; reuse one buffer instead.
             let hinted: Option<usize> = {
@@ -4230,6 +4240,7 @@ impl Simulator {
         }
         let id = *self.signal_name_to_id.get(name)?;
         if !name.contains('.')
+            && !self.names_top_variable(name)
             && let Some(hint) = self.name_resolve_hint.borrow().as_deref()
         {
             // An undotted read tries the hinted scope's `<hint>.<name>`

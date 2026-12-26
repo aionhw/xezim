@@ -5,6 +5,10 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// What `ts_fallback_enter` replaced: the resolve hint, the timescale scope,
+/// the running process and the activation scope.
+pub(super) type TsFallbackScope = (Option<String>, Option<String>, Option<usize>, Option<String>);
+
 /// A full-width mask `Value` with 1-bits in `low..=high` (inclusive), used to
 /// mark the affected bits of a partial (bit/range) NBA so the NBA-region
 /// commit writes only them (#1872 P1 item 5).
@@ -1732,7 +1736,7 @@ impl Simulator {
     #[inline(never)]
     pub(super) fn ts_fallback_enter(
         &mut self,
-    ) -> Option<(Option<String>, Option<String>, Option<usize>)> {
+    ) -> Option<TsFallbackScope> {
         let e = self.ts_cur_eidx as usize;
         if e == u32::MAX as usize {
             return None;
@@ -1754,6 +1758,10 @@ impl Simulator {
             )
         });
         let prev_hint = self.name_resolve_hint.borrow().clone();
+        let prev_act = match entry {
+            Some(en) => self.enter_comb_scope(en),
+            None => self.activation_scope.borrow().clone(),
+        };
         let prev_ts = self.timescale_scope_override.take();
         let prev_pid = always_pid.map(|pid| std::mem::replace(&mut self.current_pid, pid));
         self.set_m_block_scope(hint.as_deref());
@@ -1767,16 +1775,17 @@ impl Simulator {
         } else {
             hint
         };
-        Some((prev_hint, prev_ts, prev_pid))
+        Some((prev_hint, prev_ts, prev_pid, prev_act))
     }
 
     #[cold]
     #[inline(never)]
     pub(super) fn ts_fallback_exit(
         &mut self,
-        saved: Option<(Option<String>, Option<String>, Option<usize>)>,
+        saved: Option<TsFallbackScope>,
     ) {
-        if let Some((prev_hint, prev_ts, prev_pid)) = saved {
+        if let Some((prev_hint, prev_ts, prev_pid, prev_act)) = saved {
+            *self.activation_scope.borrow_mut() = prev_act;
             if let Some(pid) = prev_pid {
                 self.current_pid = pid;
             }

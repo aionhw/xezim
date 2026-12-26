@@ -924,6 +924,22 @@ impl Simulator {
             || self.module.struct_members.contains_key(name)
     }
 
+    /// §23.9: does the scope of the running process declare `raw`, stored as
+    /// `key`? A variable without a cell of its own (an array, a queue, an
+    /// unpacked structure) is hidden by a formal or a local of that name,
+    /// whose frame holds its parts.
+    fn scope_declares(&self, key: &str, raw: &str) -> bool {
+        self.signal_name_to_id.contains_key(key)
+            || self.unit_scope_decl_exists(key)
+                && (self.modclass_depth.get() > 0
+                    || !self.local_stack.last().is_some_and(|frame| {
+                        frame.keys().any(|k| {
+                            k.strip_prefix(raw)
+                                .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+                        })
+                    }))
+    }
+
     #[inline]
     pub(super) fn instance_by_path(&self, path: &str) -> Option<&crate::elaborate::ElabInstance> {
         self.instance_index_by_path(path)
@@ -1342,7 +1358,9 @@ impl Simulator {
                 // Top-scope activation: its own module's names are the
                 // bare keys.
                 Some("") => {
-                    if self.signal_name_to_id.contains_key(raw.as_str()) {
+                    if self.signal_name_to_id.contains_key(raw.as_str())
+                        || self.scope_declares(&raw, &raw)
+                    {
                         return raw;
                     }
                 }
@@ -1360,12 +1378,30 @@ impl Simulator {
                     // §23.9: the scope's own unpacked array / queue / assoc
                     // array (kept out of the signal table) shadows a
                     // same-named one of the top module.
-                    if self.modclass_depth.get() > 0 && self.unit_scope_decl_exists(&scoped) {
+                    if self.scope_declares(&scoped, &raw) {
                         return scoped;
                     }
                     // An input-port net of this instance, left out as
                     // unobserved, would have been found right here.
                     self.signal_name_to_id.check_miss(scoped.as_str());
+                    // §23.9: a name a generate block does not declare is the
+                    // enclosing scope's, up to the instance or the top. The
+                    // hint below may name a scope an earlier hierarchical
+                    // reference of this activation entered (`ar[i].a = a`),
+                    // and a name never resolves downward into it (§23.6).
+                    let mut outermost = scope;
+                    for outer in self.scopes_to_instance(scope).skip(1) {
+                        let scoped = format!("{}.{}", outer, raw);
+                        if self.scope_declares(&scoped, &raw) {
+                            return scoped;
+                        }
+                        outermost = outer;
+                    }
+                    if self.instance_by_path(outermost).is_none()
+                        && self.scope_declares(&raw, &raw)
+                    {
+                        return raw;
+                    }
                 }
                 // No activation (build/detection eval): hint-first, the
                 // order those contexts are built around. A stale
