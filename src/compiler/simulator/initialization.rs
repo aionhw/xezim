@@ -5918,6 +5918,7 @@ impl Simulator {
             viface_var_aliases: HashMap::default(),
             last_vif_return: None,
             item_alias: None,
+            initializing_queue: None,
             locator_iter: "item".to_string(),
             with_iter_indices: Vec::new(),
             chained_locator_temps: Vec::new(),

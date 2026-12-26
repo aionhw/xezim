@@ -4069,6 +4069,11 @@ impl Simulator {
                 return;
             }
         }
+        // §7.4.6: a cell that does not exist yet and lies outside its fixed
+        // array's declared range is no element: the write is ignored.
+        if name.contains('[') && !self.sig_contains_key(name) && self.outside_fixed_array(name) {
+            return;
+        }
         // A queue/dynamic-array ELEMENT (or element member) lives only in the
         // runtime map — mark the queue's `.size` comb proxy dirty so readers
         // re-fire (see Simulator::new).
@@ -4122,6 +4127,43 @@ impl Simulator {
             return;
         }
         self.sig_insert(name.to_string(), val);
+    }
+
+    /// The array and the label that the first select of the cell name `name`
+    /// gives (`1#sa[3].f`: `1#sa`, 3). The key of a specialization can hold a
+    /// `[` itself (`P#logic [7:0]::S[1]`).
+    fn cell_array_label(name: &str) -> Option<(&str, i64)> {
+        let scope = name.rfind("::").unwrap_or(0);
+        let open = scope + name[scope..].find('[')?;
+        let close = open + name[open..].find(']')?;
+        Some((&name[..open], name[open + 1..close].parse().ok()?))
+    }
+
+    /// §7.4.6: whether the cell `name` (`a[5]`, `a[5].f`) lies outside the
+    /// declared range of a one-dimensional fixed array.
+    pub(super) fn outside_fixed_array(&self, name: &str) -> bool {
+        let Some((base, label)) = Self::cell_array_label(name) else {
+            return false;
+        };
+        self.array_bounds_opt(base)
+            .is_some_and(|(lo, hi, _)| !(lo.min(hi)..=lo.max(hi)).contains(&label))
+            // These report a placeholder range.
+            && !self.has_dynamic_array(base)
+            && !self.has_queue_var(base)
+            && !self.has_assoc_entry(base)
+    }
+
+    /// §7.4.6, §7.10.1: whether the element member `name` (`q[5].f`) belongs
+    /// to an element that its queue, dynamic or fixed array does not have.
+    pub(super) fn member_of_missing_elem(&self, name: &str) -> bool {
+        let Some((base, label)) = Self::cell_array_label(name) else {
+            return false;
+        };
+        if self.has_dynamic_array(base) || self.has_queue_var(base) {
+            return self.initializing_queue.as_deref() != Some(base)
+                && (label < 0 || label as u64 >= self.get_queue_size(base));
+        }
+        self.outside_fixed_array(name)
     }
 
     /// §9.2.2.2: a changed table signal named `name` that is an element of a

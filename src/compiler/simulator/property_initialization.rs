@@ -345,6 +345,7 @@ impl Simulator {
                             calls.push((i, self.eval_expr(e)));
                         }
                     }
+                    let outer = self.initializing_queue.replace(scoped_q.clone());
                     for (i, item) in items.iter().enumerate() {
                         let e = item.expr();
                         if matches!(e.kind, ExprKind::AssignmentPattern(_))
@@ -354,6 +355,7 @@ impl Simulator {
                             self.assign_class_unpacked_elem(&elem, e, &su);
                         }
                     }
+                    self.initializing_queue = outer;
                     self.set_queue_size(&scoped_q, items.len() as u64);
                     for (i, v) in calls {
                         self.set_signal_value_by_name(&format!("{scoped_q}[{i}]"), v);

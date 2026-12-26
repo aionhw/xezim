@@ -39,6 +39,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   keys (§7.4.5, §7.4.6, §7.8.4).
 - A write outside the declared range of a fixed-size array property is
   ignored (§7.4.6).
+- A write to a member of an unpacked-struct element that its fixed-size
+  array, dynamic array or queue does not have is ignored (§7.4.6, §7.10.1).
 - Combinational reads of single bits in queues and dynamic arrays update
   after packed writes. Associative `exists()` reads track insertion and
   deletion (§7.9.3, §9.2.2.2.1, §10.3.2).
