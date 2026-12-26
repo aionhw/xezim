@@ -4,6 +4,115 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// The names of a design whose value is a class handle or a virtual interface,
+/// or that scope a class property: what an event expression reads through them
+/// is the state of an object, or of whichever interface the variable
+/// designates now (§25.9), which no net carries.
+struct ObjectNames {
+    /// Class names, with the typedefs of a class.
+    types: HashSet<String>,
+    vars: HashSet<String>,
+}
+
+impl ObjectNames {
+    fn of(module: &elaborate::ElaboratedModule) -> Self {
+        let mut names = ObjectNames { types: HashSet::default(), vars: HashSet::default() };
+        names.types = module.classes.keys().cloned().collect();
+        for nm in module.typedef_types.keys() {
+            let mut cur = nm;
+            for _ in 0..16 {
+                match module.typedef_types.get(cur) {
+                    Some(DataType::TypeReference { name, .. }) if name.name.name != *cur => {
+                        cur = &name.name.name;
+                    }
+                    _ => break,
+                }
+            }
+            if module.classes.contains_key(cur)
+                || matches!(module.typedef_types.get(cur), Some(DataType::Interface { .. }))
+            {
+                names.types.insert(nm.clone());
+            }
+        }
+        names.vars = module
+            .var_decl_types
+            .iter()
+            .filter(|(_, dt)| names.is_object(dt))
+            .map(|(nm, _)| nm.clone())
+            .collect();
+        names
+    }
+
+    fn is_object(&self, dt: &DataType) -> bool {
+        match dt {
+            DataType::Interface { .. } => true,
+            DataType::TypeReference { name, .. } => self.types.contains(&name.name.name),
+            _ => false,
+        }
+    }
+
+    /// Note the variables a declaration of a process body introduces.
+    fn declare(&mut self, dt: &DataType, declarators: &[crate::ast::stmt::VarDeclarator]) {
+        if self.is_object(dt) {
+            self.vars.extend(declarators.iter().map(|d| d.name.name.clone()));
+        }
+    }
+
+    /// Whether `e` reads a property of an object or of a class, or a member of
+    /// a virtual interface.
+    fn read_by(&self, e: &Expression) -> bool {
+        if self.types.is_empty() && self.vars.is_empty() {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => self.read_by(x),
+            ExprKind::Binary { left, right, .. } => self.read_by(left) || self.read_by(right),
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                self.read_by(condition) || self.read_by(then_expr) || self.read_by(else_expr)
+            }
+            ExprKind::Concatenation(parts) => parts.iter().any(|x| self.read_by(x)),
+            ExprKind::Replication(r) => r.exprs.iter().any(|x| self.read_by(x)),
+            ExprKind::Inside(i) => self.read_by(&i.expr) || i.ranges.iter().any(|x| self.read_by(x)),
+            ExprKind::Range(lo, hi) => self.read_by(lo) || self.read_by(hi),
+            ExprKind::SystemCall(call) => call.args.iter().any(|x| self.read_by(x)),
+            ExprKind::Index { expr, index } => self.read_by(expr) || self.read_by(index),
+            ExprKind::RangeSelect(r) => {
+                self.read_by(&r.expr) || self.read_by(&r.left) || self.read_by(&r.right)
+            }
+            ExprKind::MemberAccess(m) => self.member_of_object(&m.expr) || self.read_by(&m.expr),
+            ExprKind::Ident(h) => {
+                self.names_object(h, h.path.len().saturating_sub(1))
+                    || h.path.iter().any(|s| s.selects.iter().any(|x| self.read_by(x)))
+            }
+            _ => false,
+        }
+    }
+
+    /// Is `e`, the receiver of a member select, a handle or a class name?
+    fn member_of_object(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Index { expr: x, .. } => self.member_of_object(x),
+            ExprKind::Ident(h) => self.names_object(h, h.path.len()),
+            _ => false,
+        }
+    }
+
+    /// Is a prefix of `h`, up to its first `n` names, a handle or a class?
+    fn names_object(&self, h: &crate::ast::expr::HierarchicalIdentifier, n: usize) -> bool {
+        let mut path = String::new();
+        for (i, seg) in h.path[..n].iter().enumerate() {
+            if i > 0 {
+                path.push_str(if seg.scoped { "::" } else { "." });
+            }
+            path.push_str(&seg.name.name);
+            if self.vars.contains(&path) || self.types.contains(&path) {
+                return true;
+            }
+        }
+        false
+    }
+}
+
 /// §9.4.2 / §6.8 (#1717): the initial value a synthetic computed-edge net
 /// (`__xz_edge_*`) holds at time 0. `posedge ~clk`, `posedge (a & 1'b1)`,
 /// `negedge (sig ? x : y)` etc. are rewritten onto a hidden 1-bit net driven by
@@ -3347,6 +3456,12 @@ impl Simulator {
                     _ => false,
                 }
             }
+            // The value of an object is no net's to follow (§8.4): an edge
+            // term that reads one (`posedge c.p == 1`) keeps its expression,
+            // and the process waits on the value itself.
+            let objects = std::cell::RefCell::new(ObjectNames::of(&module));
+            let computed_edge_term =
+                |e: &Expression| computed_edge_term(e) && !objects.borrow().read_by(e);
             let mk_ident = |nm: &str, span| {
                 Expression::new(
                     ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
@@ -3380,9 +3495,13 @@ impl Simulator {
                 synth: &mut Vec<(String, Expression)>,
                 mk_ident: &dyn Fn(&str, crate::ast::Span) -> Expression,
                 computed: &dyn Fn(&Expression) -> bool,
+                objects: &std::cell::RefCell<ObjectNames>,
             ) {
                 use crate::ast::stmt::{EventControl as EC, TimingControl as TC};
                 match &mut stmt.kind {
+                    StatementKind::VarDecl { data_type, declarators, .. } => {
+                        objects.borrow_mut().declare(data_type, declarators);
+                    }
                     StatementKind::TimingControl {
                         control,
                         stmt: inner,
@@ -3399,12 +3518,12 @@ impl Simulator {
                                 ee.expr = mk_ident(&nm, span);
                             }
                         }
-                        rewrite_edges(inner, tag, n, synth, mk_ident, computed);
+                        rewrite_edges(inner, tag, n, synth, mk_ident, computed, objects);
                     }
                     StatementKind::SeqBlock { stmts, .. }
                     | StatementKind::ParBlock { stmts, .. } => {
                         for st in stmts.iter_mut() {
-                            rewrite_edges(st, tag, n, synth, mk_ident, computed);
+                            rewrite_edges(st, tag, n, synth, mk_ident, computed, objects);
                         }
                     }
                     StatementKind::If {
@@ -3412,9 +3531,9 @@ impl Simulator {
                         else_stmt,
                         ..
                     } => {
-                        rewrite_edges(then_stmt, tag, n, synth, mk_ident, computed);
+                        rewrite_edges(then_stmt, tag, n, synth, mk_ident, computed, objects);
                         if let Some(e) = else_stmt {
-                            rewrite_edges(e, tag, n, synth, mk_ident, computed);
+                            rewrite_edges(e, tag, n, synth, mk_ident, computed, objects);
                         }
                     }
                     StatementKind::For { body, .. }
@@ -3423,14 +3542,14 @@ impl Simulator {
                     | StatementKind::DoWhile { body, .. }
                     | StatementKind::Repeat { body, .. }
                     | StatementKind::Forever { body, .. } => {
-                        rewrite_edges(body, tag, n, synth, mk_ident, computed);
+                        rewrite_edges(body, tag, n, synth, mk_ident, computed, objects);
                     }
                     StatementKind::Wait { stmt: inner, .. } => {
-                        rewrite_edges(inner, tag, n, synth, mk_ident, computed);
+                        rewrite_edges(inner, tag, n, synth, mk_ident, computed, objects);
                     }
                     StatementKind::Case { items, .. } => {
                         for it in items.iter_mut() {
-                            rewrite_edges(&mut it.stmt, tag, n, synth, mk_ident, computed);
+                            rewrite_edges(&mut it.stmt, tag, n, synth, mk_ident, computed, objects);
                         }
                     }
                     _ => {}
@@ -3446,6 +3565,7 @@ impl Simulator {
                     &mut synth,
                     &mk_ident,
                     &computed_edge_term,
+                    &objects,
                 );
             }
             // The deferred blocks continue the numbering. A lazy block's
@@ -3481,6 +3601,7 @@ impl Simulator {
                     &mut synth,
                     &mk_ident,
                     &computed_edge_term,
+                    &objects,
                 );
             }
             for (bi, ib) in module.initial_blocks.iter_mut().enumerate() {
@@ -3492,6 +3613,7 @@ impl Simulator {
                     &mut synth,
                     &mk_ident,
                     &computed_edge_term,
+                    &objects,
                 );
             }
             for (bi, fb) in module.final_blocks.iter_mut().enumerate() {
@@ -3503,6 +3625,7 @@ impl Simulator {
                     &mut synth,
                     &mk_ident,
                     &computed_edge_term,
+                    &objects,
                 );
             }
             for (nm, rhs) in synth {

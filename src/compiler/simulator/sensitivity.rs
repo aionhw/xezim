@@ -4484,15 +4484,88 @@ impl Simulator {
         }
     }
 
+    /// §9.4.2, §8.4: does the event expression, or an operand of it
+    /// (`c.p + c.q[1]`, `c.b[2]`, `c.st.f`, `!C::flag`), read a property of a
+    /// class object or a static one? It has no signal to be waited on. A
+    /// member of an interface that a handle leads to (`c.vif.clk`) has one.
+    pub(super) fn event_reads_class_state(&self, e: &Expression) -> bool {
+        if self.module.classes.is_empty() {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => {
+                self.event_reads_class_state(x)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                self.event_reads_class_state(left) || self.event_reads_class_state(right)
+            }
+            ExprKind::Conditional {
+                condition,
+                then_expr,
+                else_expr,
+            } => [condition, then_expr, else_expr]
+                .into_iter()
+                .any(|x| self.event_reads_class_state(x)),
+            ExprKind::Concatenation(parts) => {
+                parts.iter().any(|x| self.event_reads_class_state(x))
+            }
+            ExprKind::Replication(r) => r.exprs.iter().any(|x| self.event_reads_class_state(x)),
+            ExprKind::Inside(i) => {
+                self.event_reads_class_state(&i.expr)
+                    || i.ranges.iter().any(|x| self.event_reads_class_state(x))
+            }
+            ExprKind::Range(lo, hi) => {
+                self.event_reads_class_state(lo) || self.event_reads_class_state(hi)
+            }
+            ExprKind::SystemCall(call) => {
+                call.args.iter().any(|x| self.event_reads_class_state(x))
+            }
+            ExprKind::Index { expr, index } => {
+                self.event_reads_class_state(expr) || self.event_reads_class_state(index)
+            }
+            ExprKind::RangeSelect(r) => [&r.expr, &r.left, &r.right]
+                .into_iter()
+                .any(|x| self.event_reads_class_state(x)),
+            ExprKind::MemberAccess(_) | ExprKind::Ident(_) => {
+                self.event_is_class_scoped_static(e)
+                    || self.member_chain_reads_class_state(e) && !self.chain_may_name_vif(e)
+            }
+            _ => false,
+        }
+    }
+
+    /// Is a receiver of the member chain `e` (`c` or `c.s` of `c.s.v[2]`) a
+    /// class handle?
+    fn member_chain_reads_class_state(&self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::Paren(x) | ExprKind::Index { expr: x, .. } => {
+                self.member_chain_reads_class_state(x)
+            }
+            ExprKind::MemberAccess(m) => {
+                self.expr_is_class_handle(&m.expr) || self.member_chain_reads_class_state(&m.expr)
+            }
+            ExprKind::Ident(h) if h.root.is_none() && h.path.len() >= 2 => {
+                let mut prefix = hier_prefix(h);
+                while !prefix.path.is_empty() {
+                    let receiver = ExprKind::Ident(Box::new(prefix.clone()));
+                    if self.expr_is_class_handle(&Expression::new(receiver, e.span)) {
+                        return true;
+                    }
+                    prefix.path.pop();
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// §9.4.2: a signal-only waiter cannot follow a selected handle's property
     /// or a class-scoped static event (`@(Class::static_ev)`).
     pub(super) fn event_needs_indexed_class_waiter(&self, event: &EventControl) -> bool {
         if self.module.classes.is_empty() {
             return false;
         }
-        let selected = |expr: &Expression| {
-            self.event_member_of_class_handle(expr) || self.event_is_class_scoped_static(expr)
-        };
+        let selected = |expr: &Expression| self.event_reads_class_state(expr);
         match event {
             EventControl::EventExpr(terms) => terms.iter().any(|term| selected(&term.expr)),
             EventControl::HierIdentifier(expr) => selected(expr),
@@ -4950,6 +5023,39 @@ impl Simulator {
         Some(Expression::new(kind, e.span))
     }
 
+    /// `e`, an operator expression, with each operand that is a dotted path
+    /// to a signal (`u.clk`) as the one name the event controls read. None
+    /// when it has no such operand.
+    fn flat_instance_operands(&self, e: &Expression) -> Option<Expression> {
+        let mut out = e.clone();
+        let subs: Vec<&mut Expression> = match &mut out.kind {
+            ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => vec![x],
+            ExprKind::Binary { left, right, .. } => vec![left, right],
+            ExprKind::Conditional { condition, then_expr, else_expr } => {
+                vec![condition, then_expr, else_expr]
+            }
+            ExprKind::Concatenation(parts) => parts.iter_mut().collect(),
+            _ => return None,
+        };
+        let mut changed = false;
+        for sub in subs {
+            let flat = match &sub.kind {
+                ExprKind::MemberAccess(_) => Self::member_chain_as_flat_ident_for_sens(sub)
+                    .filter(|_| {
+                        Self::flatten_member_path(sub).is_some_and(|path| {
+                            self.signal_name_to_id.contains_key(path.join(".").as_str())
+                        })
+                    }),
+                _ => self.flat_instance_operands(sub),
+            };
+            if let Some(flat) = flat {
+                *sub = flat;
+                changed = true;
+            }
+        }
+        changed.then_some(out)
+    }
+
     pub(super) fn event_to_sens(&self, event: &EventControl) -> Vec<Sensitivity> {
         // §13.5.2: inside a task, an event control on a `ref` formal waits
         // on the ACTUAL (see `ref_event_control`).
@@ -5056,6 +5162,21 @@ impl Simulator {
                                 span: ee.span,
                             };
                             &ee_vif
+                        }
+                        None => ee,
+                    };
+                    // §9.4.2, §23.6: a signal of an instance is an operand of an
+                    // expression too (`@(posedge (u.clk && u.en))` in a task).
+                    let ee_ops;
+                    let ee = match self.flat_instance_operands(&ee.expr) {
+                        Some(expr) => {
+                            ee_ops = crate::ast::stmt::EventExpr {
+                                edge: ee.edge,
+                                expr,
+                                iff: ee.iff.clone(),
+                                span: ee.span,
+                            };
+                            &ee_ops
                         }
                         None => ee,
                     };
