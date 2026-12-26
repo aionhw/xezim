@@ -461,3 +461,5 @@ mod pla_tasks;
 mod coverage_ignored_transitions;
 mod session_files;
 mod printtimescale_hierarchical_scope;
+
+mod block_static_loop_locals;

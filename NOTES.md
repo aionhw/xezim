@@ -620,6 +620,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   that both reads members and passes the formal whole, keep the
   interpreter. The UVM mixed-signal testbench above runs in 16%
   fewer instructions.
+- A loop in a process block compiles when it uses a static variable the
+  block declares before it, as in `initial begin logic [31:0] rnd; for
+  (...) rnd = ...; end`. The loop reads the variable into a register and
+  writes it back when the loop ends. Before, the loop ran on the
+  interpreter, as it did not find the name (§6.21).
 - Compile module subroutines that do real arithmetic. A task whose locals
   include a two-dimensional array (`real m [0:2][0:1]`) or that stores into a
   2-D module array at run-time indices (`m[i][j] = v`) now inlines into the

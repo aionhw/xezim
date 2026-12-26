@@ -3,56 +3,6 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
-    /// §6.21: use the same cell loads and stores as a compiled sequence
-    /// block. Reject control flow that could bypass the stores.
-    pub(crate) fn compile_process_loop(
-        &mut self,
-        stmt: &Statement,
-        cells: &[(&Statement, &crate::ast::stmt::VarDeclarator)],
-    ) -> bool {
-        if cells.is_empty() {
-            return self.compile_stmt(stmt);
-        }
-        let decls: Vec<_> = cells.iter().map(|(_, d)| *d).collect();
-        if !self.static_cells_fit(std::slice::from_ref(stmt), None, &decls) {
-            return false;
-        }
-        let mut stores = Vec::new();
-        for &(decl, d) in cells {
-            let StatementKind::VarDecl {
-                data_type,
-                lifetime,
-                ..
-            } = &decl.kind
-            else {
-                return false;
-            };
-            let name = d.name.name.as_str();
-            if self.signal_name_to_id.contains_key(name)
-                || self.local_var_regs.contains_key(name)
-                || self.decl_has_offset_range(data_type)
-                || !self.compile_stmt_decl_item(decl.span, data_type, lifetime, d)
-            {
-                return false;
-            }
-            let Some((reg, default)) = self.static_cell_reg(name, data_type) else {
-                return false;
-            };
-            self.emit(Insn::LoadStaticLocal(reg, Box::new((name.into(), default))));
-            stores.push(Insn::StoreStaticLocal(StoreStaticLocalData::boxed(
-                name.into(),
-                reg,
-            )));
-        }
-        if !self.compile_stmt(stmt) {
-            return false;
-        }
-        for store in stores {
-            self.emit(store);
-        }
-        true
-    }
-
     /// The interpreter-visible type of a register-backed local declared with
     /// `dt` (see `LocalKind`), or None when the interpreter would need
     /// metadata the compiled local never registered.
@@ -724,6 +674,110 @@ impl<'a> BytecodeCompiler<'a> {
                         .is_some_and(|rest| rest.starts_with('.'))
                 }))
         })
+    }
+
+    /// §6.21: a loop of a process block runs compiled on its own, apart
+    /// from the block around it, so the static locals the block declares
+    /// before it (`logic [31:0] rnd;` in an unnamed `initial`) are not in
+    /// scope there. Bind those the loop uses, for which `live` holds (the
+    /// interpreter keeps the variable in its cell of that name), as the
+    /// carried statics of a compiled block are: the declaration compiled
+    /// without its initializer, the register seeded from the cell, and
+    /// written back by `store_block_statics` after the loop. None when one
+    /// cannot be held in a register; Some(empty) when there is nothing to
+    /// bind or the loop could leave or observe the variable other than
+    /// through the register (`static_cells_fit`).
+    pub fn bind_block_statics(
+        &mut self,
+        preceding: &[Statement],
+        body: &Statement,
+        live: &dyn Fn(&str) -> bool,
+    ) -> Option<Vec<(String, RegId)>> {
+        let scan = self.fb_scan_with(|sc| sc.stmt(body));
+        let used = |n: &str| scan.names.iter().any(|(head, _)| head == n);
+        let mut decls: Vec<Statement> = Vec::new();
+        for s in preceding {
+            let StatementKind::VarDecl {
+                lifetime,
+                declarators,
+                data_type,
+            } = &s.kind
+            else {
+                continue;
+            };
+            if matches!(lifetime, Some(crate::ast::types::Lifetime::Automatic)) {
+                continue;
+            }
+            let picked: Vec<crate::ast::stmt::VarDeclarator> = declarators
+                .iter()
+                .filter(|d| {
+                    let n = d.name.name.as_str();
+                    d.dimensions.is_empty()
+                        && !n.contains('.')
+                        && used(n)
+                        && !self.local_var_regs.contains_key(n)
+                        && live(n)
+                })
+                .map(|d| crate::ast::stmt::VarDeclarator {
+                    init: None,
+                    ..d.clone()
+                })
+                .collect();
+            if !picked.is_empty() {
+                decls.push(Statement::new(
+                    StatementKind::VarDecl {
+                        lifetime: *lifetime,
+                        declarators: picked,
+                        data_type: data_type.clone(),
+                    },
+                    s.span,
+                ));
+            }
+        }
+        let carried: Vec<&crate::ast::stmt::VarDeclarator> = decls
+            .iter()
+            .flat_map(|s| match &s.kind {
+                StatementKind::VarDecl { declarators, .. } => declarators.iter(),
+                _ => [].iter(),
+            })
+            .collect();
+        if carried.is_empty() || !self.static_cells_fit(std::slice::from_ref(body), None, &carried)
+        {
+            return Some(Vec::new());
+        }
+        let mut cells = Vec::new();
+        for s in &decls {
+            let StatementKind::VarDecl {
+                declarators,
+                data_type,
+                ..
+            } = &s.kind
+            else {
+                continue;
+            };
+            if !self.compile_stmt(s) {
+                return None;
+            }
+            for d in declarators {
+                let (reg, default) = self.static_cell_reg(&d.name.name, data_type)?;
+                self.emit(Insn::LoadStaticLocal(
+                    reg,
+                    Box::new((d.name.name.as_str().into(), default)),
+                ));
+                cells.push((d.name.name.clone(), reg));
+            }
+        }
+        Some(cells)
+    }
+
+    /// Write back the statics `bind_block_statics` bound, after the loop.
+    pub fn store_block_statics(&mut self, cells: &[(String, RegId)]) {
+        for (name, reg) in cells {
+            self.emit(Insn::StoreStaticLocal(StoreStaticLocalData::boxed(
+                name.as_str().into(),
+                *reg,
+            )));
+        }
     }
 
     /// The register a carried static local's compiled declaration bound,
