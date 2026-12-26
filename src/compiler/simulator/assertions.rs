@@ -3180,6 +3180,14 @@ impl Simulator {
                 None => self.sva_all_cells_with_names(&e, &mut sampled_ids, &mut sampled_names),
             }
         }
+        for action in [&a.action, &a.else_action].into_iter().flatten() {
+            let mut args = Vec::new();
+            Self::collect_procedural_sampled(action, "", &mut args);
+            for (e, _) in &args {
+                self.sampled_static_names(e, &mut sampled_names);
+            }
+        }
+        self.sampled_static_names(&body_expanded, &mut sampled_names);
         sampled_ids.sort_unstable();
         sampled_ids.dedup();
         sampled_names.sort_unstable();
@@ -3204,7 +3212,7 @@ impl Simulator {
         }
         for name in &sampled_names {
             if !self.sva_preponed_names.contains_key(name.as_str()) {
-                if let Some(v) = self.get_signal_value_by_name(name) {
+                if let Some(v) = self.sampled_name_value(name) {
                     self.sva_preponed_names.insert(name.clone(), v);
                 }
             }
@@ -3478,6 +3486,7 @@ impl Simulator {
             self.collect_sva_signal_ids(&seq_body, &mut sampled_ids);
             let mut sampled_names = Vec::new();
             self.sva_all_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names);
+            self.sampled_static_names(&seq_body, &mut sampled_names);
             let fixed = sampled_ids.len();
             let mut sampled_names_all = sampled_names.clone();
             self.sva_cells_with_names(&seq_body, &mut sampled_ids, &mut sampled_names_all);
@@ -3493,7 +3502,7 @@ impl Simulator {
             }
             for name in &sampled_names {
                 if !self.sva_preponed_names.contains_key(name.as_str()) {
-                    if let Some(v) = self.get_signal_value_by_name(name) {
+                    if let Some(v) = self.sampled_name_value(name) {
                         self.sva_preponed_names.insert(name.clone(), v);
                     }
                 }
@@ -4584,7 +4593,7 @@ impl Simulator {
             }
             for j in 0..self.sva_sites[i].sampled_names.len() {
                 let name = self.sva_sites[i].sampled_names[j].clone();
-                if let Some(v) = self.get_signal_value_by_name(&name) {
+                if let Some(v) = self.sampled_name_value(&name) {
                     self.sva_preponed_names.insert(name, v);
                 }
             }
@@ -4598,8 +4607,9 @@ impl Simulator {
                 *self.activation_scope.borrow_mut() = Some(scope);
                 let (mut ids, mut names) = (Vec::new(), Vec::new());
                 self.sva_all_cells_with_names(&e, &mut ids, &mut names);
+                self.sampled_static_names(&e, &mut names);
                 for name in names {
-                    if let Some(v) = self.get_signal_value_by_name(&name) {
+                    if let Some(v) = self.sampled_name_value(&name) {
                         self.sva_preponed_names.insert(name, v);
                     }
                 }
@@ -4694,6 +4704,140 @@ impl Simulator {
         }
     }
 
+    /// §8.9, §16.5.1: add to `out` the storage name of every static class
+    /// property that `e` reads (`C::p`, `C#(args)::p`, `obj.p`, a bare `p` in
+    /// a method of its class), or of each element of one that is an array or a
+    /// queue. A static property is no signal, so its Preponed sample is kept
+    /// under that name in `sva_preponed_names`.
+    pub(super) fn sampled_static_names(&self, e: &Expression, out: &mut Vec<String>) {
+        if self.class_member_names().static_or_param.is_empty() {
+            return;
+        }
+        super::elaborate::for_each_sub_expr(e, &mut |x| {
+            let key = self.static_vif_key(x).or_else(|| {
+                // A member of a static struct property may be parsed as part
+                // of the name (`C::st.a`), and so may a select of it.
+                let ExprKind::Ident(h) = &x.kind else {
+                    return None;
+                };
+                let mut head = (**h).clone();
+                while !head.path.is_empty() {
+                    if let Some(last) = head.path.last_mut() {
+                        last.selects.clear();
+                    }
+                    head.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                    head.cached_resolved_name = crate::ast::cache::NameCache::new();
+                    let owner = Expression::new(ExprKind::Ident(Box::new(head.clone())), x.span);
+                    if let Some(k) = self.static_vif_key(&owner) {
+                        return Some(k);
+                    }
+                    head.path.pop();
+                }
+                None
+            });
+            let Some(key) = key else {
+                return;
+            };
+            if let Some(dims) = self.static_class_array_dims(&key) {
+                let mut names = vec![key];
+                for (l, r) in dims {
+                    names = names
+                        .iter()
+                        .flat_map(|n| {
+                            (l.min(r)..=l.max(r)).map(move |i| Self::name_with_index(n, i))
+                        })
+                        .collect();
+                }
+                out.extend(names);
+            } else if self.has_queue_var(&key) || self.has_dynamic_array(&key) {
+                let size = self.get_queue_size(&key) as i64;
+                out.extend((0..size).map(|i| Self::name_with_index(&key, i)));
+            } else if self.is_associative_array(&key) {
+                let keys = self.assoc_top_level_keys(&key);
+                out.extend(keys.into_iter().map(|k| format!("{key}[{k}]")));
+            } else {
+                out.push(key);
+            }
+        });
+    }
+
+    /// The static class property whose storage name is `key`, as an
+    /// expression that reads it from any scope.
+    pub(super) fn static_key_expression(
+        key: &str,
+        span: crate::ast::Span,
+    ) -> Option<Expression> {
+        let (cls, prop) = key.rsplit_once("::")?;
+        let ident = |name: &str| crate::ast::Identifier { name: name.to_string(), span };
+        let (base, args) = match cls.split_once('#') {
+            Some((base, sig)) => (base, Some(sig.to_string())),
+            None => (cls, None),
+        };
+        let class = crate::ast::expr::HierPathSegment {
+            name: ident(base),
+            selects: Vec::new(),
+            scoped: false,
+        };
+        let mut head = Self::hier_ident_expr(vec![class], span);
+        if let Some(type_args_text) = args {
+            head = Expression::new(
+                ExprKind::Specialization(Box::new(crate::ast::expr::SpecializationData {
+                    base: Box::new(head),
+                    type_args_text,
+                })),
+                span,
+            );
+        }
+        Some(Expression::new(
+            ExprKind::MemberAccess(Box::new(MemberAccessData {
+                expr: Box::new(head),
+                member: ident(prop.split('[').next()?),
+                scoped: true,
+            })),
+            span,
+        ))
+    }
+
+    /// §16.9.3: sample the static properties `names` from the next time slot
+    /// on, those that no slot samples yet: a `$sampled` in a method of a
+    /// parameterized class reads the ones of a specialization that is only
+    /// known when it runs.
+    pub(super) fn sample_statics_from_now(&mut self, names: &[String], span: crate::ast::Span) {
+        for name in names {
+            if !name.contains("::") || self.sva_preponed_names.contains_key(name.as_str()) {
+                continue;
+            }
+            if let Some(e) = Self::static_key_expression(name, span) {
+                self.proc_sampled_dyn.push((e, String::new()));
+                self.proc_sampled = true;
+            }
+        }
+    }
+
+    /// The value now of `name`, a name `sva_preponed_names` holds: a static
+    /// class property's storage key or a collection element.
+    pub(super) fn sampled_name_value(&mut self, name: &str) -> Option<Value> {
+        if !name.ends_with(']')
+            && let Some((cls, prop)) = name.rsplit_once("::")
+        {
+            if !self.class_statics.contains_key(name) {
+                // Not read yet, so its initializer has not been stored.
+                // `C#args::p` (`spec_member_key`).
+                let (base, spec) = match cls.split_once('#') {
+                    Some((base, sig)) => (base, Some((base.to_string(), sig.to_string()))),
+                    None => (cls, None),
+                };
+                let saved = std::mem::replace(&mut self.current_spec, spec);
+                self.class_static_get(base, prop);
+                self.current_spec = saved;
+            }
+            if let Some(v) = self.class_statics.get(name) {
+                return Some(v.clone());
+            }
+        }
+        self.get_signal_value_by_name(name)
+    }
+
     /// Swap in the Preponed sample for each named collection element; returns
     /// the saved live values for `restore_preponed_names`.
     pub(super) fn install_preponed_names(
@@ -4706,7 +4850,10 @@ impl Simulator {
         let mut saved: Vec<(String, Option<Value>)> = Vec::new();
         for name in names {
             if let Some(pre) = self.sva_preponed_names.get(name).cloned() {
-                if name.ends_with(']')
+                if let Some(live) = self.class_statics.get(name).cloned() {
+                    self.class_statics.insert(name.clone(), pre);
+                    saved.push((name.clone(), Some(live)));
+                } else if name.ends_with(']')
                     && let Some((base, rest)) = name.rsplit_once('[')
                     && self.assoc_table_contains(base)
                 {
@@ -4727,7 +4874,9 @@ impl Simulator {
     /// Restore the live named collection elements swapped out by `install_preponed_names`.
     pub(super) fn restore_preponed_names(&mut self, saved: Vec<(String, Option<Value>)>) {
         for (name, v) in saved.into_iter().rev() {
-            if name.ends_with(']')
+            if let Some(live) = v.as_ref().filter(|_| self.class_statics.contains_key(&name)) {
+                self.class_statics.insert(name, live.clone());
+            } else if name.ends_with(']')
                 && let Some((base, rest)) = name.rsplit_once('[')
                 && self.assoc_table_contains(base)
             {

@@ -1598,6 +1598,36 @@ impl Simulator {
                 Self::collect_procedural_sampled(st, scope, &mut args);
             }
         }
+        // §8.9: a method reads the static properties of its class by their
+        // bare names.
+        let mut statics = Vec::new();
+        for (class, cd) in &self.module.classes {
+            if cd.static_properties.is_empty() || !cd.type_param_names.is_empty() {
+                continue;
+            }
+            let mut calls = Vec::new();
+            for m in cd.methods.values() {
+                use crate::ast::decl::ClassMethodKind as K;
+                let body = match &m.kind {
+                    K::Function(f) | K::PureVirtual(f) | K::Extern(f) => &f.items,
+                    K::Task(t) => &t.items,
+                };
+                for st in body {
+                    Self::collect_procedural_sampled(st, "", &mut calls);
+                }
+            }
+            statics.extend(calls.into_iter().map(|(e, _)| (e, class.clone())));
+        }
+        for (e, class) in statics {
+            let mut names = Vec::new();
+            self.this_stack.push(None);
+            self.class_context_stack.push(Some(class));
+            self.sampled_static_names(&e, &mut names);
+            self.class_context_stack.pop();
+            self.this_stack.pop();
+            let read = names.iter().filter_map(|n| Self::static_key_expression(n, e.span));
+            args.extend(read.map(|e| (e, String::new())).collect::<Vec<_>>());
+        }
         if args.is_empty() {
             return;
         }
@@ -1612,6 +1642,7 @@ impl Simulator {
                 ids.extend(cells);
             }
             self.sva_all_cells_with_names(e, &mut ids, &mut names);
+            self.sampled_static_names(e, &mut names);
             if names.len() > n0 {
                 self.proc_sampled_dyn.push((e.clone(), scope.clone()));
             }
@@ -1628,7 +1659,7 @@ impl Simulator {
         }
         for name in &names {
             if !self.sva_preponed_names.contains_key(name.as_str())
-                && let Some(v) = self.get_signal_value_by_name(name)
+                && let Some(v) = self.sampled_name_value(name)
             {
                 self.sva_preponed_names.insert(name.clone(), v);
             }

@@ -7078,6 +7078,10 @@ impl Simulator {
                         // `sva_preponed` (or in `sva_preponed_names` for
                         // dynamic arrays, queues, and associative arrays).
                         self.sva_cells_with_names(&e, &mut ids, &mut names);
+                        let mut statics = Vec::new();
+                        self.sampled_static_names(&e, &mut statics);
+                        self.sample_statics_from_now(&statics, e.span);
+                        names.append(&mut statics);
                         ids.sort_unstable();
                         ids.dedup();
                         names.sort_unstable();
