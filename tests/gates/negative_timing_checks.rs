@@ -192,3 +192,37 @@ endmodule
     let second = all.find("negative limit -10").expect("no warning for -10");
     assert!(first < second, "{all}");
 }
+
+/// §31.9.1: an output cannot change before the delayed clock does, and one
+/// whose path delay is longer keeps it.
+#[test]
+fn a_path_output_waits_for_the_delayed_clock() {
+    let src = |delay: u32| {
+        format!(
+            r#"
+`timescale 1ns/1ns
+module cell_q(input CLK, D, output Q);
+  wire dCLK, dD;
+  reg r = 0;
+  always @(posedge dCLK) r = dD;
+  buf (Q, r);
+  specify
+    (CLK => Q) = {delay};
+    $setuphold(posedge CLK, posedge D, -3, 8, , , , dCLK, dD);
+    $setuphold(posedge CLK, negedge D, -7, 13, , , , dCLK, dD);
+  endspecify
+endmodule
+module tb;
+  reg CLK = 0, D = 1; wire Q;
+  cell_q u(CLK, D, Q);
+  always @(posedge Q) $display("n Q %0t", $time);
+  initial begin #100 CLK = 1; #50 $finish; end
+endmodule
+"#
+        )
+    };
+    let (out, all) = run("path_short", &src(6), &["+neg_tchk"]);
+    assert_eq!(out, ["Q 107"], "{all}");
+    let (out, all) = run("path_long", &src(12), &["+neg_tchk"]);
+    assert_eq!(out, ["Q 112"], "{all}");
+}
