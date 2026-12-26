@@ -479,3 +479,4 @@ mod zero_delay_loops;
 mod delayed_two_state;
 mod edge_wake_beside_wait;
 mod sampled_static_property;
+mod clocking_input_edges;

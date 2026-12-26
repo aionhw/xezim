@@ -172,6 +172,7 @@ impl Simulator {
         // signal + per-signal direction. `tick_clocking_blocks`
         // consumes this to maintain `clocking_snapshots`.
         let mut bound_mirrors: Vec<(String, Expression)> = Vec::new();
+        let mut two_state_mirrors: Vec<String> = Vec::new();
         for (cb_name, cd) in self.module.clocking_blocks.iter() {
             let clk = cd.clock_signal.as_ref().map(|i| i.name.clone());
             let edge = match cd.clock_edge {
@@ -259,6 +260,15 @@ impl Simulator {
                         vis.push(hidden.clone());
                     }
                     bound_exprs.insert(s.name.name.clone(), (e.clone(), ops));
+                }
+                for (s, (net, is_input)) in cd.signals.iter().zip(&sigs) {
+                    if *is_input
+                        && let Some(&id) = self.signal_name_to_id.get(net.as_str())
+                        && self.signal_two_state.get(id).copied().unwrap_or(false)
+                    {
+                        two_state_mirrors
+                            .push(format!("{}{}.{}", CB_SAMPLE_PREFIX, cb_name, s.name.name));
+                    }
                 }
                 for (name, (e, _)) in &bound_exprs {
                     bound_mirrors.push((
@@ -376,6 +386,13 @@ impl Simulator {
             if self.signal_widths[id] != w {
                 self.signal_widths[id] = w;
                 self.signal_table[id] = Value::new(w);
+            }
+        }
+        // §6.4, §6.11.2: a clockvar of a two-state type starts at 0, so a first
+        // sample of 0 is no event for `@(negedge cb.rst_n)`.
+        for hidden in two_state_mirrors {
+            if let Some(&id) = self.signal_name_to_id.get(hidden.as_str()) {
+                self.signal_table[id] = Value::zero(self.signal_widths[id]);
             }
         }
         // §14.4 output skews: evaluate the per-cb default and per-signal
