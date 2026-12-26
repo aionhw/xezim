@@ -553,6 +553,14 @@ impl Simulator {
         const SAMPLE: u32 = 1024;
         let mut seen_states: HashSet<u64> = HashSet::default();
         let mut cycling = false;
+        // §10.3, §9.2: checking the parked `wait` conditions settles the
+        // continuous assignments first, so the edge-block writes the last
+        // detect left pending reach the nets the waiters read. An edge
+        // signal that settle moves (an output port feeding the next stage's
+        // `always @(in or ...)`) is still a change of this time step, but it
+        // left `dirty_any` clear, so the final settle→detect tail below,
+        // keyed on `dirty_any`, skipped it and the block never woke.
+        let mut waiter_settle_unseen = false;
         while !self.finished {
             if cascade_iter >= cascade_limit {
                 if self.cascade_limit_explicit {
@@ -586,12 +594,14 @@ impl Simulator {
             // apply_nba below — after the snapshot — so their edges stay
             // detectable; `in_edge_cont` records its blocking signal writes
             // for the §9.2 rescan drain.
+            let dirty_before_waiters = self.dirty_any;
             if self.promote_true_ungated_waiters() {
                 let __prev_edge_cont = self.in_edge_cont;
                 self.in_edge_cont = true;
                 self.drain_condition_waiters(true, false);
                 self.in_edge_cont = __prev_edge_cont;
             }
+            waiter_settle_unseen |= dirty_before_waiters && !self.dirty_any;
             if self.nba_fast.is_empty()
                 && self.nba_queue.is_empty()
                 && self.packed_nba.is_empty()
@@ -607,6 +617,14 @@ impl Simulator {
                     continue;
                 }
                 break;
+            }
+            // A full-scan detect compares against the snapshot taken next:
+            // deliver what the waiter check's settle moved before it is
+            // taken. Dirty-edge mode keeps those positions in
+            // `changed_edge_pos` for the detect below.
+            if waiter_settle_unseen && (!self.dirty_edge || self.dirty_edge_shadow) {
+                self.check_edges();
+                waiter_settle_unseen = false;
             }
             let t0 = self.profile_timing.then(std::time::Instant::now);
             self.snapshot_edge_signals();
@@ -633,6 +651,7 @@ impl Simulator {
             self.edge_dispatch_phase = "cascade";
             self.check_edges();
             self.edge_dispatch_phase = "active";
+            waiter_settle_unseen = false;
             if let Some(t) = t0 {
                 t_edges += t.elapsed().as_nanos() as u64;
             }
@@ -719,7 +738,7 @@ impl Simulator {
         // (break 1) with an edge-block's blocking-write still unsettled,
         // `dirty_any` is true here, and the settle below drains it — possibly
         // changing an edge signal in the process.
-        let dirt_before_final = self.dirty_any;
+        let dirt_before_final = self.dirty_any || waiter_settle_unseen;
         if self.dirty_any {
             let t0 = self.profile_timing.then(std::time::Instant::now);
             self.settle_combinatorial();
