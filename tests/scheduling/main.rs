@@ -45,6 +45,7 @@ mod clocking_event_cycle_delay;
 mod clocking_iff_samples_this_edge;
 mod clocking_task_context;
 mod comb_collection_element_sensitivity;
+mod sequences_of_instances;
 mod comb_cycle_cut_order;
 mod comb_cycle_driver_before_reader;
 mod comb_member_write_sensitivity;
