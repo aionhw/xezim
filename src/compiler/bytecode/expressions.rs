@@ -512,9 +512,13 @@ impl<'a> BytecodeCompiler<'a> {
                         // sequence (uvm_complete_test: run_test silently
                         // produced nothing). Decline the body unless every
                         // such name was explicitly admitted.
+                        // A module helper's own instance variable, spelled
+                        // with its instance path by elaboration, is a signal
+                        // (`module_helper_owns`) and reads as one below.
                         if self.free_function_mode
                             && !self.method_handle_names.contains(bare)
                             && !self.string_formal_names.contains(bare)
+                            && !(hier.path[0].selects.is_empty() && self.module_helper_owns(bare))
                         {
                             self.bail("free_fn_pkg_variable");
                             return None;

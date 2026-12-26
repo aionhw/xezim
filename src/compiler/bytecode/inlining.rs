@@ -1638,6 +1638,14 @@ impl<'a> BytecodeCompiler<'a> {
             }
             _ => None,
         };
+        // §23.8: a module helper's call into a child instance (`u.f(...)`)
+        // names that instance's subroutine; it is only ever delegated.
+        let mut hier_scope: Option<String> = None;
+        let name = name.or_else(|| {
+            let key = self.module_helper_callee(func)?;
+            hier_scope = key.rsplit_once('.').map(|(s, _)| s.to_string());
+            Some(key)
+        });
         let Some(name) = name else {
             self.bail("Expr_Call_func_not_single_ident");
             return None;
@@ -1861,7 +1869,7 @@ impl<'a> BytecodeCompiler<'a> {
                 && !scalarized
                 && input_only_scalar
                 && arity_le
-                && (has_string_port || !fn_pure(self))
+                && (hier_scope.is_some() || has_string_port || !fn_pure(self))
             {
                 let call_start = self.insns.len();
                 let call_next = self.next_reg;
@@ -1893,12 +1901,14 @@ impl<'a> BytecodeCompiler<'a> {
                             self.emit(Insn::Move(slot, v));
                         }
                     }
-                    self.emit(Insn::CallFreeFunction(CallFreeFunctionData::boxed(
+                    let mut call = CallFreeFunctionData::boxed(
                         dest,
                         Box::new(Name(name.clone().into_boxed_str())),
                         arg_start,
                         n,
-                    )));
+                    );
+                    call.scope = hier_scope.take().map(String::into_boxed_str);
+                    self.emit(Insn::CallFreeFunction(call));
                     // The defaulted tail is bound by exec_function_call's
                     // own §13.5.3 normalization; outputs are excluded by
                     // input_only_scalar.
@@ -1909,6 +1919,11 @@ impl<'a> BytecodeCompiler<'a> {
                 self.bail("Expr_Call_delegate");
                 return None;
             }
+        }
+        // A hierarchical callee runs in its own instance: never inlined here.
+        if hier_scope.is_some() {
+            self.bail("Expr_Call_func_not_single_ident");
+            return None;
         }
 
         // §6.6.7 resolver dispatch: a DYNAMIC-ARRAY formal (`input real

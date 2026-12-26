@@ -4109,6 +4109,15 @@ impl Simulator {
                     if method_trace_enabled() {
                         compiler.scope_hint = Some(format!("{}.{}", cname, method_name));
                     }
+                    // §13.4, §23.6: a module-scope helper (`__free_fn__`, no
+                    // package) reads its own instance's variables as signals.
+                    if cname == "__free_fn__" {
+                        compiler.module_helper_scope = Some(
+                            method_name
+                                .rsplit_once('.')
+                                .map_or_else(String::new, |(s, _)| s.to_string()),
+                        );
+                    }
                     if let Some(ref ov) = cname_handle_member_override {
                         compiler.set_handle_member_types_override(cname, ov);
                     }

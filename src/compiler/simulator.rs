@@ -350,7 +350,8 @@ thread_local! {}
 // 3252: an inlined body's locals may shadow other names; a function with effects inlines where
 // its call runs once (§13.4, §6.21).
 // §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3274;
+// 3275: module helpers read instance signals and streams accept type slice sizes.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3275;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

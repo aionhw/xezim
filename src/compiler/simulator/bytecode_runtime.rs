@@ -2221,6 +2221,12 @@ impl Simulator {
                 let (dest, fname, arg_start, n_args) = (&b_call_free_function.dest, &b_call_free_function.func, &b_call_free_function.arg_start, &b_call_free_function.n_args);
                 let base = *arg_start as usize;
                 let n = *n_args as usize;
+                // §23.8, §20.3: a hierarchical call runs in the callee's
+                // instance, as `exec_scoped_fn_call` arranges for the AST.
+                let scoped_call = b_call_free_function
+                    .scope
+                    .as_deref()
+                    .map(|sc| self.enter_scoped_free_call(sc));
                 // The callee resolves from the SAME table the compiler
                 // admitted it from; a vanishing entry (module swap)
                 // yields a benign zero like every other missing fn.
@@ -2241,6 +2247,9 @@ impl Simulator {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
+                    if let Some(saved) = scoped_call {
+                        self.exit_scoped_free_call(saved);
+                    }
                     break 'call;
                 }
                 // DPI imports are NOT in the function table. When the callee
@@ -2340,6 +2349,9 @@ impl Simulator {
                 self.vm_regs[*dest as usize] = result;
                 self.vm_ret_coll = self.pending_ret_collection.clone();
                 local_count += 1;
+                if let Some(saved) = scoped_call {
+                    self.exit_scoped_free_call(saved);
+                }
             }
             Insn::CallStaticScoped(b_call_static_scoped) => {let (dest, names, arg_start, n_args) = (&b_call_static_scoped.dest, &b_call_static_scoped.target, &b_call_static_scoped.arg_start, &b_call_static_scoped.n_args);
                 let (recv, method) = (names.0.as_ref(), names.1.as_ref());
