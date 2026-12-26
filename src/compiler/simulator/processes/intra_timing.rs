@@ -1241,6 +1241,34 @@ impl Simulator {
         Some((captured, Some(Self::intra_release_stmt(&slots, span))))
     }
 
+    /// §7.6: the pattern to assign for `lvalue = rvalue`, whole arrays, when
+    /// either is a fixed array member of a structure that a subroutine frame
+    /// or an object holds: such a member has no store of its own to copy.
+    pub(in crate::compiler::simulator) fn held_struct_array_copy(
+        &mut self,
+        lvalue: &Expression,
+        rvalue: &Expression,
+    ) -> Option<(Expression, Option<Statement>)> {
+        let source = self.held_struct_array_member(rvalue);
+        if source.is_none() && self.held_struct_array_member(lvalue).is_none() {
+            return None;
+        }
+        if let Some(captured) = self.unpacked_array_snapshot(rvalue, rvalue.span) {
+            return Some(captured);
+        }
+        let (base, member, indices) = source?;
+        let rows = indices
+            .iter()
+            .map(|index| {
+                let value = self.eval_expr(&Self::read_elem_path(&base, &member, index));
+                (index.iter().map(i64::to_string).collect(), value)
+            })
+            .collect();
+        let mut slots = Vec::new();
+        let captured = self.kept_element_pattern(rows, rvalue.span, &mut slots);
+        Some((captured, Some(Self::intra_release_stmt(&slots, rvalue.span))))
+    }
+
     /// Leaf paths (`[1][0]`, `[1].a`) split into one step per dimension or
     /// member, in declared order, so `kept_element_pattern` nests them.
     fn leaf_rows(leaves: Vec<(String, Value)>) -> Vec<(Vec<String>, Value)> {

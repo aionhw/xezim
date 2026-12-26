@@ -2649,6 +2649,80 @@ impl Simulator {
         self.project_class_param_struct(&whole, &su, &subchain, &value_params)
     }
 
+    /// `e` as an owner and the member of it that `e` names.
+    fn owner_and_member(e: &Expression) -> Option<(Expression, String)> {
+        match &e.kind {
+            ExprKind::MemberAccess(m) => Some(((*m.expr).clone(), m.member.name.clone())),
+            ExprKind::Ident(h)
+                if h.path.len() > 1 && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                let (last, owner) = h.path.split_last()?;
+                Some((Self::hier_ident_expr(owner.to_vec(), e.span), last.name.name.clone()))
+            }
+            _ => None,
+        }
+    }
+
+    /// The owner, name and element indices, left to right, of `e` when it is
+    /// a fixed array member of an unpacked structure that is a local of the
+    /// current subroutine frame or a class property.
+    pub(super) fn held_struct_array_member(
+        &mut self,
+        e: &Expression,
+    ) -> Option<(Expression, String, Vec<Vec<i64>>)> {
+        let member = match &e.kind {
+            ExprKind::MemberAccess(m) => &m.member.name,
+            ExprKind::Ident(h) if h.path.len() > 1 => &h.path[h.path.len() - 1].name.name,
+            _ => return None,
+        };
+        if !self.struct_array_member_possible(member) {
+            return None;
+        }
+        let (base, member) = Self::owner_and_member(e)?;
+        // The owner is read once for each element.
+        if !Self::cond_expr_is_effect_free(&base, false) {
+            return None;
+        }
+        let su = match self.frame_struct_local(&base) {
+            Some((_, su)) => su,
+            None => self.class_prop_struct_of(&base)?,
+        };
+        let (dt, dims) = Self::struct_member_decl(&su, &member)?;
+        let dims = self.member_dims(&dt, &dims);
+        if dims.is_empty() {
+            return None;
+        }
+        let indices = self.member_elem_indices(&dims)?;
+        Some((base, member, indices))
+    }
+
+    /// §7.2, §7.6: the elements of the fixed array `o.s.f`, a member of a
+    /// structure property, as an assignment pattern: the source of a queue
+    /// or dynamic array, which has no whole-array store to copy.
+    pub(super) fn class_struct_fixed_member(&mut self, e: &Expression) -> Option<Expression> {
+        if self.no_class_objects() {
+            return None;
+        }
+        let (base, member) = Self::owner_and_member(e)?;
+        if !self.struct_array_member_possible(&member)
+            || !Self::cond_expr_is_effect_free(&base, false)
+        {
+            return None;
+        }
+        let su = self.class_prop_struct_of(&base)?;
+        let (dt, dims) = Self::struct_member_decl(&su, &member)?;
+        let dims = self.member_dims(&dt, &dims);
+        if dims.len() != 1 {
+            return None;
+        }
+        let items = self
+            .member_elem_indices(&dims)?
+            .iter()
+            .map(|i| AssignmentPatternItem::Ordered(Self::read_elem_path(&base, &member, i)))
+            .collect();
+        Some(Expression::new(ExprKind::AssignmentPattern(items), e.span))
+    }
+
     /// §18.4: resolve `e` — `<agg_prop>.<member>` on a class object, in either
     /// Append a member segment to an expression: `obj.prop` -> `obj.prop.m`
     /// (pushes a path segment for an `Ident`, wraps in `MemberAccess`

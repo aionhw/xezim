@@ -3188,6 +3188,20 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
+        // §7.6: a fixed array member of a structure that a subroutine frame
+        // or an object holds takes a whole array element by element, left to
+        // right. Such a member has no store of its own to copy into.
+        if matches!(
+            rvalue.kind,
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) | ExprKind::Index { .. }
+        ) && let Some((items, release)) = self.held_struct_array_copy(lvalue, rvalue)
+        {
+            self.exec_stmt_blocking_assign_body(stmt, lvalue, &items);
+            if let Some(release) = release {
+                self.exec_statement(&release);
+            }
+            return;
+        }
         if self.simple_blocking_assign(lvalue, rvalue) || self.member_target_assign(lvalue, rvalue)
         {
             return;
@@ -3698,6 +3712,14 @@ impl Simulator {
             .is_some()
         {
             self.settle_after_proc_write();
+            return;
+        }
+        // §7.6: `d = o.s.f` of a queue or dynamic array `d`.
+        if let Some(items) = self.class_struct_fixed_member(rvalue)
+            && let Some(dst) = self.queue_actual_storage(lvalue)
+            && self.has_dynamic_array(&dst)
+        {
+            self.exec_stmt_blocking_assign_body(stmt, lvalue, &items);
             return;
         }
         // §7.2.2: a nested unpacked-struct MEMBER of an element of a class

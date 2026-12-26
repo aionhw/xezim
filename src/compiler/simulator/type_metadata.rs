@@ -3447,9 +3447,22 @@ impl Simulator {
     /// in front of the whole-struct copy of such a member: the design's
     /// struct types are fixed at run time, so the set is built once.
     pub(super) fn struct_member_name_possible(&self, member: &str) -> bool {
-        self.struct_typed_member_names
+        self.struct_member_names().0.contains(member)
+    }
+
+    /// §7.2, §7.4: could `member` name a member of an unpacked struct that
+    /// has unpacked dimensions?
+    pub(super) fn struct_array_member_possible(&self, member: &str) -> bool {
+        self.struct_member_names().1.contains(member)
+    }
+
+    /// The names of the members of unpacked structs that are unpacked
+    /// structs, and of those that have unpacked dimensions.
+    fn struct_member_names(&self) -> &(HashSet<String>, HashSet<String>) {
+        self.struct_member_names
             .get_or_init(|| {
                 let mut set: HashSet<String> = HashSet::default();
+                let mut arrays: HashSet<String> = HashSet::default();
                 let mut work: Vec<DataType> = Vec::new();
                 work.extend(self.module.typedef_types.values().cloned());
                 work.extend(self.module.var_decl_types.values().cloned());
@@ -3474,12 +3487,17 @@ impl Simulator {
                         if self.unpacked_struct_of(&m.data_type).is_some() {
                             set.extend(m.declarators.iter().map(|d| d.name.name.clone()));
                         }
+                        arrays.extend(
+                            m.declarators
+                                .iter()
+                                .filter(|d| !self.member_dims(&m.data_type, &d.dimensions).is_empty())
+                                .map(|d| d.name.name.clone()),
+                        );
                         work.push(m.data_type.clone());
                     }
                 }
-                set
+                (set, arrays)
             })
-            .contains(member)
     }
 
     /// Could `member` be a dynamic/queue/associative member of a struct some
