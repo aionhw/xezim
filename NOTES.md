@@ -87,6 +87,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   cell and nested-configuration bindings and its parameter values (§33.4).
   Every source file is in the library `work`; library maps are not read.
   The configuration was set aside, and `-s cfg` failed.
+- An element of an array of virtual interfaces of several dimensions, of
+  such an array in a structure, or of an array of structures that hold one
+  is bound by `=`, and `x <= i` binds a virtual interface in the NBA region
+  (§7.2, §10.4.2, §25.9, §25.10). Accesses through them read x or 0.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as

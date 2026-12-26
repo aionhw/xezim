@@ -78,6 +78,9 @@ pub(super) struct NbaSlow {
     /// for the apply resolves the associative store, exactly as `root_frame`
     /// pins an object-handle root.
     pub(super) local_rename: Option<(String, String)>,
+    /// §25.9: `lhs` is a virtual interface, bound at the commit to this
+    /// interface instance, or to none.
+    pub(super) virtual_iface: Option<Option<String>>,
 }
 
 /// A future-time (§4.9.4) delayed NBA stored in the single

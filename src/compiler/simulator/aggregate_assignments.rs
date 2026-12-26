@@ -1436,6 +1436,14 @@ impl Simulator {
         width: Option<u32>,
         self_dterm: bool,
     ) -> Value {
+        // §25.9, §7.2: a member that is a virtual interface holds the handle
+        // of the instance the item names.
+        if self.any_vif_possible() && Self::dt_is_virtual_iface(dt, &self.module) {
+            let inst = self.vif_named_now(e);
+            self.vif_tokens_stored |= inst.is_some();
+            let token = inst.as_deref().map_or(0, Self::iface_handle_token);
+            return Value::from_u64(token, 32);
+        }
         // A `string` leaf is stored as-is: the width resize below padded the
         // text with NULs to the element's nominal width, so a 2-D string
         // local's `'{'{"a","bb"},…}` read back as a run of blanks before
