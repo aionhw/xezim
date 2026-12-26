@@ -3,7 +3,9 @@
 //! so a write that arrives then must not land. xezim exempted the retained
 //! register from corruption but kept it writable: a write while off replaced
 //! the retained value, and after power-up the register read `0011` instead
-//! of the `1010` it held at power-down.
+//! of the `1010` it held at power-down. Under save and restore controls the
+//! retained state is the saved copy: the register reads X while off and the
+//! restore brings back `1010`. Without controls the register itself holds.
 use std::process::Command;
 
 const SOURCE: &str = r#"`timescale 1ns/1ps
@@ -31,7 +33,7 @@ module tb;
     d = 4'h3; we = 1; repeat (2) @(posedge clk); #1 we = 0;
     $display("WHILE_OFF q=%b r=%b p=%b", q, u.u_ret.r, p);
     s = supply_on("/tb/u/VDD_SW", 1.0); #1;
-    restore = 1; @(posedge clk); #1 restore = 0;
+    restore = 1; @(posedge clk); #1 restore = 0; #1;
     $display("AFTER q=%b", q);
     d = 4'h6; we = 1; @(posedge clk); #1 we = 0;
     $display("WRITTEN q=%b p=%b", q, p);
@@ -60,6 +62,21 @@ set_retention_control ret0 -domain PD_SW -save_signal {save high} -restore_signa
 "#;
 
 fn run(source: &str) -> String {
+    run_with(source, INTENT)
+}
+
+/// The same strategy without `set_retention_control`: the register holds.
+fn run_without_controls(source: &str) -> String {
+    let intent: String = INTENT
+        .lines()
+        .filter(|line| !line.starts_with("set_retention_control"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_ne!(intent, INTENT);
+    run_with(source, &intent)
+}
+
+fn run_with(source: &str, intent: &str) -> String {
     static SEQ: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
     let dir = std::env::temp_dir().join(format!(
         "xezim_upf_ret_hold_{}_{}",
@@ -68,7 +85,7 @@ fn run(source: &str) -> String {
     ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("repro.sv"), source).unwrap();
-    std::fs::write(dir.join("repro.upf"), INTENT).unwrap();
+    std::fs::write(dir.join("repro.upf"), intent).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
         .current_dir(&dir)
         .args([
@@ -88,12 +105,16 @@ fn run(source: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr)
 }
 
-/// The issue's case: the write while the domain is off does not land, so the
-/// retained register still reads `1010` while off and after power-up.
+/// The issue's case: the write while the domain is off does not land. Under
+/// save and restore controls the register reads X while off and the restore
+/// brings back `1010`; without them it holds `1010` throughout.
 #[test]
 fn a_write_while_off_does_not_reach_the_retained_register() {
     let text = run(SOURCE);
     assert!(text.contains("BEFORE q=1010 p=1010"), "{text}");
+    assert!(text.contains("WHILE_OFF q=xxxx r=xxxx"), "{text}");
+    assert!(text.contains("AFTER q=1010"), "{text}");
+    let text = run_without_controls(SOURCE);
     assert!(text.contains("WHILE_OFF q=1010 r=1010"), "{text}");
     assert!(text.contains("AFTER q=1010"), "{text}");
 }
@@ -115,7 +136,7 @@ fn retention_follows_single_driver_aliases() {
         "wire [3:0] a; assign a = r; assign q = a;",
         "wire [3:0] a = r; wire [3:0] b = a; assign q = b;",
     ] {
-        let text = run(&SOURCE.replace("assign q = r;", connection));
+        let text = run_without_controls(&SOURCE.replace("assign q = r;", connection));
         assert!(text.contains("WHILE_OFF q=1010 r=1010 p=xxxx"), "{text}");
         assert!(text.contains("WRITTEN q=0110 p=0110"), "{text}");
     }
@@ -125,7 +146,7 @@ fn retention_follows_single_driver_aliases() {
 /// of the retained register, even if one driver currently supplies Z.
 #[test]
 fn retention_stops_at_multiple_drivers() {
-    let text = run(&SOURCE.replace(
+    let text = run_without_controls(&SOURCE.replace(
         "assign q = r;",
         "wire [3:0] a = r; assign a = 4'bz; assign q = a;",
     ));
