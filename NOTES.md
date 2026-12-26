@@ -629,6 +629,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Apply scoped UPF files independently to every selected instance. Resolve
   supply connections across instance boundaries and preserve distinct supply
   names.
+- `if (c) a |-> b` in a property checks `a |-> b` when `c` is true
+  (xezim-core, Table 16-3, §16.12). It was read as `(if (c) a) |-> b`, so the
+  check could pass or fail wrongly without a message. `always`, `s_eventually`
+  and the abort operators had the same fault.
 - Resolve power-switch states from their individual inputs and controls,
   including partial power and error states. Respect the isolation supply
   and clamp the selected output lanes.

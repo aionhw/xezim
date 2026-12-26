@@ -103,6 +103,7 @@ mod ivtest_always_cluster;
 mod large_array_element_events;
 mod local_arrays_and_edge_always;
 mod loop_control_and_oob_index;
+mod property_operator_precedence;
 mod lrm_disable;
 mod lrm_name_collapse_and_delay;
 mod mailbox_blocking_processes;
