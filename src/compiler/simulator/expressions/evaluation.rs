@@ -3527,6 +3527,12 @@ impl Simulator {
                             pieces.push(self.stream_struct_bits(&name, &su));
                             continue;
                         }
+                        // An array, a collection or a class object may hold
+                        // such structs too.
+                        if let Some(v) = self.struct_stream_packed(p) {
+                            pieces.push(v);
+                            continue;
+                        }
                         // §11.4.14.1: an associative array streams its entries
                         // in index order, a collection of collections its
                         // elements row by row.

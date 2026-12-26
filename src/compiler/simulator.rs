@@ -962,6 +962,7 @@ mod class_members;
 mod class_methods;
 mod class_specialization;
 mod class_stream_bits;
+mod stream_structs;
 mod dyn_aggregate_bits;
 mod class_array_constants;
 mod property_initialization;
@@ -4085,6 +4086,8 @@ pub struct Simulator {
     /// Whether the design declares a tagged union anywhere (§7.3.2): 0 not
     /// yet known, 1 no, 2 yes (see `design_has_tagged_unions`).
     tagged_union_presence: std::cell::Cell<u8>,
+    /// `design_has_unpacked_structs`: 0 not asked yet, 1 no, 2 yes.
+    unpacked_struct_presence: std::cell::Cell<u8>,
     /// §19.7.1 `cg::type_option.<field>` per covergroup TYPE (weight, goal,
     /// comment, strobe, merge_instances), seeded from the body's
     /// `type_option.f = v;` items on first access.

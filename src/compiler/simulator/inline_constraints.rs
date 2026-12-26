@@ -606,7 +606,7 @@ impl Simulator {
             return None;
         }
         let a = args.get(1)?;
-        if !self.cast_operand_is_unpacked(a) {
+        if !self.cast_operand_is_unpacked(a) && !self.cast_operand_is_member_wise(a) {
             return None;
         }
         let mut packed_args = args.to_vec();
