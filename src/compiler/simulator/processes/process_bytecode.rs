@@ -280,6 +280,7 @@ impl Simulator {
         &mut self,
         pid: usize,
         stmt: &Statement,
+        prefix: &[Statement],
     ) -> bool {
         // No call-frame gate: a process whose own variables were promoted to
         // the signal table has an EMPTY local_stack, and that is fine — there
@@ -407,7 +408,52 @@ impl Simulator {
             );
             let stmt = folded.as_ref().unwrap_or(stmt);
             let feedback = self.stmt_has_comb_feedback(stmt);
-            let ok = !feedback && compiler.compile_stmt(stmt);
+            // §6.21: an initial block's declarations have already executed.
+            // Bind only static scalar cells referenced by this standalone loop.
+            let mut cells = Vec::new();
+            if !feedback
+                && self.local_stack.is_empty()
+                && prefix
+                    .iter()
+                    .any(|s| matches!(s.kind, StatementKind::VarDecl { .. }))
+            {
+                let mut reads = HashSet::default();
+                let mut writes = HashSet::default();
+                Self::collect_stmt_reads(stmt, &self.module, &mut reads, &mut writes);
+                for decl in prefix {
+                    let StatementKind::VarDecl {
+                        declarators,
+                        data_type,
+                        ..
+                    } = &decl.kind
+                    else {
+                        continue;
+                    };
+                    if !Self::type_is_plain_scalar(data_type)
+                        || !matches!(
+                            data_type,
+                            crate::ast::types::DataType::IntegerVector { .. }
+                                | crate::ast::types::DataType::IntegerAtom { .. }
+                        )
+                    {
+                        continue;
+                    }
+                    for d in declarators {
+                        let name = &d.name.name;
+                        let span = d.name.span;
+                        if (reads.contains(name) || writes.contains(name))
+                            && self
+                                .static_block_decls
+                                .get(&(span.start as usize, span.end as usize))
+                                .is_some_and(|names| names.contains(name))
+                            && self.sig_get(name).is_some()
+                        {
+                            cells.push((decl, d));
+                        }
+                    }
+                }
+            }
+            let ok = !feedback && compiler.compile_process_loop(stmt, &cells);
             if std::env::var_os("XEZIM_PROC_LOOP_STATS").is_some() {
                 eprintln!(
                     "[PROC-LOOP] pid={} span={}..{} compiled={} reason={}",

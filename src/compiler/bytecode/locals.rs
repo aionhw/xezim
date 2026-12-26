@@ -3,6 +3,56 @@
 use super::*;
 
 impl<'a> BytecodeCompiler<'a> {
+    /// §6.21: use the same cell loads and stores as a compiled sequence
+    /// block. Reject control flow that could bypass the stores.
+    pub(crate) fn compile_process_loop(
+        &mut self,
+        stmt: &Statement,
+        cells: &[(&Statement, &crate::ast::stmt::VarDeclarator)],
+    ) -> bool {
+        if cells.is_empty() {
+            return self.compile_stmt(stmt);
+        }
+        let decls: Vec<_> = cells.iter().map(|(_, d)| *d).collect();
+        if !self.static_cells_fit(std::slice::from_ref(stmt), None, &decls) {
+            return false;
+        }
+        let mut stores = Vec::new();
+        for &(decl, d) in cells {
+            let StatementKind::VarDecl {
+                data_type,
+                lifetime,
+                ..
+            } = &decl.kind
+            else {
+                return false;
+            };
+            let name = d.name.name.as_str();
+            if self.signal_name_to_id.contains_key(name)
+                || self.local_var_regs.contains_key(name)
+                || self.decl_has_offset_range(data_type)
+                || !self.compile_stmt_decl_item(decl.span, data_type, lifetime, d)
+            {
+                return false;
+            }
+            let Some((reg, default)) = self.static_cell_reg(name, data_type) else {
+                return false;
+            };
+            self.emit(Insn::LoadStaticLocal(reg, Box::new((name.into(), default))));
+            stores.push(Insn::StoreStaticLocal(StoreStaticLocalData::boxed(
+                name.into(),
+                reg,
+            )));
+        }
+        if !self.compile_stmt(stmt) {
+            return false;
+        }
+        for store in stores {
+            self.emit(store);
+        }
+        true
+    }
+
     /// The interpreter-visible type of a register-backed local declared with
     /// `dt` (see `LocalKind`), or None when the interpreter would need
     /// metadata the compiled local never registered.

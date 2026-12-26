@@ -2471,7 +2471,7 @@ impl Simulator {
                 // the NEXT iteration per §9.4.3). This replay-from-zero path
                 // remains for multi-variable / unhandled shapes that
                 // `foreach_materialize_keys_1d` declined.
-                if self.try_exec_process_loop_bytecode(pid, stmt) {
+                if self.try_exec_process_loop_bytecode(pid, stmt, &stmts[..i]) {
                     i += 1;
                     continue;
                 }
