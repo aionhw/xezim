@@ -1708,6 +1708,58 @@ impl Simulator {
             }
         }
         self.rand_tight_mode = false;
+        // Repairing a trial after a draw can record a different value from
+        // the one actually returned. Solve constrained cyclic arrays first.
+        if !constraints.is_empty()
+            && rand_colls.iter().any(|c| randc_set.contains(&c.prop))
+            && real_rand_props.is_empty()
+            && rand_obj_props.is_empty()
+            && rand_colls
+                .iter()
+                .all(|c| c.kind == CollKind::Fixed && c.nd_base.is_none() && !c.is_object_elem)
+            && unpacked_agg_props.is_empty()
+            && self.randomize_subset.is_none()
+            && !self.randomize_budget_exhausted
+            && !interrupt_requested()
+        {
+            // §18.4.2: a fixed array has one cycle per element. Constrain
+            // the selected cells, not a fictitious scalar at the array root.
+            let mut randc: Vec<_> = rand_props
+                .iter()
+                .filter(|(n, _)| randc_set.contains(n) && !rand_colls.iter().any(|c| &c.prop == n))
+                .map(|(n, w)| (n.clone(), *w, enum_prop_types.get(n).cloned(), None))
+                .collect();
+            for c in rand_colls.iter().filter(|c| randc_set.contains(&c.prop)) {
+                for i in c.lo..=c.hi {
+                    randc.push((
+                        format!("{}[{i}]", c.prop),
+                        c.width,
+                        array_enums.get(&c.prop).cloned(),
+                        Some((c, i)),
+                    ));
+                }
+            }
+            if self.randc_joint_solve(
+                handle,
+                &constraints,
+                &constraint_depth,
+                &csp_rand_props,
+                &randc,
+                &rand_colls,
+                &csp_signed,
+                &csp_enums,
+                &array_enums,
+            ) {
+                return self.finish_randomize_success(
+                    handle,
+                    nested_under,
+                    deferred_entry_len,
+                    has_post,
+                    has_rand_children,
+                );
+            }
+        }
+
         // Per rand sub-object member: the items pushed into its solve.
         let mut pushdown: HashMap<String, Vec<ConstraintItem>> = HashMap::default();
         // §18.5.14: a soft item that kept rewriting a value another item set
@@ -3342,10 +3394,10 @@ impl Simulator {
             && !self.randomize_budget_exhausted
             && !interrupt_requested()
         {
-            let randc: Vec<(String, u32, Option<String>)> = rand_props
+            let randc: Vec<_> = rand_props
                 .iter()
                 .filter(|(n, _)| randc_set.contains(n))
-                .map(|(n, w)| (n.clone(), *w, enum_prop_types.get(n).cloned()))
+                .map(|(n, w)| (n.clone(), *w, enum_prop_types.get(n).cloned(), None))
                 .collect();
             if self.randc_joint_solve(
                 handle,
@@ -3353,6 +3405,7 @@ impl Simulator {
                 &constraint_depth,
                 &csp_rand_props,
                 &randc,
+                &[],
                 &csp_signed,
                 &csp_enums,
                 &array_enums,

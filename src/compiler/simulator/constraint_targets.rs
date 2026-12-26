@@ -4,6 +4,9 @@ use super::*;
 #[allow(unused_imports)]
 use crate::{log_eprintln as eprintln, log_println as println};
 
+/// Cycle key, bit width, optional enum and fixed-array element.
+type CyclicTarget<'a> = (String, u32, Option<String>, Option<(&'a RandColl, i64)>);
+
 /// Result of picking a trial length for a dynamic array in `solve_array_sizes`.
 pub(super) enum PickedSize {
     Unconstrained,
@@ -254,7 +257,8 @@ impl Simulator {
         constraints: &[ClassConstraint],
         constraint_depth: &[usize],
         rand_props: &[(String, u32)],
-        randc: &[(String, u32, Option<String>)],
+        randc: &[CyclicTarget<'_>],
+        colls: &[RandColl],
         signed_props: &HashSet<String>,
         enum_props: &HashMap<String, String>,
         array_enums: &HashMap<String, String>,
@@ -293,16 +297,13 @@ impl Simulator {
                 span,
             )
         };
-        let domains: Vec<Vec<u64>> = randc
-            .iter()
-            .map(|(n, w, et)| self.randc_domain(n, *w, et.as_deref(), None))
-            .collect();
-        if domains.iter().any(|d| d.is_empty()) {
-            return false;
-        }
         self.randc_rollback_all();
         let mut limits = Vec::new();
-        for ((n, _, _), dom) in randc.iter().zip(&domains) {
+        for (n, width, et, element) in randc {
+            let dom = self.randc_domain(n, *width, et.as_deref(), None);
+            if dom.is_empty() {
+                return false;
+            }
             let used = self.randc_used.get(&(handle, n.clone()));
             let avail: Vec<u64> = dom
                 .iter()
@@ -331,7 +332,10 @@ impl Simulator {
                 i = j + 1;
             }
             limits.push(ConstraintItem::Inside {
-                expr: ident(n),
+                expr: match element {
+                    Some((c, i)) => Self::append_index_expr(&ident(&c.prop), *i),
+                    None => ident(n),
+                },
                 range,
                 is_dist: false,
                 dist_weights: Vec::new(),
@@ -341,6 +345,12 @@ impl Simulator {
         // Try all limits together first. If they conflict, rebuild a
         // feasible set one limit at a time so independent fields keep
         // their cycles. Each probe is rolled back before the next one.
+        // A probe also writes fixed-array cells outside the object's property map.
+        let saved_cells: Vec<_> = colls
+            .iter()
+            .flat_map(|c| self.coll_elem_keys(c))
+            .filter_map(|k| self.read_coll_elem(&k).map(|v| (k, v)))
+            .collect();
         let mut items = limits.clone();
         for pass in 0..=limits.len() + 1 {
             let probe = (1..=limits.len()).contains(&pass);
@@ -373,21 +383,24 @@ impl Simulator {
                 rand_props,
                 signed_props,
                 enum_props,
-                &[],
+                colls,
                 array_enums,
                 true,
                 &[],
             );
             let sat = matches!(out, rand_csp::CspOutcome::Sat);
             if sat && !probe && !self.randomize_budget_exhausted {
-                for (n, w, _) in randc {
-                    let Some(v) = self
-                        .heap
-                        .get(handle)
-                        .and_then(|o| o.as_ref())
-                        .and_then(|i| i.read_prop(n))
-                        .and_then(|v| v.resize(*w).to_u64())
-                    else {
+                for (n, w, _, element) in randc {
+                    let value = match element {
+                        Some((c, i)) => self.read_coll_elem(&c.elem_key(i)),
+                        None => self
+                            .heap
+                            .get(handle)
+                            .and_then(|o| o.as_ref())
+                            .and_then(|i| i.read_prop(n))
+                            .map(|v| v.clone()),
+                    };
+                    let Some(v) = value.and_then(|v| v.resize(*w).to_u64()) else {
                         continue;
                     };
                     let key = (handle, n.clone());
@@ -401,6 +414,9 @@ impl Simulator {
                     self.randc_pending.insert(key, (v, prev));
                 }
                 return true;
+            }
+            for (key, value) in &saved_cells {
+                self.write_coll_elem(key, value.clone());
             }
             if let (Some(p), Some(Some(inst))) = (saved.as_ref(), self.heap.get_mut(handle)) {
                 inst.restore_props(p);
