@@ -1647,7 +1647,13 @@ impl Simulator {
         if csp_ok
             && rand_obj_props.is_empty()
             && !rand_colls.iter().any(|c| c.kind == CollKind::Dyn)
-            && (has_soft || self.rand_order_sensitive(&constraints))
+            && (has_soft
+                || self.rand_order_sensitive(&constraints)
+                // §18.5.10: repairing a failed remainder trial with the
+                // residue itself biases that value. The joint solver draws
+                // the free quotient as well. Foreach has its own sampler.
+                || (rand_colls.is_empty()
+                    && constraints.iter().any(|c| c.items.iter().any(Self::body_has_modulo))))
         {
             csp_runs += 1;
             let saved = self
