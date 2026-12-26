@@ -631,6 +631,37 @@ impl Simulator {
             && !crate::compiler::simulator::run_options::vpi_libs_configured()
     }
 
+    /// §10.6.1, §10.6.2: whether `stmt` is a `release` or `deassign` with
+    /// nothing to do, lifting nothing and evaluating nothing: no override is
+    /// active anywhere and its indices only read. `exec_statement`'s release
+    /// arm returns at once when this holds, and compiled code asks it before
+    /// handing such a statement to the interpreter (`StmtFallback`), whose
+    /// set-up cost more than the test. Counted in `[PROF] release_noop_skips`,
+    /// unless a flag that stops `exec_statement` before its release arm is
+    /// set.
+    #[inline]
+    pub(in crate::compiler::simulator) fn skip_idle_release(&mut self, stmt: &Statement) -> bool {
+        let StatementKind::ProceduralContinuous(pc) = &stmt.kind else {
+            return false;
+        };
+        let (ProceduralContinuous::Release(lv) | ProceduralContinuous::Deassign(lv)) = pc else {
+            return false;
+        };
+        if !self.overrides_idle() || !Self::release_indices_pure(lv) {
+            return false;
+        }
+        if !(self.finished
+            || self.time > self.max_time
+            || self.break_flag
+            || self.continue_flag
+            || self.return_flag
+            || self.self_suspend_pending)
+        {
+            self.release_noop_skips += 1;
+        }
+        true
+    }
+
     /// §38.34, §10.6.2: a force from C of bits `lsb..lsb + width` of `id`
     /// (a handle to a select) holds those bits only, as a `force` of the
     /// select does, and replaces a force of those bits under the net's other

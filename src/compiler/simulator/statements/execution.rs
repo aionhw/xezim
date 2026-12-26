@@ -2508,15 +2508,15 @@ impl Simulator {
                     // a testbench that releases its idle forces at every clock
                     // spent most of its run resolving those paths. Indices
                     // that only read pick no bits then, and are not evaluated
-                    // (`[PROF] release_index_evals`).
-                    let idle = self.overrides_idle();
-                    if idle && Self::release_indices_pure(lvalue) {
-                        self.release_noop_skips += 1;
+                    // (`[PROF] release_index_evals`). Compiled code takes the
+                    // same test before handing such a statement over.
+                    if self.skip_idle_release(stmt) {
                         return;
                     }
                     // §4.4.2.2: this may end a loop that the late rounds
                     // stopped (`note_late_overrides`).
                     self.override_stmts += 1;
+                    let idle = self.overrides_idle();
                     // §10.6.2, §11.4.1: the release takes the bits its indices
                     // select when it runs, each index evaluated once and in
                     // order, as the force took them; with nothing to release

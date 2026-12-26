@@ -72,6 +72,8 @@ mod struct_operand_type_probe;
 mod struct_member_read_copies;
 mod release_idle_state;
 mod release_without_overrides;
+mod fallback_table_profiling_only;
+mod release_idle_compiled;
 mod instance_packed_member_reads;
 mod array_elem_dyn_bit_store;
 mod sva_packed_member_clocks;
