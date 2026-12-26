@@ -164,6 +164,12 @@ impl<'a> BytecodeCompiler<'a> {
         ctx_width: u32,
         unsigned_context: bool,
     ) -> Option<RegId> {
+        // §13.5.2: a frame formal's register holds none of its value; only a
+        // call can take it, whole and by name (`call_frame_args`).
+        if self.reads_frame_formal(expr) {
+            self.bail("frame_formal_read");
+            return None;
+        }
         if let Some(q) = self.own_pkg_qualified(expr) {
             return self.compile_expr_typed(&q, ctx_width, unsigned_context);
         }
@@ -3883,7 +3889,17 @@ impl<'a> BytecodeCompiler<'a> {
                     let call_next = self.next_reg;
                     let mut ok = true;
                     let mut arg_values: Vec<RegId> = Vec::with_capacity(args.len());
-                    for a in args {
+                    let frame_args = self.call_frame_args(args);
+                    for (ai, a) in args.iter().enumerate() {
+                        // A frame actual's slot is ignored by the call; it
+                        // takes the formal's (placeholder) register.
+                        if let Some(fa) = &frame_args
+                            && let Some((_, n)) = fa.iter().find(|f| f.0 as usize == ai)
+                            && let Some(&(r, _)) = self.local_var_regs.get(n.as_ref())
+                        {
+                            arg_values.push(r);
+                            continue;
+                        }
                         match self.compile_expr(a, 0) {
                             Some(r) => arg_values.push(r),
                             None => {
@@ -3942,16 +3958,19 @@ impl<'a> BytecodeCompiler<'a> {
                             // handle still dispatches through the object (its
                             // runtime class carries the specialization); a
                             // NULL one falls back to the baked declared class.
-                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
-                                dest,
-                                handle_reg,
-                                Box::new(NamePair(
-                                    target.clone().into_boxed_str(),
-                                    member.name.clone().into_boxed_str(),
-                                )),
-                                arg_start,
-                                n,
-                            )));
+                            self.emit(Insn::CallScopedMethod(
+                                CallScopedMethodData::boxed(
+                                    dest,
+                                    handle_reg,
+                                    Box::new(NamePair(
+                                        target.clone().into_boxed_str(),
+                                        member.name.clone().into_boxed_str(),
+                                    )),
+                                    arg_start,
+                                    n,
+                                )
+                                .with_frame_args(frame_args.clone()),
+                            ));
                             let wb_target = rc_decl.as_deref().unwrap_or(target.as_str());
                             self.emit_arg_slot_writeback(
                                 args,
@@ -3959,16 +3978,19 @@ impl<'a> BytecodeCompiler<'a> {
                                 Some((wb_target, member.name.as_str())),
                             )?;
                         } else if let Some(target) = static_target {
-                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
-                                dest,
-                                handle_reg,
-                                Box::new(NamePair(
-                                    target.clone().into_boxed_str(),
-                                    member.name.clone().into_boxed_str(),
-                                )),
-                                arg_start,
-                                n,
-                            )));
+                            self.emit(Insn::CallScopedMethod(
+                                CallScopedMethodData::boxed(
+                                    dest,
+                                    handle_reg,
+                                    Box::new(NamePair(
+                                        target.clone().into_boxed_str(),
+                                        member.name.clone().into_boxed_str(),
+                                    )),
+                                    arg_start,
+                                    n,
+                                )
+                                .with_frame_args(frame_args.clone()),
+                            ));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -3978,18 +4000,21 @@ impl<'a> BytecodeCompiler<'a> {
                             let static_class = rc_decl.as_deref().map(|rc| {
                                 rc.split('#').next().unwrap_or(rc).to_owned().into_boxed_str()
                             });
-                            self.emit(Insn::CallMethod(CallMethodData::boxed(
-                                dest,
-                                handle_reg,
-                                Box::new(super::instructions::MethodCallTarget {
-                                    method: member.name.clone().into_boxed_str(),
-                                    static_class,
-                                    vslot_plus1: std::cell::Cell::new(0),
-                                    static_const_defaults: std::cell::RefCell::new(None),
-                                }),
-                                arg_start,
-                                n,
-                            )));
+                            self.emit(Insn::CallMethod(
+                                CallMethodData::boxed(
+                                    dest,
+                                    handle_reg,
+                                    Box::new(super::instructions::MethodCallTarget {
+                                        method: member.name.clone().into_boxed_str(),
+                                        static_class,
+                                        vslot_plus1: std::cell::Cell::new(0),
+                                        static_const_defaults: std::cell::RefCell::new(None),
+                                    }),
+                                    arg_start,
+                                    n,
+                                )
+                                .with_frame_args(frame_args.clone()),
+                            ));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -4104,7 +4129,16 @@ impl<'a> BytecodeCompiler<'a> {
                     let call_next = self.next_reg;
                     let mut ok = true;
                     let mut arg_values: Vec<RegId> = Vec::with_capacity(args.len());
+                    let frame_args = self.call_frame_args(args);
                     for (ai, a) in args.iter().enumerate() {
+                        // A frame actual: see the receiver form above.
+                        if let Some(fa) = &frame_args
+                            && let Some((_, n)) = fa.iter().find(|f| f.0 as usize == ai)
+                            && let Some(&(r, _)) = self.local_var_regs.get(n.as_ref())
+                        {
+                            arg_values.push(r);
+                            continue;
+                        }
                         let ctx = callee_widths
                             .as_ref()
                             .and_then(|w| w.get(ai).copied())
@@ -4143,16 +4177,19 @@ impl<'a> BytecodeCompiler<'a> {
                             .get(h.path[0].name.name.as_str())
                             .cloned()
                         {
-                            self.emit(Insn::CallScopedMethod(CallScopedMethodData::boxed(
-                                dest,
-                                this_reg,
-                                Box::new(NamePair(
-                                    target.clone().into_boxed_str(),
-                                    h.path[0].name.name.clone().into_boxed_str(),
-                                )),
-                                arg_start,
-                                n,
-                            )));
+                            self.emit(Insn::CallScopedMethod(
+                                CallScopedMethodData::boxed(
+                                    dest,
+                                    this_reg,
+                                    Box::new(NamePair(
+                                        target.clone().into_boxed_str(),
+                                        h.path[0].name.name.clone().into_boxed_str(),
+                                    )),
+                                    arg_start,
+                                    n,
+                                )
+                                .with_frame_args(frame_args.clone()),
+                            ));
                             self.emit_arg_slot_writeback(
                                 args,
                                 arg_start,
@@ -4161,20 +4198,23 @@ impl<'a> BytecodeCompiler<'a> {
                             return Some(dest);
                         }
                         let this_cls = self.method_class.clone();
-                        self.emit(Insn::CallMethod(CallMethodData::boxed(
-                            dest,
-                            this_reg,
-                            Box::new(super::instructions::MethodCallTarget {
-                                method: h.path[0].name.name.clone().into_boxed_str(),
-                                static_class: this_cls.as_deref().map(|c| {
-                                    c.split('#').next().unwrap_or(c).to_owned().into_boxed_str()
+                        self.emit(Insn::CallMethod(
+                            CallMethodData::boxed(
+                                dest,
+                                this_reg,
+                                Box::new(super::instructions::MethodCallTarget {
+                                    method: h.path[0].name.name.clone().into_boxed_str(),
+                                    static_class: this_cls.as_deref().map(|c| {
+                                        c.split('#').next().unwrap_or(c).to_owned().into_boxed_str()
+                                    }),
+                                    vslot_plus1: std::cell::Cell::new(0),
+                                    static_const_defaults: std::cell::RefCell::new(None),
                                 }),
-                                vslot_plus1: std::cell::Cell::new(0),
-                                static_const_defaults: std::cell::RefCell::new(None),
-                            }),
-                            arg_start,
-                            n,
-                        )));
+                                arg_start,
+                                n,
+                            )
+                            .with_frame_args(frame_args),
+                        ));
                         self.emit_arg_slot_writeback(
                             args,
                             arg_start,

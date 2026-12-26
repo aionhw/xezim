@@ -468,6 +468,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Performance**
 
+- Compile a class method whose formal is a type parameter bound to an
+  unpacked struct (`uvm_analysis_port#(T)::write(T t)`,
+  `uvm_analysis_imp::write`) when the body only passes the formal whole to
+  method calls. Each such call binds the struct by name from the method's
+  frame, so every subscriber still gets its own copy of every member
+  (§8.25, §13.5.1, §13.5.2). These methods ran on the interpreter; a UVM
+  mixed-signal testbench that writes a struct through an analysis port on
+  every boundary crossing runs in 5% fewer instructions.
 - Compile module subroutines that do real arithmetic. A task whose locals
   include a two-dimensional array (`real m [0:2][0:1]`) or that stores into a
   2-D module array at run-time indices (`m[i][j] = v`) now inlines into the

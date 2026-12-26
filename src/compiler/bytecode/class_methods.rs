@@ -39,6 +39,83 @@ impl<'a> BytecodeCompiler<'a> {
         self.handle_member_types?.get(cls)
     }
 
+    /// §13.5.2: the frame formal (`method_frame_formals`) a call actual
+    /// names whole and unshadowed, if it is one. Such an actual is bound by
+    /// name from the method's activation frame (`CallMethodData::
+    /// frame_args`), never from a register.
+    pub(super) fn frame_formal_actual<'e>(&self, a: &'e Expression) -> Option<&'e str> {
+        if self.method_frame_formals.is_empty() {
+            return None;
+        }
+        let ExprKind::Ident(h) = &a.kind else {
+            return None;
+        };
+        let name = h.path.first()?.name.name.as_str();
+        let reg = *self.method_frame_formals.get(name)?;
+        (h.root.is_none()
+            && !h.module_scoped
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && self.local_var_regs.get(name).map(|e| e.0) == Some(reg))
+        .then_some(name)
+    }
+
+    /// Does `e` read a frame formal: an identifier rooted at one that a
+    /// local of the same name does not shadow? Its register never holds
+    /// the value (see `frame_formal_actual`).
+    pub(super) fn reads_frame_formal(&self, e: &Expression) -> bool {
+        if self.method_frame_formals.is_empty() {
+            return false;
+        }
+        let ExprKind::Ident(h) = &e.kind else {
+            return false;
+        };
+        h.root.is_none()
+            && h.path.first().is_some_and(|seg| {
+                self.method_frame_formals
+                    .get(seg.name.name.as_str())
+                    .is_some_and(|&reg| {
+                        self.local_var_regs.get(seg.name.name.as_str()).map(|e| e.0) == Some(reg)
+                    })
+            })
+    }
+
+    /// Is a frame formal (`reads_frame_formal`) the root of the assignment
+    /// target `e`, or of a part of it? Its register is not its storage, so
+    /// a compiled store to it (an inlined `output` actual's write-back, a
+    /// key written by `first(k)`) would be lost.
+    pub(super) fn targets_frame_formal(&self, e: &Expression) -> bool {
+        if self.method_frame_formals.is_empty() {
+            return false;
+        }
+        match &e.kind {
+            ExprKind::Ident(_) => self.reads_frame_formal(e),
+            ExprKind::Index { expr, .. } | ExprKind::Paren(expr) => self.targets_frame_formal(expr),
+            ExprKind::RangeSelect(rs) => self.targets_frame_formal(&rs.expr),
+            ExprKind::MemberAccess(ma) => self.targets_frame_formal(&ma.expr),
+            ExprKind::Concatenation(parts) => parts.iter().any(|p| self.targets_frame_formal(p)),
+            _ => false,
+        }
+    }
+
+    /// The frame arguments of a call whose actuals are `args`: each actual
+    /// that names a frame formal whole, by position. None when there are
+    /// none (the common case allocates nothing).
+    pub(super) fn call_frame_args(&self, args: &[Expression]) -> Option<Box<[(u32, Box<str>)]>> {
+        if self.method_frame_formals.is_empty() {
+            return None;
+        }
+        let v: Vec<(u32, Box<str>)> = args
+            .iter()
+            .enumerate()
+            // The call's temp bookkeeping (`VmArgTemps`) tracks 64
+            // positions; a frame formal past them is read and so bails.
+            .filter(|(i, _)| *i < 64)
+            .filter_map(|(i, a)| self.frame_formal_actual(a).map(|n| (i as u32, n.into())))
+            .collect();
+        (!v.is_empty()).then(|| v.into_boxed_slice())
+    }
+
     pub fn compile_class_method(
         &mut self,
         formals: &[(String, u32)],
@@ -177,6 +254,9 @@ impl<'a> BytecodeCompiler<'a> {
             if self.local_var_regs.insert(name.clone(), (r, w)).is_some() {
                 // A duplicated formal name (defensive) bails.
                 self.bail("method_dup_formal");
+            }
+            if self.method_frame_formal_names.contains(name.as_str()) {
+                self.method_frame_formals.insert(name.clone(), r);
             }
             // §13.5: a `real` formal (width 0, see the plan) is a real local.
             if self.method_formal_types.is_some_and(|ports| {

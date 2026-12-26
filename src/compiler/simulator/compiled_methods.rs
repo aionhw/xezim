@@ -561,6 +561,28 @@ impl Simulator {
             .then_some(TypeParamKind::Class)
     }
 
+    /// §13.5.1, §13.5.2: does `body` use the formal `name` only as a bare,
+    /// whole argument of subroutine calls (`f(t)`, `h.m(t)`), and declare
+    /// nothing of that name? Such a formal never has to live in a register:
+    /// each call's binder reads it from the activation frame by name.
+    /// Anything the scan cannot account for (a member select, an
+    /// assignment, a `with` clause, ...) answers no.
+    pub(super) fn formal_only_passed_whole(body: &[Statement], name: &str) -> bool {
+        let mut scan = crate::compiler::fb_scan::FbScan::new(None);
+        scan.reads_returns = true;
+        scan.count_uses = true;
+        for st in body {
+            scan.stmt(st);
+        }
+        scan.bad.is_none()
+            && !scan.decls.iter().any(|d| d == name)
+            && scan
+                .uses
+                .iter()
+                .find(|u| u.0 == name)
+                .is_none_or(|u| u.1 == u.2)
+    }
+
     /// §8.25 / §7.2: does `dt` name a TYPE parameter of `cname` that the
     /// active specialization binds to an UNPACKED struct (or tagged union),
     /// i.e. one stored member-wise? A compiled-method plan is keyed by
@@ -2575,6 +2597,7 @@ impl Simulator {
             let mut formals: Vec<(String, u32)> = Vec::with_capacity(ports.len());
             let mut class_formals: HashSet<String> = Default::default();
             let mut string_formals: HashSet<String> = Default::default();
+            let mut frame_formals: HashSet<String> = Default::default();
             for port in ports {
                 // An unpacked formal (`input bit [7:0] data[]`) is a whole
                 // array; its packed type alone passed the scalar gate below,
@@ -2646,9 +2669,26 @@ impl Simulator {
                     // over its imps, reached every subscriber zeroed. A
                     // formal DECLARED as the struct already declines through
                     // the scalar gate; decline the type-parameter route too.
+                    //
+                    // The interpreter's binder has filled those leaves in
+                    // the activation frame before the block runs, and the
+                    // frame stays the method's own while it runs. An input
+                    // formal the body only hands WHOLE to subroutine calls
+                    // (`foreach (s[i]) s[i].write(t)`) therefore compiles:
+                    // each such call binds its actual from the frame by
+                    // name, exactly as the interpreted call would, so the
+                    // callee receives its own copy of every member (§13.5.1
+                    // pass by value). Any other use still declines.
                     if is_type_param_formal
                         && self.type_param_binds_unpacked_struct(cname, &port.data_type)
                     {
+                        if port.direction == PortDirection::Input
+                            && Self::formal_only_passed_whole(body, &port.name.name)
+                        {
+                            frame_formals.insert(port.name.name.clone());
+                            formals.push((port.name.name.clone(), 0));
+                            continue;
+                        }
                         trace_decline("formal_type_param_struct");
                         self.compiled_method_skip.insert((cid, mid, spec_id));
                         return None;
@@ -2735,6 +2775,7 @@ impl Simulator {
                     && !is_collection_result,
                 returns_type_param,
                 string_formals: std::rc::Rc::new(string_formals),
+                frame_formals: std::rc::Rc::new(frame_formals),
                 coll_members: std::rc::Rc::new(
                     self.without_hidden_colls(self.class_coll_member_names(cname)),
                 ),
@@ -2912,7 +2953,7 @@ impl Simulator {
                 // independent (declared types only), like every plan input.
                 let mut handle_local_types = {
                     let mut m: HashMap<String, String> = HashMap::default();
-                    for port in ports {
+                    for port in ports.iter().filter(|p| !pre.frame_formals.contains(&p.name.name)) {
                         if let Some(cls) = self
                             .typeref_class_name(&port.data_type)
                             .or_else(|| self.resolve_type_param_class_for(handle, cname, &port.data_type))
@@ -4027,6 +4068,7 @@ impl Simulator {
                         &self.module.queue_vars,
                     );
                     compiler.method_enum_constants = method_enum_constants;
+                    compiler.method_frame_formal_names = (*pre.frame_formals).clone();
                     compiler.method_pkg = cname
                         .strip_prefix("__free_fn__")
                         .filter(|p| !p.is_empty())
@@ -4631,8 +4673,11 @@ impl Simulator {
         // A type-parameter return under id 0 may be bound differently in the
         // next receiver (see `returns_type_param`), which only the full route
         // checks.
+        // A frame formal (§13.5.2) exists only in the binder's frame, which
+        // the direct call never builds.
         if pre.param_able_result
             || (spec_id == 0 && pre.returns_type_param)
+            || !pre.frame_formals.is_empty()
             || self.is_static_method(dclass, method)
         {
             never(self);
@@ -5000,7 +5045,7 @@ impl Simulator {
         let Some(pre) = self.compiled_method_plans.get(&(cid, mid, 0)).cloned() else {
             return None; // no plan yet: this call goes the interpreter route
         };
-        if !pre.writeback_formals.is_empty() {
+        if !pre.writeback_formals.is_empty() || !pre.frame_formals.is_empty() {
             never(self);
             return None;
         }
@@ -5290,7 +5335,7 @@ impl Simulator {
         let Some(pre) = self.compiled_method_plans.get(&(cid, mid, 0)).cloned() else {
             return None; // no plan yet: this call goes the interpreter route
         };
-        if pre.param_able_result || pre.is_collection_result {
+        if pre.param_able_result || pre.is_collection_result || !pre.frame_formals.is_empty() {
             never(self);
             return None;
         }
@@ -6392,26 +6437,7 @@ impl Simulator {
                 } else {
                     format!("\u{0}vmarg{i}")
                 };
-                let span = crate::ast::Span::dummy();
-                let expr = Expression::new(
-                    ExprKind::Ident(Box::new(HierarchicalIdentifier {
-                        root: None,
-                        module_scoped: false,
-                        path: vec![HierPathSegment {
-                            name: crate::ast::Identifier {
-                                name: name.clone(),
-                                span,
-                            },
-                            selects: Vec::new(),
-                            scoped: false,
-                        }],
-                        span,
-                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
-                        cached_resolved_name: crate::ast::cache::NameCache::new(),
-                        bound: crate::ast::binding::Bound::UNSET,
-                    })),
-                    span,
-                );
+                let expr = Self::frame_name_expr(&name);
                 if let Some(fr) = self.local_stack.last_mut() {
                     fr.make_mut().insert(name, v);
                     if i < 64 {
@@ -6427,6 +6453,68 @@ impl Simulator {
             args.push(self.value_method_arg_expr(&v));
         }
         (args, temps)
+    }
+
+    /// An actual naming the variable `name` of the caller's frame, which the
+    /// callee's binder resolves by name like any interpreted actual.
+    fn frame_name_expr(name: &str) -> Expression {
+        let span = crate::ast::Span::dummy();
+        Expression::new(
+            ExprKind::Ident(Box::new(HierarchicalIdentifier {
+                root: None,
+                module_scoped: false,
+                path: vec![HierPathSegment {
+                    name: crate::ast::Identifier {
+                        name: name.to_string(),
+                        span,
+                    },
+                    selects: Vec::new(),
+                    scoped: false,
+                }],
+                span,
+                cached_signal_id: crate::ast::cache::SignalCache::new(None),
+                cached_resolved_name: crate::ast::cache::NameCache::new(),
+                bound: crate::ast::binding::Bound::UNSET,
+            })),
+            span,
+        )
+    }
+
+    /// §13.5.1, §13.5.2: rebind each frame actual of a VM call (`frame_args`)
+    /// to its formal's name in the compiled caller's frame, where the
+    /// binder stored it member-wise. The callee's binder then copies an
+    /// input member by member, and writes an `output`/`inout`/`ref` one back
+    /// there, exactly as for the interpreted call. A write-back temp
+    /// `vm_args_with_writeback` made for the position is dropped: the frame
+    /// variable itself is the actual.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn vm_bind_frame_args(
+        &mut self,
+        args: &mut [Expression],
+        temps: &mut VmArgTemps,
+        frame_args: &[(u32, Box<str>)],
+    ) {
+        for (i, name) in frame_args {
+            let i = *i as usize;
+            let Some(slot) = args.get_mut(i) else {
+                continue;
+            };
+            *slot = Self::frame_name_expr(name);
+            // The compiler admits frame actuals at positions 0..64 only.
+            if i < 64 && temps.temps & (1 << i) != 0 {
+                let temp = if temps.strings & (1 << i) != 0 {
+                    format!("{VM_STRING_TEMP}{i}")
+                } else {
+                    format!("\u{0}vmarg{i}")
+                };
+                temps.temps &= !(1 << i);
+                temps.strings &= !(1 << i);
+                if let Some(fr) = self.local_stack.last_mut() {
+                    fr.make_mut().remove(&temp);
+                }
+            }
+        }
     }
 
     /// class-perf row 2: after a VM call whose actuals included frame temps,

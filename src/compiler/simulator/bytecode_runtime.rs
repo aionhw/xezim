@@ -2087,8 +2087,19 @@ impl Simulator {
                 // None for every shape the interpreter handles
                 // specially (including omitted default arguments, which
                 // fall back below with `static_class`).
-                if let Some(v) =
-                    self.vm_try_direct_call_from(handle, None, method, Some(mref.as_ref()), base, n)
+                // §13.5.2: a frame actual is bound by name from this frame
+                // (`frame_args`), so only the interpreter's binder can take
+                // the call, never a register-sourced direct entry.
+                let frame_args = b_call_method.frame_args.as_deref();
+                if frame_args.is_none()
+                    && let Some(v) = self.vm_try_direct_call_from(
+                        handle,
+                        None,
+                        method,
+                        Some(mref.as_ref()),
+                        base,
+                        n,
+                    )
                 {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
@@ -2107,7 +2118,8 @@ impl Simulator {
                         .heap
                         .get(handle)
                         .and_then(|i| i.as_ref().map(|inst| inst.class_name.to_string()));
-                    if let Some(ref cn) = callee_class
+                    if frame_args.is_none()
+                        && let Some(ref cn) = callee_class
                         && self.can_stage_vm_value_args(handle, cn, method, n)
                     {
                         self.stage_vm_value_args(base, n);
@@ -2118,7 +2130,7 @@ impl Simulator {
                         self.vm_ret_coll = self.pending_ret_collection.take();
                         local_count += 1;
                     } else {
-                        let (args, temps) = match callee_class {
+                        let (mut args, mut temps) = match callee_class {
                             Some(cn) => self.vm_args_with_writeback(&cn, method, handle, base, n),
                             None => {
                                 let mut a = Vec::with_capacity(n);
@@ -2133,6 +2145,9 @@ impl Simulator {
                                 (a, VmArgTemps::default())
                             }
                         };
+                        if let Some(fa) = frame_args {
+                            self.vm_bind_frame_args(&mut args, &mut temps, fa);
+                        }
                         let result =
                             self.exec_method_call_with_static(handle, method, &args, static_class);
                         if temps.any() {
@@ -2162,14 +2177,17 @@ impl Simulator {
                 // time (§8.15 super / §8.20 non-virtual bare call): run
                 // the body via the hierarchy walk from that class —
                 // non-virtual, ctor chaining included.
-                if let Some(v) = self.vm_try_direct_call_from(
-                    handle,
-                    Some(start_class),
-                    method,
-                    None,
-                    base,
-                    n,
-                ) {
+                let frame_args = b_call_scoped_method.frame_args.as_deref();
+                if frame_args.is_none()
+                    && let Some(v) = self.vm_try_direct_call_from(
+                        handle,
+                        Some(start_class),
+                        method,
+                        None,
+                        base,
+                        n,
+                    )
+                {
                     self.vm_regs[*dest as usize] = v;
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
@@ -2180,7 +2198,10 @@ impl Simulator {
                     .is_some()
                     .then(|| self.enter_light_ast_fallback())
                     .flatten();
-                if handle != 0 && self.can_stage_vm_value_args(handle, start_class, method, n) {
+                if frame_args.is_none()
+                    && handle != 0
+                    && self.can_stage_vm_value_args(handle, start_class, method, n)
+                {
                     self.stage_vm_value_args(base, n);
                     let result =
                         self.exec_method_in_class_hierarchy(handle, start_class, method, &[]);
@@ -2189,8 +2210,11 @@ impl Simulator {
                     self.vm_ret_coll = self.pending_ret_collection.clone();
                     local_count += 1;
                 } else {
-                    let (args, temps) =
+                    let (mut args, mut temps) =
                         self.vm_args_with_writeback(start_class, method, handle, base, n);
+                    if let Some(fa) = frame_args {
+                        self.vm_bind_frame_args(&mut args, &mut temps, fa);
+                    }
                     let result = if handle == 0 {
                         // §8.23: a null receiver still has a legally callable
                         // STATIC target — a static method neither needs nor
