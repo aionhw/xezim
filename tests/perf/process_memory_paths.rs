@@ -59,3 +59,56 @@ endmodule
         "{text}"
     );
 }
+
+/// §6.21 (#2818): the loop sees the preceding assignment and writes its
+/// last register value back before the following display.
+#[test]
+fn compiled_loop_carries_static_block_local() {
+    let dir = std::env::temp_dir().join(format!("xezim_static_loop_{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("test.sv");
+    fs::write(
+        &path,
+        r#"
+module top;
+  function automatic logic [31:0] step(input logic [31:0] v);
+    return v + 3;
+  endfunction
+  int sum = 0;
+  initial begin
+    logic [31:0] state;
+    state = 7;
+    for (int i=0; i<64; i++) begin
+      state = step(state);
+      sum += state;
+    end
+    $display("RESULT %0d %0d", state, sum);
+  end
+endmodule
+"#,
+    )
+    .unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_xezim"))
+        .args(["--no-cache", "-s", "top"])
+        .arg(path)
+        .env("XEZIM_PROC_LOOP_STATS", "1")
+        .output()
+        .unwrap();
+    let _ = fs::remove_dir_all(dir);
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.status.success() && text.lines().any(|l| l == "RESULT 199 6688"),
+        "{text}"
+    );
+    assert_eq!(
+        text.lines()
+            .filter(|l| l.starts_with("[PROC-LOOP]") && l.contains("compiled=true"))
+            .count(),
+        1,
+        "{text}"
+    );
+}

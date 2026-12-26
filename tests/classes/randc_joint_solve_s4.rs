@@ -65,3 +65,60 @@ endmodule
     let lines: Vec<_> = sim.output.iter().map(|l| l.message.as_str()).collect();
     assert_eq!(lines, ["distinct 16"]);
 }
+
+/// §18.4.2 (#2814): exhausting a legal subset must permit a new cycle
+/// even when unused bit patterns cannot satisfy the ordering constraint.
+#[test]
+fn ordered_randc_array_elements() {
+    let sim = simulate(
+        r#"
+module top;
+  class C;
+    randc bit [2:0] a[3];
+    constraint k { foreach (a[i]) if (i > 0) a[i] > a[i-1]; }
+  endclass
+  C c = new;
+  int bad;
+  initial begin
+    repeat (12) if (!c.randomize() || !(c.a[0] < c.a[1] && c.a[1] < c.a[2])) bad++;
+    $display("bad=%0d", bad);
+  end
+endmodule
+"#,
+        1000,
+    )
+    .unwrap();
+    assert_eq!(sim.output.last().unwrap().message, "bad=0");
+}
+
+#[test]
+// §18.4.2 (#2814) checks a separate cycle per element.
+fn bounded_randc_array_cycles_per_element() {
+    let sim = simulate(
+        r#"
+module top;
+  class C;
+    randc bit [2:0] a[3];
+    constraint k { foreach (a[i]) a[i] inside {[2:5]}; }
+  endclass
+  C c = new;
+  bit [7:0] seen[3];
+  int bad;
+  initial begin
+    repeat (3) begin
+      foreach (seen[i]) seen[i] = 0;
+      repeat (4) begin
+        if (!c.randomize()) bad++;
+        foreach (seen[i]) seen[i][c.a[i]] = 1;
+      end
+      foreach (seen[i]) if (seen[i] != 8'h3c) bad++;
+    end
+    $display("bad=%0d", bad);
+  end
+endmodule
+"#,
+        1000,
+    )
+    .unwrap();
+    assert_eq!(sim.output.last().unwrap().message, "bad=0");
+}

@@ -764,3 +764,13 @@ endmodule
         "expected exactly 1 fallback warning across loop iterations, got {warns:?}\nstderr={stderr}"
     );
 }
+
+#[test]
+// §35.5.6.1 (#2816) checks bounds and writeback through a structure member.
+fn dpi_open_array_struct_member_test() {
+    assert_dpi_pass(
+        "tests/dpi/open_array_class_member_dpi.c",
+        "open_array_struct_member",
+        "tests/dpi/open_array_struct_member.sv",
+    );
+}
