@@ -2090,10 +2090,19 @@ impl Simulator {
                 empty_hits.push(env.clone());
             }
             if pc == nfa.accept && !empty {
+                if first_match && !matched.is_empty() {
+                    continue;
+                }
                 if !matched.contains(&env) {
                     matched.push(env.clone());
                 }
                 if first_match {
+                    // An empty path still to be followed may reach the
+                    // accept state too, and an empty match ends first
+                    // (§16.9.8).
+                    if work.iter().any(|(_, _, e)| *e) {
+                        continue;
+                    }
                     break;
                 }
             }
@@ -2242,7 +2251,11 @@ impl Simulator {
             }
             SvaCompound::FirstMatch(inner) => {
                 let (m, alive) = self.sva_run_paths(inner, &mut sub.runs[0], true, track, zero);
-                if !m.is_empty() || !zero.is_empty() {
+                if !zero.is_empty() {
+                    // §16.9.8: the empty match ends before any that takes a
+                    // tick, so it is the only first match.
+                    (Vec::new(), false)
+                } else if !m.is_empty() {
                     (m, false)
                 } else {
                     (m, alive)
