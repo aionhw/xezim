@@ -74,6 +74,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A package class can be the type argument of a class in a typedef or an
+  `extends` clause, and class arguments that read parameters of the module, a
+  string expression or a type are bound for each instance (xezim-core, §8.25,
+  §23.9, §26.3). The class used its default.
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).
