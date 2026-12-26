@@ -1046,6 +1046,13 @@ impl<'a> BytecodeCompiler<'a> {
         args: &[Expression],
     ) -> Option<RegId> {
         let (recv, method) = Self::coll_call_receiver(func)?;
+        // §13.5.2: a frame formal can only be an actual of a method call
+        // (`call_frame_args`); a collection method takes registers, and
+        // `first(k)` writes its key into one.
+        if args.iter().any(|a| self.targets_frame_formal(a)) {
+            self.bail("frame_formal_coll_arg");
+            return None;
+        }
         let start = self.insns.len();
         let first_reg = self.next_reg;
         let result = self.compile_coll_method_call(&recv, method, args);

@@ -54,6 +54,11 @@ pub(crate) struct FbScan<'a> {
     /// that wants only the names a subroutine body uses, not a fragment to
     /// carry locals across (`selects_offset_range_var`).
     pub reads_returns: bool,
+    /// Count each name's uses into `uses` (`formal_only_passed_whole`).
+    pub count_uses: bool,
+    /// With `count_uses`: per name, every use and the uses as a bare,
+    /// whole argument of a subroutine call (`f(t)`, `h.m(t)`).
+    pub uses: Vec<(String, u32, u32)>,
     /// Inside the value of a `return` read that way.
     in_return: bool,
     loop_depth: u32,
@@ -191,11 +196,29 @@ impl<'a> FbScan<'a> {
 
 impl FbScan<'_> {
     fn note(&mut self, name: &str, flags: u8) {
+        if self.count_uses {
+            self.count(name, true);
+        }
         let flags = if self.defer > 0 { flags | DEFER } else { flags };
         if let Some(e) = self.names.iter_mut().find(|(n, _)| n == name) {
             e.1 |= flags;
         } else {
             self.names.push((name.to_string(), flags));
+        }
+    }
+
+    fn count(&mut self, name: &str, any: bool) {
+        let at = match self.uses.iter().position(|u| u.0 == name) {
+            Some(at) => at,
+            None => {
+                self.uses.push((name.to_string(), 0, 0));
+                self.uses.len() - 1
+            }
+        };
+        if any {
+            self.uses[at].1 += 1;
+        } else {
+            self.uses[at].2 += 1;
         }
     }
 
@@ -374,6 +397,15 @@ impl FbScan<'_> {
                 }
                 // An argument may bind to an `output`/`ref` formal.
                 for (i, a) in args.iter().enumerate() {
+                    if self.count_uses
+                        && let ExprKind::Ident(h) = &a.kind
+                        && h.root.is_none()
+                        && !h.module_scoped
+                        && h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                    {
+                        self.count(&h.path[0].name.name, false);
+                    }
                     let input = matches!(&a.kind, ExprKind::NamedArg(_))
                         .then_some(false)
                         .or_else(|| inputs.as_ref().and_then(|v| v.get(i).copied()))
