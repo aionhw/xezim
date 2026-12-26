@@ -83,6 +83,15 @@ impl ScanInput<'_> {
         while self.take_if(sim, char::is_whitespace).is_some() {}
     }
 
+    /// Whether a string has no character left. A file's end is found by the
+    /// read that meets it (`Simulator::file_eof`).
+    fn text_at_end(&mut self) -> bool {
+        match self {
+            Self::Text(chars) => chars.peek().is_none(),
+            Self::File(_) => false,
+        }
+    }
+
     fn token(
         &mut self,
         sim: &mut Simulator,
@@ -417,6 +426,9 @@ impl Simulator {
     fn scan_format(&mut self, input: &mut ScanInput<'_>, fmt: &str, outs: &[Expression]) -> i64 {
         let mut assigned = 0usize;
         let mut completed_conversion = false;
+        // §21.3.4.3: the string ended where the current conversion or
+        // ordinary character needed more of it.
+        let mut text_ended = false;
         let mut fi = fmt.chars().peekable();
         while let Some(fc) = fi.next() {
             if fc == '%' {
@@ -438,6 +450,7 @@ impl Simulator {
                 if spec != 'c' {
                     input.skip_whitespace(self);
                 }
+                text_ended = input.text_at_end();
                 if spec == '%' {
                     if input.take_if(self, |c| c == '%').is_some() {
                         continue;
@@ -564,9 +577,15 @@ impl Simulator {
                 }
             } else if fc.is_whitespace() {
                 input.skip_whitespace(self);
-            } else if input.take_if(self, |c| c == fc).is_none() {
-                break;
+            } else {
+                text_ended = input.text_at_end();
+                if input.take_if(self, |c| c == fc).is_none() {
+                    break;
+                }
             }
+        }
+        if text_ended && !completed_conversion {
+            return -1;
         }
         if let ScanInput::File(file) = input
             && !completed_conversion
