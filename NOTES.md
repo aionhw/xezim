@@ -25,6 +25,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Combinational reads of single bits in queues and dynamic arrays update
   after packed writes. Associative `exists()` reads track insertion and
   deletion (§7.9.3, §9.2.2.2.1, §10.3.2).
+- A conditional operator whose operands are class handles, or `null`, keeps
+  the selected handle when an operand reads a collection element
+  (`aa.exists(k) ? aa[k] : null`). Compiled methods resized it to one bit and
+  returned another object, so UVM 1.2 instance overrides were not applied
+  (§8.4, §11.4.11).
 
 - SDF `INTERCONNECT` uses separate rise and fall delays, including a
   zero rise with a nonzero fall (§32.4.4). Starting coverage on a partially

@@ -1291,6 +1291,15 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     SelectKind::Bits
                 };
+                // §11.4.11, §8.4: with class-handle operands (or a `null`
+                // one) the result is a handle, not an integral value, so no
+                // width applies. An arm such as a member collection element
+                // (`aa[k]`) has no width entry, and its inferred 1-bit
+                // self-width truncated the handle to another object.
+                let handle_arms = select_kind == SelectKind::ClassHandle
+                    || matches!(then_expr.kind, ExprKind::Null)
+                    || matches!(else_expr.kind, ExprKind::Null);
+                let arm_ctx = if handle_arms { 0 } else { arm_ctx };
                 // §11.6.1: a self-determined integral conditional
                 // still extends both arms to the wider arm's width.
                 let result_width = if str_cond { 0 } else { arm_ctx };
