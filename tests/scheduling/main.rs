@@ -503,6 +503,7 @@ mod delayed_two_state;
 mod edge_wake_beside_wait;
 mod sampled_static_property;
 mod clocking_input_edges;
+mod clocking_event_forms;
 mod clocking_output_skew_scopes;
 mod vif_arrays_and_nonblocking;
 mod struct_member_read_deps;
