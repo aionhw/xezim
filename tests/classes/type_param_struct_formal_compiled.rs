@@ -9,22 +9,10 @@
 //! does, so each callee gets its own copy (pass by value), and an `inout` or
 //! `ref` callee writes back into the forwarding method's frame.
 //!
-//! Expected values (`type_param_struct_formal_compiled.sv`), with i = 1..2000
-//! and every port holding two subscribers, match the reference simulator:
-//!   * packed: 4000 writes; sum of a = 2 * sum(i mod 256) = 2 * 250216 =
-//!     500432; sum of b = 2 * 3 * 2001000 = 12006000.
-//!   * unpacked, through `write_twice` (4 deliveries per i): sum of a =
-//!     4 * 2001000 = 8004000 (the first subscriber's write to its copy is
-//!     not seen by the second); sum of b = 4 * (2001000 + 7 * 2000) =
-//!     8060000.
-//!   * reals: sum of id = 4002000, sum of v = 2 * 0.5 * 2001000 = 2001000.0,
-//!     sum of w = 4000 * -0.25 = -1000.0.
-//!   * nested (a struct member and an array member): each write adds
-//!     i + 2i + 5 + 1 + 2 + i = 4i + 8, so 2 * (4 * 2001000 + 8 * 2000) =
-//!     16040000.
-//!   * inout/ref: per call, two rounds of `a += 1`, `a += 10`, `n += a`
-//!     add 4 + (i + 11) + (i + 22) = 2i + 37, so 2 * 2001000 + 37 * 2000 =
-//!     4076000; the caller's struct keeps a == i.
+//! For the 32 inputs 241..=272, the sum is 8208 before truncation
+//! and 3856 after byte truncation. Each port has two subscribers.
+//! The unpacked port writes twice. Each nested delivery adds 4*i+8,
+//! and the inout/ref pair adds 2*i+37 per iteration.
 
 use std::path::Path;
 use std::process::Command;
@@ -54,7 +42,10 @@ fn run(envs: &[(&str, &std::ffi::OsStr)]) -> String {
 /// and deliver every member.
 #[test]
 fn struct_type_param_formal_forwarders_compile() {
-    let out = run(&[("XEZIM_FALLBACK_SITES", "1".as_ref())]);
+    let out = run(&[
+        ("XEZIM_FALLBACK_SITES", "1".as_ref()),
+        ("XEZIM_METHOD_TIER", "4".as_ref()),
+    ]);
     for m in ["port.write", "port.write_twice", "imp.write", "fwd.go"] {
         assert!(
             !out.contains(&format!("reason=formal_type_param_struct scope={m}\n")),

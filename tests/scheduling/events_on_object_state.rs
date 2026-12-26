@@ -51,7 +51,7 @@ module top;
   initial forever begin @(posedge (vif.clk && vif.en)); n[0]++; end
   initial forever begin @(negedge vif.clk & vif.en); n[1]++; end
   initial begin c.v = i0; c.run(); end
- 
+
   initial forever begin @((vif.clk == 1) && vif.en); n[4]++; end
   initial begin
     #1 vif.clk = 1; #1 vif.en = 1; #1 vif.clk = 0; #1 vif.clk = 1; #1 vif.en = 0; #1 vif.clk = 0;

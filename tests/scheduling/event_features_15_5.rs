@@ -184,3 +184,23 @@ endmodule
 "#);
     assert_eq!(out, ["1 2"]);
 }
+
+/// §15.5.4: bind and trigger the event through the same indexed scope.
+#[test]
+fn wait_order_indexed_generate_scope() {
+    let out = run(r#"
+module child;
+  event a, b;
+  initial begin #2 ->a; #1 ->b; end
+endmodule
+module top;
+  for (genvar i=0; i<2; ++i) begin : g
+    child u();
+  end
+  int result;
+  initial wait_order(g[1].u.a, g[1].u.b) result=1; else result=2;
+  initial #5 $display("result=%0d", result);
+endmodule
+"#);
+    assert_eq!(out, ["result=1"]);
+}

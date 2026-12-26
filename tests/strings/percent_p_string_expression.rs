@@ -29,3 +29,19 @@ endmodule
     let messages: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
     assert_eq!(messages, ["\"abc\" \"ABC\" \"bc\" 3 97"]);
 }
+
+/// §6.16 and §11.4.11 distinguish a string operand from packed literal bytes.
+#[test]
+fn nested_literal_and_string_conditionals() {
+    let sim = xezim::simulate(
+        r#"
+module top;
+  string s = "text";
+  initial $display("%p %p %p", 0 ? "x" : (1 ? "A" : "B"), 0 ? s : "C", 1 ? "D" : s);
+endmodule
+"#,
+        10000,
+    )
+    .unwrap();
+    assert_eq!(sim.output[0].message, r#"65 "C" "D""#);
+}

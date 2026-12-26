@@ -21,6 +21,8 @@ module top;
     check("property element", oa_struct_total(c.arr[1].a), 307);
     check("array element", oa_struct_total(sa[1].a), 306);
     check("queue element", oa_struct_total(q[0].a), 306);
+    oa_struct_fill(c.st.d);
+    check("dynamic output", oa_struct_total(c.st.d), 446);
     oa_struct_fill(c.st.a);
     check("output", c.st.a[0] * 10000 + c.st.a[1] * 100 + c.st.a[2], 101112);
     oa_struct_fill(sa[0].a);

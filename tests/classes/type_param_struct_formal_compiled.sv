@@ -100,8 +100,8 @@ module top;
     up.subs.push_back(ui); up.subs.push_back(ui);
     rp.subs.push_back(ri); rp.subs.push_back(ri);
     np.subs.push_back(ni); np.subs.push_back(ni);
-    // Many calls, so every method clears the compile tier.
-    for (int i = 1; i <= 2000; i++) begin
+    // Cross the byte wrap and the test compile threshold.
+    for (int i = 241; i <= 272; i++) begin
       pk.a = i[7:0]; pk.b = 16'(3 * i);
       uv.a = i; uv.b = 12'(i + 7);
       rv.id = i; rv.v = i * 0.5; rv.w = -0.25;
@@ -119,12 +119,12 @@ module top;
     $display("rl n=%0d sum_id=%0d sum_v=%0.2f sum_w=%0.2f", rs.n, rs.sum_id, rs.sum_v, rs.sum_w);
     $display("nest n=%0d sum=%0d", ns.n, ns.sum);
     $display("bump n=%0d caller=%0d", f.b.n, caller);
-    check("packed", ps.n == 4000 && ps.sum_a == 500432 && ps.sum_b == 12006000);
-    check("unpacked", us.n == 8000 && us.sum_a == 8004000 && us.sum_b == 8060000);
-    check("reals", rs.n == 4000 && rs.sum_id == 4002000
-                   && rs.sum_v == 2001000.0 && rs.sum_w == -1000.0);
-    check("nested", ns.n == 4000 && ns.sum == 16040000);
-    check("inout_ref", f.b.n == 4076000);
+    check("packed", ps.n == 64 && ps.sum_a == 7712 && ps.sum_b == 49248);
+    check("unpacked", us.n == 128 && us.sum_a == 32832 && us.sum_b == 33728);
+    check("reals", rs.n == 64 && rs.sum_id == 16416
+                   && rs.sum_v == 8208.0 && rs.sum_w == -16.0);
+    check("nested", ns.n == 64 && ns.sum == 66176);
+    check("inout_ref", f.b.n == 17600);
     check("caller", caller == 0);
     if (fails == 0) $display("TAG_PASS");
   end
