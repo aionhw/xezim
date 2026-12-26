@@ -2939,54 +2939,8 @@ impl<'a> BytecodeCompiler<'a> {
                     None
                 }
                 "$bits" => {
-                    let w: Option<u32> = args.first().and_then(|a| {
-                        // §20.6.2, §23.6: a hierarchical name is sized by the
-                        // declaration it names, as a local name is.
-                        if let Some(nm) = self.hier_query_name(a) {
-                            return self.declared_bits(&nm);
-                        }
-                        match &a.kind {
-                            ExprKind::Ident(h)
-                                if h.root.is_none()
-                                    && h.path.len() == 1
-                                    && h.path[0].selects.is_empty() =>
-                            {
-                                let nm = &h.path[0].name.name;
-                                // §8.5, §20.6.2: in a method a bare name of the
-                                // class's own members is that property, not a
-                                // design variable of the same name; its size is
-                                // read at run time.
-                                if self.method_mode
-                                    && (self.bare_member_names.contains(nm.as_str())
-                                        || self.class_shadow_names.contains(nm.as_str()))
-                                {
-                                    return None;
-                                }
-                                // §20.6.2: an associative array or a collection
-                                // of collections (or a property a method names
-                                // like one) is sized by its current contents at
-                                // run time.
-                                if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
-                                    || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
-                                {
-                                    return None;
-                                }
-                                self.cast_widths
-                                    .and_then(|m| m.get(nm).map(|&(w, _)| w))
-                                    .or_else(|| {
-                                        // §20.6.2, §11.4.14.1: a class handle is
-                                        // sized by its object at run time, not
-                                        // by the handle's storage.
-                                        if self.decl_names_class(nm) {
-                                            return None;
-                                        }
-                                        self.lookup_signal_id(h).map(|id| self.signal_widths[id])
-                                    })
-                            }
-                            _ => None,
-                        }
-                    });
-                    if let Some(w) = w.filter(|&w| w > 0) {
+                    let w = args.first().and_then(|a| self.static_bits(a));
+                    if let Some(w) = w {
                         // §20.6.2: `$bits` returns an `integer` — signed,
                         // so `$bits(a) - 200` is negative, not 2**32 - 72.
                         let mut c = Value::from_u64(w as u64, 32);
@@ -4750,14 +4704,8 @@ impl<'a> BytecodeCompiler<'a> {
     /// fixes it. A collection, string or class handle is sized at run time;
     /// so is an unpacked array without a recorded width (its own signal row
     /// is one element).
-    fn declared_bits(&self, nm: &str) -> Option<u32> {
-        if self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
-            || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
-            || self.dynamic_arrays.is_some_and(|d| d.contains(nm))
-            || self.queue_vars.is_some_and(|q| q.contains(nm))
-            || self.string_signals.is_some_and(|s| s.contains(nm))
-            || self.decl_names_class(nm)
-        {
+    pub(super) fn declared_bits(&self, nm: &str) -> Option<u32> {
+        if self.sized_at_run_time(nm) {
             return None;
         }
         if let Some(&(w, _)) = self.cast_widths.and_then(|m| m.get(nm)) {

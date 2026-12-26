@@ -313,6 +313,12 @@ impl<'a> BytecodeCompiler<'a> {
             // §11.5.1: an x or z bit names no bit either; folded in 64 bits
             // as 0, `d[PX]` with a `PX` of `4'bx` read `d[0]`.
             None if self.const_has_xz(e) => None,
+            // §20.6.2: nor does an operator over `$bits` that
+            // `fold_self_index` does not model; the 64-bit fold gives its
+            // other operands the wrong width. One over `$clog2` alone keeps
+            // that fold, which a bound beside a parameter wider than 64 bits
+            // needs.
+            None if Self::operator_holds_call(e, &["$bits"]) => None,
             None => self.eval_const_bound_wide(e),
         }
     }
@@ -362,6 +368,225 @@ impl<'a> BytecodeCompiler<'a> {
             }
             _ => false,
         }
+    }
+
+    /// §20.6.2: `$bits` of an operand whose type elaboration fixes: the
+    /// number of bits of that type, a constant. An operator expression is
+    /// sized by the §11.6.1 rules of the shared oracle over its operands,
+    /// each of them
+    /// - a name, sized by its declaration (`name_bits`);
+    /// - a select of a variable (`x[i]`, `select_bits`);
+    /// - a member of a packed-structure variable (`s.f`, `member_bits`).
+    ///
+    /// The operand has to be free of calls, assignments and increments: the
+    /// interpreter evaluates it to learn its width. `None` for every other
+    /// shape and for a type sized at run time (a string, a class handle, a
+    /// collection or a row of one); those keep the interpreter.
+    pub(super) fn static_bits(&self, e: &Expression) -> Option<u32> {
+        if !matches!(e.kind, ExprKind::Ident(_)) && !Self::incdec_operand_pure(e) {
+            return None;
+        }
+        // §11.3.1, §11.8.1: an operator with a real, shortreal or realtime
+        // operand gives a real, whatever the width of the other operand
+        // (`$bits(r + w)` with a 128-bit `w` is 64). The oracle sizes
+        // integral operands only.
+        if self.operator_operand_may_be_real(e) {
+            return None;
+        }
+        let mut env = StaticBits(self);
+        super::elaborate::expression_self_width_opt(e, &mut env).filter(|&w| w > 0)
+    }
+
+    /// Whether an operator in `e` has an operand that may be real: a real,
+    /// shortreal or realtime variable, parameter, literal or element, or a
+    /// shape `value_may_be_real` cannot type. A name or select on its own is
+    /// not an operator; `static_bits` sizes it by its declaration.
+    fn operator_operand_may_be_real(&self, e: &Expression) -> bool {
+        // A member access, or a name with a select before its last segment.
+        fn through_scope(e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::MemberAccess(_) => true,
+                ExprKind::Ident(h) => {
+                    h.path.len() > 1 && h.path.iter().any(|s| !s.selects.is_empty())
+                }
+                _ => false,
+            }
+        }
+        fn operands(c: &BytecodeCompiler<'_>, e: &Expression) -> bool {
+            match &e.kind {
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => operands(c, x),
+                ExprKind::Binary { left, right, .. } => operands(c, left) || operands(c, right),
+                // §23.6: a name reached through a selected scope
+                // (`gb[0].u.w`) has the type of the variable it names, the
+                // declaration `name_bits` sizes it by; one that names no
+                // variable may still be real. A name whose first name a
+                // local or formal hides is typed as any other.
+                _ if through_scope(e) => c.hier_query_name(e).map_or_else(
+                    || c.value_may_be_real(e),
+                    |nm| {
+                        c.signal_name_to_id
+                            .get(nm.as_str())
+                            .is_none_or(|&id| c.signal_is_real(id))
+                    },
+                ),
+                _ => c.value_may_be_real(e),
+            }
+        }
+        match &e.kind {
+            ExprKind::Paren(x) => self.operator_operand_may_be_real(x),
+            ExprKind::Unary { .. } | ExprKind::Binary { .. } => operands(self, e),
+            _ => false,
+        }
+    }
+
+    /// `static_bits` of a name: a variable, a type or a constant.
+    fn name_bits(&self, a: &Expression) -> Option<u32> {
+        // §20.6.2, §23.6: a hierarchical name is sized by the
+        // declaration it names, as a local name is.
+        if let Some(nm) = self.hier_query_name(a) {
+            return self.declared_bits(&nm);
+        }
+        match &a.kind {
+            ExprKind::Ident(h)
+                if h.root.is_none() && h.path.len() == 1 && h.path[0].selects.is_empty() =>
+            {
+                let nm = &h.path[0].name.name;
+                // §8.5, §20.6.2: in a method a bare name of the
+                // class's own members is that property, not a
+                // design variable of the same name; its size is
+                // read at run time.
+                if self.method_mode
+                    && (self.bare_member_names.contains(nm.as_str())
+                        || self.class_shadow_names.contains(nm.as_str()))
+                {
+                    return None;
+                }
+                // §20.6.2: a string, a dynamic array, a queue, an
+                // associative array or a collection of collections (or a
+                // property a method names like one) is sized by its
+                // current contents at run time.
+                if self.sized_at_run_time(nm) {
+                    return None;
+                }
+                self.cast_widths
+                    .and_then(|m| m.get(nm).map(|&(w, _)| w))
+                    .or_else(|| {
+                        // §20.6.2, §11.4.14.1: a class handle is
+                        // sized by its object at run time, not
+                        // by the handle's storage.
+                        if self.decl_names_class(nm) {
+                            return None;
+                        }
+                        self.lookup_signal_id(h).map(|id| self.signal_widths[id])
+                    })
+                    .or_else(|| self.constant_bits(h))
+            }
+            ExprKind::Ident(h)
+                if h.root.is_none()
+                    && h.path.len() > 1
+                    && h.path.iter().all(|s| s.selects.is_empty()) =>
+            {
+                self.member_bits(h)
+            }
+            _ => None,
+        }
+    }
+
+    /// §20.6.2, §6.20: `$bits` of a parameter, a local parameter or an enum
+    /// literal is the width of its value, which is what the interpreter
+    /// reads (a subroutine's local of the same name hides it).
+    fn constant_bits(&self, h: &HierarchicalIdentifier) -> Option<u32> {
+        let nm = h.path[0].name.name.as_str();
+        if self.method_mode
+            || self.names_local(nm)
+            || self.local_const_vars.contains_key(nm)
+            || self.const_var_binds.contains_key(nm)
+        {
+            return None;
+        }
+        let v = self.lookup_param_value(h)?;
+        (!v.is_real && !v.is_fill && v.width > 0).then_some(v.width)
+    }
+
+    /// §7.2.1, §20.6.2: `$bits(s.f)` of a member of a packed-structure
+    /// variable is the member's width in the structure's layout.
+    fn member_bits(&self, h: &HierarchicalIdentifier) -> Option<u32> {
+        if self.method_mode || self.names_local(h.path[0].name.name.as_str()) {
+            return None;
+        }
+        self.packed_struct_member_target(h).map(|(_, _, w)| w)
+    }
+
+    /// §7.4.1, §7.4.6, §20.6.2: `$bits(x[i])` of a select of a variable: an
+    /// element of a one-dimensional unpacked array, one element of the
+    /// outermost dimension of a packed array, or one bit of a vector. These
+    /// are the widths the compiled read gives the select whatever the index:
+    /// an index out of range or with an x or z bit reads an element of x.
+    /// A row of a multi-dimensional array, a collection, a string, a real,
+    /// a class handle and a subroutine's local are refused.
+    fn select_bits(&self, base: &Expression) -> Option<u32> {
+        let ExprKind::Ident(h) = &base.kind else {
+            return None;
+        };
+        if self.method_mode
+            || h.root.is_some()
+            || h.path.len() != 1
+            || !h.path[0].selects.is_empty()
+        {
+            return None;
+        }
+        let nm = h.path[0].name.name.as_str();
+        if self.names_local(nm)
+            || self.local_var_array.contains_key(nm)
+            || self.local_var_elem.contains_key(nm)
+            || self.local_const_vars.contains_key(nm)
+            || self.const_var_binds.contains_key(nm)
+            || self.frame_bound_target(base)
+            || self.is_assoc_target(h)
+            || self.sized_at_run_time(nm)
+            || self.names_multi_dim_array(nm)
+        {
+            return None;
+        }
+        if let Some(name) = self.lookup_array_name(h) {
+            if self.is_dynamic_collection(&name)
+                || self.sized_at_run_time(&name)
+                || self.names_multi_dim_array(&name)
+            {
+                return None;
+            }
+            return self.arrays.get(&name).map(|&(_, _, ew)| ew);
+        }
+        if let Some(ew) = self.packed_elem_width_of(h) {
+            return Some(ew);
+        }
+        let id = self.lookup_signal_id(h)?;
+        if self
+            .signal_real
+            .is_some_and(|r| r.get(id).copied().unwrap_or(false))
+        {
+            return None;
+        }
+        Some(1)
+    }
+
+    /// §20.6.2: a name whose size is a property of its current contents or
+    /// object: a collection, a string or a class handle.
+    pub(super) fn sized_at_run_time(&self, nm: &str) -> bool {
+        self.assoc_arrays.is_some_and(|a| a.contains_key(nm))
+            || self.coll_shapes.is_some_and(|c| c.contains_key(nm))
+            || self.dynamic_arrays.is_some_and(|d| d.contains(nm))
+            || self.queue_vars.is_some_and(|q| q.contains(nm))
+            || self.string_signals.is_some_and(|s| s.contains(nm))
+            || self.decl_names_class(nm)
+    }
+
+    /// An unpacked array of two or more dimensions, whose element select is
+    /// a row.
+    fn names_multi_dim_array(&self, nm: &str) -> bool {
+        self.arrays_2d.is_some_and(|m| m.contains_key(nm))
+            || self.arrays_nd.is_some_and(|m| m.contains_key(nm))
+            || self.multi_dim_arrays.is_some_and(|m| m.contains(nm))
     }
 
     /// §11.5.1, §11.6.1: a constant that nothing around it sizes: an index, a
@@ -792,6 +1017,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::SystemCall(call) => match call.name.as_str() {
                 "$clog2" => fit(i128::from(self.fold_clog2(&call.args[0])?)),
+                // §20.6.2: `$bits` of an operand of fixed type is the number
+                // of bits of that type.
+                "$bits" if call.args.len() == 1 => {
+                    fit(i128::from(self.static_bits(&call.args[0])?))
+                }
                 name if Self::is_int_query(name) => return None,
                 // §6.24.1: the value a variable of the type holds once the
                 // operand is assigned to it, so the operand is evaluated at
@@ -823,8 +1053,9 @@ impl<'a> BytecodeCompiler<'a> {
     }
 
     /// §20.6.2, §20.7, §20.9: a system function that returns an `int`. Only
-    /// its type is known here, which is enough where its value isn't used:
-    /// in the arm that a constant condition does not select.
+    /// its type is known here (and the value of a `$bits` that `static_bits`
+    /// sizes), which is enough where its value isn't used: in the arm that a
+    /// constant condition does not select.
     fn is_int_query(name: &str) -> bool {
         matches!(
             name,
@@ -849,12 +1080,16 @@ impl<'a> BytecodeCompiler<'a> {
 
     /// §20.8.1: the operand of a `$clog2` that folds, as the unsigned value
     /// the interpreter's `$clog2` reads: a full-width literal, a parameter,
-    /// or an unrolled loop's index, optionally in parentheses.
-    /// An operator expression is self-determined (§11.6.1: `8'hff + 8'h01` is
-    /// 0, `64'd1 << 33` keeps bit 33), which neither `eval_const_bound`
-    /// (64-bit integers) nor `eval_const_expr` (32 bits) models, so it keeps
-    /// the interpreter's call. So does a frame local that hides a parameter
-    /// (§23.9), and an x/z value.
+    /// an unrolled loop's index, optionally in parentheses, or an operator
+    /// expression of those. An operator expression is self-determined
+    /// (§11.6.1), so it is evaluated at its own width and signedness
+    /// (`fold_self_index`): with a 3-bit `P` of 5, `(P + P) / 1` is 10 and
+    /// `P + P` is 2; `8'hff + 9'h01` is 256 and `64'd1 << 33` keeps bit 33.
+    /// A negative value is read as unsigned at that width (`$clog2(-3)` of
+    /// an `int` is 32). Folding from the leaves up (`fold_const`) gives each
+    /// operator its operands' width instead, so an operator
+    /// `fold_self_index` does not model keeps the interpreter's call. So
+    /// does a frame local that hides a parameter (§23.9), and an x/z value.
     fn fold_clog2(&self, e: &Expression) -> Option<u32> {
         let v = match &e.kind {
             ExprKind::Paren(inner) => return self.fold_clog2(inner),
@@ -873,7 +1108,17 @@ impl<'a> BytecodeCompiler<'a> {
                     None => self.lookup_param_value(h)?,
                 }
             }
-            _ => return None,
+            // §11.2.1, §11.6.1: an operator expression of constants
+            // (`$clog2(512 / 256)`), at its own width.
+            _ => {
+                let (w, signed) = self.self_index_type(e)?;
+                if w == 0 || w > 64 {
+                    return None;
+                }
+                let v = self.self_index_value(e, w, signed)?;
+                let bits = (v as u128) & ((1u128 << w) - 1);
+                Value::from_u64(u64::try_from(bits).ok()?, w)
+            }
         };
         if v.has_xz() || v.is_real {
             return None;
@@ -881,10 +1126,56 @@ impl<'a> BytecodeCompiler<'a> {
         Some(v.clog2_unsigned())
     }
 
+    /// §20.6.2, §20.8.1: whether `e` is an operator expression, a cast or a
+    /// conversion with a call of one of `names` among its operands. A bare
+    /// call of one is not.
+    fn operator_holds_call(e: &Expression, names: &[&str]) -> bool {
+        fn holds(e: &Expression, names: &[&str]) -> bool {
+            match &e.kind {
+                ExprKind::SystemCall(call) => {
+                    names.contains(&call.name.as_str()) || call.args.iter().any(|a| holds(a, names))
+                }
+                ExprKind::Paren(x) | ExprKind::Unary { operand: x, .. } => holds(x, names),
+                ExprKind::Binary { left, right, .. } => holds(left, names) || holds(right, names),
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => holds(condition, names) || holds(then_expr, names) || holds(else_expr, names),
+                ExprKind::Concatenation(parts) => parts.iter().any(|p| holds(p, names)),
+                ExprKind::MemberAccess(m) => holds(&m.expr, names),
+                ExprKind::Index { expr, index } => holds(expr, names) || holds(index, names),
+                ExprKind::Ident(h) => h
+                    .path
+                    .iter()
+                    .any(|s| s.selects.iter().any(|x| holds(x, names))),
+                _ => false,
+            }
+        }
+        match &e.kind {
+            ExprKind::Paren(x) => Self::operator_holds_call(x, names),
+            ExprKind::SystemCall(call) if names.contains(&call.name.as_str()) => false,
+            _ => holds(e, names),
+        }
+    }
+
     pub(super) fn eval_const_expr(&self, e: &Expression) -> Option<u32> {
+        // §11.6.1, §20.6.2, §20.8.1: an operator over `$bits` or `$clog2`
+        // folds at its own width (`fold_self_index`) or stays at run time.
+        // The 64-bit folds give its operands no width, so
+        // `$bits(v) << (3'd7 + 3'd1)` shifted by 8 instead of 0.
+        if Self::operator_holds_call(e, &["$bits", "$clog2"]) {
+            return self.fold_self_index(e).and_then(|v| u32::try_from(v).ok());
+        }
+        self.eval_const_expr_u64(e)
+    }
+
+    /// `eval_const_expr` in 64-bit integers, of an expression with no
+    /// operator over `$bits` or `$clog2`; no part of it holds one either.
+    fn eval_const_expr_u64(&self, e: &Expression) -> Option<u32> {
         match &e.kind {
             ExprKind::Number(n) => self.eval_number_static(n)?.to_u64().map(|v| v as u32),
-            ExprKind::Paren(inner) => self.eval_const_expr(inner),
+            ExprKind::Paren(inner) => self.eval_const_expr_u64(inner),
             ExprKind::Ident(hier) => {
                 if hier.path.len() == 1 && hier.path[0].selects.is_empty() {
                     if let Some(&v) = self.const_var_binds.get(hier.path[0].name.name.as_str()) {
@@ -937,25 +1228,25 @@ impl<'a> BytecodeCompiler<'a> {
                 // circuit on the LHS to match §11.4.7.
                 match op {
                     BinaryOp::LogAnd => {
-                        let l = self.eval_const_expr(left)? as u64;
+                        let l = self.eval_const_expr_u64(left)? as u64;
                         if l == 0 {
                             return Some(0);
                         }
-                        let r = self.eval_const_expr(right)? as u64;
+                        let r = self.eval_const_expr_u64(right)? as u64;
                         return Some(if r != 0 { 1 } else { 0 });
                     }
                     BinaryOp::LogOr => {
-                        let l = self.eval_const_expr(left)? as u64;
+                        let l = self.eval_const_expr_u64(left)? as u64;
                         if l != 0 {
                             return Some(1);
                         }
-                        let r = self.eval_const_expr(right)? as u64;
+                        let r = self.eval_const_expr_u64(right)? as u64;
                         return Some(if r != 0 { 1 } else { 0 });
                     }
                     _ => {}
                 }
-                let l = self.eval_const_expr(left)? as u64;
-                let r = self.eval_const_expr(right)? as u64;
+                let l = self.eval_const_expr_u64(left)? as u64;
+                let r = self.eval_const_expr_u64(right)? as u64;
                 let v: u64 = match op {
                     BinaryOp::Add => l.wrapping_add(r),
                     BinaryOp::Sub => l.wrapping_sub(r),
@@ -1021,7 +1312,7 @@ impl<'a> BytecodeCompiler<'a> {
                         | UnaryOp::BitXnor
                 );
                 if !is_reduction {
-                    let v = self.eval_const_expr(operand)? as u64;
+                    let v = self.eval_const_expr_u64(operand)? as u64;
                     let r: u64 = match op {
                         UnaryOp::Plus => v,
                         UnaryOp::Minus => 0u64.wrapping_sub(v),
@@ -1050,12 +1341,12 @@ impl<'a> BytecodeCompiler<'a> {
                 // §11.4.11: the condition is self-determined.
                 let c = match self.fold_self_index(condition) {
                     Some(v) => v != 0,
-                    None => self.eval_const_expr(condition)? != 0,
+                    None => self.eval_const_expr_u64(condition)? != 0,
                 };
                 if c {
-                    self.eval_const_expr(then_expr)
+                    self.eval_const_expr_u64(then_expr)
                 } else {
-                    self.eval_const_expr(else_expr)
+                    self.eval_const_expr_u64(else_expr)
                 }
             }
             // §6.24.1: `unsigned'(e)` / `signed'(e)` keep the operand's bits,
@@ -1063,10 +1354,21 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::SystemCall(bx_system_call5)
                 if (bx_system_call5.name.as_str() == "$unsigned" || bx_system_call5.name.as_str() == "$signed") && bx_system_call5.args.len() == 1 =>
             {
-                self.eval_const_expr(&bx_system_call5.args[0])
+                self.eval_const_expr_u64(&bx_system_call5.args[0])
             }
             ExprKind::SystemCall(call) if call.name == "$__xz_type_cast" => {
                 self.fold_const(e)?.to_i64().map(|value| value as u32)
+            }
+            // §20.8.1: `$clog2` of a constant is a constant, as a replication
+            // count (`{$clog2(N){1'b0}}`) or the width of a select
+            // (`a[i +: $clog2(M)]`).
+            ExprKind::SystemCall(call) if call.name == "$clog2" && call.args.len() == 1 => {
+                self.fold_clog2(&call.args[0])
+            }
+            // §20.6.2: `$bits` of an operand of fixed type is a constant
+            // (`{(W - $bits(x)){x[$bits(x) - 1]}}`).
+            ExprKind::SystemCall(call) if call.name == "$bits" && call.args.len() == 1 => {
+                self.static_bits(&call.args[0])
             }
             _ => None,
         }
@@ -1130,6 +1432,25 @@ impl<'a> BytecodeCompiler<'a> {
             // §5.7.1: unbased-unsized literal — a 1-bit FILL value; the Value
             // binary ops and resize replicate it to the consuming context.
             NumberLiteral::UnbasedUnsized(c) => Some(Value::fill_of(*c)),
+        }
+    }
+}
+
+/// The leaves of `static_bits` for the shared §11.6.1 operator oracle.
+struct StaticBits<'c, 'a>(&'c BytecodeCompiler<'a>);
+
+impl super::elaborate::TypeEnv for StaticBits<'_, '_> {
+    fn leaf_signedness(&mut self, _: &Expression) -> Option<bool> {
+        None
+    }
+
+    fn leaf_width_opt(&mut self, e: &Expression) -> Option<u32> {
+        match &e.kind {
+            // §23.6: `gb[1].u.mem` names a variable through a selected
+            // scope, as `u.mem` does.
+            ExprKind::Ident(_) | ExprKind::MemberAccess(_) => self.0.name_bits(e),
+            ExprKind::Index { expr, .. } => self.0.select_bits(expr),
+            _ => None,
         }
     }
 }

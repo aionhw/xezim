@@ -3763,7 +3763,13 @@ impl Simulator {
                     compiler.emit_cov_hit(c);
                 }
                 let lhs_w = compiler.infer_lhs_width_pub(&ca.lhs);
-                if lhs_w > 0 && compiler.compile_cont_assign_lhs(&ca.lhs, &ca.rhs, lhs_w) {
+                // §11.5.1: a target select whose bounds did not fold leaves
+                // the assignment's width unknown (`infer_lhs_width_pub` gives
+                // 0, or the compile met one further down).
+                if lhs_w > 0
+                    && compiler.compile_cont_assign_lhs(&ca.lhs, &ca.rhs, lhs_w)
+                    && !compiler.lhs_width_unresolved()
+                {
                     CombItem::CompiledContAssign {
                         compiled: compiler.finish(),
                     }

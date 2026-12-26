@@ -125,3 +125,6 @@ mod block_array_two_state_elements;
 mod real_subroutines_compiled;
 mod impure_inline_shadow_locals;
 mod module_helper_compile;
+mod bits_sized_at_run_time;
+mod size_constants_compiled;
+mod target_and_cast_widths;
