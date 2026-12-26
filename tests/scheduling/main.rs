@@ -38,6 +38,7 @@ mod class_method_delay_timeunit;
 mod class_concat_event;
 mod clock_gate_fanout;
 mod clock_t0_variable_delay_phase;
+mod clocking_member_chains;
 mod clockgen_x_clock_stays_x;
 mod clocking_event_cycle_delay;
 mod clocking_iff_samples_this_edge;
