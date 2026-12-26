@@ -37,19 +37,13 @@ impl Simulator {
                         .pop_front(handle)
                         .unwrap();
                     *self.semaphores.get_mut(&handle).unwrap() = count - n;
-                    // §4.7, §9.4.3: a `wait (cond)` that an earlier write in
-                    // this time step made true is already runnable; queue it
-                    // ahead of the getter this put() hands the key to, so the
-                    // getter cannot undo the condition before the waiter
-                    // resumes. UVM's sequencer relies on this order
-                    // (item_done sets the id, then pipeline_lock.put()).
-                    if !self.ready_condition_waiters.is_empty() {
-                        self.queue_ready_condition_waiters();
-                    }
+                    // UVM's sequencer relies on the order that `wake_now`
+                    // keeps (item_done sets the id, then
+                    // pipeline_lock.put()).
                     if w.cont.is_empty() {
                         self.child_finished(w.pid);
                     } else {
-                        self.event_queue.schedule(self.time, w.pid, w.cont);
+                        self.wake_now(w.pid, w.cont);
                     }
                 }
                 _ => break,
@@ -57,17 +51,50 @@ impl Simulator {
         }
     }
 
+    /// Resume a blocked process in this time step because the running one
+    /// released it: a semaphore key, a mailbox message or slot, an event of an
+    /// object, `resume()`, `disable`, or the end of a process it waits for.
+    ///
+    /// §4.7, §9.4.3: a `wait (cond)` that an earlier write in this time step
+    /// made true is already runnable. It is queued ahead of the released
+    /// process, which could otherwise undo the condition before the waiter
+    /// resumes.
+    pub(super) fn wake_now(&mut self, pid: usize, cont: ProcCont) {
+        if !self.ready_condition_waiters.is_empty() {
+            self.queue_ready_condition_waiters();
+        }
+        self.event_queue.schedule(self.time, pid, cont);
+    }
+
     /// Move every ready condition waiter to the event queue at the current
     /// time, in pid order, the same way `drain_condition_waiters` does.
     fn queue_ready_condition_waiters(&mut self) {
+        for (cpid, cont) in self.take_ready_condition_waiters() {
+            self.event_queue.schedule(self.time, cpid, cont);
+        }
+    }
+
+    /// The same, ahead of what the queue holds: the children that a fork
+    /// starts go to its front, and an earlier write made these runnable
+    /// first.
+    pub(super) fn queue_ready_condition_waiters_first(&mut self) {
+        if self.ready_condition_waiters.is_empty() {
+            return;
+        }
+        for (cpid, cont) in self.take_ready_condition_waiters().into_iter().rev() {
+            self.event_queue.schedule_front(self.time, cpid, cont);
+        }
+    }
+
+    fn take_ready_condition_waiters(&mut self) -> Vec<(usize, ProcCont)> {
         let ready = std::mem::take(&mut self.ready_condition_waiters);
         let mut ready: Vec<_> = ready.into_iter().collect();
         ready.sort_by_key(|&(p, _)| p);
-        for (cpid, cont) in ready {
+        for &(cpid, _) in &ready {
             self.unindex_cond_waiter(cpid);
             self.cond_waiter_conditions.remove(&cpid);
-            self.event_queue.schedule(self.time, cpid, cont);
         }
+        ready
     }
 
     /// Allocate a built-in `mailbox` / `semaphore` / `weak_reference` object
@@ -324,7 +351,7 @@ impl Simulator {
             if w.cont.is_empty() {
                 self.child_finished(w.pid);
             } else {
-                self.event_queue.schedule(self.time, w.pid, w.cont);
+                self.wake_now(w.pid, w.cont);
             }
         }
     }
@@ -625,7 +652,7 @@ impl Simulator {
             self.mbx_assign_delivered(lvalue, &v, consume, kind);
         }
         if !cont.is_empty() {
-            self.event_queue.schedule(self.time, pid, cont);
+            self.wake_now(pid, cont);
         } else {
             self.child_finished(pid);
         }

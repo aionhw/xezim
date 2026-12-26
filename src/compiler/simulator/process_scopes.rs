@@ -641,7 +641,7 @@ impl Simulator {
                 self.proc_kill(k);
             }
             self.pending_block_disable.insert(a, x.to_string());
-            self.event_queue.schedule(self.time, a, cont);
+            self.wake_now(a, cont);
         }
         if doomed.contains(&me) {
             self.disable_target = Some(x.to_string());
@@ -667,7 +667,7 @@ impl Simulator {
             self.proc_kill(k);
         }
         self.pending_block_disable.insert(pid, name.to_string());
-        self.event_queue.schedule(self.time, pid, cont);
+        self.wake_now(pid, cont);
     }
 
     /// Check if a statement contains @(event) waits.

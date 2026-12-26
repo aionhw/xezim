@@ -421,8 +421,12 @@ impl Simulator {
                 Some(expiry) => expiry,
                 None => self.time, // event/condition: re-evaluate immediately
             };
-            self.event_queue
-                .schedule(schedule_time, pid, info.continuation);
+            if schedule_time == self.time {
+                self.wake_now(pid, info.continuation);
+            } else {
+                self.event_queue
+                    .schedule(schedule_time, pid, info.continuation);
+            }
         } else if self.is_always_block_pid(pid) {
             self.suspended_pids.remove(&pid);
         }
@@ -441,8 +445,7 @@ impl Simulator {
         for i in to_wake.into_iter().rev() {
             let waiter = self.await_waiters.remove(i);
             if !self.killed_pids.contains(&waiter.waiter_pid) {
-                self.event_queue
-                    .schedule(self.time, waiter.waiter_pid, waiter.continuation);
+                self.wake_now(waiter.waiter_pid, waiter.continuation);
             }
         }
     }
@@ -559,8 +562,7 @@ impl Simulator {
             if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
                 self.trampolined_pids.insert(waiter.parent_pid);
             }
-            self.event_queue
-                .schedule(self.time, waiter.parent_pid, waiter.continuation);
+            self.wake_now(waiter.parent_pid, waiter.continuation);
         }
     }
 
@@ -913,8 +915,7 @@ impl Simulator {
             if !self.local_stack.is_empty() || !self.this_stack.is_empty() {
                 self.trampolined_pids.insert(waiter.parent_pid);
             }
-            self.event_queue
-                .schedule(self.time, waiter.parent_pid, waiter.continuation);
+            self.wake_now(waiter.parent_pid, waiter.continuation);
         }
     }
 }

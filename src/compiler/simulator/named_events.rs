@@ -2429,7 +2429,7 @@ impl Simulator {
             self.event_triggered_time.insert(obj_key.clone(), now);
             let woken = self.instance_event_waiters.take_key(&(0, obj_key));
             for (pid, cont) in woken {
-                self.event_queue.schedule(now, pid, cont);
+                self.wake_now(pid, cont);
             }
         }
         for key in slots {
@@ -2451,7 +2451,7 @@ impl Simulator {
         }
         let woken = self.instance_event_waiters.take_key(key);
         for (pid, cont) in woken {
-            self.event_queue.schedule(now, pid, cont);
+            self.wake_now(pid, cont);
         }
     }
 
@@ -2812,7 +2812,7 @@ impl Simulator {
                 .instance_event_waiters
                 .take_key(&(0, canon.to_string()));
             for (pid, cont) in woken {
-                self.event_queue.schedule(now, pid, cont);
+                self.wake_now(pid, cont);
             }
             let slots = self.event_obj_slots.get(&id).cloned().unwrap_or_default();
             for slot in slots {
@@ -2841,7 +2841,7 @@ impl Simulator {
                 .instance_event_waiters
                 .take_key(&(0, canon.to_string()));
             for (pid, cont) in woken {
-                self.event_queue.schedule(now, pid, cont);
+                self.wake_now(pid, cont);
             }
             self.settle_combinatorial();
             return;
@@ -2900,7 +2900,7 @@ impl Simulator {
             self.event_triggered_time.insert(key.1.clone(), now);
             let woken = self.instance_event_waiters.take_key(&key);
             for (pid, cont) in woken {
-                self.event_queue.schedule(now, pid, cont);
+                self.wake_now(pid, cont);
             }
         }
         // Preserve scheduler, force, VPI and combinational checkpoints. A

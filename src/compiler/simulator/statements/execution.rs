@@ -1097,8 +1097,7 @@ impl Simulator {
                     self.inherit_fork_child_context(pid);
                     self.inherit_fork_m_scope(pid, self.current_pid, block_name.as_ref());
                     let frame = self.fork_child_frame(s, stmts);
-                    self.event_queue
-                        .schedule(self.time, pid, ProcCont::from_frame(frame));
+                    self.wake_now(pid, ProcCont::from_frame(frame));
                     child_set.insert(pid);
                 }
                 self.auto_loop_vars.truncate(saved_auto_len);

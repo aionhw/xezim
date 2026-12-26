@@ -26,6 +26,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   after packed writes. Associative `exists()` reads track insertion and
   deletion (§7.9.3, §9.2.2.2.1, §10.3.2).
 
+- A `wait (cond)` resumes when a write made `cond` true, also when the writer
+  then releases another process that makes it false again, with a mailbox call,
+  its own end under a `join` or `kill()` (§4.7, §9.4.3). The wait was lost.
 - SDF `INTERCONNECT` uses separate rise and fall delays, including a
   zero rise with a nonzero fall (§32.4.4). Starting coverage on a partially
   instrumented hierarchy reports `SV_COV_PARTIAL` (§40.3.2.1).
