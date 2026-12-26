@@ -877,6 +877,9 @@ pub struct BytecodeCompiler<'a> {
     /// `.member` on them lowers to a heap access. Scalar formals/locals are
     /// already in `local_var_regs`; only class-typed ones need this set.
     method_handle_names: std::collections::HashSet<String>,
+    /// The conditional compiled next is an operand beside a handle, so it
+    /// gives one too, whatever its own arms show (§11.4.11).
+    handle_operand: bool,
     /// class-perf P2 (typed handle roots): local/formal name -> declared
     /// class; resolves dispatch chains rooted at handle locals statically.
     method_handle_local_types: HashMap<String, String>,
@@ -1514,6 +1517,7 @@ impl<'a> BytecodeCompiler<'a> {
             method_mode: false,
             method_this_reg: None,
             method_handle_names: std::collections::HashSet::default(),
+            handle_operand: false,
             method_handle_local_types: HashMap::default(),
             method_static_locals: Vec::new(),
             method_static_inits: HashMap::default(),

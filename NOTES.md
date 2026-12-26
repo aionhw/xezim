@@ -32,6 +32,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A function's implicit result shadows an enclosing net (§13.4.1).
   Queue pops into class handles keep their type when a caller has an
   integral local with the same name (§7.10.2, §23.9).
+- In a compiled method, `b = c ? m[k] : null` and other conditionals and
+  comparisons of handles, strings and elements of a type parameter use the
+  whole value (§8.4, §11.4.11). They kept one bit of it, so the factory
+  of UVM 1.2 ignored instance overrides.
 - Scalar remainder constraints sample across the solution space without
   favoring the smallest residue (§18.5.10).
 

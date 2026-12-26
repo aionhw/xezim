@@ -210,6 +210,22 @@ impl<'a> BytecodeCompiler<'a> {
         Some(result)
     }
 
+    /// Compile an operand of `?:` or of an equality. When the other operand is
+    /// a handle, so is this one, and a conditional here has to know it
+    /// (§11.4.11).
+    fn compile_beside(
+        &mut self,
+        handle: bool,
+        expr: &Expression,
+        ctx_width: u32,
+        unsigned_context: bool,
+    ) -> Option<RegId> {
+        self.handle_operand = handle && Self::is_conditional(expr);
+        let result = self.compile_expr_typed(expr, ctx_width, unsigned_context);
+        self.handle_operand = false;
+        result
+    }
+
     fn compile_expr_inner(
         &mut self,
         expr: &Expression,
@@ -852,7 +868,17 @@ impl<'a> BytecodeCompiler<'a> {
                     && self.expr_is_string_static(right)
                     && (self.expr_has_string_type_static(left)
                         || self.expr_has_string_type_static(right));
-                let sub_ctx = if string_cmp {
+                // §8.4, §11.4.5: nor has a handle. An element compared with
+                // `null`, or one whose width is a guess, was cut to one bit;
+                // the comparison extends operands of different widths.
+                let handle_cmp = matches!(
+                    op,
+                    BinaryOp::Eq | BinaryOp::Neq | BinaryOp::CaseEq | BinaryOp::CaseNeq
+                ) && (self.yields_handle(left) || self.yields_handle(right));
+                let whole_cmp = handle_cmp
+                    || (is_self_determined
+                        && (self.width_is_guessed(left) || self.width_is_guessed(right)));
+                let sub_ctx = if string_cmp || whole_cmp {
                     0
                 } else if matches!(
                     op,
@@ -937,7 +963,7 @@ impl<'a> BytecodeCompiler<'a> {
                 } else {
                     sub_ctx
                 };
-                let l = self.compile_expr_typed(left, l_sub_ctx, left_unsigned)?;
+                let l = self.compile_beside(handle_cmp, left, l_sub_ctx, left_unsigned)?;
                 // §11.4.10: a shift's RIGHT operand is SELF-DETERMINED — its
                 // width never affects the result, so it keeps its own.
                 let is_shift = matches!(
@@ -950,7 +976,7 @@ impl<'a> BytecodeCompiler<'a> {
                 let r = if is_shift || matches!(op, BinaryOp::Power) {
                     self.compile_expr(right, self.expr_max_width(right))?
                 } else {
-                    self.compile_expr_typed(right, r_sub_ctx, right_unsigned)?
+                    self.compile_beside(handle_cmp, right, r_sub_ctx, right_unsigned)?
                 };
                 // Context width resizing for arithmetic / bitwise ops only.
                 // For self-determined comparisons we must NOT resize to
@@ -1228,6 +1254,9 @@ impl<'a> BytecodeCompiler<'a> {
                 then_expr,
                 else_expr,
             } => {
+                let handles = std::mem::take(&mut self.handle_operand)
+                    || self.yields_handle(then_expr)
+                    || self.yields_handle(else_expr);
                 // §11.4.11/§11.8.2: with a REAL arm the result is real and no
                 // context width applies; see `compile_real_arm`.
                 if self.expr_is_real_static(then_expr) || self.expr_is_real_static(else_expr) {
@@ -1244,9 +1273,21 @@ impl<'a> BytecodeCompiler<'a> {
                 let arms_unsigned = unsigned_context
                     || self.expr_signedness(then_expr) == Some(false)
                     || self.expr_signedness(else_expr) == Some(false);
-                let arm_ctx = ctx_width
-                    .max(self.lrm_self_width(then_expr))
-                    .max(self.lrm_self_width(else_expr));
+                // §6.16, §8.4, §11.4.11: a string or a handle has no width. An
+                // element that holds one counts as one bit, so both arms are
+                // taken whole, and so is an arm whose width is a guess when
+                // nothing around it has one.
+                let str_cond = self.expr_has_string_type_static(then_expr)
+                    || self.expr_has_string_type_static(else_expr);
+                let guessed = ctx_width == 0
+                    && (self.width_is_guessed(then_expr) || self.width_is_guessed(else_expr));
+                let arm_ctx = if handles || str_cond || guessed {
+                    0
+                } else {
+                    ctx_width
+                        .max(self.lrm_self_width(then_expr))
+                        .max(self.lrm_self_width(else_expr))
+                };
                 // §11.4.11: a known condition evaluates only the selected
                 // arm, which matters when an arm has an effect (`h == null ?
                 // "" : h.name()` must not call through null). Applies in
@@ -1278,24 +1319,18 @@ impl<'a> BytecodeCompiler<'a> {
                     let to_else = branch_on(self, 0);
                     pick = Some((to_then, to_else, self.alloc_reg()));
                 }
-                let str_cond = self.expr_has_string_type_static(then_expr)
-                    || self.expr_has_string_type_static(else_expr);
                 let select_kind = if str_cond {
                     SelectKind::String
-                } else if self.method_handle_chain_class(then_expr).is_some()
-                    || self.method_handle_chain_class(else_expr).is_some()
-                    || self.is_class_signal(then_expr)
-                    || self.is_class_signal(else_expr)
-                {
+                } else if handles {
                     SelectKind::ClassHandle
                 } else {
                     SelectKind::Bits
                 };
                 // §11.6.1: a self-determined integral conditional
                 // still extends both arms to the wider arm's width.
-                let result_width = if str_cond { 0 } else { arm_ctx };
-                let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
-                let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
+                let result_width = arm_ctx;
+                let mut then_reg = self.compile_beside(handles, then_expr, arm_ctx, arms_unsigned)?;
+                let mut else_reg = self.compile_beside(handles, else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {
                     if !self.expr_has_string_type_static(then_expr) {
                         let tr = self.alloc_reg();
@@ -1358,7 +1393,7 @@ impl<'a> BytecodeCompiler<'a> {
                     if let Insn::BranchIfFalse(reg, _) = self.insns[at] {
                         self.insns[at] = Insn::BranchIfFalse(reg, here);
                     }
-                    let mut r = self.compile_expr_typed(arm, arm_ctx, arms_unsigned)?;
+                    let mut r = self.compile_beside(handles, arm, arm_ctx, arms_unsigned)?;
                     if str_cond && !self.expr_has_string_type_static(arm) {
                         let tr = self.alloc_reg();
                         self.emit(Insn::StrOp(StrOpData::boxed(tr, StrOpKind::ToStr, Box::new(vec![r]))));
