@@ -5128,6 +5128,10 @@ impl Simulator {
             return None;
         }
         let qualified = format!("{}::{}", pkg, name);
+        // §26.3: P::f cannot enable a local blocking task named f.
+        if self.module.functions.contains_key(&qualified) {
+            return None;
+        }
         self.task_decl_rc(&qualified)
             .or_else(|| self.task_decl_rc(&name))
     }

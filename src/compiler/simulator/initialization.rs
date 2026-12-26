@@ -2879,6 +2879,26 @@ impl Simulator {
         // — elaborate_class only saw the class's OWN local typedefs.
         Self::classify_typedef_collection_properties(&mut module);
         Self::alias_hidden_collections(&mut module);
+        // §26.3: a module task shadows a package function's bare
+        // alias. Keep the qualified entry for calls from the package.
+        for (name, task) in &module.tasks {
+            let Some(func) = module.functions.get(name) else {
+                continue;
+            };
+            // Package aliases share their declaration span with a qualified
+            // entry. Two different packages can export the same leaf.
+            let mut package_function = false;
+            let mut package_task = false;
+            for pkg in &module.packages {
+                let qualified = format!("{pkg}::{name}");
+                package_function |= module.functions.get(&qualified).is_some_and(|f| f.span == func.span);
+                package_task |= module.tasks.get(&qualified).is_some_and(|t| t.span == task.span);
+            }
+            if package_function && !package_task {
+                module.functions.remove(name);
+                module.wildcard_shadowed.insert(name.clone());
+            }
+        }
         let contested_pkg_vars = Self::split_contested_package_vars(&mut module);
         Self::register_struct_member_packed_dims(&mut module);
         Self::fold_named_sva_members(&mut module);
