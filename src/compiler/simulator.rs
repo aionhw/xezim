@@ -352,7 +352,8 @@ thread_local! {}
 // §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
 // 3275: module helpers read instance signals and streams accept type slice sizes.
 // 3276: class handle assignments ignore widths from outer frames (§23.9).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3276;
+// 3277: conditionals and comparisons take handles and strings whole (§11.4.11).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3277;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

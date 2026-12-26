@@ -1293,6 +1293,52 @@ impl<'a> BytecodeCompiler<'a> {
         }
     }
 
+    /// Is the width of `expr` a guess? `expr_max_width` counts an element whose
+    /// type no table sizes (a chandle, a virtual interface) as one bit, and a
+    /// method whose result is no plain vector as wide as its arguments.
+    pub(super) fn width_is_guessed(&self, expr: &Expression) -> bool {
+        match &expr.kind {
+            ExprKind::Paren(inner) => self.width_is_guessed(inner),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => self.width_is_guessed(then_expr) || self.width_is_guessed(else_expr),
+            ExprKind::Index { expr: base, .. } => {
+                let bare = match &base.kind {
+                    ExprKind::Ident(h) => self
+                        .local_coll_elem_of(h)
+                        .map(|(w, _)| w)
+                        .or_else(|| self.member_elem_plan_width_of(h)),
+                    _ => None,
+                };
+                self.method_mode
+                    && self.expr_max_width(expr) == 1
+                    && self.member_coll_elem_target(base).is_some()
+                    && bare.or_else(|| self.member_coll_elem_width(base)).is_none()
+            }
+            ExprKind::Call(call) => {
+                let method = match &call.func.kind {
+                    ExprKind::Ident(h) => {
+                        h.root.is_none()
+                            && h.path.len() == 1
+                            && self.class_method_names.contains(h.path[0].name.name.as_str())
+                    }
+                    ExprKind::MemberAccess(access) => {
+                        self.method_handle_chain_class(&access.expr).is_some()
+                    }
+                    _ => false,
+                };
+                method
+                    && self
+                        .coll_count_return_type(&call.func, &call.args)
+                        .or_else(|| self.class_method_return_type(&call.func))
+                        .is_none()
+            }
+            _ => false,
+        }
+    }
+
     /// §26.3: the constant that a member access names in a subroutine body,
     /// where `pkg::P` and `pkg::S.m` parse as accesses on the bare name
     /// `pkg`. None when a local or a signal has that name.
