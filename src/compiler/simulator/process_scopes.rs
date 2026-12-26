@@ -3958,7 +3958,8 @@ impl Simulator {
                     TimingControl::Event(event) => {
                         let key = (pid, s.span.start as u32);
                         let is_star = matches!(event, EventControl::Star | EventControl::ParenStar);
-                        let cached = self.forever_sens_cache.get(&key).cloned();
+                        let cached = (self.forever_sens_cache.get(&key).cloned())
+                            .or_else(|| self.cached_vif_sens(key));
                         let (resolved, is_clk_ev) = match cached {
                             Some(c) => c,
                             None if self.event_needs_indexed_class_waiter(event)
@@ -3975,9 +3976,13 @@ impl Simulator {
                                 let is_clk_ev = self.is_clocking_event(event);
                                 let resolved = self.resolve_sens_ids(&sens);
                                 if !sens.is_empty() && resolved.len() == sens.len() {
-                                    self.exec_cache_pids.insert(pid);
-                                    self.forever_sens_cache
-                                        .insert(key, (resolved.clone(), is_clk_ev));
+                                    if !self.event_follows_handles(event) {
+                                        self.exec_cache_pids.insert(pid);
+                                        self.forever_sens_cache
+                                            .insert(key, (resolved.clone(), is_clk_ev));
+                                    } else {
+                                        self.cache_vif_sens(key, event, &resolved, is_clk_ev);
+                                    }
                                 }
                                 // A term naming no signal (`@(posedge clk or
                                 // posedge h.rst)`, a class property) needs the

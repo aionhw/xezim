@@ -142,6 +142,39 @@ impl<'a> BytecodeCompiler<'a> {
         false
     }
 
+    /// Is `lvalue` a module variable of virtual interface type, or an element
+    /// of an array of them (§25.9, §25.10)?
+    fn names_virtual_interface(&self, lvalue: &Expression) -> bool {
+        use crate::ast::types::DataType;
+        use crate::compiler::elaborate::resolve_typedef_chain;
+        let (Some(decls), Some(types)) = (self.var_decl_types, self.typedef_types) else {
+            return false;
+        };
+        let mut target = lvalue;
+        while let ExprKind::Index { expr, .. } | ExprKind::Paren(expr) = &target.kind {
+            target = expr;
+        }
+        let ExprKind::Ident(h) = &target.kind else {
+            return false;
+        };
+        let is_vif = |name: &str| {
+            decls.get(name).is_some_and(|dt| {
+                matches!(resolve_typedef_chain(dt, types), DataType::Interface { .. })
+            })
+        };
+        if let [only] = h.path.as_slice() {
+            let name = only.name.name.as_str();
+            return !self.names_local(name)
+                && (is_vif(name)
+                    || self
+                        .scope_hint
+                        .as_ref()
+                        .is_some_and(|sc| is_vif(&cat_dot(sc, name))));
+        }
+        let path: Vec<&str> = h.path.iter().map(|s| s.name.name.as_str()).collect();
+        is_vif(&path.join("."))
+    }
+
     /// §7.2: `a = b` / `a <= b` between WHOLE unpacked structs. Each member
     /// is its own signal and the container only carries the width, so a
     /// plain signal copy moved a container nobody reads and left every
@@ -992,6 +1025,12 @@ impl<'a> BytecodeCompiler<'a> {
                 true
             }
             StatementKind::NonblockingAssign { lvalue, rvalue, .. } => {
+                // §25.9: the interpreter binds a virtual interface; a compiled
+                // store would only copy the instance name's signal value.
+                if self.names_virtual_interface(lvalue) {
+                    self.bail("virtual_interface_assign");
+                    return self.emit_fallback(stmt);
+                }
                 // §9.4.5 / §14.16 intra-assignment timing markers
                 // (`lhs <= #d rhs`, `<= @(e) rhs`, `<= ##n rhs`) must reach
                 // the interpreter's NBA arm, which schedules the update d
@@ -1054,6 +1093,12 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_fallback(stmt)
             }
             StatementKind::BlockingAssign { lvalue, rvalue } => {
+                // §25.9: the interpreter binds a virtual interface; a compiled
+                // store would only copy the instance name's signal value.
+                if self.names_virtual_interface(lvalue) {
+                    self.bail("virtual_interface_assign");
+                    return self.emit_fallback(stmt);
+                }
                 // Same intra-assignment timing markers on a blocking
                 // assignment (`lhs = #d rhs`): the interpreter arm blocks
                 // the process; a compiled expression drops the delay.

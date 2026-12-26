@@ -1957,6 +1957,9 @@ impl Simulator {
             self.set_signal_value_by_name(&format!("{}[{}]", collection, index), value);
             return true;
         }
+        // §9.4.3: a `wait (h.vif.a)` reads the handle too, so binding it again
+        // makes the condition due for another look.
+        note_store_write(name_key(slot.1.split('[').next().unwrap_or(&slot.1)));
         // RHS resolution (LRM §25.9):
         //   - `null` clears the binding so `vif == null` reads true again
         //     (a stale binding otherwise kept it non-null after re-assignment).
