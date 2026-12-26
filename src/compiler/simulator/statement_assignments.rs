@@ -2888,6 +2888,11 @@ impl Simulator {
             }
             return;
         }
+        // §25.9, §10.9.1: a pattern of virtual interfaces is held as instances,
+        // not as values.
+        if !Self::lvalue_has_incdec_index(lvalue) && self.bind_vif_array_aggregate(lvalue, rvalue) {
+            return;
+        }
         // §10.4.1, §10.9.1, §10.9.2: the right-hand side is evaluated before
         // the target is written, but a pattern store reads each item just
         // before it writes that item's element, so a pattern reading its own

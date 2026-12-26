@@ -44,6 +44,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A continuous assignment can wake an event control again in the same
   time step even when a separate process uses `wait`. This keeps chains
   of combinational stages up to date (§9.2, §9.4.2, §10.3).
+- An element of an array of virtual interfaces of several dimensions, of
+  such an array in a structure, or of an array of structures that hold one
+  is bound by `=`, and `x <= i` binds a virtual interface in the NBA region
+  (§7.2, §10.4.2, §25.9, §25.10). Accesses through them read x or 0.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
