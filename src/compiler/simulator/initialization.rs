@@ -3893,7 +3893,7 @@ impl Simulator {
         // a hash of `pkg_ambiguous_names` for every bare name it resolves.
         let pkg_ambiguous_filter = pkg_ambiguous_names
             .iter()
-            .map(|n| crate::compiler::simulator::write_tracking::name_bits(n))
+            .map(|n| crate::compiler::simulator::write_tracking::shape_bits(n))
             .fold(0u64, |acc, bits| acc | bits);
 
         // §9.7: register built-in `process::state` / `std::process::state`
@@ -6563,6 +6563,7 @@ impl Simulator {
             prop_width_memo: std::cell::RefCell::new(HashMap::default()),
             struct_member_offset_memo: std::cell::RefCell::new(HashMap::default()),
             instance_packed_types: std::cell::RefCell::new((0, HashMap::default())),
+            top_packed_types: std::cell::RefCell::new((0, HashMap::default())),
             packed_struct_member_memo: std::cell::RefCell::new(HashMap::default()),
             formal_parts_pool: Vec::new(),
             queue_save_pool: Vec::new(),

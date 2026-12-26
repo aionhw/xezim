@@ -1667,6 +1667,39 @@ impl Simulator {
         laid_out
     }
 
+    /// `declared_packed_type` of the declared type `dt` of a variable with
+    /// no parameter scope, kept by the identity of the shared type: the
+    /// interner gives every declaration of one type the same `Rc`, and a
+    /// variable whose type changes gets a new one (`insert` and `get_mut`
+    /// both make one while the memo holds the old, so an address is never
+    /// reused under a live key). A select of such a variable laid the type
+    /// out again on every read and write, a copy of it included (§7.4).
+    /// A typedef or enum declared in a procedural block moves
+    /// `type_tables_gen`, which drops what is kept. The constants of an
+    /// enum declared there join the design-wide parameter table, but a
+    /// module-scope declaration's dimensions were sized at elaboration and
+    /// do not read them (§6.19).
+    fn top_packed_type(&self, dt: &std::rc::Rc<DataType>) -> Option<LaidOutPackedType> {
+        let mut memo = self.top_packed_types.borrow_mut();
+        let stamp = self.type_tables_gen;
+        // A variable declared at run time brings a type of its own; a bound
+        // keeps the held types from growing without end.
+        if memo.0 != stamp || memo.1.len() >= 1 << 14 {
+            *memo = (stamp, HashMap::default());
+        }
+        let key = std::rc::Rc::as_ptr(dt) as usize;
+        if let Some((held, known)) = memo.1.get(&key)
+            && std::rc::Rc::ptr_eq(held, dt)
+        {
+            return known.clone();
+        }
+        let laid_out = self
+            .declared_packed_type(dt)
+            .map(|(element, dims, width)| (std::rc::Rc::new(element), dims.into(), width));
+        memo.1.insert(key, (dt.clone(), laid_out.clone()));
+        laid_out
+    }
+
     pub(super) fn declared_packed_type_in<P: super::elaborate::ParamLookup>(
         &self,
         dt: &DataType,
@@ -2545,10 +2578,10 @@ impl Simulator {
                 {
                     return self.class_coll_packed_access(expr, below);
                 }
-                let name = self
-                    .frame_bound_bare_name(h)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
+                let (name, frame_bound) = match self.frame_bound_bare_name(h) {
+                    Some(local) => (local.to_owned(), true),
+                    None => (self.resolve_hier_name(h).into_owned(), false),
+                };
                 let is_assoc = self.is_associative_array(&name);
                 // §7.2.1, §7.4.3: a packed struct member spelled as one
                 // hierarchical name (`s.m`) has no declaration of its own;
@@ -2598,6 +2631,14 @@ impl Simulator {
                 let specialized_dt = class_td_key
                     .as_ref()
                     .and_then(|(tn, dims)| self.class_local_specialized_decl_type(tn, dims));
+                // The shared declared type `dt` is read from, for the memo of
+                // its layout: a subroutine's local has a type of its own in
+                // each activation, so it has none.
+                let shared_dt = if specialized_dt.is_none() && !frame_bound {
+                    self.module.var_decl_types.get_shared(&name).cloned()
+                } else {
+                    None
+                };
                 let recorded_type;
                 let dt: &DataType = match specialized_dt.as_deref() {
                     Some(sdt) => sdt,
@@ -2644,10 +2685,16 @@ impl Simulator {
                             unpacked_struct = Some(su.clone());
                             (DataType::Struct(su.clone()).into(), Vec::new(), 0)
                         }
-                        (None, _, _) => {
-                            let (element, dims, width) = self.declared_packed_type(dt)?;
-                            (element.into(), dims, width)
-                        }
+                        (None, _, _) => match &shared_dt {
+                            Some(shared) => {
+                                let (element, dims, width) = self.top_packed_type(shared)?;
+                                (element, dims.to_vec(), width)
+                            }
+                            None => {
+                                let (element, dims, width) = self.declared_packed_type(dt)?;
+                                (element.into(), dims, width)
+                            }
+                        },
                     };
                 // Elaboration recorded a vector's dimensions per instance;
                 // prefer them (a `[N-1:0]` of an unresolvable `N` is width 0).

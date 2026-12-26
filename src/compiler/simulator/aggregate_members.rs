@@ -85,7 +85,36 @@ impl Simulator {
         }
     }
 
+    /// Whether receiver `e` is a name, or a member or element of one, whose
+    /// selects are literals or such names: no shape that calls a
+    /// subroutine on the way (a call, a cast or replication of one, a
+    /// conditional). A method called without parentheses (`C::mk.v`,
+    /// §13.5.5) is spelled as a name and is not recognised here.
+    fn receiver_calls_nothing(e: &Expression) -> bool {
+        let plain = |x: &Expression| match &x.kind {
+            ExprKind::Number(_) => true,
+            ExprKind::Ident(_) => Self::receiver_calls_nothing(x),
+            _ => false,
+        };
+        match &e.kind {
+            ExprKind::Ident(h) => h.path.iter().all(|s| s.selects.iter().all(plain)),
+            ExprKind::Paren(inner) => Self::receiver_calls_nothing(inner),
+            ExprKind::MemberAccess(m) => Self::receiver_calls_nothing(&m.expr),
+            ExprKind::Index { expr, index } => Self::receiver_calls_nothing(expr) && plain(index),
+            _ => false,
+        }
+    }
+
     pub(super) fn class_prop_receiver(&mut self, base: &Expression) -> Option<(usize, String)> {
+        // §8.4: every answer below is a live object handle: `this`, an
+        // evaluated receiver that names a heap object, or a static
+        // struct's holder (which `no_class_objects` counts). With no
+        // object at all there is none, and a receiver of a plain shape
+        // makes none on the way (a width probe asked this of every member
+        // and element read).
+        if self.no_class_objects() && Self::receiver_calls_nothing(base) {
+            return None;
+        }
         // §8.14: the declaration a hidden member's reference sees.
         if let Some(seen) = self.shadowed_rewrite(base) {
             return self.class_prop_receiver(&seen);

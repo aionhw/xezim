@@ -3202,8 +3202,8 @@ pub struct Simulator {
     /// only ones whose bare hoisted entry is ambiguous. Empty for a design
     /// without such a collision, which short-circuits the qualified lookup.
     pkg_ambiguous_names: HashSet<String>,
-    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two FNV bits each
-    /// (see [`write_tracking::name_bits`]). A leaf whose two bits are not both
+    /// §26.3: the [`pkg_ambiguous_names`] members as an OR of two bits each
+    /// (see [`write_tracking::shape_bits`]). A leaf whose two bits are not both
     /// set in this word names no ambiguous package name, so `resolve_hier_name`
     /// may take its memo without hashing the set. Only ever a false-positive
     /// filter: a saturated word falls back to the exact `contains` lookup.
@@ -4255,6 +4255,14 @@ pub struct Simulator {
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     instance_packed_types: std::cell::RefCell<(u64, HashMap<Box<str>, Option<LaidOutPackedType>>)>,
+    /// See `top_packed_type`: keyed by the address of a declared type the
+    /// entry holds, valid for the `type_tables_gen` of the first field.
+    #[serde(skip)]
+    #[allow(clippy::type_complexity)]
+    top_packed_types: std::cell::RefCell<(
+        u64,
+        HashMap<usize, (std::rc::Rc<crate::ast::types::DataType>, Option<LaidOutPackedType>)>,
+    )>,
     #[serde(skip)]
     #[allow(clippy::type_complexity)]
     packed_struct_member_memo: std::cell::RefCell<

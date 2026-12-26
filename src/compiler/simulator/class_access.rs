@@ -541,7 +541,7 @@ impl Simulator {
         //     it cannot contain.
         let probes_inert = hier.path.len() != 1
             || (self.local_dyn.is_empty()
-                && !crate::compiler::simulator::write_tracking::name_bit_may_be_set(
+                && !crate::compiler::simulator::write_tracking::shape_bit_may_be_set(
                     self.pkg_ambiguous_filter,
                     hier.path[0].name.name.as_str(),
                 ));
