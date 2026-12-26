@@ -278,6 +278,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   statement handles, which `cbStmt` accepts (§37.60, §38.36.1.1).
 - Evaluate the 16 programmable logic array tasks, `$async$and$array` to
   `$sync$nor$plane` (§20.16).
+- `C #(leaf)::st = new(6)` with `static T st` constructs a `leaf`, and members
+  below it are read and written, also through a typedef of the specialization
+  (§8.9, §8.25). The property stayed unusable.
 - Take transitions of `ignore_bins` and `illegal_bins` out of the other
   transition bins of the coverpoint (§19.5.5, §19.5.6).
 - `$getpattern` returns its memory element, `$log` and `$nolog` copy the output

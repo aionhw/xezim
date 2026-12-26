@@ -1177,15 +1177,15 @@ impl Simulator {
                     if hier.path.len() >= 3 && hier.path.iter().all(|s| s.selects.is_empty()) {
                         let cls = &hier.path[0].name.name;
                         let sprop = &hier.path[1].name.name;
-                        if self.module.classes.contains_key(cls)
-                            && self.static_prop_key(cls, sprop).is_some()
-                        {
-                            let cur0 = self
-                                .static_prop_key(cls, sprop)
-                                .and_then(|k| self.class_statics.get(&k))
-                                .and_then(|v| v.to_u64())
-                                .map(|h| h as usize)
-                                .unwrap_or(0);
+                        let holder = if self.module.classes.contains_key(cls) {
+                            self.static_prop_key(cls, sprop)
+                                .map(|k| self.class_statics.get(&k).and_then(|v| v.to_u64()))
+                                .map(|h| h.unwrap_or(0) as usize)
+                        } else {
+                            // §8.25: a typedef of a specialization.
+                            self.scoped_static_handle(cls, sprop)
+                        };
+                        if let Some(cur0) = holder {
                             if cur0 != 0 && cur0 < self.heap.len() {
                                 let mut cur = cur0;
                                 let mut done = false;

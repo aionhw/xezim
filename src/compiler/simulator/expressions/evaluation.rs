@@ -1392,6 +1392,28 @@ impl Simulator {
                 }
                 // LRM §14.3 clocking-block input read — `cb.<sig>` returns
                 // the snapshot taken at the block's most recent clock edge.
+                // §8.9, §8.23: a chain from a static property of a class that
+                // is named by a typedef of its specialization (`nl::st.d`).
+                if hier.path.len() >= 3
+                    && hier.path.iter().all(|s| s.selects.is_empty())
+                    && !self.no_class_objects()
+                    && !self.module.classes.contains_key(&hier.path[0].name.name)
+                    && self
+                        .scoped_static_handle(&hier.path[0].name.name, &hier.path[1].name.name)
+                        .is_some()
+                {
+                    let last = hier.path.len() - 1;
+                    let mut prefix = (**hier).clone();
+                    prefix.path.truncate(last);
+                    prefix.cached_signal_id = crate::ast::cache::SignalCache::new(None);
+                    prefix.cached_resolved_name = crate::ast::cache::NameCache::new();
+                    let owner = Expression::new(ExprKind::Ident(Box::new(prefix)), hier.span);
+                    if let Some(h) = self.eval_handle_expr(&owner).filter(|&h| h != 0)
+                        && let Some(v) = self.read_member_value(h, &hier.path[last].name.name)
+                    {
+                        return v;
+                    }
+                }
                 // `w.r.c` with three or more segments: a handle chain. The
                 // two-segment case above reads the property off the head
                 // handle; longer chains had no such path and fell through to
@@ -1423,21 +1445,16 @@ impl Simulator {
                             if k == last - 2 {
                                 null_in = Some((h, seg.name.name.as_str()));
                             }
-                            match self
-                                .heap
-                                .get(h)
-                                .and_then(|o| o.as_ref())
-                                .and_then(|inst| inst.read_prop(&seg.name.name))
-                                .and_then(|v| v.to_u64())
-                            {
+                            // §8.9: a static property is a hop too.
+                            match self.member_handle(h, &seg.name.name) {
                                 Some(next)
                                     if next != 0
                                         && self
                                             .heap
-                                            .get(next as usize)
+                                            .get(next)
                                             .is_some_and(|o| o.is_some()) =>
                                 {
-                                    h = next as usize;
+                                    h = next;
                                 }
                                 _ => ok = false,
                             }

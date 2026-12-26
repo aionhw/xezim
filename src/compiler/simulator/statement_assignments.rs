@@ -5411,7 +5411,10 @@ impl Simulator {
             _ => false,
         };
         let struct_member_cls = if rv_is_new {
-            self.struct_handle_leaf(lvalue).map(|(_, c)| c)
+            self.struct_handle_leaf(lvalue)
+                .map(|(_, c)| c)
+                .or_else(|| self.scoped_type_param_class(lvalue))
+                .or_else(|| self.below_type_param_class(lvalue))
         } else {
             None
         };
