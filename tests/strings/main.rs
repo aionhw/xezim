@@ -144,3 +144,4 @@ mod vpi_coverage_controls;
 mod vpi_coverage_control;
 mod vpi_rw_write_inactive;
 mod percent_p_string_expression;
+mod string_method_default_display;
