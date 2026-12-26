@@ -441,6 +441,7 @@ mod field_init_once_in_order;
 mod formal_class_type_frame_scoped;
 mod formal_meta_displaces_local_type;
 mod handle_chain_read_in_instance_task;
+mod static_type_parameter_property;
 mod heap_id_collision_member_access;
 mod iff_guard_parked_context;
 mod id_collision_in_heap;
