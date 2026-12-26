@@ -189,6 +189,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - An SDF `IOPATH` to an `output reg` written by a procedure sets the delay of
   the output. It was counted as annotated and the output kept its specify
   delay (§32.4.1).
+- `randomize()` solves a constraint on `/` or `%` of a signed variable, such as
+  `a / 8 == 5; a % 8 == 3;` (§11.4.3, §18.5). It returned 0.
 - A `for` loop in a class method whose counter is a class property
   (`for (i = 0; i < n; i++)`) steps the property when the module has a
   variable of the same name. Once compiled, the loop stepped the module's

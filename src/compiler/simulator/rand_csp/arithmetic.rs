@@ -629,7 +629,28 @@ impl Simulator {
             } if self.csp_free(csp, right, env) => {
                 let divisor = self.csp_const(right, env)?;
                 let a = self.csp_ae(csp, left, env)?;
-                return Some(Ae::Quot(Box::new(a), divisor, *op == BinaryOp::Mod));
+                let part = if *op == BinaryOp::Mod {
+                    QuotPart::Remainder
+                } else {
+                    QuotPart::Quotient
+                };
+                return Some(Ae::Quot(Box::new(a), divisor, part));
+            }
+            ExprKind::Binary {
+                op: BinaryOp::ArithShiftRight,
+                left,
+                right,
+            } if self.csp_free(csp, right, env) => {
+                if let Some(k) = self.csp_const(right, env).and_then(|v| v.to_u64())
+                    && k < 32
+                    && let Some(a) = self.csp_ae(csp, left, env)
+                {
+                    return Some(Ae::Quot(
+                        Box::new(a),
+                        Value::from_u64(1 << k, 33),
+                        QuotPart::Floor,
+                    ));
+                }
             }
             ExprKind::Binary {
                 op: BinaryOp::Power,
@@ -994,6 +1015,8 @@ impl Simulator {
             Ae::Var(_, w, s) => (*w, *s),
             Ae::Const(v) => (v.width, v.is_signed),
             Ae::Neg(x) | Ae::Shl(x, _) => Self::csp_ws(x),
+            // §11.6.1: a shift is as wide as its left operand.
+            Ae::Quot(l, _, QuotPart::Floor) => Self::csp_ws(l),
             Ae::Quot(l, r, _) => {
                 let (w, s) = Self::csp_ws(l);
                 (w.max(r.width), s && r.is_signed)
@@ -1089,10 +1112,14 @@ impl Simulator {
                     None
                 }
             }
-            Ae::Quot(base, divisor, rem) => {
-                let d = divisor.to_u64()? as i128;
-                // Signed division truncates toward zero, not toward minus infinity.
-                if s || divisor.is_signed && divisor.to_i64()? <= 0 {
+            Ae::Quot(base, divisor, part) => {
+                // In a signed context every operand is signed (§11.8.1).
+                let d = if divisor.is_signed {
+                    i128::from(divisor.to_i64()?)
+                } else {
+                    i128::from(divisor.to_u64()?)
+                };
+                if d == 0 || d < 0 && !s {
                     return None;
                 }
                 let mut acc = Self::csp_lin(base, w, s, fits, cx)?;
@@ -1101,11 +1128,31 @@ impl Simulator {
                 }
                 let (lo, hi) = cx.range(&acc)?;
                 let (rlo, rhi) = ws_range(w, s);
-                if lo < rlo || hi > rhi {
+                // The one signed quotient that does not fit is that of the
+                // least value and -1.
+                if lo < rlo || hi > rhi || d == -1 && lo == rlo {
                     return None;
                 }
-                let (q, r) = cx.quotient(&acc, d)?;
-                Some(Lin::var(if *rem { r } else { q }))
+                let truncates = *part != QuotPart::Floor;
+                let neg = truncates && cx.dividend_is_neg(&acc)?;
+                if neg {
+                    acc = acc.scale(-1)?;
+                }
+                let (q, r) = cx.quotient(&acc, d.abs())?;
+                if truncates && lo < 0 && hi > 0 && !cx.assumed.iter().any(|a| a.q == q) {
+                    cx.assumed.push(Assumed {
+                        acc,
+                        divisor: d.abs(),
+                        q,
+                        r,
+                    });
+                }
+                Some(match part {
+                    QuotPart::Remainder if neg => Lin::var(r).scale(-1)?,
+                    QuotPart::Remainder => Lin::var(r),
+                    _ if neg != (d < 0) => Lin::var(q).scale(-1)?,
+                    _ => Lin::var(q),
+                })
             }
             Ae::Sum {
                 terms,

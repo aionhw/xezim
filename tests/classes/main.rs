@@ -408,6 +408,7 @@ mod compiled_member_operand_width;
 mod compiled_member_operand_signedness;
 
 mod compiled_unpacked_formal;
+mod constraint_signed_division;
 
 mod compiled_bare_member_store_width;
 
