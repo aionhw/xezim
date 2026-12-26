@@ -915,7 +915,8 @@ macro_rules! write_sig {
 // §4.9.1, §10.3.3: ContAssign items record whether the source gives a delay.
 // §23.8: CallFreeFunction carries the callee instance scope.
 // §13.5.2: CallMethod and CallScopedMethod carry the actuals bound by name from the frame.
-const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T1";
+// §10.6.2: a continuous assign to a select below a member lists its signal as a write.
+const PREPARED_COMB_MAGIC: &[u8; 8] = b"XZCMB5T2";
 
 // Register the actual names written to each table, including dynamically
 // created associative rows and metadata with no corresponding signal value.
