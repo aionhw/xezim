@@ -111,7 +111,8 @@ use serde::ser::{SerializeSeq, Serializer};
 // §23.8: process bytecode stores the scope of hierarchical function calls.
 // 0x5d adds the sparse INTERCONNECT rise delays.
 // §13.5.2: PreboundCompiledMethod::frame_formals and the call insns' frame_args.
-const MAGIC: &[u8; 8] = b"XZCKPT\x00\x9e";
+// §31: TcCold::site, shared by the checks of an instance.
+const MAGIC: &[u8; 8] = b"XZCKPT\x00\xa1";
 
 #[derive(Default)]
 struct Session {
