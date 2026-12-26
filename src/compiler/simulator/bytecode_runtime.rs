@@ -4608,42 +4608,45 @@ impl Simulator {
                     // sub-expression; the rest of the statement stays
                     // compiled. Counted in the fallback_reason table so the
                     // remaining interpreter surface stays visible.
-                    let e = payload.0.clone();
-                    let reason = payload.1.clone();
                     self.prof_fallback_insns += 1;
                     let (r, ctxw) = (*r as usize, *ctxw);
                     let v = if payload.2.is_empty() {
-                        self.eval_expr_ctx(&e, ctxw)
+                        self.eval_expr_ctx(&payload.0, ctxw)
                     } else {
-                        self.fb_eval_expr_with_locals(&payload.2, &e, ctxw)
+                        self.fb_eval_expr_with_locals(&payload.2, &payload.0, ctxw)
                     };
                     self.vm_regs[r] = v;
-                    let ent = self
-                        .prof_fallback_by_reason
-                        .entry(reason)
-                        .or_insert((0u64, 0u64));
-                    ent.0 += 1;
+                    if self.profile_timing {
+                        let ent = self
+                            .prof_fallback_by_reason
+                            .entry(payload.1.clone())
+                            .or_insert((0u64, 0u64));
+                        ent.0 += 1;
+                    }
                     if self.finished {
                         break;
                     }
                 }
                 Insn::StmtFallback(payload) => {
-                    let s = payload.0.clone();
                     self.prof_fallback_insns += 1;
-                    let r = payload.1.clone();
-                    let t0 = std::time::Instant::now();
+                    // The `[PROF] fallback_reason` table's time and count, kept
+                    // only when profiling: the clock and the reason's hash
+                    // cost more than many of the statements they measure.
+                    let t0 = self.profile_timing.then(std::time::Instant::now);
                     if payload.2.is_empty() {
-                        self.exec_statement(&s);
+                        self.exec_statement(&payload.0);
                     } else {
-                        self.fb_exec_stmt_with_locals(&payload.2, &s);
+                        self.fb_exec_stmt_with_locals(&payload.2, &payload.0);
                     }
-                    let elapsed = t0.elapsed().as_nanos() as u64;
-                    let e = self
-                        .prof_fallback_by_reason
-                        .entry(r)
-                        .or_insert((0u64, 0u64));
-                    e.0 += 1;
-                    e.1 += elapsed;
+                    if let Some(t0) = t0 {
+                        let elapsed = t0.elapsed().as_nanos() as u64;
+                        let e = self
+                            .prof_fallback_by_reason
+                            .entry(payload.1.clone())
+                            .or_insert((0u64, 0u64));
+                        e.0 += 1;
+                        e.1 += elapsed;
+                    }
                     // §20.2: an AST system task can terminate this stream.
                     if self.finished {
                         break;
