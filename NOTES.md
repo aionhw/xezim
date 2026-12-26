@@ -137,6 +137,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`mem[addr[5:0]] = data`, `h.a[k[0 +: 4]] = v`) while a class object or a
   static class variable exists. The run ended with a stack overflow (§7.4.5,
   §11.5.1, #2659).
+- `$sscanf` returns -1 when the string ends before the first conversion, as
+  for an empty string (§21.3.4.3). It returned 0.
 - A delayed continuous assignment (`assign #1 n[1][3:0] = d`) drives a target
   that is part of an unpacked array element, of an unpacked structure or of a
   member of either, also in an element of an array of interfaces or modules
