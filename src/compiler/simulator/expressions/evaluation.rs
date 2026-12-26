@@ -1722,7 +1722,9 @@ impl Simulator {
                     // the declared default instead (e.g.
                     // `object_registry#(T,"base_class")::get_type_name()`
                     // must return the string param `Tname`, not `<unknown>`).
-                    if let Some(v) = self.resolve_value_param_from_spec(name) {
+                    if self.plain_constant_scope(name).is_none()
+                        && let Some(v) = self.resolve_value_param_from_spec(name)
+                    {
                         return v;
                     }
                     // §6.19: an enum member declared in THIS class (or an

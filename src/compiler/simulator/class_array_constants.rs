@@ -258,7 +258,9 @@ impl Simulator {
             {
                 return None;
             }
-            if let Some((b, s)) = self.current_spec.clone() {
+            if let Some(cls) = self.plain_constant_scope(&leaf) {
+                start = Some((cls.to_string(), None));
+            } else if let Some((b, s)) = self.current_spec.clone() {
                 start = Some((b, Some(s)));
             } else if let Some(cls) = self.class_context_stack.last().cloned().flatten() {
                 start = Some((cls, None));

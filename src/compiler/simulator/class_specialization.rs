@@ -4739,6 +4739,46 @@ impl Simulator {
             .is_some_and(|ctx| self.class_is_a(ctx, class))
     }
 
+    /// §23.9: the class of the running method, if the constant `name` that it
+    /// sees is one of a class without parameters. A call into such a class
+    /// leaves the caller's specialization active, which can have its own
+    /// `name`. None if the active specialization sees the same constant.
+    pub(super) fn plain_constant_scope(&self, name: &str) -> Option<&str> {
+        if !self.class_member_names().static_or_param.contains(name) {
+            return None;
+        }
+        let declares = |cd: &crate::compiler::elaborate::ElaboratedClass| {
+            cd.param_defaults.iter().any(|(n, _)| n == name)
+                || (cd.array_properties.contains_key(name)
+                    && cd.properties.get(name).is_some_and(|s| s.is_const)
+                    && !cd.property_order.iter().any(|n| n == name))
+        };
+        let base = |cd: &crate::compiler::elaborate::ElaboratedClass| {
+            cd.extends.as_deref().and_then(|b| self.get_class_def(b))
+        };
+        let scope = self.class_context_stack.last()?.as_deref()?;
+        // The specialization of a class with parameters decides on its
+        // constants, and on its base in `class G #(type T) extends T`.
+        let mut own = self.get_class_def(scope)?;
+        loop {
+            if !own.param_order.is_empty() || !own.type_param_names.is_empty() {
+                return None;
+            }
+            if declares(own) {
+                break;
+            }
+            own = base(own)?;
+        }
+        let mut active = self
+            .current_spec
+            .as_ref()
+            .and_then(|(class, _)| self.get_class_def(class));
+        while let Some(cd) = active.filter(|cd| !declares(cd)) {
+            active = base(cd);
+        }
+        active.is_none_or(|cd| cd.name != own.name).then_some(scope)
+    }
+
     pub(super) fn current_spec_relates_to(&self, class: &str) -> bool {
         self.current_spec.as_ref().is_some_and(|(b, s)| {
             // §8.25. A virtual-interface property can give the active
