@@ -3281,9 +3281,10 @@ impl Simulator {
             }
         }
         let cb_base_flat;
-        // §14.3, §27.6: the block of an element of an instance array or of a
-        // generate loop (`i[1].cb.o`) is named through the scope's index.
-        if let Some(f) = Self::member_chain_as_flat_ident(cb_base)
+        if let Some(chain) = self.clocking_member_chain(cb_base) {
+            cb_base_flat = Expression::new(ExprKind::Ident(Box::new(chain)), cb_base.span);
+            cb_base = &cb_base_flat;
+        } else if let Some(f) = Self::member_chain_as_flat_ident(cb_base)
             .or_else(|| self.clocking_indexed_term_as_ident(cb_base))
         {
             cb_base_flat = f;

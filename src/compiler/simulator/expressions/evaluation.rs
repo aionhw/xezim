@@ -403,6 +403,19 @@ impl Simulator {
              }
             _ => {}
         }
+        // §14.13: a member or an element below a clockvar (`cb.s.n[1].v`).
+        if !self.clocking_meta.is_empty()
+            && match &expr.kind {
+                ExprKind::MemberAccess(_) | ExprKind::Index { .. } | ExprKind::RangeSelect(_) => true,
+                ExprKind::Ident(h) => {
+                    h.path.len() >= 2 && h.path.iter().any(|s| !s.selects.is_empty())
+                }
+                _ => false,
+            }
+            && let Some(v) = self.clocking_member_chain_read(expr)
+        {
+            return v;
+        }
         match &expr.kind {
             ExprKind::Ident(h) => {
                 // §7.12: a bare iterator method can omit parentheses.

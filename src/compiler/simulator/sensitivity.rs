@@ -1938,6 +1938,22 @@ impl Simulator {
         })
     }
 
+    /// The sensitivity to `e`, a chain of `clocking_member_chain` under any
+    /// further selects.
+    fn clocking_chain_sensitivity(
+        &self,
+        e: &Expression,
+        edge: EdgeKind,
+        iff: Option<Rc<Expression>>,
+    ) -> Option<Sensitivity> {
+        if self.clocking_meta.is_empty() {
+            return None;
+        }
+        let names = Self::member_chain_names(e)?;
+        let segs: Vec<&str> = names.iter().map(String::as_str).collect();
+        self.clockvar_member_sensitivity(&segs, e, edge, iff)
+    }
+
     pub(super) fn collect_expr_reads(
         expr: &Expression,
         module: &ElaboratedModule,
@@ -1967,6 +1983,7 @@ impl Simulator {
             && let Some(segs) = Self::flatten_member_path(expr)
                 // §27.6: `gen[1].cb.v` reads the block of copy 1.
                 .or_else(|| Self::clocking_term_segs(expr))
+                .or_else(|| Self::member_chain_names(expr))
         {
             // The sampled expression can select a packed member of the
             // clockvar. Resolve the longest block prefix and watch the
@@ -5197,6 +5214,16 @@ impl Simulator {
                         }
                         None => ee,
                     };
+                    // §14.13: a member or an element below a clockvar changes
+                    // with the sample.
+                    if let Some(sensitivity) = self.clocking_chain_sensitivity(
+                        &ee.expr,
+                        edge,
+                        iff.clone(),
+                    ) {
+                        out.push(sensitivity);
+                        continue;
+                    }
                     // §14.3, §27.6: a clocking block through an indexed scope
                     // (`@(gen[2].cb)`) is keyed by the copy's name.
                     let ee_idx;

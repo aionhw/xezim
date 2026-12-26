@@ -195,27 +195,26 @@ impl Simulator {
                             crate::ast::types::PortDirection::Input
                                 | crate::ast::types::PortDirection::Inout
                         );
-                        // §14.5: a clockvar may be bound to a select of a
-                        // signal (`input a = bus[3:0];`). The base net is
-                        // the sampled/driven net; the select is kept.
-                        let (flat, has_sel) = match s.bound_to.as_ref() {
-                            Some(e) => match Self::flatten_member_path(e) {
-                                Some(segs) => (Some(segs), false),
-                                None => (
-                                    Self::select_chain_base(e).and_then(Self::flatten_member_path),
-                                    true,
-                                ),
-                            },
-                            None => (None, false),
-                        };
-                        let net = match flat {
-                            Some(segs) if !segs.is_empty() => {
-                                let n = segs.join(".");
-                                alias_map.insert(s.name.name.clone(), n.clone());
-                                if has_sel && let Some(e) = s.bound_to.as_ref() {
-                                    bound_sels.insert(s.name.name.clone(), e.clone());
+                        // §14.5: a clockvar may be bound to a select or a member
+                        // of a signal (`input a = bus[3:0];`, `output b =
+                        // s.m[1];`). The base net is the sampled/driven net;
+                        // the select is kept.
+                        let net = match s.bound_to.as_ref() {
+                            Some(e) if let Some((net, select)) = self.bound_net(e) => {
+                                alias_map.insert(s.name.name.clone(), net.clone());
+                                if let Some(select) = select {
+                                    bound_sels.insert(s.name.name.clone(), select);
                                 }
-                                n
+                                net
+                            }
+                            // An unpacked array has no signal of its name.
+                            Some(e)
+                                if let Some(net) = Self::flatten_member_path(e)
+                                    .filter(|segs| !segs.is_empty())
+                                    .map(|segs| segs.join(".")) =>
+                            {
+                                alias_map.insert(s.name.name.clone(), net.clone());
+                                net
                             }
                             _ => s.name.name.clone(),
                         };
@@ -239,9 +238,7 @@ impl Simulator {
                     };
                     if !sigs[i].1
                         || Self::flatten_member_path(e).is_some()
-                        || Self::select_chain_base(e)
-                            .and_then(Self::flatten_member_path)
-                            .is_some()
+                        || self.bound_net(e).is_some()
                     {
                         continue;
                     }

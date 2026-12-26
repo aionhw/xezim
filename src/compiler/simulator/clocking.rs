@@ -520,37 +520,6 @@ impl Simulator {
     /// The skew map is keyed by the clockvar's own name; a renamed clockvar
     /// (`output #2 q = q_drv;`) queues its drive under the bound net, so the
     /// alias map is consulted the other way round (#824).
-    /// §14.5: `sel` (`bus[3:0]`, `mem[2][7:4]`) applied to `base`, the
-    /// sampled value of the net under the selects: the base is swapped for
-    /// the saved value and the select chain evaluated as usual.
-    fn apply_bound_select(&mut self, sel: &Expression, base: Value) -> Value {
-        fn swap_base(e: &mut Expression, saved: Expression) {
-            match &mut e.kind {
-                ExprKind::Index { expr, .. }
-                    if Simulator::select_chain_base(expr).is_some() =>
-                {
-                    swap_base(expr, saved)
-                }
-                ExprKind::RangeSelect(__z)
-                    if Simulator::select_chain_base(&__z.expr).is_some() =>
-                {
-                    swap_base(&mut *__z.expr, saved)
-                }
-                ExprKind::Index { expr, .. } => {
-                    **expr = saved;
-                 },
-            ExprKind::RangeSelect(bx_range_select1) => {let expr = &mut bx_range_select1.expr;
-                    **expr = saved;
-                 }
-                _ => *e = saved,
-            }
-        }
-        let saved = self.make_intra_saved_expr(base, sel.span);
-        let mut e = sel.clone();
-        swap_base(&mut e, saved);
-        self.eval_expr(&e)
-    }
-
     /// §14.5: the signals an expression bound to a clocking input reads, in
     /// first-use order. A name that is not a signal (a parameter folded
     /// away, a function) is left to the expression.
@@ -909,7 +878,7 @@ impl Simulator {
                         .and_then(|m| m.get(vis))
                         .cloned();
                     let v = match (v, bound_sel) {
-                        (Some(v), Some(sel)) => Some(self.apply_bound_select(&sel, v)),
+                        (Some(v), Some(sel)) => self.eval_over_sample(sig, v, &sel),
                         (v, _) => v,
                     };
                     if let Some(v) = v {

@@ -967,6 +967,7 @@ mod dyn_aggregate_bits;
 mod class_array_constants;
 mod property_initialization;
 mod clocking;
+mod clocking_members;
 mod collection_methods;
 mod collections;
 mod conditional_aggregates;
