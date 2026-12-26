@@ -164,3 +164,28 @@ endmodule
         &["ref 1 3 4", "caller 1 3 4", "local 1 5 6"],
     );
 }
+
+/// §13.5: a same-named module array must not supply the size of a class member.
+#[test]
+fn object_array_formal_uses_its_own_length() {
+    check(
+        r#"
+module top;
+  class C; int a[]; endclass
+  C obj = new;
+  int a[];
+  function automatic void inspect(input int a[]);
+    $display("%0d %0d", a.size(), a[0]);
+  endfunction
+  initial begin
+    a = '{1, 2, 3};
+    obj.a = '{9};
+    inspect(a);
+    inspect(obj.a);
+    inspect(a);
+  end
+endmodule
+"#,
+        &["3 1", "1 9", "3 1"],
+    );
+}
