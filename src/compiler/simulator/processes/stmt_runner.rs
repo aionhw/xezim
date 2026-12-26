@@ -1344,22 +1344,7 @@ impl Simulator {
                             .iter()
                             .map(|id| crate::ast::stmt::EventExpr {
                                 edge: None,
-                                expr: Expression::new(
-                                    ExprKind::Ident(Box::new(crate::ast::expr::HierarchicalIdentifier {
-                                        root: None,
-                                        module_scoped: false,
-                                        path: vec![crate::ast::expr::HierPathSegment {
-                                            name: id.clone(),
-                                            selects: Vec::new(),
-                                            scoped: false,
-                                        }],
-                                        span: *span,
-                                        cached_signal_id: crate::ast::cache::SignalCache::new(None),
-                                        cached_resolved_name: crate::ast::cache::NameCache::new(),
-                                        bound: crate::ast::binding::Bound::UNSET,
-                                    })),
-                                    *span,
-                                ),
+                                expr: crate::ast::stmt::wait_order_event(id),
                                 iff: None,
                                 span: *span,
                             })
@@ -1386,7 +1371,13 @@ impl Simulator {
                         {
                             {
                                 let remaining = events[next_k..].iter().rev().map(|id| {
-                                    let name = self.lexical_event_name(&id.name);
+                                    let event = crate::ast::stmt::wait_order_event(id);
+                                    let name = self.event_ref_key_static(&event).unwrap_or_else(|| {
+                                        match &event.kind {
+                                            ExprKind::Ident(h) => self.lexical_event_name(&self.resolve_hier_name(h)),
+                                            _ => self.lexical_event_name(&id.name),
+                                        }
+                                    });
                                     let canon = self.resolve_event_key(&name);
                                     self.event_triggered_time.intern(&canon)
                                 }).collect();
