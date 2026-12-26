@@ -243,6 +243,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Record associative-array entries created by struct writes and preserve
   unpacked struct keys through nested rows and `foreach` loops
   (§7.8.5, §7.8.6, §12.7.3).
+- The elements of a `randc` array go through every value that the constraints
+  leave before one repeats, and constraints between the elements are solved
+  (§18.4.2). Values repeated, and an ordering of the elements made
+  `randomize()` return 0.
 - Read and write hierarchical multidimensional arrays from subroutines.
   Wake waiters on an automatic variable when it changes in a parent frame
   or through a `ref` formal (§7.4.5, §9.4.3, §13.5.2, §23.6).
