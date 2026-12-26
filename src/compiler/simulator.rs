@@ -378,7 +378,9 @@ thread_local! {}
 // 5f80: struct cells, class ranges, collection operations and formatted output.
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f82;
+// 5f83: a rooted port actual connected to a packed member or an element reads the parent's data
+// (§23.3.3, §7.2.1), not a same-named declaration of the child.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the

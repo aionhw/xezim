@@ -234,7 +234,7 @@ impl<'a> BytecodeCompiler<'a> {
         let mut candidates = Vec::with_capacity(3);
         candidates.push(raw.clone());
         if !raw.contains('.')
-            && let Some(scope) = &self.scope_hint
+            && let Some(scope) = self.scope_of(hier)
         {
             candidates.push(cat_dot(scope, &raw));
         }
