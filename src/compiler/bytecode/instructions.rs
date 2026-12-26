@@ -1301,6 +1301,13 @@ pub struct CallMethodData {
     pub target: Box<MethodCallTarget>,
     pub arg_start: RegId,
     pub n_args: u32,
+    /// §13.5.2: actuals bound BY NAME from the caller's activation frame,
+    /// as (argument position, frame formal): a compiled method's formal
+    /// stored member-wise there (an unpacked struct), whose register holds
+    /// none of it. The call's binder reads the named variable exactly as
+    /// an interpreted call would.
+    #[serde(default)]
+    pub frame_args: Option<Box<[(u32, Box<str>)]>>,
 }
 impl CallMethodData {
     #[inline]
@@ -1317,7 +1324,15 @@ impl CallMethodData {
             target,
             arg_start,
             n_args,
+            frame_args: None,
         })
+    }
+
+    /// Set the actuals bound by name from the caller's frame (`frame_args`).
+    #[inline]
+    pub fn with_frame_args(mut self: Box<Self>, fa: Option<Box<[(u32, Box<str>)]>>) -> Box<Self> {
+        self.frame_args = fa;
+        self
     }
 }
 
@@ -1328,6 +1343,13 @@ pub struct CallScopedMethodData {
     pub target: Box<NamePair>,
     pub arg_start: RegId,
     pub n_args: u32,
+    /// §13.5.2: actuals bound BY NAME from the caller's activation frame,
+    /// as (argument position, frame formal): a compiled method's formal
+    /// stored member-wise there (an unpacked struct), whose register holds
+    /// none of it. The call's binder reads the named variable exactly as
+    /// an interpreted call would.
+    #[serde(default)]
+    pub frame_args: Option<Box<[(u32, Box<str>)]>>,
 }
 impl CallScopedMethodData {
     #[inline]
@@ -1344,7 +1366,15 @@ impl CallScopedMethodData {
             target,
             arg_start,
             n_args,
+            frame_args: None,
         })
+    }
+
+    /// Set the actuals bound by name from the caller's frame (`frame_args`).
+    #[inline]
+    pub fn with_frame_args(mut self: Box<Self>, fa: Option<Box<[(u32, Box<str>)]>>) -> Box<Self> {
+        self.frame_args = fa;
+        self
     }
 }
 
