@@ -26,7 +26,7 @@ module tb;
     s = supply_off("/tb/u/VDD_SW"); #1;
     d = 4'h3; we = 1; repeat (2) @(posedge clk); #1 we = 0;
     s = supply_on("/tb/u/VDD_SW", 1.0); #1;
-    restore = 1; @(posedge clk); #1 restore = 0;
+    restore = 1; @(posedge clk); #1 restore = 0; #1;
     $display("AFTER_UP q=%b", q);
     d = 4'h5; we = 1; @(posedge clk); #1 we = 0;
     $display("AFTER_WRITE q=%b", q);
