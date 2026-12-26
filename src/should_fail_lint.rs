@@ -731,6 +731,10 @@ fn check_proc_net_assign(
                 visit_proc_net_writes(&fc.stmt, &mut locals, &mut emit)
             }
             ModuleItem::FunctionDeclaration(func) => {
+                // §13.4.1: the implicit result shadows an enclosing net.
+                if !matches!(func.return_type, DataType::Void(_)) {
+                    locals.push(func.name.name.name.as_str());
+                }
                 locals.extend(func.ports.iter().map(|port| port.name.name.as_str()));
                 locals.extend(func.strict_body_ports.iter().map(|port| port.name.as_str()));
                 visit_proc_net_write_list(&func.items, &mut locals, &mut emit);

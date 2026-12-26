@@ -351,7 +351,8 @@ thread_local! {}
 // its call runs once (§13.4, §6.21).
 // §4.9.1, §10.3.3: an explicit zero delay compiles to a zero-delay store.
 // 3275: module helpers read instance signals and streams accept type slice sizes.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3275;
+// 3276: class handle assignments ignore widths from outer frames (§23.9).
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3276;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).
