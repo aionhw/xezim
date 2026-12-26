@@ -93,6 +93,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (§7.2, §10.4.2, §25.9, §25.10). Accesses through them read x or 0.
 - `first_match(s)` of a sequence that admits an empty match has only that
   match, so as an antecedent it starts no consequent (§16.9.8, §16.12.7).
+- `$printtimescale(b_dat.c1)` reports the time unit and precision of the
+  module that the hierarchical path names, not the caller's: an element of
+  an instance or generate array, a path found upward and the root module
+  included (§20.4.1, §23.8).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
