@@ -4601,7 +4601,7 @@ impl Simulator {
                 entries.push(CombEntry {
                     item,
                     cold: Box::new(CombEntryCold {
-                        rhs_time_scope: None,
+                        rhs_time_scope: Some(Arc::from(ab.scope.as_str())),
                         scope_hint,
                         read_signal_ids: rids.into_iter().map(signal_id_u32).collect(),
                         write_signal_ids: wids.into_iter().map(signal_id_u32).collect(),

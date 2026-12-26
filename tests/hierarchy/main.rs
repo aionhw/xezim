@@ -85,6 +85,7 @@ mod nonzero_lsb_port_select;
 mod null_ports_lib_defines_nowarn;
 mod omitted_port_warning;
 mod review_omitted_port_warning;
+mod own_name_after_hierarchical_reference;
 mod package_scoped_vars_and_methods;
 mod packed_port_formal_type;
 mod packed_port_offset_select;
