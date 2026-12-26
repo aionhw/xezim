@@ -946,16 +946,11 @@ impl<'a> BytecodeCompiler<'a> {
                 && self.arrays_2d_entry(h).is_none())
     }
 
-    /// §7.4.1, §11.5.1: a store through a bit-select or a constant
-    /// part-select of a plain vector declared with an ascending range
-    /// (`logic [0:63] v; v[0:7] = …`, `v[i] <= …`). Its labels count from
-    /// the most significant bit: label `l` of `[L:R]` is physical bit
-    /// `R - l`. The store arms below only rebase descending labels, so this
-    /// maps the labels here and emits the physical store. `None` when the
-    /// target is anything else (a descending vector, an array element, a
-    /// multidimensional packed vector, a local) or a part-select with a
-    /// bound or base that does not fold; those keep their existing paths.
-    fn compile_ascending_select_store(
+    /// §7.4.1, §11.5.1: map plain vector labels to physical bits.
+    /// Constant selects use their self-determined signedness and clip
+    /// against either direction. Dynamic descending stores use the
+    /// ordinary register path.
+    fn compile_vector_select_store(
         &mut self,
         lhs: &Expression,
         val_reg: RegId,
@@ -978,17 +973,20 @@ impl<'a> BytecodeCompiler<'a> {
         {
             return None;
         }
-        let &[dim] = self.packed_full_dims_of(h)? else {
-            return None;
-        };
-        let (l, r) = dim;
         let id = self.lookup_signal_id(h)?;
         let sig_w = i64::from(self.signal_widths[id]);
-        if l >= r || r - l + 1 != sig_w {
+        let dim = match self.packed_full_dims_of(h) {
+            Some(&[dim]) => dim,
+            // A plain zero-based vector needs no explicit shape entry.
+            None if !nba && sig_w > 0 => (sig_w - 1, 0),
+            _ => return None,
+        };
+        let (l, r) = dim;
+        if (nba && l >= r) || l.abs_diff(r) != (sig_w - 1) as u64 {
             return None;
         }
         // Physical `(high, low)` of a constant select: both labels map, and
-        // the higher label is the lower bit.
+        // the physical endpoints determine the order.
         let phys = |a: i64, b: i64| {
             let (pa, pb) = (Self::label_to_phys(dim, a), Self::label_to_phys(dim, b));
             (pa.max(pb), pa.min(pb))
@@ -1009,6 +1007,7 @@ impl<'a> BytecodeCompiler<'a> {
             ExprKind::Index { index, .. } => match label(index) {
                 Some(Some(c)) => phys(c, c),
                 Some(None) => return Some(true),
+                None if l >= r => return None,
                 None => {
                     // A run-time index: `R - i` (`emit_label_slot`). A
                     // label outside `[L:R]` or an x index lands outside the
@@ -1139,7 +1138,7 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         let val_reg = self.two_state_select_value(lhs, val_reg);
-        if let Some(done) = self.compile_ascending_select_store(lhs, val_reg, true) {
+        if let Some(done) = self.compile_vector_select_store(lhs, val_reg, true) {
             return done;
         }
         match &lhs.kind {
@@ -2645,7 +2644,7 @@ impl<'a> BytecodeCompiler<'a> {
         if sel_base.is_some_and(|base| self.sel_base_needs_ast(base))
             && !self.is_unpacked_element_target(lhs)
         {
-            if let Some(done) = self.compile_ascending_select_store(lhs, val_reg, false) {
+            if let Some(done) = self.compile_vector_select_store(lhs, val_reg, false) {
                 return done;
             }
             self.bail("blocking_sel_base_maps");
@@ -3855,6 +3854,9 @@ impl<'a> BytecodeCompiler<'a> {
                 self.emit_real_to_int_fit(val_reg, rhs, lhs_width);
             }
             self.emit(Insn::Resize(val_reg, lhs_width));
+            if let Some(done) = self.compile_vector_select_store(lhs, val_reg, false) {
+                return done;
+            }
             self.compile_blocking_target(lhs, val_reg, lhs_width)
         } else {
             false
