@@ -19,14 +19,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
-- Fixed `randc` arrays solve ordering and range constraints together and
-  track the values returned for each element (§18.4.2).
-- DPI open arrays preserve the bounds and values of fixed arrays inside
-  unpacked structures, including members reached through class handles
-  and collection elements (§35.5.6.1).
-- Compiled process loops can load and write back static integral variables
-  declared earlier in the block (§6.21).
-- `wait_order` resolves dotted event names and distinguishes triggers in
+- `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).
 - Static handles use the owning specialization for construction and
