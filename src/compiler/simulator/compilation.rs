@@ -353,7 +353,10 @@ impl Simulator {
                         )
                     })
                     .filter(|s| s.skew.is_some() || s.skew_edge.is_some())
-                    .map(|s| (s.name.name.clone(), s.skew_edge.map(skew_edge)))
+                    .map(|s| {
+                        let clockvar = Self::clockvar_key(&s.name.name).to_string();
+                        (clockvar, s.skew_edge.map(skew_edge))
+                    })
                     .collect();
                 if !sig_edges.is_empty() {
                     self.clocking_sig_out_edge.insert(cb_name.clone(), sig_edges);
@@ -481,7 +484,7 @@ impl Simulator {
             let mut out_m: HashMap<String, u64> = HashMap::default();
             for (net, e) in out_per_sig {
                 let t = out_ticks(skew_ticks(self, &cb, &e));
-                out_m.insert(net, t);
+                out_m.insert(Self::clockvar_key(&net).to_string(), t);
             }
             if !out_m.is_empty() {
                 self.clocking_sig_out_skew.insert(cb.clone(), out_m);

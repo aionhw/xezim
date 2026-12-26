@@ -328,28 +328,43 @@ impl Simulator {
     }
 
     /// The edge and post-edge delay of a §14.3 edge output skew
-    /// (`output negedge`, `output negedge #d`) for `net` of block `cb`, or
-    /// None when its skew is a plain delay. `raw` is the clocking-visible name.
-    pub(super) fn clocking_drive_edge(
-        &self,
-        cb: &str,
-        raw: &str,
-        net: &str,
-    ) -> Option<(EdgeKind, u64)> {
+    /// (`output negedge`, `output negedge #d`) of clockvar `raw` of block
+    /// `cb`, or None when its skew is a plain delay.
+    pub(super) fn clocking_drive_edge(&self, cb: &str, raw: &str) -> Option<(EdgeKind, u64)> {
         // §14.4: aliases of one net may declare different skews. Pending
         // drives retain their original clockvar, rather than recovering an
         // arbitrary alias from the shared physical net.
-        let per_sig = |m: &HashMap<String, u64>| m.get(raw).or_else(|| m.get(net)).copied();
+        let clockvar = Self::clockvar_key(raw);
         if let Some(e) = self
             .clocking_sig_out_edge
             .get(cb)
-            .and_then(|m| m.get(raw).or_else(|| m.get(net)))
+            .and_then(|m| m.get(clockvar))
         {
-            let d = self.clocking_sig_out_skew.get(cb).and_then(per_sig);
-            return e.map(|e| (e, d.unwrap_or(0)));
+            let d = self
+                .clocking_sig_out_skew
+                .get(cb)
+                .and_then(|m| m.get(clockvar));
+            return e.map(|e| (e, d.copied().unwrap_or(0)));
         }
         let e = self.clocking_out_edge.get(cb).copied()?;
         Some((e, self.clocking_out_skew.get(cb).copied().unwrap_or(0)))
+    }
+
+    /// §14.4: the delay of a plain output skew of clockvar `raw` of block `cb`.
+    pub(super) fn clocking_drive_skew(&self, cb: &str, raw: &str) -> u64 {
+        self.clocking_sig_out_skew
+            .get(cb)
+            .and_then(|m| m.get(Self::clockvar_key(raw)))
+            .or_else(|| self.clocking_out_skew.get(cb))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The key of a clockvar in the skew tables of its block. The block of an
+    /// instance or of a generate block names a clockvar by the path of its
+    /// signal (`i.o`), and a drive by the clockvar's own name (`o`).
+    pub(super) fn clockvar_key(name: &str) -> &str {
+        name.rsplit('.').next().unwrap_or(name)
     }
 
     /// Assign a clocking output's net now, with the width and signedness
@@ -743,23 +758,17 @@ impl Simulator {
             // §14.16 `##N` drives: one clocking event elapsed — mature any
             // whose countdown hits zero (honoring output skew), keep the rest.
             if let Some(mut pend) = self.clocking_cycle_pending.remove(&cb) {
-                let dskew = self.clocking_out_skew.get(&cb).copied().unwrap_or(0);
                 let mut keep = Vec::new();
                 for (n, raw, net, val, target) in pend.drain(..) {
                     if n <= 1 {
-                        if let Some((edge, d)) = self.clocking_drive_edge(&cb, &raw, &net) {
+                        if let Some((edge, d)) = self.clocking_drive_edge(&cb, &raw) {
                             self.clocking_edge_out_pending
                                 .entry(cb.clone())
                                 .or_default()
                                 .push((net, val, edge, d, target));
                             continue;
                         }
-                        let skew = self
-                            .clocking_sig_out_skew
-                            .get(&cb)
-                            .and_then(|m| m.get(&raw))
-                            .copied()
-                            .unwrap_or(dskew);
+                        let skew = self.clocking_drive_skew(&cb, &raw);
                         if let Some(t) = target {
                             self.drive_clocking_select(&t, val, skew);
                         } else if let Some(&id) = self.signal_name_to_id.get(net.as_str()) {
@@ -781,9 +790,8 @@ impl Simulator {
             // NOTE: Drive outputs BEFORE sampling inputs so that @(cb) waiters
             // see the new output values when they run in the Reactive region.
             if let Some(pending) = self.clocking_output_pending.remove(&cb) {
-                let dskew = self.clocking_out_skew.get(&cb).copied().unwrap_or(0);
                 for (raw, sig, val, target) in pending {
-                    if let Some((edge, d)) = self.clocking_drive_edge(&cb, &raw, &sig) {
+                    if let Some((edge, d)) = self.clocking_drive_edge(&cb, &raw) {
                         self.clocking_edge_out_pending
                             .entry(cb.clone())
                             .or_default()
@@ -794,12 +802,7 @@ impl Simulator {
                     // `#0` drive on the plain net is scheduled like one made at
                     // this event so a later drive in the same time step replaces
                     // it (§14.16.2).
-                    let skew = self
-                        .clocking_sig_out_skew
-                        .get(&cb)
-                        .and_then(|m| m.get(&raw))
-                        .copied()
-                        .unwrap_or(dskew);
+                    let skew = self.clocking_drive_skew(&cb, &raw);
                     // §14.16.2: a select drive commits as a nonblocking
                     // update at any skew, `#0` included, so it takes its
                     // place among the other drives of the output that
