@@ -409,6 +409,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   result, start at the real 0.0. They started as an integral 0, which a
   path that never assigned them returned as an integer (§6.12, Table 6-7,
   §13.4.1).
+- A class or typedef that a variable, member, parameter or class reference uses
+  ahead of its declaration is an error, and so is a `local` or `protected` typedef
+  outside its class (§6.18, §8.18). `--relax-use-before-decl` accepts the first.
 - `C::MEMBER` names a member of an enum written in a `parameter` or
   `localparam` of class `C`. It was rejected as not a member of the class
   (§6.19, §8.23).

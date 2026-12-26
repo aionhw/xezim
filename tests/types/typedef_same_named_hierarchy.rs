@@ -43,6 +43,7 @@ endmodule
 
 // typedef declared AFTER the module.
 const SRC_B: &str = r#"
+typedef shared;             // announced only (§6.18)
 class base_j;
   int a;
   function new(); a = 13; endfunction
