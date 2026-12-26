@@ -2323,6 +2323,80 @@ impl Simulator {
         }
     }
 
+    /// §7.2.1, §7.4, §10.6.2: add to `out` the signals that a continuous
+    /// assign writes through selects below a member (`s.e[1]`, `s.e[1].v`,
+    /// `a[1].f`, or a concatenation of such parts). `collect_lhs_writes` has
+    /// no signal name for them, and a `release` finds no driver to
+    /// re-establish without one. The signal is the longest prefix of the
+    /// target that names one, in the writer's scope first unless the target
+    /// is `$root`-marked (a substituted output-port actual).
+    fn add_select_containers(&self, lhs: &Expression, scope: Option<&str>, out: &mut Vec<usize>) {
+        if let ExprKind::Concatenation(parts) = &lhs.kind {
+            for part in parts {
+                self.add_select_containers(part, scope, out);
+            }
+            return;
+        }
+        // The selects after the root identifier, outermost first.
+        let mut selects = Vec::new();
+        let mut cur = lhs;
+        let root = loop {
+            let inner = match &cur.kind {
+                ExprKind::Ident(h) => break h,
+                ExprKind::Paren(inner) => {
+                    cur = inner;
+                    continue;
+                }
+                ExprKind::MemberAccess(m) => &m.expr,
+                ExprKind::Index { expr, .. } => expr,
+                ExprKind::RangeSelect(r) => &r.expr,
+                _ => return,
+            };
+            selects.push(cur);
+            cur = inner;
+        };
+        let mut name = Self::flat_ident_name(root, &self.module).into_owned();
+        for select in selects.iter().rev() {
+            match &select.kind {
+                ExprKind::MemberAccess(m) => {
+                    name.push('.');
+                    name.push_str(&m.member.name);
+                }
+                ExprKind::Index { index, .. } => {
+                    let Some(i) = super::elaborate::const_eval_i64_with_params(
+                        index,
+                        Some(&self.module.parameters),
+                    ) else {
+                        break;
+                    };
+                    name = Self::elem_name(&name, &[i]);
+                }
+                _ => break,
+            }
+        }
+        if !name.contains('.') {
+            return;
+        }
+        let find = |key: &str, skip: usize| {
+            std::iter::once(key.len())
+                .chain(key.rmatch_indices(['.', '[']).map(|(end, _)| end))
+                .take_while(|&end| end > skip)
+                .find_map(|end| self.elem_cell(&key[..end], &[]))
+        };
+        let id = scope
+            .filter(|_| root.root.is_none())
+            .and_then(|s| find(&format!("{s}.{name}"), s.len()))
+            .or_else(|| find(&name, 0))
+            .or_else(|| {
+                let top = name.strip_prefix(self.module.name.as_str())?;
+                find(top.strip_prefix('.')?, 0)
+            });
+        // A packed cell has no entry in the per-signal driver tables.
+        if let Some(id) = id.filter(|&id| !is_packed_id(id)) {
+            out.push(id);
+        }
+    }
+
     /// Split a `net$netbit<i>` name into (`net`, `i`).
     fn split_netbit(name: &str) -> Option<(&str, u32)> {
         let marker = "$netbit";
@@ -3199,6 +3273,15 @@ impl Simulator {
             } else {
                 wids
             };
+            // Kept apart from `wids` until the item is built: a fall or
+            // turn-off delay recorded there for a container would reach the
+            // other drivers of its bits.
+            let mut containers = Vec::new();
+            if !lhs_is_bare_ident
+                && (wids.is_empty() || matches!(ca.lhs.kind, ExprKind::Concatenation(_)))
+            {
+                self.add_select_containers(&ca.lhs, scope_hint.as_deref(), &mut containers);
+            }
             // §28.16: primitive fall delays have already had the structural
             // delay-mode override applied. Keep that value when recording the
             // assignment's per-driver transition delays below.
@@ -3733,6 +3816,12 @@ impl Simulator {
                 }
             };
 
+                    let mut wids = wids;
+                    for id in containers {
+                        if !wids.contains(&id) {
+                            wids.push(id);
+                        }
+                    }
                     (
                         item,
                         wids,
