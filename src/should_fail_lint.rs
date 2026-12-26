@@ -10493,6 +10493,11 @@ struct UndeclaredTypeFinder<'a> {
     elab: &'a ElaboratedModule,
     pkg_names: &'a HashSet<String>,
     declared: HashSet<String>,
+    /// The parameters, enumeration labels, variables and genvars of the
+    /// design: what a name alone in a dimension can be besides a type.
+    values: HashSet<String>,
+    /// The names each package declares; `None` for one that exports another.
+    packages: HashMap<String, Option<HashSet<String>>>,
     collecting: bool,
     /// The definition being walked, to locate a span in the right file.
     owner: String,
@@ -10656,6 +10661,37 @@ impl<'a> UndeclaredTypeFinder<'a> {
                 );
                 self.report(&n, name.span, message);
             }
+            // §26.3: `p::t`, a name that the package does not declare.
+            DataType::TypeReference { name, .. } if name.scopes.len() == 1 => {
+                let (scope, n) = (&name.scopes[0].name.name, &name.name.name);
+                if self.collecting
+                    || !is_plain_ident(n)
+                    || !matches!(self.packages.get(scope), Some(Some(names)) if !names.contains(n))
+                {
+                    return;
+                }
+                let message = format!(
+                    "'{scope}::{n}' is not a declared type: it is used as the type of \
+                     '{declared_name}' but package '{scope}' declares no '{n}' \
+                     (IEEE 1800-2017 §6.18, §26.3)"
+                );
+                if self.seen.insert(message.clone()) {
+                    self.errs.push(xezim_core::elaborate::span_error_of(
+                        self.elab,
+                        name.span,
+                        &self.owner,
+                        &message,
+                    ));
+                }
+            }
+            DataType::Enum(e) => {
+                if self.collecting {
+                    self.values.extend(e.members.iter().map(|m| m.name.name.clone()));
+                }
+                if let Some(base) = &e.base_type {
+                    self.data_type(base, declared_name);
+                }
+            }
             DataType::Struct(su) => {
                 for m in &su.members {
                     let member = m
@@ -10664,15 +10700,77 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         .map(|d| d.name.name.clone())
                         .unwrap_or_default();
                     self.data_type(&m.data_type, &member);
+                    for d in &m.declarators {
+                        self.dimensions(&d.dimensions, &d.name.name);
+                    }
                 }
             }
             _ => {}
         }
     }
 
+    /// The dimensions of `declared_name`: the index type of an associative
+    /// array (§7.8). A name alone (`int a[key_t]`) is parsed as a size, and is
+    /// reported when it is neither a type nor a value of the design.
+    fn dimensions(&mut self, dims: &[UnpackedDimension], declared_name: &str) {
+        for d in dims {
+            match d {
+                // `[p::N]` can name a value of the package.
+                UnpackedDimension::Associative {
+                    data_type: Some(dt), ..
+                } if !matches!(&**dt, DataType::TypeReference { name, .. }
+                    if self.values.contains(&name.name.name)) =>
+                {
+                    self.data_type(dt, declared_name)
+                }
+                UnpackedDimension::Expression { expr, .. } => {
+                    if let ExprKind::Ident(h) = &expr.kind
+                        && let [seg] = h.path.as_slice()
+                        && seg.selects.is_empty()
+                    {
+                        let n = seg.name.name.clone();
+                        let message = format!(
+                            "'{n}' is not declared: it is the size or the index type of \
+                             '{declared_name}' but nothing in the design declares it \
+                             (IEEE 1800-2017 §6.18, §7.8)"
+                        );
+                        if !self.values.contains(&n) {
+                            self.report(&n, seg.name.span, message);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     fn declarators(&mut self, dt: &DataType, ds: &[VarDeclarator]) {
         let first = ds.first().map(|d| d.name.name.clone()).unwrap_or_default();
         self.data_type(dt, &first);
+        for d in ds {
+            if self.collecting {
+                self.values.insert(d.name.name.clone());
+            }
+            self.dimensions(&d.dimensions, &d.name.name);
+        }
+    }
+
+    /// The types of a definition's ports (§23.2.2). A port without a direction
+    /// may be one of an interface, which need not be compiled for a definition
+    /// that is not used.
+    fn port_list(&mut self, ports: &PortList) {
+        let PortList::Ansi(ports) = ports else {
+            return;
+        };
+        if self.collecting {
+            self.values.extend(ports.iter().map(|p| p.name.name.clone()));
+        }
+        for p in ports.iter().filter(|p| p.direction.is_some()) {
+            if let Some(dt) = &p.data_type {
+                self.data_type(dt, &p.name.name);
+            }
+            self.dimensions(&p.dimensions, &p.name.name);
+        }
     }
 
     fn note_non_class_type(&mut self, n: &str) {
@@ -10694,16 +10792,33 @@ impl<'a> UndeclaredTypeFinder<'a> {
         if self.collecting {
             self.note_non_class_type(&td.name.name.clone());
         }
+        self.data_type(&td.data_type, &td.name.name);
+        self.dimensions(&td.dimensions, &td.name.name);
     }
 
     /// Record a non-class type parameter name (`module m #(type T = int)`,
-    /// a package or body `parameter type T = int;`).
+    /// a package or body `parameter type T = int;`), and check the types that
+    /// a parameter declaration names.
     fn type_params(&mut self, pd: &ParameterDeclaration) {
-        if self.collecting
-            && let ParameterKind::Type { assignments } = &pd.kind
-        {
-            for a in assignments {
-                self.note_non_class_type(&a.name.name.clone());
+        match &pd.kind {
+            ParameterKind::Type { assignments } => {
+                for a in assignments {
+                    if self.collecting {
+                        self.note_non_class_type(&a.name.name.clone());
+                    }
+                    if let Some(init) = &a.init {
+                        self.data_type(init, &a.name.name);
+                    }
+                }
+            }
+            ParameterKind::Data { data_type, assignments } => {
+                for a in assignments {
+                    if self.collecting {
+                        self.values.insert(a.name.name.clone());
+                    }
+                    self.data_type(data_type, &a.name.name);
+                    self.dimensions(&a.dimensions, &a.name.name);
+                }
             }
         }
     }
@@ -10712,6 +10827,11 @@ impl<'a> UndeclaredTypeFinder<'a> {
         use xezim_core::ast::stmt::ForInit;
         match &s.kind {
             StatementKind::VarDecl {
+                data_type,
+                declarators,
+                ..
+            }
+            | StatementKind::ParamDecl {
                 data_type,
                 declarators,
                 ..
@@ -10774,11 +10894,18 @@ impl<'a> UndeclaredTypeFinder<'a> {
 
     fn ports(&mut self, ports: &[xezim_core::ast::decl::FunctionPort]) {
         for p in ports {
+            if self.collecting {
+                self.values.insert(p.name.name.clone());
+            }
             self.data_type(&p.data_type, &p.name.name);
+            self.dimensions(&p.dimensions, &p.name.name);
         }
     }
 
     fn function(&mut self, f: &xezim_core::ast::decl::FunctionDeclaration) {
+        if self.collecting {
+            self.values.insert(f.name.name.name.clone());
+        }
         self.data_type(&f.return_type, &f.name.name.name);
         self.ports(&f.ports);
         for st in f.items.iter() {
@@ -10842,6 +10969,11 @@ impl<'a> UndeclaredTypeFinder<'a> {
             self.extends_map.insert(c.name.name.clone(), None);
         }
         let prev = self.cur_class.replace(c.name.name.clone());
+        for p in &c.params {
+            if let ParameterKind::Data { .. } = &p.kind {
+                self.type_params(p);
+            }
+        }
         for it in &c.items {
             match it {
                 ClassItem::Property(pr) => self.declarators(&pr.data_type, &pr.declarators),
@@ -10871,6 +11003,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         own.insert(leaf);
                     } else {
                         self.data_type(&td.data_type, &td.name.name);
+                        self.dimensions(&td.dimensions, &td.name.name);
                     }
                 }
                 ClassItem::Nettype(nt) => {
@@ -10910,6 +11043,14 @@ impl<'a> UndeclaredTypeFinder<'a> {
         for it in items {
             match it {
                 ModuleItem::DataDeclaration(d) => self.declarators(&d.data_type, &d.declarators),
+                ModuleItem::PortDeclaration(d) => self.declarators(&d.data_type, &d.declarators),
+                ModuleItem::NetDeclaration(d) => {
+                    let first = d.declarators.first().map(|n| n.name.name.clone());
+                    self.data_type(&d.data_type, &first.unwrap_or_default());
+                    for n in &d.declarators {
+                        self.dimensions(&n.dimensions, &n.name.name);
+                    }
+                }
                 ModuleItem::TypedefDeclaration(td) => self.typedef_name(td),
                 ModuleItem::ParameterDeclaration(pd) | ModuleItem::LocalparamDeclaration(pd) => {
                     self.type_params(pd)
@@ -10938,7 +11079,15 @@ impl<'a> UndeclaredTypeFinder<'a> {
                         self.items(its);
                     }
                 }
-                ModuleItem::GenerateFor(g) => self.items(&g.items),
+                ModuleItem::GenvarDeclaration(g) if self.collecting => {
+                    self.values.extend(g.names.iter().map(|n| n.name.clone()));
+                }
+                ModuleItem::GenerateFor(g) => {
+                    if self.collecting {
+                        self.values.insert(g.var.clone());
+                    }
+                    self.items(&g.items);
+                }
                 ModuleItem::GenerateCase(g) => {
                     for arm in &g.arms {
                         if self.collecting {
@@ -10968,6 +11117,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -10976,6 +11126,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -10984,6 +11135,7 @@ impl<'a> UndeclaredTypeFinder<'a> {
                     for pd in &m.params {
                         self.type_params(pd);
                     }
+                    self.port_list(&m.ports);
                     self.items(&m.items);
                     self.cur_unit = None;
                 }
@@ -11016,9 +11168,48 @@ impl<'a> UndeclaredTypeFinder<'a> {
     }
 }
 
-/// §6.18, §8.3, §8.13: report every unscoped type name, in a variable,
-/// property, subroutine-port or return-type declaration or in an `extends`
-/// clause, that nothing in the design declares.
+/// The names that the items of each package declare, `None` when the package
+/// exports names of another one (§26.6).
+fn package_names(defs: &[&SourceDefinition]) -> HashMap<String, Option<HashSet<String>>> {
+    use xezim_core::ast::decl::PackageItem;
+    let mut out = HashMap::new();
+    for d in defs {
+        let SourceDefinition::Package(p) = d else {
+            continue;
+        };
+        let mut names = HashSet::new();
+        let mut open = false;
+        for it in &p.items {
+            match it {
+                PackageItem::Typedef(td) => {
+                    names.insert(td.name.name.clone());
+                }
+                PackageItem::Class(c) => {
+                    names.insert(c.name.name.clone());
+                }
+                PackageItem::Nettype(nt) => {
+                    names.insert(nt.name.name.clone());
+                }
+                PackageItem::Covergroup(cg) => {
+                    names.insert(cg.name.name.clone());
+                }
+                PackageItem::Parameter(pd) => {
+                    if let ParameterKind::Type { assignments } = &pd.kind {
+                        names.extend(assignments.iter().map(|a| a.name.name.clone()));
+                    }
+                }
+                PackageItem::Export(_) | PackageItem::Null => open = true,
+                _ => {}
+            }
+        }
+        out.insert(p.name.name.clone(), (!open).then_some(names));
+    }
+    out
+}
+
+/// §6.18, §8.3, §8.13: report every type name, in a variable, port, net,
+/// parameter, property, typedef or subroutine declaration, in a dimension or in
+/// an `extends` clause, that nothing in the design declares.
 fn check_undeclared_type_names(
     defs: &[&SourceDefinition],
     elab: &ElaboratedModule,
@@ -11030,6 +11221,8 @@ fn check_undeclared_type_names(
         elab,
         pkg_names,
         declared,
+        values: HashSet::new(),
+        packages: package_names(defs),
         collecting: true,
         owner: String::new(),
         seen: HashSet::new(),

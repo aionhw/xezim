@@ -453,6 +453,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   `$dumpportsall`, `$dumpportsflush` and `$dumpportslimit` (§21.7.3, §21.7.4).
 - Honour `` `delay_mode_zero `` and `` `delay_mode_unit `` for the modules that
   follow them; a `+delay_mode_*` option overrides them (Annex E.6, E.7).
+- A type that nothing declares is an error also for a port, a net, a structure
+  member, a typedef, a parameter, the index of an associative array and a name in
+  a package (`p::foo_t`) (§6.18, §7.8, §26.3). It was taken as one bit or an int.
 - Annotate SDF `PATHPULSE` and `PATHPULSEPERCENT` entries as the pulse limits
   of the matching module paths; they take precedence over `PATHPULSE$` and turn
   pulse filtering on for those paths. `SCOND` and `CCOND` of a two-port timing
