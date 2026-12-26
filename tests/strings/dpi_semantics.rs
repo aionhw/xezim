@@ -572,8 +572,27 @@ fn dpi_svdpi_annex_h_api() {
             "T|ud get 11 22",
             "T|ud again 33 22",
             "T|ud null_scope=-1 null_key=-1 unused=null replaced=2",
-            "T|misc caller=0 disabled=0",
+            "T|misc caller=1 disabled=0",
             "T|done",
+        ]
+    );
+}
+
+/// Annex H.9.3: svGetCallerInfo gives the file and line of the import call
+/// that is running: a context function, a context task, and an import
+/// called inside another import's actual argument (each reports its own
+/// call).
+#[test]
+fn dpi_caller_info_reports_the_call_site() {
+    let so = compile("tests/dpi/caller_info.c");
+    assert_eq!(
+        tagged(&so, "tests/dpi/caller_info_test.sv"),
+        [
+            "T|func got=1 file=caller_info_test.sv line=8",
+            "T|task got=1 file=caller_info_test.sv line=9",
+            "T|inner got=1 file=caller_info_test.sv line=11",
+            "T|outer got=1 file=caller_info_test.sv line=10",
+            "T|done r=6",
         ]
     );
 }

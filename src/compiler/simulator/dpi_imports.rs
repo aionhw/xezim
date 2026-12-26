@@ -1612,6 +1612,9 @@ impl Simulator {
         args: &[Expression],
         via: Option<&str>,
     ) -> Option<Value> {
+        // Taken before the actuals are evaluated: an import called in one of
+        // them sets and takes its own.
+        let call_span = take_dpi_call_span();
         let resolved_name = self.resolve_dpi_call_name(sv_name, via)?;
         let sv_name = resolved_name.as_ref();
         // §13.5.3 / §13.5.4: an import call binds its actuals like any
@@ -2130,6 +2133,9 @@ impl Simulator {
             self.dpi_context_scope(sv_name)
         };
         let prev_scope = ACTIVE_SCOPE.with(|cell| cell.get());
+        let site =
+            (call_span != crate::ast::Span::dummy()).then(|| (call_span, self.current_src_file()));
+        let prev_site = DPI_CALL_SITE.with(|cell| cell.replace(site));
         if !scope_name.is_empty() {
             // Look up or create a scope handle and pin it for the
             // duration of this call.
@@ -2340,6 +2346,7 @@ impl Simulator {
         // Restore the previous DPI scope so nested DPI calls don't
         // leak scope state across invocations.
         ACTIVE_SCOPE.with(|cell| cell.set(prev_scope));
+        DPI_CALL_SITE.with(|cell| cell.set(prev_site));
         Some(result)
     }
 
@@ -2365,4 +2372,66 @@ fn loaded_c_symbol(cname: &[u8]) -> Option<*mut c_void> {
 #[cfg(not(unix))]
 fn loaded_c_symbol(_cname: &[u8]) -> Option<*mut c_void> {
     None
+}
+
+thread_local! {
+    /// The span of the import call about to run, set where the call is
+    /// evaluated and taken by `exec_dpi_import_call_in`.
+    static DPI_CALL_SPAN: std::cell::Cell<crate::ast::Span> =
+        const { std::cell::Cell::new(crate::ast::Span::dummy()) };
+    /// §H.9.4: the span and source file of the import call running now.
+    static DPI_CALL_SITE: std::cell::Cell<Option<(crate::ast::Span, Option<u32>)>> =
+        const { std::cell::Cell::new(None) };
+    /// The file name `svGetCallerInfo` last returned, valid until the next
+    /// call.
+    static DPI_CALLER_FILE: std::cell::RefCell<std::ffi::CString> =
+        std::cell::RefCell::new(std::ffi::CString::default());
+}
+
+/// Remember the span of the import call about to be made.
+pub(super) fn set_dpi_call_span(span: crate::ast::Span) {
+    DPI_CALL_SPAN.with(|c| c.set(span));
+}
+
+fn take_dpi_call_span() -> crate::ast::Span {
+    DPI_CALL_SPAN.with(|c| c.replace(crate::ast::Span::dummy()))
+}
+
+/// Backend of `svGetCallerInfo` (§H.9.4, `src/svdpi_shim.c`): the file and
+/// line of the SystemVerilog call of the running import. Returns 0, leaving
+/// both untouched, when that is not known (a call from compiled code).
+///
+/// # Safety
+/// `file_name` and `line_number` must each be null or valid for a write.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn xezim_dpi_caller_info(
+    file_name: *mut *const libc::c_char,
+    line_number: *mut libc::c_int,
+) -> libc::c_int {
+    let Some((span, src)) = DPI_CALL_SITE.with(|c| c.get()) else {
+        return 0;
+    };
+    let Some((file, line)) =
+        try_active_dpi("svGetCallerInfo", |sim| sim.span_file_and_line(span, src)).flatten()
+    else {
+        return 0;
+    };
+    let (Ok(file), Ok(line)) = (std::ffi::CString::new(file), libc::c_int::try_from(line)) else {
+        return 0;
+    };
+    DPI_CALLER_FILE.with(|f| {
+        let mut f = f.borrow_mut();
+        *f = file;
+        // SAFETY: the caller's contract; the string lives in this
+        // thread-local until the next call replaces it.
+        unsafe {
+            if !file_name.is_null() {
+                *file_name = f.as_ptr();
+            }
+            if !line_number.is_null() {
+                *line_number = line;
+            }
+        }
+    });
+    1
 }
