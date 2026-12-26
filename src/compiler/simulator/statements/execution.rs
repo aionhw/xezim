@@ -3251,7 +3251,10 @@ impl Simulator {
             }
         }
         let cb_base_flat;
-        if let Some(f) = Self::member_chain_as_flat_ident(cb_base) {
+        if let Some(chain) = self.clocking_member_chain(cb_base) {
+            cb_base_flat = Expression::new(ExprKind::Ident(Box::new(chain)), cb_base.span);
+            cb_base = &cb_base_flat;
+        } else if let Some(f) = Self::member_chain_as_flat_ident(cb_base) {
             cb_base_flat = f;
             cb_base = &cb_base_flat;
         }

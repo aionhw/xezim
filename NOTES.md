@@ -213,6 +213,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Preserve signed expression widths and merge unknown conditional outcomes
   using the declared operand type, including strings and class handles
   (§11.4.11, §11.6, §11.8).
+- A member below an element of a clockvar (`cb.s.n[1].a`) reads the sample, is
+  driven at the clocking event and can be waited on, and a clockvar can be bound
+  to one (§14.3, §14.5, §14.13, §14.16). The read gave 0 and the drive was lost.
 - Keep imported subroutines in their declaring package and resolve
   hierarchical array queries through generated instances (§20.7, §23.6,
   §26.3).
