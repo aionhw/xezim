@@ -6365,6 +6365,7 @@ impl Simulator {
             qref_users: HashMap::default(),
             class_assoc_key_kinds: std::cell::Cell::new((usize::MAX, true, true)),
             tagged_union_presence: std::cell::Cell::new(0),
+            unpacked_struct_presence: std::cell::Cell::new(0),
             cg_type_options: HashMap::default(),
             method_receiver_cache: HashMap::default(),
             hint_key_scratch: std::cell::RefCell::new(String::new()),

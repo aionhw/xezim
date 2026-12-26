@@ -2412,7 +2412,7 @@ impl Simulator {
     /// = src`): names a dynamic array or queue via a select-free ident that
     /// is NOT an associative array or a col-of-col shape (which the
     /// `dyn_stream_operand` path handles).
-    fn is_plain_stream_queue(&mut self, e: &Expression) -> bool {
+    pub(super) fn is_plain_stream_queue(&mut self, e: &Expression) -> bool {
         let Some((name, _)) = self.stream_queue_info(e) else {
             return false;
         };
@@ -2450,7 +2450,7 @@ impl Simulator {
     /// other target falls back to `infer_lhs_width`. Used by the
     /// §11.4.14.3 fixed-total width check so a fixed-array target is sized
     /// exactly, not `infer_lhs_width`'s raw signal-table estimate.
-    fn stream_target_width_bits(&mut self, e: &Expression) -> u32 {
+    pub(super) fn stream_target_width_bits(&mut self, e: &Expression) -> u32 {
         if let ExprKind::Ident(h) = &e.kind {
             let n = self.resolve_hier_name(h);
             if self.is_fixed_1d_array(&n)
@@ -2497,11 +2497,24 @@ impl Simulator {
     /// collection-return path of the cast itself.
     pub(super) fn unpacked_bitstream_cast_rhs(&self, args: &[Expression]) -> Option<Expression> {
         let inner = args.get(1)?;
-        if matches!(inner.kind, ExprKind::Call(_)) {
-            return None;
-        }
         let nm = self.named_cast_key(args.first()?)?;
         if !self.type_is_unpacked_collection_name(&nm) {
+            // The members of an unpacked struct take the bits the same way.
+            // A pattern is assigned, not cast, to its own type.
+            let mut operand = inner;
+            while let ExprKind::Paren(i) = &operand.kind {
+                operand = i;
+            }
+            if !self.design_has_unpacked_structs()
+                || matches!(
+                    operand.kind,
+                    ExprKind::AssignmentPattern(_) | ExprKind::TypedPattern { .. }
+                )
+            {
+                return None;
+            }
+            self.unpacked_struct_of(self.module.typedef_types.get(&nm)?)?;
+        } else if matches!(inner.kind, ExprKind::Call(_)) {
             return None;
         }
         Some(Expression::new(
@@ -2875,6 +2888,13 @@ impl Simulator {
                 self.exec_stmt_blocking_assign_body(stmt, lvalue, rvalue);
                 return;
             }
+        }
+        // §11.4.14.3: structs that an array, a collection or a class object
+        // holds take the stream member by member.
+        if matches!(rvalue.kind, ExprKind::StreamOp(_))
+            && self.assign_stream_to_structs(stmt, lvalue, rvalue)
+        {
+            return;
         }
         if let Some(pattern) = self.unpacked_typed_pattern(rvalue) {
             self.exec_stmt_blocking_assign_body(stmt, lvalue, pattern);
@@ -4990,6 +5010,9 @@ impl Simulator {
                     rhs_val.reverse_slices(slice)
                 }
             };
+            if self.unpack_struct_streams(stmt, exprs, &ordered) {
+                return;
+            }
             // Distribute `ordered` MSB-first to each target in source order.
             let total = ordered.width as usize;
             // §11.4.14.3: when every target is FIXED (no queue, no dynamic

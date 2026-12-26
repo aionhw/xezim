@@ -153,6 +153,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Run every interleaving of a `rand join`, weighted by its expression, and let
   a production recurse 256 levels deep, with an error past that (§18.17.5,
   §18.17).
+- Streaming concatenations and bit-stream casts take and fill unpacked
+  structures held in an array, a queue, an associative array or a class
+  property, and cast one to and from a vector or an array (§11.4.14,
+  §6.24.3). They gave 0 or changed nothing.
 - Suppress `$skew`, `$timeskew` and `$fullskew` checks whose timestamp event had
   a false condition, and keep a `$fullskew` window active as its flags say
   (§31.4.1 to §31.4.3). `+neg_tchk` honours negative limits of `$setuphold` and
