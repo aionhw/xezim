@@ -357,11 +357,9 @@ impl Simulator {
         match &e.kind {
             ExprKind::StringLiteral(_) => return true,
             ExprKind::Paren(inner) => return self.p_operand_is_string(inner),
-            ExprKind::Conditional {
-                then_expr,
-                else_expr,
-                ..
-            } => return self.p_operand_is_string(then_expr) && self.p_operand_is_string(else_expr),
+            // §6.16, §11.4.11: a pair of string literals has integral
+            // type unless a string-typed operand supplies the context.
+            ExprKind::Conditional { .. } => return self.operand_has_string_type(e),
             ExprKind::SystemCall(_) | ExprKind::Replication(_) => {
                 return self.operand_has_string_type(e);
             }
