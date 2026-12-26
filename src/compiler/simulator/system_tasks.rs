@@ -3570,6 +3570,10 @@ impl Simulator {
                                     result.push_str(&self.render_p_value_typed(&v, ty));
                                     continue;
                                 }
+                                if let Some(core) = self.render_p_string_or_enum(arg) {
+                                    result.push_str(&core);
+                                    continue;
+                                }
                                 // §21.2.1.7: a parameter of a structure type.
                                 if let ExprKind::Ident(h) = &arg.kind
                                     && h.path.len() == 1

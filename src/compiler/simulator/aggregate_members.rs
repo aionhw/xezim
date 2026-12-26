@@ -1231,6 +1231,25 @@ impl Simulator {
         None
     }
 
+    /// §8.23: the class that `recv`, the prefix of `C::method()`, names. None
+    /// when a variable of that name is visible.
+    fn class_scope_receiver(&self, recv: &Expression) -> Option<String> {
+        let ExprKind::Ident(h) = &recv.kind else {
+            return None;
+        };
+        let [seg] = h.path.as_slice() else {
+            return None;
+        };
+        let name = seg.name.name.as_str();
+        if !seg.selects.is_empty()
+            || !self.class_member_names().scope_prefixes.contains(name)
+            || self.frame_declares(name)
+        {
+            return None;
+        }
+        self.resolve_class_scope_prefix(name).map(|(class, _)| class)
+    }
+
     pub(super) fn call_return_type(&mut self, func: &Expression) -> Option<DataType> {
         // Split the callee into (receiver expression, method name). A method
         // call parses as EITHER `MemberAccess(recv, m)` OR a flat hier ident
@@ -1349,6 +1368,8 @@ impl Simulator {
                         return None;
                     }
                     (0usize, cn)
+                } else if let Some(class) = self.class_scope_receiver(&recv) {
+                    (0usize, class)
                 } else {
                     let h = self.eval_expr(&recv).to_u64()? as usize;
                     if h == 0 {

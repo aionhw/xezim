@@ -137,6 +137,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   dimensions takes its declared width, sign and state count when written, as
   one of a one-dimensional array does. `q[1][0] = 8'hff` on a local or formal
   `logic [3:0] q [2][2]` held eight bits (§7.4.5, §10.7).
+- `%p` prints the name of an enumeration and a string in quotes for class
+  properties, struct members, elements, method results and string expressions
+  (§21.2.1.7). It printed their numbers.
 - Give a queue, array or associative array its own storage when a derived
   class declares a property of the same name: the base class's methods,
   constraints and handles use the base's collection, the derived class's use

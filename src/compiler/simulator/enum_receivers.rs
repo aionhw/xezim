@@ -333,6 +333,108 @@ impl Simulator {
         self.enum_type_of(&dt).map(std::rc::Rc::new)
     }
 
+    /// §21.2.1.7: `%p` of an operand of a string or an enumeration type: a
+    /// class property, an element, a member, a method result. A string is
+    /// printed quoted and an enumeration by its label; without the operand's
+    /// type both printed as a number. None for an operand of any other type,
+    /// or a whole array.
+    pub(super) fn render_p_string_or_enum(&mut self, arg: &Expression) -> Option<String> {
+        let mut e = arg;
+        while let ExprKind::Paren(inner) = &e.kind {
+            e = inner;
+        }
+        if self.p_operand_is_string(e) {
+            let v = self.eval_expr(e);
+            return Some(Self::render_p_value(&v, true));
+        }
+        let ty = self.p_operand_enum(e)?;
+        let v = self.eval_expr(e);
+        let label = ty.position(&v).map(|i| ty.members[i].0.clone());
+        Some(label.unwrap_or_else(|| Self::render_p_value(&v, false)))
+    }
+
+    fn p_operand_is_string(&mut self, e: &Expression) -> bool {
+        match &e.kind {
+            ExprKind::StringLiteral(_) => return true,
+            ExprKind::Paren(inner) => return self.p_operand_is_string(inner),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => return self.p_operand_is_string(then_expr) && self.p_operand_is_string(else_expr),
+            ExprKind::SystemCall(_) | ExprKind::Replication(_) => {
+                return self.operand_has_string_type(e);
+            }
+            _ => {}
+        }
+        // §6.16: a character of a string is a byte.
+        if let ExprKind::Index { expr, .. } = &e.kind
+            && self.p_operand_is_string(expr)
+        {
+            return false;
+        }
+        if let Some((dt, rank)) = self.receiver_decl_type(e, 0) {
+            return rank.is_element()
+                && matches!(
+                    self.resolve_dt(&dt),
+                    DataType::Simple { kind: crate::ast::types::SimpleType::String, .. }
+                );
+        }
+        // §6.16, §6.19.5.6: a method that returns a string, with or without
+        // parentheses.
+        let func = match &e.kind {
+            ExprKind::Call(call) => &call.func,
+            _ => e,
+        };
+        let (receiver, method) = match &func.kind {
+            ExprKind::MemberAccess(m) => ((*m.expr).clone(), m.member.name.as_str()),
+            ExprKind::Ident(h) if h.path.len() >= 2 => (
+                (*self.method_receiver_expr(h, h.path.len() - 1)).clone(),
+                h.path.last().map_or("", |s| s.name.name.as_str()),
+            ),
+            _ => return false,
+        };
+        match method {
+            "name" => self.enum_receiver_type(&receiver).is_some(),
+            "toupper" | "tolower" | "substr" => self.p_operand_is_string(&receiver),
+            _ => false,
+        }
+    }
+
+    fn p_operand_enum(&mut self, e: &Expression) -> Option<std::rc::Rc<EnumRecvType>> {
+        match &e.kind {
+            ExprKind::Paren(inner) => self.p_operand_enum(inner),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                let ty = self.p_operand_enum(then_expr)?;
+                self.p_operand_enum(else_expr).map(|_| ty)
+            }
+            // §6.19: a member's name is of the type itself.
+            ExprKind::Ident(h)
+                if h.path.len() == 1
+                    && h.path[0].selects.is_empty()
+                    && self.receiver_decl_type(e, 0).is_none() =>
+            {
+                let name = &h.path[0].name.name;
+                let mut types = self
+                    .module
+                    .enum_members
+                    .iter()
+                    .filter(|(_, members)| members.iter().any(|(m, _)| m == name))
+                    .map(|(ty, _)| ty.clone());
+                let ty = types.next()?;
+                if !self.module.parameters.contains_key(name) {
+                    return None;
+                }
+                self.enum_type_named(&ty)
+            }
+            _ => self.enum_receiver_type(e),
+        }
+    }
+
     /// §6.19: declare the member `name` of an enumeration declared in a
     /// procedural block. The name was not known when the block was
     /// elaborated, so a read of it finds the constant in both places a
@@ -624,6 +726,9 @@ impl Simulator {
                 Some((dt, rank.select()?))
             }
             ExprKind::MemberAccess(bx_member_access) => {let (expr, member) = (&bx_member_access.expr, &bx_member_access.member);
+                if let Some(Some(inst)) = self.vif_operand(expr) {
+                    return self.flat_decl_type(&format!("{inst}.{}", member.name));
+                }
                 let (dt, rank) = self.receiver_decl_type(expr, depth + 1)?;
                 if !rank.is_element() {
                     return None;
@@ -676,6 +781,20 @@ impl Simulator {
             && let Some(found) = self.flat_decl_type(&flat)
         {
             return Some(found);
+        }
+        // §25.9: a member of a virtual interface is one of the instance the
+        // variable designates.
+        for n in 1..h.path.len() {
+            let owner = self.method_receiver_expr(h, n);
+            if let Some(Some(inst)) = self.vif_operand(&owner) {
+                let mut flat = inst;
+                for seg in &h.path[n..] {
+                    flat.push('.');
+                    flat.push_str(&seg.name.name);
+                }
+                let (dt, rank) = self.flat_decl_type(&flat)?;
+                return Some((dt, rank.selects(h.path.last()?.selects.len())?));
+            }
         }
         // A path through class handles, or below a local the frame types.
         let first = h.path.first()?;
@@ -833,7 +952,14 @@ impl Simulator {
         }
         let dt = match self.module.var_decl_types.get(storage) {
             Some(dt) => dt.clone(),
-            None => Self::class_type_ref(self.var_class_types.get(name)?),
+            None => match self.var_class_types.get(name) {
+                Some(c) => Self::class_type_ref(c),
+                // §8.23: a class scope prefix, `C::p`.
+                None => {
+                    let (class, _) = self.resolve_class_scope_prefix(name)?;
+                    return Some((Self::class_type_ref(&class), Rank::Fixed(0)));
+                }
+            },
         };
         Some(match table_rank(self) {
             Some(r) => (self.element_type(dt), r),
@@ -882,11 +1008,16 @@ impl Simulator {
                 let rank = if cd.queue_properties.contains_key(prop)
                     || cd.assoc_properties.contains_key(prop)
                     || cd.array_of_coll_properties.contains_key(prop)
+                    || cd.static_collections.iter().any(|(n, ..)| n == prop)
                 {
                     Some(Rank::Open)
                 } else if let Some((shape, _)) = cd.array_nd_properties.get(prop) {
                     Some(Rank::Fixed(shape.len()))
-                } else if cd.array_properties.contains_key(prop) {
+                } else if let Some((shape, _)) = cd.static_nd_arrays.get(prop) {
+                    Some(Rank::Fixed(shape.len()))
+                } else if cd.array_properties.contains_key(prop)
+                    || cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
+                {
                     Some(Rank::Fixed(1))
                 } else {
                     None
