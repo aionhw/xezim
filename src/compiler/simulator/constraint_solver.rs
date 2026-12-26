@@ -1649,6 +1649,8 @@ impl Simulator {
             && !rand_colls.iter().any(|c| c.kind == CollKind::Dyn)
             && (has_soft
                 || self.rand_order_sensitive(&constraints)
+                // §18.3: intersect scalar constraints with the named enum domain.
+                || (!enum_prop_types.is_empty() && !constraints.is_empty())
                 // §18.5.10: repairing a failed remainder trial with the
                 // residue itself biases that value. The joint solver draws
                 // the free quotient as well. Foreach has its own sampler.
@@ -3110,6 +3112,17 @@ impl Simulator {
             let mut fe_failed = false;
             let mut all_ok = sizes_ok
                 && self.rand_items_accept(handle, &constraints, &rand_colls, &mut fe_failed);
+            // §18.3: fallback repairs may assign an unnamed encoding.
+            // Check only active random properties, never state variables.
+            if all_ok {
+                all_ok = enum_prop_types.iter().all(|(name, tn)| {
+                    self.heap[handle].as_ref()
+                        .and_then(|inst| inst.read_prop(name))
+                        .filter(|v| !v.has_xz())
+                        .and_then(|v| v.to_u64())
+                        .is_some_and(|v| self.module.enum_members[tn].iter().any(|m| m.1 == v))
+                });
+            }
             // Repairs can overwrite the baseline. Check the implicit enum
             // domain too, including when all explicit constraints are off.
             if sizes_ok {
