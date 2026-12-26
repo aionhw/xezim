@@ -39,11 +39,11 @@ impl<'a> BytecodeCompiler<'a> {
                     if w > 0 {
                         return w;
                     }
-                    // §8.4, §23.9: a handle is self-determined. A caller's
-                    // same-named integral local must not size a queue pop or
-                    // other handle expression assigned to this register.
+                    // §8.4, §23.9: use the handle register's representation
+                    // even when a caller has a narrower local of this name.
+                    // Keep the context for conditionals with a null arm (§11.4.11).
                     if self.method_handle_names.contains(&Self::hier_raw_name(hier)) {
-                        return 0;
+                        return 32;
                     }
                     // A width-0 STRING local is deliberate: falling through
                     // to the 32-bit default truncated the text to 4 chars.
