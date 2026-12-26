@@ -74,6 +74,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `@(seq)`, `seq.triggered` and a sequence operand of an assertion work for a
+  sequence of an instance, an interface, a generate block, a clocking block or a
+  package, and for an instance with arguments (§9.4.2.4, §16.8, §16.13.6). The
+  wait never ended and the assertion never matched.
 - Clocking blocks honor event lists and guards. Edge-skewed output drives
   follow the original clock. Concurrent assertions can use a block or its
   sampled inputs as clocks (§14.3, §14.4, §16.13).

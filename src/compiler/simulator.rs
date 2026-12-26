@@ -378,7 +378,8 @@ thread_local! {}
 // 5f80: struct cells, class ranges, collection operations and formatted output.
 // Collection projections, fixed cells and class-member NBA operands.
 // 5f82: scale class member slices, preserve select widths and restart type inheritance at explicit directions.
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f82;
+// 5f83: sequence event/triggered resolution for instances and arguments.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_5f83;
 
 /// Resolved waits of loops that go through a virtual interface property, keyed
 /// like `Simulator::forever_sens_cache`. Each holds the binding and the
@@ -1054,6 +1055,7 @@ mod processes;
 mod profiling;
 mod self_latch;
 mod sens_check;
+mod seq_instances;
 mod sensitivity;
 mod settling;
 mod setup;
@@ -1771,6 +1773,10 @@ pub struct Simulator {
     /// the site's `stat_key`. Not saved: monitors re-register on restore.
     #[serde(skip)]
     seq_monitor_names: std::collections::HashMap<usize, String>,
+    /// §9.4.2.4: the named sequences that an event control waits on.
+    awaited_sequences: HashSet<String>,
+    /// Set while the monitor of any other sequence is compiled.
+    sva_calls_off: bool,
     /// §16.9.5 (#1717): sequence-monitor event names whose matches settled
     /// during this `tick_sva_sites_inner` pass, fired after the site loop
     /// releases its borrows (`fire_named_event` needs `&mut self`).
