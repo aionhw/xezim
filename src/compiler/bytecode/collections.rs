@@ -779,6 +779,29 @@ impl<'a> BytecodeCompiler<'a> {
         None
     }
 
+    pub(super) fn is_conditional(expr: &Expression) -> bool {
+        match &expr.kind {
+            ExprKind::Paren(inner) => Self::is_conditional(inner),
+            ExprKind::Conditional { .. } => true,
+            _ => false,
+        }
+    }
+
+    /// §11.4.11: does `expr` give a handle, as far as it shows? `null` and
+    /// `this` do whatever the other arm of a conditional is.
+    pub(super) fn yields_handle(&self, expr: &Expression) -> bool {
+        match &expr.kind {
+            ExprKind::Null | ExprKind::This => true,
+            ExprKind::Paren(inner) => self.yields_handle(inner),
+            ExprKind::Conditional {
+                then_expr,
+                else_expr,
+                ..
+            } => self.yields_handle(then_expr) || self.yields_handle(else_expr),
+            _ => self.method_handle_chain_class(expr).is_some() || self.is_class_signal(expr),
+        }
+    }
+
     pub(super) fn is_class_signal(&self, expr: &Expression) -> bool {
         use crate::ast::types::DataType;
 

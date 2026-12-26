@@ -185,9 +185,6 @@ impl<'a> BytecodeCompiler<'a> {
             return false;
         }
         let class = self.method_handle_chain_class(base);
-        if class.as_deref() == Some(self.method_class.as_deref().unwrap_or("")) {
-            return false;
-        }
         class.is_some_and(|class| {
             self.method_admission.as_ref().is_some_and(|admission| {
                 admission
