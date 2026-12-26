@@ -290,6 +290,7 @@ impl<'a> BytecodeCompiler<'a> {
         ) -> bool {
             match &mut s.kind {
                 StatementKind::Null
+                | StatementKind::Import(_)
                 | StatementKind::Break
                 | StatementKind::Continue
                 | StatementKind::Return(None) => true,
@@ -4188,7 +4189,7 @@ impl<'a> BytecodeCompiler<'a> {
             }
         }
         match &stmt.kind {
-            StatementKind::Null => true,
+            StatementKind::Null | StatementKind::Import(_) => true,
             StatementKind::VarDecl { declarators, .. }
             | StatementKind::ParamDecl { declarators, .. } => declarators
                 .iter()

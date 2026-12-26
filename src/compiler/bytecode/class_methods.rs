@@ -277,6 +277,7 @@ impl<'a> BytecodeCompiler<'a> {
                 StatementKind::VarDecl { .. }
                     | StatementKind::ParamDecl { .. }
                     | StatementKind::Typedef(_)
+                    | StatementKind::Import(_)
                     | StatementKind::Null
             );
             Self::collect_static_inits(st, leading, &mut inits);

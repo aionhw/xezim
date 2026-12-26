@@ -736,6 +736,7 @@ impl Instr<'_> {
             | StatementKind::VarDecl { .. }
             | StatementKind::ParamDecl { .. }
             | StatementKind::Typedef(_)
+            | StatementKind::Import(_)
             | StatementKind::Coverpoint { .. }
             | StatementKind::Cross { .. }
             | StatementKind::ScopePop

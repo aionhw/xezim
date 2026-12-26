@@ -778,7 +778,7 @@ impl<'a> BytecodeCompiler<'a> {
                 return true;
             }
 
-            StatementKind::Null => true,
+            StatementKind::Null | StatementKind::Import(_) => true,
             // §13.4.1 early return inside an INLINED body: move the value
             // into the result register and jump to the body end (patched by
             // the inliner). Outside an inline there is nothing to return to.

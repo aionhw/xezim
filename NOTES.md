@@ -801,6 +801,9 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Keep a bus that is written bit by bit and read whole by many entries on the
   legacy join instead of expanding it into the writer x reader product
   (§10.3, §11.5.1); invalidate prepared ordering caches again.
+- A package import inside a block or a subroutine is a declaration, not a
+  statement (§26.3, A.2.8): a constructor may import a package before
+  `super.new` (§8.15), and the block still runs compiled.
 - Use the object's specialized bounds and declared order for fixed unpacked
   class properties, including fixed arrays of queues and array queries
   (§7.4.2, §8.25, §20.7, core #504).

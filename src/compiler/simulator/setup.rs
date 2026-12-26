@@ -1312,7 +1312,7 @@ impl Simulator {
                 })
             };
             match &st.kind {
-                StatementKind::Null => true,
+                StatementKind::Null | StatementKind::Import(_) => true,
                 StatementKind::BlockingAssign { lvalue, rvalue } => lv_ok(lvalue) && e_ok(rvalue),
                 StatementKind::NonblockingAssign {
                     lvalue,
@@ -1480,7 +1480,7 @@ impl Simulator {
     pub(super) fn stmt_is_plain_stimulus(&self, stmt: &Statement) -> bool {
         use crate::ast::stmt::{EventControl, TimingControl};
         match &stmt.kind {
-            StatementKind::Null | StatementKind::Break | StatementKind::Continue => true,
+            StatementKind::Null | StatementKind::Import(_) | StatementKind::Break | StatementKind::Continue => true,
             StatementKind::Expr(e) => {
                 // Postponed-region observers keep the AST path: its
                 // per-statement propagation is what their pinned traces
@@ -2129,6 +2129,7 @@ impl Simulator {
                 StatementKind::VarDecl { .. }
                     | StatementKind::ParamDecl { .. }
                     | StatementKind::Typedef(_)
+                    | StatementKind::Import(_)
             )
         }
         match &stmt.kind {
@@ -2150,6 +2151,7 @@ impl Simulator {
                 StatementKind::VarDecl { .. }
                     | StatementKind::ParamDecl { .. }
                     | StatementKind::Typedef(_)
+                    | StatementKind::Import(_)
             )
         }
         loop {
