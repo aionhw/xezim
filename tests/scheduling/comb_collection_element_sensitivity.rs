@@ -150,3 +150,62 @@ endmodule
         assert_eq!(u(&sim, stage), 1, "stale matrix read at {stage}");
     }
 }
+
+/// §9.2.2.2.1, §10.3.2: a packed write changes the selected element.
+#[test]
+fn packed_writes_wake_single_bit_readers() {
+    let src = r#"
+module top;
+  logic [7:0] d [], q [$]; int i = 7;
+  logic from_d, from_q; wire net_d;
+  always_comb from_d = d[i][0];
+  always_comb from_q = q[i][0];
+  assign net_d = d[i][0];
+  initial begin
+    d = new[20]; foreach (d[x]) d[x] = 1;
+    repeat (20) q.push_back(1);
+    #1 $display("%b %b %b", from_d, from_q, net_d);
+    d[7][0] = 0; q[7][0] = 0;
+    #1 $display("%b %b %b", from_d, from_q, net_d);
+    d[i][3:0] = 3; q[i][3:0] = 3;
+    #1 $display("%b %b %b", from_d, from_q, net_d);
+    $finish;
+  end
+endmodule
+"#;
+    let sim = simulate(src, 100_000).unwrap();
+    let lines: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert_eq!(lines, ["1 1 1", "0 0 0", "1 1 1"]);
+}
+
+/// §7.9.3, §9.2.2.2.1: exists() reads the array as well as its key.
+#[test]
+fn exists_tracks_membership_without_element_reads() {
+    let src = r#"
+module top;
+  int a [int]; int i = 7;
+  logic found; wire net_found; logic one;
+  always_comb found = a.exists(i) != 0;
+  assign net_found = a.exists(i) != 0;
+  always_comb one = a.num() == 1;
+  initial begin
+    #1 $display("%b %b %b", found, net_found, one);
+    a[7] = 1;
+    #1 $display("%b %b %b", found, net_found, one);
+    i = 8; #1 i = 7; #1 a.delete(7);
+    #1 $display("%b %b %b", found, net_found, one);
+    $finish;
+  end
+endmodule
+"#;
+    let string_keys = src
+        .replace("int a [int]; int i = 7;", r#"int a [string]; string i = "a";"#)
+        .replace("a[7]", r#"a["a"]"#)
+        .replace("i = 8; #1 i = 7;", r#"i = "b"; #1 i = "a";"#)
+        .replace("delete(7)", r#"delete("a")"#);
+    for case in [src, string_keys.as_str()] {
+        let sim = simulate(case, 100_000).unwrap();
+        let lines: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
+        assert_eq!(lines, ["0 0 0", "1 1 1", "0 0 0"]);
+    }
+}
