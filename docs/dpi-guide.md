@@ -365,6 +365,11 @@ xezim --dpi-lib /abs/path/to/libfoo.so [more --dpi-lib paths …] <sv files>
   instance. All instances share the one C symbol, and a call from C runs the
   copy in the current DPI scope: the instance that a `context` import was
   called from or through, or the scope set with `svSetScope`.
+* `svGetCallerInfo` (Annex H.9.3) gives the file and line of the
+  SystemVerilog call of the running import, for imported functions and
+  tasks alike. It returns 0 and leaves both outputs untouched for a call from
+  code that the bytecode compiler has compiled, where the call site is not
+  kept.
 * DPI exports and scope operations run on the simulator's owning thread.
 * The SV file must `import "DPI-C" function …` (or include a `.svh` that does)
   for every symbol you call from SV. Symbols that exist in the `.so` but

@@ -327,6 +327,7 @@ impl Simulator {
             return self.eval_call_inner(&func, args);
         }
         if let Some(key) = self.package_dpi_call_key(func) {
+            super::dpi_imports::set_dpi_call_span(func.span);
             if let Some(value) = self.exec_dpi_import_call(&key, args) {
                 return value;
             }
@@ -3835,6 +3836,7 @@ impl Simulator {
                         .join(".")
                 })
                 .filter(|p| self.instance_by_path(p).is_some());
+            super::dpi_imports::set_dpi_call_span(func.span);
             if let Some(v) = self.exec_dpi_import_call_in(name, args, via.as_deref()) {
                 return v;
             }
