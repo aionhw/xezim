@@ -37,6 +37,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   property reached through a handle, `this` or a subclass (§8.9, §20.7).
 - `$typename` prints a descending unpacked dimension of a class property in
   its declared direction (§7.4.2, §20.6.1).
+- `$typename` names the declared type of a property reached through `this`,
+  `super` or a class scope, and of queue, dynamic, associative and
+  parameter-sized array properties (§8.23, §8.25, §20.6.1).
 - Constrained random enum properties stay within the declared set of named
   values (§18.3). Continuous assignments use signed vector labels and only
   update the overlapping part of an out-of-range select (§11.5.1).

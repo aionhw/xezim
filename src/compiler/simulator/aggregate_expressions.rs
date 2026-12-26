@@ -7135,7 +7135,7 @@ impl Simulator {
         }
     }
 
-    fn resolve_query_var_name<'e>(
+    pub(super) fn resolve_query_var_name<'e>(
         &mut self,
         arg: &'e Expression,
     ) -> Option<std::borrow::Cow<'e, str>> {
