@@ -559,6 +559,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   (`$future_gclk`, `$rising_gclk`, `$falling_gclk`, `$steady_gclk`,
   `$changing_gclk`). An assertion that uses them is decided, and runs its
   action block, at the next global clock tick (§16.9.4).
+- A string literal that ends in an escaped backslash (`"a\\"`) no longer
+  breaks the arguments of a macro call (xezim-core, §5.9, §22.5.1).
 - Read a character from an index into a `string` parameter in a constant
   expression: `localparam byte C = P[1]` of `"abc"` is `"b"`, not bit 1 of
   the text (#2272).
