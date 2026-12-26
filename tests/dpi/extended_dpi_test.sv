@@ -7,6 +7,20 @@ module extended_dpi_test;
   import "DPI-C" function int use_handle(input chandle h);
   import "DPI-C" function string greet(input string s);
 
+  // §6.14, §11.4.11: an even, nonzero handle must survive method warmup.
+  class holder;
+    chandle entries[int];
+  endclass
+  class lookup;
+    holder table_data;
+    function bit missing(); return table_data.entries[0] == null; endfunction
+    function chandle pick(int i);
+      return i ? table_data.entries[0] : table_data.entries[1];
+    endfunction
+  endclass
+  lookup reader;
+  chandle even_handle;
+  int failures;
   int x;
   int s;
   longint l;
@@ -16,6 +30,13 @@ module extended_dpi_test;
   string gs;
 
   initial begin
+    reader = new;
+    reader.table_data = new;
+    even_handle = make_handle(8);
+    reader.table_data.entries[0] = even_handle;
+    reader.table_data.entries[1] = null;
+    repeat (64)
+      if (reader.missing() || reader.pick(1) != even_handle) failures++;
     x = 10;
     bump(x);
     split(3, 4, s);
@@ -26,7 +47,7 @@ module extended_dpi_test;
     gs = greet("dpi");
 
     $display("DPI_EXT x=%0d s=%0d l=%0d r=%0f hv=%0d gs=%s", x, s, l, r, hv, gs);
-    if ((x == 11) && (s == 7) && (l == 64'd6000000005) && (hv == 21) && (gs == "hello_dpi")) begin
+    if ((failures == 0) && (x == 11) && (s == 7) && (l == 64'd6000000005) && (hv == 21) && (gs == "hello_dpi")) begin
       $display("TEST_PASS");
     end else begin
       $display("TEST_FAIL");
