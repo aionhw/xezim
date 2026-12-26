@@ -283,3 +283,4 @@ mod assoc_struct_whole_write_entry;
 mod assoc_handle_long_keys;
 mod part_select_element_index;
 mod queue_element_semantics;
+mod queue_of_queues_concat;

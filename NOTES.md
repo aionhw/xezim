@@ -97,6 +97,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   module that the hierarchical path names, not the caller's: an element of
   an instance or generate array, a path found upward and the root module
   included (§20.4.1, §23.8).
+- Keep the rows of a queue of queues assigned from an unpacked array
+  concatenation (`q = {r1, row_t'{1, 2}, q}`): an item of the element type
+  is one element, and an array of rows contributes its rows (§10.10).
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as
