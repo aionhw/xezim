@@ -57,3 +57,64 @@ endmodule
     .collect();
     assert_eq!(out, ["R class item_c", "R 1 7"]);
 }
+
+/// §8.11: `this.x = new` and `this.x[i] = new` build the class that the type
+/// parameter binds, with its arguments, like the same assignment without
+/// `this.`, also from outside and for a property a derived class inherits.
+/// They built the class with its default arguments.
+#[test]
+fn type_param_property_new_through_this_keeps_its_arguments() {
+    let out: Vec<String> = simulate(
+        r#"
+package p;
+  class q_c #(type T = int);
+    int t;
+    function new(int k = 3); t = k; endfunction
+    function int w(); return $bits(T) * 100 + t; endfunction
+  endclass
+  class pool #(type K = int, type T = int);
+    T one; T m[K]; T arr[2];
+    function new(int x = 0); if (x) this.one = new(x); endfunction
+    function T a(); this.one = new(4); return this.one; endfunction
+    function T b(T one); this.one = new; return this.one; endfunction
+    function T c(K k); this.m[k] = new(5); return this.m[k]; endfunction
+    function T d(); this.arr[1] = new; return this.arr[1]; endfunction
+  endclass
+  class dp extends pool #(string, q_c #(shortint));
+    function int h(); this.one = new(9); return this.one.w(); endfunction
+  endclass
+endpackage
+module top;
+  import p::*;
+  typedef q_c #(byte) qb;
+  initial begin
+    pool #(string, qb) a; pool #(string, q_c #(longint)) b; dp d; qb r; q_c #(shortint) s; q_c #(longint) l;
+    a = new(2); $display("R %0d", a.one.w());
+    r = a.a(); $display("R a %0d", r.w());
+    r = a.b(null); $display("R b %0d", r.w());
+    r = a.c("x"); $display("R c %0d", r.w());
+    r = a.d(); $display("R d %0d", r.w());
+    a.one = new; $display("R out %0d", a.one.w());
+    b = new; l = b.a(); $display("R l %0d", l.w());
+    b.m["k"] = new(1); l = b.m["k"]; $display("R lm %0d", l.w());
+    d = new; $display("R h %0d", d.h());
+    s = d.a(); $display("R da %0d", s.w());
+    s = d.c("y"); $display("R dc %0d", s.w());
+  end
+endmodule
+"#,
+        10_000,
+    )
+    .expect("simulate")
+    .output
+    .iter()
+    .map(|l| l.message.clone())
+    .collect();
+    assert_eq!(
+        out,
+        [
+            "R 802", "R a 804", "R b 803", "R c 805", "R d 803", "R out 803", "R l 6404",
+            "R lm 6401", "R h 1609", "R da 1604", "R dc 1605",
+        ]
+    );
+}
