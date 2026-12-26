@@ -1612,6 +1612,7 @@ impl Simulator {
                 ids.extend(cells);
             }
             self.sva_all_cells_with_names(e, &mut ids, &mut names);
+            self.block_static_names(e, &mut names);
             if names.len() > n0 {
                 self.proc_sampled_dyn.push((e.clone(), scope.clone()));
             }

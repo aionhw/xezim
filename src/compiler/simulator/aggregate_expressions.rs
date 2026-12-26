@@ -7078,6 +7078,9 @@ impl Simulator {
                         // `sva_preponed` (or in `sva_preponed_names` for
                         // dynamic arrays, queues, and associative arrays).
                         self.sva_cells_with_names(&e, &mut ids, &mut names);
+                        if self.proc_sampled {
+                            self.block_static_names(&e, &mut names);
+                        }
                         ids.sort_unstable();
                         ids.dedup();
                         names.sort_unstable();
