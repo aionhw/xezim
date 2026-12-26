@@ -3661,7 +3661,12 @@ impl Simulator {
                                 };
                                 let type_param = matches!(dt, DataType::TypeReference { name, .. }
                                     if !name.has_scope() && cd.type_param_names.contains(&name.name.name));
-                                if type_param || !Self::integral_dt(self.resolve_dt_ref(dt)) {
+                                if type_param {
+                                    // §8.25: the shared plan cannot assume the default T.
+                                    colls.elem_widths.insert(m.clone(), 0);
+                                    continue;
+                                }
+                                if !Self::integral_dt(self.resolve_dt_ref(dt)) {
                                     continue;
                                 }
                                 if sig.is_signed {

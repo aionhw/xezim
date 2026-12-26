@@ -1896,11 +1896,10 @@ impl Simulator {
         None
     }
 
-    /// §7.2.2, §7.8.6, §7.10.1, §10.9.2: a class collection element
+    /// §7.2.2, §7.8.6, §7.10.1, §10.9.2: a collection element
     /// takes its declared unpacked struct type and is stored member by member.
-    fn try_assign_class_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
-        if self.no_class_objects()
-            || !matches!(lhs.kind, ExprKind::Index { .. })
+    fn try_assign_collection_struct_value(&mut self, lhs: &Expression, rhs: &Expression) -> bool {
+        if !matches!(lhs.kind, ExprKind::Index { .. })
             || !Self::cond_expr_is_effect_free(lhs, false)
             || !Self::cond_expr_is_effect_free(rhs, false)
         {
@@ -1914,7 +1913,26 @@ impl Simulator {
         ) {
             return false;
         }
-        let Some(target) = self.class_struct_element_path(lhs) else {
+        // §7.10.1: prepare the queue element once, before spreading
+        // the struct into field stores. This also covers local and ref queues.
+        let target = if let ExprKind::Index { expr, index } = &lhs.kind
+            && let ExprKind::Ident(h) = &expr.kind
+            && let name = self.resolve_hier_name(h)
+            && let key = self.dyn_name_lookup(&name).unwrap_or(&name)
+            && self.is_queue_store(key)
+            && self.queue_elem_struct_cow(key).is_some()
+        {
+            let key = key.to_owned();
+            let Some(label) = self.eval_index_of_queue(&key, index).to_index() else {
+                self.warn_invalid_queue_write(&key, None, self.get_queue_size(&key));
+                return true;
+            };
+            format!("{key}[{label}]")
+        } else if !self.no_class_objects()
+            && let Some(target) = self.class_struct_element_path(lhs)
+        {
+            target
+        } else {
             return false;
         };
         let Some((base, _)) = target.split_once('[') else {
@@ -3315,7 +3333,7 @@ impl Simulator {
             self.settle_after_proc_write();
             return;
         }
-        if self.try_assign_class_collection_struct_value(lvalue, rvalue) {
+        if self.try_assign_collection_struct_value(lvalue, rvalue) {
             self.settle_after_proc_write();
             return;
         }

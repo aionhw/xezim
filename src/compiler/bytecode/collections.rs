@@ -1627,8 +1627,8 @@ impl<'a> BytecodeCompiler<'a> {
         let idx_opt = self.compile_expr(index, 0);
         self.dollar_reg = saved_dollar;
         let idx_reg = idx_opt?;
-        let elem_is_string =
-            Self::split_local_coll_key(&coll).is_some_and(|n| self.local_coll_strings.contains(n));
+        let elem_is_string = self.member_string_coll(expr)
+            || Self::split_local_coll_key(&coll).is_some_and(|n| self.local_coll_strings.contains(n));
         let dest = self.alloc_reg();
         self.emit(Insn::LoadCollElem(LoadCollElemData::boxed(
             dest,

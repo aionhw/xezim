@@ -310,6 +310,7 @@ impl Simulator {
             return changed;
         }
 
+        let mut queue_lhs = None;
         // §7.4.6 / §11.5.1: an ELEMENT index containing x or z selects nothing,
         // so the write is discarded — `a['hx] = v` must leave every element
         // alone. The index folded to 0 through `to_u64`, so it silently
@@ -337,15 +338,28 @@ impl Simulator {
                 }
                 if let ExprKind::Ident(h) = &base.kind {
                     let qn = self.resolve_hier_name(h);
-                    if self.has_queue_var(&*qn) {
-                        let name = qn.into_owned();
-                        if self.prepare_sequence_write(&name, &iv).is_none() {
+                    let key = self.dyn_name_lookup(&qn).unwrap_or(&qn);
+                    if self.has_queue_var(key) {
+                        let name = key.to_owned();
+                        let Some(label) = self.prepare_sequence_write(&name, &iv) else {
                             return false;
+                        };
+                        // §7.10.1: growing q changes q.size(). Keep the original
+                        // index for the store, including calls with side effects.
+                        if !matches!(index.kind, ExprKind::Number(_)) {
+                            queue_lhs = Some(Expression::new(
+                                ExprKind::Index {
+                                    expr: base.clone(),
+                                    index: Box::new(Self::int_lit_expr(label, index.span)),
+                                },
+                                lhs.span,
+                            ));
                         }
                     }
                 }
             }
         }
+        let lhs = queue_lhs.as_ref().unwrap_or(lhs);
 
         // §18.4: writing a member of a struct/union CLASS property goes to the
         // aggregate's own storage — for a packed struct/union that means

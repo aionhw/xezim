@@ -5865,6 +5865,17 @@ impl Simulator {
         key: &str,
         dims: &[crate::ast::types::UnpackedDimension],
     ) {
+        // §13.5.1, §7.10.1: a copied queue formal retains its append
+        // semantics and bound even though its storage is per call.
+        if let Some(crate::ast::types::UnpackedDimension::Queue { max_size, .. }) = dims.first() {
+            class_metadata!(self.module.queue_vars, insert(key.to_string()));
+            if let Some(capacity) = max_size.as_ref()
+                .and_then(|b| self.eval_expr(b).to_i64())
+                .and_then(Self::bounded_queue_capacity)
+            {
+                class_metadata!(self.module.queue_max_sizes, insert(key.to_string(), capacity));
+            }
+        }
         if dims.len() < 2 {
             return;
         }

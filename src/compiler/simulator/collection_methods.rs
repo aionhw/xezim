@@ -4941,6 +4941,7 @@ impl Simulator {
         }
         if let Some(parts) = literal_elems {
             let key = self.formal_dyn_key(pname, queue_data_type);
+            self.register_formal_shape(&key, dims);
             let width = elem_width_override
                 .or_else(|| self.declared_collection_elem_width(queue_data_type))
                 .unwrap_or(32);
@@ -4984,6 +4985,7 @@ impl Simulator {
         }
         if let Some((vals, w)) = self.collection_slice_values(arg) {
             let key = self.formal_dyn_key(pname, queue_data_type);
+            self.register_formal_shape(&key, dims);
             let w = elem_width_override
                 .or_else(|| self.declared_collection_elem_width(queue_data_type))
                 .unwrap_or(w);
@@ -5403,6 +5405,12 @@ impl Simulator {
             ExprKind::Ident(h)
                 if h.path.len() >= 2 && h.path.iter().all(|s| s.selects.is_empty()) =>
             {
+                // §13.5.2: an interface or instance collection has its
+                // own hierarchical store. Bind it before probing a handle.
+                let path = self.resolve_hier_name(h);
+                if self.has_dynamic_array(&path) {
+                    return Some(path.into_owned());
+                }
                 let head = &h.path[0].name.name;
                 let leaf = h.path.last().unwrap().name.name.clone();
                 let mut handle = self.eval_ident_handle(head)?;

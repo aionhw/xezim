@@ -1293,7 +1293,9 @@ impl<'a> BytecodeCompiler<'a> {
                 };
                 // §11.6.1: a self-determined integral conditional
                 // still extends both arms to the wider arm's width.
-                let result_width = if str_cond { 0 } else { arm_ctx };
+                // §11.4.11: strings and class handles have no integral context.
+                let arm_ctx = if select_kind == SelectKind::Bits { arm_ctx } else { 0 };
+                let result_width = arm_ctx;
                 let mut then_reg = self.compile_expr_typed(then_expr, arm_ctx, arms_unsigned)?;
                 let mut else_reg = self.compile_expr_typed(else_expr, arm_ctx, arms_unsigned)?;
                 if str_cond {
@@ -1382,6 +1384,11 @@ impl<'a> BytecodeCompiler<'a> {
             }
             ExprKind::Paren(inner) => self.compile_expr_typed(inner, ctx_width, unsigned_context),
             ExprKind::Index { expr, index } => {
+                if self.method_mode && self.member_coll_elem_width(expr) == Some(0) {
+                    // Sizing comparisons and concatenations needs the actual specialization.
+                    self.bail("specialized_collection_element");
+                    return None;
+                }
                 // A register-bound formal shadows every other reading of
                 // the name (see `compile_formal_member_elem`).
                 if let Some(r) = self.compile_formal_member_elem(whole) {

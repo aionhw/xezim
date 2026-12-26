@@ -353,7 +353,8 @@ thread_local! {}
 // 3275: module helpers read instance signals and streams accept type slice sizes.
 // 3276: class handle assignments ignore widths from outer frames (§23.9).
 // 3277: retain handle width in conditional expressions (§11.4.11).
-const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3277;
+// 3278: preserve non-integral conditional arms and defer specialization-dependent reads.
+const METHOD_CACHE_COMPILER_SALT: u64 = 0x6370_6666_3278;
 
 /// Rows of `Simulator::elem_struct_memo`: object class -> member -> (the
 /// specialization's value parameters, the struct laid out with them).

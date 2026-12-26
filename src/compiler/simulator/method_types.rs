@@ -670,6 +670,16 @@ impl Simulator {
                     _ => None,
                 };
                 if let Some(n) = root_name {
+                    // §7.4.5, §10.7: all unpacked dimensions consumed,
+                    // so the target has the declared leaf width.
+                    if depth > 1 {
+                        let key = self.dyn_name_lookup(&n).unwrap_or(&n);
+                        if self.root_coll_shape(key).is_some_and(|s| s.dims.len() == depth)
+                            && let Some((_, _, width)) = self.array_bounds_opt(key)
+                        {
+                            return width;
+                        }
+                    }
                     if depth == 1 {
                         if let Some((_, _, w)) = self.array_bounds_opt(&*n) {
                             return w;

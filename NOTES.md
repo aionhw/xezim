@@ -19,6 +19,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Queue element assignments append unpacked structs at the current size.
+  Copied queue arguments retain their bounds and interface queues passed by
+  reference keep their storage (§7.10.1, §13.5). Nested array writes use
+  the element width for concatenation and formatted input.
+- Conditional expressions preserve complete handles and strings (§11.4.11).
+  Reads of collections declared with a type parameter use the actual
+  specialization when the shared method plan cannot determine the type.
+
 - Compiled class methods preserve the handle width in conditional assignments
   and queue pops. A module task takes precedence over a package function
   of the same name, including with wildcard imports (§23.9, §26.3).
