@@ -972,3 +972,4 @@ mod class_typedef_cast;
 
 mod static_callee_same_type_param;
 mod type_param_return_width;
+mod conditional_handle_arms;
