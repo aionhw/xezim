@@ -76,6 +76,15 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - A `'1` label of a `case` has the width of the widest of the labels and the
   selector (§5.7.1, §12.5), so it does not match a narrower selector. It took
   the selector's width, or was read as 1 in a `case` of constant labels.
+- `@(posedge cb.x)`, `@(negedge cb.x)` and `@(edge cb.x)` on a clocking block
+  input wait for that edge of the sampled value (§9.4.2, §14.4, §14.13). They
+  returned at any change of it, so a monitor waiting for the negedge of
+  `vif.cb.rst_n` stopped when reset ended. An input of a two-state type
+  starts at 0, so a first sample of 0 is no event.
+- An event control on a bit or part select in a class method
+  (`@(posedge vif.v[3])`, `@(vif.cb.v[idx])`) judges the selected value
+  (§9.4.2, §25.9). It judged the least significant bit of the whole vector, or
+  returned at once for a clocking block of the class's own module.
 - A `case` whose labels and assigned values are constants compares every bit
   of a selector wider than 64 bits (§12.5). It compared the low 64.
 - A block whose x or z constant is read only on a path that a branch can skip,
