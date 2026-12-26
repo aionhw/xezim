@@ -791,6 +791,8 @@ Recompile `.xez` and `.xzc` designs saved with earlier releases. A
 - Return the Preponed-region value from `$sampled` in procedural code
   (`initial` and `always` blocks, functions and tasks), not the value after
   an update earlier in the time slot, as in assertions (§16.9.3, §16.5.1).
+  held (§8.25, §8.7). `this.x = new` and `this.x[i] = new` of such a property
+  keep the binding's own type arguments too (§8.11).
 - Order supported zero-delay fixed-bit continuous-assignment chains by actual
   packed-bit dependencies, including chains wider than the default settle budget
   (§10.3, §11.5.1). Preserve runtime subscriptions and legacy handling of

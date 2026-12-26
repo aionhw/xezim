@@ -3919,7 +3919,7 @@ impl Simulator {
                         if mtn
                             .as_deref()
                             .is_some_and(|t| !self.module.classes.contains_key(t))
-                            && let Some(b) = self.prop_class_type(handle, &member_name)
+                            && let Some(b) = self.prop_class_or_spec_type(handle, &member_name)
                         {
                             mtn = Some(b);
                         }
@@ -4004,6 +4004,7 @@ impl Simulator {
                     // class from the RECEIVER's runtime class; the
                     // maps below only cover module-scope collections
                     // and the current class context.
+                    let mut elem_from_type_param = false;
                     let recv_elem_cls: Option<String> =
                         if bh.path.len() == 2 && bh.path[0].selects.is_empty() {
                             let recv = self
@@ -4012,9 +4013,12 @@ impl Simulator {
                             // §8.25: an element type that is a class type
                             // parameter takes the receiver's binding (#576).
                             let bound = recv.and_then(|h| {
-                                self.prop_class_type(h, &bname)
+                                self.prop_class_or_spec_type(h, &bname)
                                     .filter(|_| !self.module.classes.contains_key(&bname))
                             });
+                            elem_from_type_param = bound
+                                .as_deref()
+                                .is_some_and(|b| self.extract_spec_from_string(b).is_some());
                             bound.or_else(|| recv
                                 .and_then(|h| {
                                     self.heap
@@ -4211,7 +4215,6 @@ impl Simulator {
                     // Resolve the typedef to the underlying class, and
                     // carry a `(base, sig)` spec for parameterized
                     // typedefs so the element's type-param members bind.
-                    let mut elem_from_type_param = false;
                     let elem_cls: Option<(String, Option<(String, String)>)> = match elem_cls {
                         Some(cn) if self.module.classes.contains_key(&cn) => Some((cn, None)),
                         // §6.20.3: the declared element type is a
