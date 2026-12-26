@@ -19,6 +19,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- `$coverage_control(`SV_COV_START, ...)` over a hierarchy that
+  `--code-coverage-scope` collects only in part returns `SV_COV_PARTIAL` (2),
+  as a check does (§40.3.2.1, Table 40-2). It returned `SV_COV_OK`.
 - An element of a signed array that combinational logic drives
   (`assign m[1] = a`) is sign-extended in a wider signed expression, such as
   `m[1] * b` (§6.11.3, §11.8.1). On the two-state executor it was read as

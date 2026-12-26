@@ -384,6 +384,9 @@ impl Simulator {
         }
         match cmd {
             SV_COV_STOP | SV_COV_RESET => SV_COV_OK,
+            // §40.3.2.1, Table 40-2: a start reports `SV_COV_PARTIAL` when
+            // only part of the hierarchy collects coverage, as a check does.
+            SV_COV_START if sites > 0 && sel.limited => SV_COV_PARTIAL,
             SV_COV_START if sites > 0 => SV_COV_OK,
             SV_COV_START | SV_COV_CHECK if active == 0 => SV_COV_NOCOV,
             SV_COV_CHECK if active < sites || sel.limited => SV_COV_PARTIAL,

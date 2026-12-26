@@ -117,6 +117,35 @@ endmodule"
     assert_eq!(none, ["0", "0", "0", "0", "-1"]);
 }
 
+/// §40.3.2.1, Table 40-2: a start over a hierarchy that is only partly
+/// collected reports `SV_COV_PARTIAL`; one within the collected part
+/// reports `SV_COV_OK`.
+#[test]
+fn a_start_over_a_partly_collected_hierarchy_is_partial() {
+    let src = format!(
+        "{TREE}
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, tb));
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, $root));
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_HIER, m0));
+    $display(\"C %0d\", $coverage_control(`SV_COV_START, `SV_COV_STATEMENT, `SV_COV_MODULE, l2));
+    $finish;
+  end
+endmodule"
+    );
+    let all = run_once("start_all", &src, &["--code-coverage=statement"]);
+    assert_eq!(all, ["1", "1", "1", "1"]);
+    let some = run_once(
+        "start_some",
+        &src,
+        &[
+            "--code-coverage=statement",
+            "--code-coverage-scope",
+            "tb.m0",
+        ],
+    );
+    assert_eq!(some, ["2", "2", "1", "0"]);
+}
+
 #[test]
 fn stop_start_and_reset_change_what_counts() {
     let src = "\
