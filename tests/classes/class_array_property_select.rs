@@ -239,3 +239,75 @@ endmodule
         ["1 2 3, module 4", "0, module 0", "6 7, module 6 7", "8 9"]
     );
 }
+
+/// §7.4.6: a write outside the declared range of a fixed-size array property
+/// is ignored, from outside the class and from its methods.
+#[test]
+fn out_of_range_writes_to_fixed_array_properties_are_ignored() {
+    let msgs = messages(
+        r#"
+module top;
+  class B; int b[2:4]; endclass
+  class C #(int N = 3) extends B;
+    int i[3]; int d[4:2]; logic [7:0] v[3]; real r[3]; string s[3]; int p[N]; B h[3];
+    function void set(int k); i[k] = 7; this.p[k] = 7; s[k] = "bad"; endfunction
+    function void fill(); for (int j = 0; j < 10; j++) p[j] = j + 1; endfunction
+  endclass
+  C #(3) c; C #(5) c5; int k;
+  initial begin
+    c = new; c5 = new; k = 3;
+    c.i[k] = 7; c.v[k] = 7; c.r[k] = 1.5; c.s[k] = "bad"; c.h[k] = c;
+    $display("%0d %h %0.1f [%s] %0d", c.i[k], c.v[k], c.r[k], c.s[k], c.h[k] == null);
+    c.i[-1] = 7; c.i[k] <= 7; c.i[k]++;
+    #1 $display("%0d %0d", c.i[-1], c.i[k]);
+    c.b[1] = 7; c.b[5] = 7; c.b[2] = 1; c.b[4] = 3; c.d[1] = 7; c.d[2] = 4; c.d[4] = 5;
+    $display("%0d %0d %0d %0d, %0d %0d %0d", c.b[1], c.b[5], c.b[2], c.b[4], c.d[1], c.d[2], c.d[4]);
+    c.p[k] = 7; c5.p[k] = 7; c5.p[5] = 7;
+    $display("%0d %0d %0d", c.p[k], c5.p[k], c5.p[5]);
+    c.set(3); $display("%0d %0d [%s]", c.i[3], c.p[3], c.s[3]);
+    repeat (2000) c.fill();
+    $display("%0d %0d %0d %0d", c.p[0], c.p[2], c.p[3], c.p[9]);
+    $display("%0d %0d %0d", $size(c.i), $size(c.b), $size(c.p));
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        msgs,
+        [
+            "0 xx 0.0 [] 1",
+            "0 0",
+            "0 0 1 3, 0 4 5",
+            "0 7 0",
+            "0 0 []",
+            "1 3 0 0",
+            "3 3 3",
+        ]
+    );
+}
+
+/// §7.4.6: a method reads every element of an array whose range does not
+/// start at 0, also when no element write came first.
+#[test]
+fn method_reads_fixed_array_property_over_its_declared_range() {
+    let msgs = messages(
+        r#"
+module top;
+  class C;
+    int d[7:4]; int a[4:7];
+    function int at(int k); return d[k] * 100 + a[k]; endfunction
+    function int total(); total = 0; for (int i = 4; i <= 7; i++) total += d[i]; endfunction
+  endclass
+  C c;
+  initial begin
+    c = new; c.d = '{1, 2, 3, 4}; c.a = '{5, 6, 7, 8};
+    $display("%0d %0d %0d %0d", c.at(4), c.at(5), c.at(6), c.at(7));
+    $display("%0d %0d %0d", c.total(), c.at(3), c.at(8));
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(msgs, ["405 306 207 108", "10 0 0"]);
+}

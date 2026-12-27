@@ -4412,6 +4412,18 @@ impl Simulator {
         i
     }
 
+    /// §7.4.6: whether `label` is inside the declared range of the fixed-size
+    /// array `name`; `None` when `name` is not a one-dimensional fixed array.
+    /// Queues and dynamic arrays report a placeholder range, so they are
+    /// excluded here and checked by `prepare_sequence_write`.
+    pub(super) fn fixed_array_has_label(&self, name: &str, label: i64) -> Option<bool> {
+        let (lo, hi, _) = self.array_bounds_opt(name)?;
+        if self.has_dynamic_array(name) || self.has_queue_var(name) {
+            return None;
+        }
+        Some((lo.min(hi)..=lo.max(hi)).contains(&label))
+    }
+
     pub(super) fn is_queue_store(&self, name: &str) -> bool {
         self.has_queue_var(name)
             || matches!(self.declared_dim(name), Some(Dim::Queue))
