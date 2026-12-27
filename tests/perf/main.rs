@@ -69,6 +69,9 @@ mod scoped_package_calls;
 
 mod queue_capture_loop;
 mod sva_idle_sites;
+mod sva_clock_cell_scan;
+mod sva_rooted_guards;
+mod sva_preponed_writes;
 mod class_spec_caching;
 mod struct_operand_type_probe;
 mod struct_member_read_copies;
@@ -125,3 +128,7 @@ mod block_array_two_state_elements;
 mod real_subroutines_compiled;
 mod impure_inline_shadow_locals;
 mod module_helper_compile;
+mod interpreted_statement_probes;
+mod bits_sized_at_run_time;
+mod size_constants_compiled;
+mod target_and_cast_widths;

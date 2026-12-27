@@ -1,0 +1,117 @@
+//! §23.9, §6.20.4: the initializer of a class constant sees the scope of its
+//! class, not that of the method that reads the constant. The expected values
+//! are those of the reference simulator.
+
+fn check(src: &str, expected: &[&str]) {
+    let sim = xezim::simulate(src, 1000).unwrap_or_else(|e| panic!("{e}"));
+    let got: Vec<_> = sim.output.iter().map(|o| o.message.as_str()).collect();
+    assert_eq!(got, expected);
+}
+
+#[test]
+fn formal_or_local_with_a_parameters_name() {
+    check(
+        r#"
+class own #(int W = 1);
+  localparam int J = W + 11;
+  localparam int K = J * 2;
+  function int formal(int W); return J * 100 + W; endfunction
+  function int chain(int J); return K * 100 + J; endfunction
+  function int loc(); int W; W = 50; return J; endfunction
+  function int block(); for (int W = 50; W < 51; W++) block = K; endfunction
+  static function int stat(int W); return J * 100 + W; endfunction
+  function int read(); return J; endfunction
+endclass
+module top;
+  own #(4) o = new;
+  initial begin
+    $display("formal %0d chain %0d", o.formal(50), o.chain(7));
+    $display("local %0d block %0d", o.loc(), o.block());
+    $display("static %0d read %0d", own#(4)::stat(50), o.read());
+    $finish;
+  end
+endmodule
+"#,
+        &[
+            "formal 1550 chain 3007",
+            "local 15 block 30",
+            "static 1550 read 15",
+        ],
+    );
+}
+
+#[test]
+fn inherited_through_an_extends_argument() {
+    check(
+        r#"
+class C #(int W = 1);
+  localparam int J = W + 11;
+  function int base(); return J; endfunction
+  function int formal(int W); return J * 100 + W; endfunction
+  function int loc(); int W; W = 50; return J; endfunction
+  static function int stat(int W); return J * 100 + W; endfunction
+endclass
+class D #(int W = 1) extends C #(W + 2);
+  function int derived(); return J; endfunction
+  function int dform(int W); return J * 100 + W; endfunction
+endclass
+class E #(int W = 1) extends D #(W * 3);
+  function int leaf(); return J; endfunction
+endclass
+class call #(int W = 1);
+  function void go(D #(4) d, C #(6) c);
+    $display("called %0d %0d %0d", d.base(), d.derived(), d.dform(50));
+    $display("base handle %0d %0d", c.base(), c.formal(50));
+  endfunction
+endclass
+module top;
+  D #(4) d = new; E #(5) e = new; call #(9) k = new;
+  initial begin
+    $display("base %0d derived %0d local %0d", d.base(), d.derived(), d.loc());
+    $display("formals %0d %0d", d.formal(50), d.dform(50));
+    $display("static %0d", D#(4)::stat(50));
+    $display("two levels %0d %0d %0d", e.base(), e.derived(), e.leaf());
+    k.go(d, d);
+    $finish;
+  end
+endmodule
+"#,
+        &[
+            "base 17 derived 17 local 17",
+            "formals 1750 1750",
+            "static 1750",
+            "two levels 28 28 28",
+            "called 17 17 1750",
+            "base handle 17 1750",
+        ],
+    );
+}
+
+#[test]
+fn string_and_part_select() {
+    check(
+        r#"
+class own #(int W = 1);
+  localparam int A[2] = '{W, W + 11};
+  localparam logic [7:0] V = 8'(W * 16 + 3);
+  localparam string N = $sformatf("w%0d", W);
+  function int elem(int W); return A[1] * 100 + W; endfunction
+  function int part(int W); return V[7:4] * 100 + W; endfunction
+  function string name(int W); return N; endfunction
+endclass
+class D #(int W = 1) extends own #(W + 2);
+  function int delem(); return A[1]; endfunction
+  function int dpart(); return V[7:4]; endfunction
+endclass
+module top;
+  own #(4) o = new; D #(4) d = new;
+  initial begin
+    $display("element %0d part %0d name %s", o.elem(50), o.part(50), o.name(50));
+    $display("derived %0d %0d", d.delem(), d.dpart());
+    $finish;
+  end
+endmodule
+"#,
+        &["element 1550 part 450 name w4", "derived 17 6"],
+    );
+}

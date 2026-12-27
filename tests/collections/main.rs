@@ -244,6 +244,7 @@ mod queue_front_shift;
 mod stream_with_range_1197;
 mod stream_with_range_unpack;
 mod pattern_self_read;
+mod pattern_self_read_dynamic;
 mod pattern_self_read_scopes;
 mod queue_pop_drain_loop_1210;
 mod unpacked_concat_targets;
@@ -281,6 +282,8 @@ mod queue_delete_rows;
 mod formal_shape_queries;
 
 mod assoc_struct_whole_write_entry;
+mod assoc_struct_array_member_entry;
+mod struct_array_member_single_bit_write;
 
 mod assoc_handle_long_keys;
 mod part_select_element_index;

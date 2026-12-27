@@ -389,6 +389,7 @@ mod pending_intra_write_checkpoint;
 
 mod checker_event_formal_edge_actual;
 
+mod attached_call_multiplicity;
 mod first_match_match_items;
 
 mod program_exit_24_7;
@@ -486,3 +487,4 @@ mod sampled_static_property;
 mod clocking_input_edges;
 mod clocking_output_skew_scopes;
 mod vif_arrays_and_nonblocking;
+mod struct_member_read_deps;

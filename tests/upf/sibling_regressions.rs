@@ -839,6 +839,8 @@ create_supply_net VB -domain PDB
 
 #[test]
 fn upf_query_port_state() {
+    // §4.7.4: give ON a distinct voltage so the test exercises the port
+    // alias independently of the implicit all-FULL_ON predicate.
     let output = run_at(
         r#"module top; logic a;
   initial begin
@@ -854,6 +856,7 @@ connect_supply_net VDD -ports {P}
 create_supply_set SS -function {power P} -function {ground VSS}
 associate_supply_set SS -handle {PD.primary}
 add_supply_state P -state {LOW 0.8}
+add_power_state SS -supply -state {ON -supply_expr {power == {FULL_ON 1.5}}}
 add_power_state SS -supply -state {SLOW -supply_expr {power == LOW}}
 "#,
         &[],
@@ -926,4 +929,33 @@ create_supply_set S3 -function {power VDD}
         output.contains("2000=/top/S1 3000=/top/S2 4000=/top/S3"),
         "{output}"
     );
+}
+
+/// IEEE 1801 §4.7.4: ON requires both primary rails and a refinement
+/// takes precedence over its active parent.
+#[test]
+fn predefined_supply_state_and_port_refinement() {
+    let out = run_at(
+        r#"module top; logic a;
+  initial begin
+    void'(UPF::supply_on("VDD", 1.2));
+    #1 void'(UPF::supply_on("VSS", 0.0));
+    #1 void'(UPF::supply_on("VDD", 0.8));
+    #1 $finish;
+  end
+endmodule"#,
+        r#"upf_version 3.1
+create_power_domain PD -elements {.}
+create_supply_net VDD -domain PD
+create_supply_net VSS -domain PD
+create_supply_port P
+connect_supply_net VDD -ports {P}
+create_supply_set SS -function {power P} -function {ground VSS}
+associate_supply_set SS -handle {PD.primary}
+add_supply_state P -state {LOW 0.8}
+add_power_state SS -supply -state {ON.SLOW -supply_expr {power == LOW}}
+"#, &[], "top", &[]);
+    for (time, state) in [(0, "OFF"), (1, "ON"), (2, "ON.SLOW")] {
+        assert!(out.contains(&format!("Time: {time}, Power state 'SS' is '{state}'")), "{out}");
+    }
 }

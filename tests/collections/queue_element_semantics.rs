@@ -189,3 +189,94 @@ endmodule
         &["3 1", "1 9", "3 1"],
     );
 }
+
+/// §8.4, §13.5, §23.9: a collection of an object is the actual, not the
+/// variable of the same name in the caller's scope.
+#[test]
+fn object_member_actual() {
+    check(
+        r#"
+class c;
+  int a[], q[$], m[string];
+  c next;
+endclass
+module child;
+  int a[] = '{1, 2};
+  c o;
+  function automatic int size(int x[]); return x.size(); endfunction
+  function automatic int first(c h); return h == null ? 0 : size(h.a); endfunction
+  function automatic void go();
+    o = new; o.a = '{1, 2, 3, 4, 5};
+    $display("child %0d %0d %0d", size(o.a), first(o), size(a));
+  endfunction
+endmodule
+module top;
+  int a[] = '{1}, q[$] = '{1}, m[string] = '{"x": 1};
+  child u ();
+  c o;
+  function automatic int size(input int x[]); return x.size(); endfunction
+  function automatic int count(input int x[string]); return x.num(); endfunction
+  function automatic void push(ref int x[$]); x.push_back(9); endfunction
+  function automatic void set(output int x[]); x = '{4, 4}; endfunction
+  initial begin
+    o = new; o.a = '{7, 8, 9}; o.q = '{7, 8, 9}; o.m = '{"x": 7, "y": 8};
+    o.next = new; o.next.a = '{1, 2, 3, 4};
+    $display("input %0d %0d %0d", size(o.a), size(o.next.a), count(o.m));
+    push(o.q);   $display("ref %0d %0d", o.q.size(), q.size());
+    set(o.a);    $display("output %0d %0d", o.a.size(), a.size());
+    push(top.q); $display("own %0d %0d", size(top.a), q.size());
+    u.go();
+    $finish;
+  end
+endmodule
+"#,
+        &[
+            "input 3 4 2",
+            "ref 4 1",
+            "output 2 1",
+            "own 1 2",
+            "child 5 5 2",
+        ],
+    );
+}
+
+/// §13.5.2, §25.3, §25.9: the collections of an interface, by its name, a
+/// port, a virtual interface and that of an object, next to a variable of the
+/// same name.
+#[test]
+fn interface_member_actual() {
+    check(
+        r#"
+interface ifc; int q[$]; endinterface
+class holder; int q[$]; virtual ifc v; endclass
+module child (ifc p);
+  int q[$] = '{1, 2};
+  function automatic void push(ref int x[$]); x.push_back(9); endfunction
+  function automatic void go(); push(p.q); endfunction
+endmodule
+module top;
+  int q[$] = '{1};
+  ifc i ();
+  child u (i);
+  virtual ifc v;
+  holder o = new;
+  function automatic void push(ref int x[$]); x.push_back(9); endfunction
+  initial begin
+    push(i.q);           $display("name %0d", i.q.size());
+    v = i; push(v.q);    $display("virtual %0d", i.q.size());
+    u.go();              $display("port %0d", i.q.size());
+    o.v = i; push(o.v.q); $display("object %0d %0d", i.q.size(), o.q.size());
+    push(u.q);           $display("instance %0d %0d", u.q.size(), q.size());
+    $finish;
+  end
+endmodule
+"#,
+        &[
+            "name 1",
+            "virtual 2",
+            "port 3",
+            "object 4 0",
+            "instance 3 1",
+        ],
+    );
+}

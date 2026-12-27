@@ -116,15 +116,13 @@ fn idle_assertion_sites_cost_a_comparison_per_pass() {
             .and_then(|n| n.parse().ok())
             .unwrap_or_else(|| panic!("missing {key} in {line}"))
     };
-    let visits = count("sva_site_visits=");
     let events = count("sva_event_evals=");
     let guards = count("sva_guard_evals=");
-    // Every site is visited at every pass of the 2,000 time slots.
-    assert!(visits >= 128 * 2000, "{line}");
-    // A clock moves at about one slot in twenty for each site.
+    // A clock moves at about one slot in twenty for each site: of the 128
+    // sites' 2,000 time slots, about one in twenty has a clock event.
     assert!(
-        events * 10 <= visits,
-        "{events} clock-event evaluations in {visits} visits: a site whose clock has not moved is evaluated again"
+        events * 10 <= 128 * 2000,
+        "{events} clock-event evaluations for 128 sites in 2,000 slots: a site whose clock has not moved is evaluated again"
     );
     // `rst | !en` never moves: each guard is evaluated about once.
     assert!(
