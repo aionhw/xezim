@@ -3271,7 +3271,10 @@ impl Simulator {
         // disable condition applies.
         let explicit_disable = disable.is_some();
         let disable_scope = self.m_path();
-        let disable = disable.or_else(|| self.sva_default_disable_for(&disable_scope));
+        let mut disable = disable.or_else(|| self.sva_default_disable_for(&disable_scope));
+        if let Some(guard) = &mut disable {
+            self.sva_resolve_rooted_reads(guard);
+        }
         let mut m_chain = self.m_scope_stack.clone();
         if let Some(l) = &a.label {
             m_chain.push(l.name.clone());
@@ -4588,24 +4591,30 @@ impl Simulator {
             return;
         }
         self.sva_preponed_slot = Some(self.time);
-        // §16.5.1: every cell a site samples keeps its entry from slot to
-        // slot and is refreshed in place, so a slot costs a comparison per
-        // distinct cell, not a hash insert and a copy per cell of each site
-        // (#1654). A cell no site samples any more keeps an entry that
-        // nothing reads.
-        let table = &self.signal_table;
-        for (&id, v) in self.sva_preponed.iter_mut() {
-            if let Some(cur) = table.get(id) {
-                if cur != v {
-                    v.clone_from(cur);
-                }
-            } else if is_packed_id(id) {
-                *v = self.packed.read(id);
-            }
-        }
         // Sites registered since the last slot add their cells; the cells of
         // a variable select move with its index and are taken again.
         let resync = self.sva_preponed_sites != self.sva_sites.len();
+        if self.sva_preponed_watched && !resync {
+            self.sva_take_written_cells();
+        } else {
+            // §16.5.1: every cell a site samples keeps its entry from slot to
+            // slot and is refreshed in place, so a slot costs a comparison per
+            // distinct cell, not a hash insert and a copy per cell of each
+            // site (#1654). A cell no site samples any more keeps an entry
+            // that nothing reads.
+            self.sva_preponed_watched = false;
+            self.sva_preponed_counts[0] += 1;
+            let table = &self.signal_table;
+            for (&id, v) in self.sva_preponed.iter_mut() {
+                if let Some(cur) = table.get(id) {
+                    if cur != v {
+                        v.clone_from(cur);
+                    }
+                } else if is_packed_id(id) {
+                    *v = self.packed.read(id);
+                }
+            }
+        }
         self.sva_preponed_sites = self.sva_sites.len();
         self.sva_preponed_names.clear();
         self.sva_static_before.clear();
@@ -4621,10 +4630,15 @@ impl Simulator {
             if resync || sels {
                 for j in 0..self.sva_sites[i].sampled_ids.len() {
                     let id = self.sva_sites[i].sampled_ids[j];
-                    if let Some(cur) = self.signal_table.get(id) {
-                        self.sva_preponed.insert(id, cur.clone());
+                    let old = if let Some(cur) = self.signal_table.get(id) {
+                        self.sva_preponed.insert(id, cur.clone())
                     } else if is_packed_id(id) {
-                        self.sva_preponed.insert(id, self.packed.read(id));
+                        self.sva_preponed.insert(id, self.packed.read(id))
+                    } else {
+                        continue;
+                    };
+                    if old.is_none() && self.sva_preponed_watched {
+                        self.sva_watch_new_cell(id);
                     }
                 }
             }
@@ -4653,6 +4667,103 @@ impl Simulator {
                 }
             }
             *self.activation_scope.borrow_mut() = saved_scope;
+        }
+        // Past time 0, whose samples are the default sampled values rather
+        // than the cells' values (§16.5.1), every cell now holds its sample.
+        if !self.sva_preponed_watched && self.time > 0 && self.waiter_index_on && !self.settling {
+            self.sva_watch_cells();
+        }
+    }
+
+    /// §16.5.1: take again the Preponed samples of the cells written since
+    /// the last slot, which the write notes queued (`EventWaiters::note_write`,
+    /// reached from every write path through `write_sig!`,
+    /// `after_signal_write` and the gate-lane and fused commits of a signal
+    /// made observable), and of the cells no write note reaches
+    /// (`sva_preponed_retake`). Every other cell still holds the value it
+    /// was sampled with.
+    fn sva_take_written_cells(&mut self) {
+        let mut written = std::mem::take(&mut self.event_waiters.sva_dirty);
+        self.sva_preponed_counts[1] += written.len() as u64;
+        for &id in &written {
+            let id = id as usize;
+            if let Some(f) = self.event_waiters.watch.get_mut(id) {
+                *f = (*f & !event_waiters::QUEUED_SVA) | event_waiters::WATCH_SVA;
+            }
+            if let (Some(v), Some(cur)) =
+                (self.sva_preponed.get_mut(&id), self.signal_table.get(id))
+                && cur != v
+            {
+                v.clone_from(cur);
+            }
+        }
+        written.clear();
+        self.event_waiters.sva_dirty = written;
+        self.sva_preponed_counts[1] += self.sva_preponed_retake.len() as u64;
+        for &id in &self.sva_preponed_retake {
+            if let Some(v) = self.sva_preponed.get_mut(&id) {
+                if let Some(cur) = self.signal_table.get(id) {
+                    if cur != v {
+                        v.clone_from(cur);
+                    }
+                } else {
+                    *v = self.packed.read(id);
+                }
+            }
+        }
+    }
+
+    /// Watch every signal-table cell of `sva_preponed`, each of which now
+    /// holds its value: a write to one queues it for the next slot. A cell
+    /// is made observable for the parked-waiter index (`hook_waiter_signal`)
+    /// so that the in-place, gate-lane and fused commit paths note its
+    /// writes too; the write-observer tables are rebuilt by the next settle.
+    #[inline(never)]
+    fn sva_watch_cells(&mut self) {
+        let nsig = self.signal_table.len();
+        if self.event_waiters.watch.len() < nsig {
+            self.event_waiters.watch.resize(nsig, 0);
+        }
+        self.event_waiters.sva_dirty.clear();
+        self.sva_preponed_retake.clear();
+        let ids: Vec<usize> = self.sva_preponed.keys().copied().collect();
+        for id in ids {
+            if id < nsig {
+                let f = &mut self.event_waiters.watch[id];
+                *f = (*f & !event_waiters::QUEUED_SVA) | event_waiters::WATCH_SVA;
+                if !self.waiter_signal_hooked(id) {
+                    self.hook_waiter_signal(id);
+                }
+            } else if is_packed_id(id) {
+                self.sva_preponed_retake.push(id);
+            }
+        }
+        self.event_waiters.sva_on = true;
+        self.sva_preponed_watched = true;
+    }
+
+    /// §16.5.1: a cell that a variable select names for the first time
+    /// once the samples are watched, whose entry holds its value now. Its
+    /// entry stays after the index moves on, and `$sampled` and a site
+    /// registered later read it, so it must not go stale: the cell is
+    /// watched like the others when its writes are observable or may be
+    /// made so now (`may_hook_waiter_signal` bounds the rebuilds that a
+    /// select moving to a new cell at every slot would cost), and otherwise
+    /// taken again at every slot.
+    #[inline(never)]
+    fn sva_watch_new_cell(&mut self, id: usize) {
+        let nsig = self.signal_table.len();
+        if id < nsig && (self.waiter_signal_hooked(id) || self.may_hook_waiter_signal()) {
+            if !self.waiter_signal_hooked(id) {
+                self.hook_waiter_signal(id);
+            }
+            if self.event_waiters.watch.len() < nsig {
+                self.event_waiters.watch.resize(nsig, 0);
+            }
+            let f = &mut self.event_waiters.watch[id];
+            *f = (*f & !event_waiters::QUEUED_SVA) | event_waiters::WATCH_SVA;
+        } else {
+            self.sva_preponed_retake.push(id);
         }
     }
 
@@ -4714,6 +4825,17 @@ impl Simulator {
     pub(super) fn install_preponed(&mut self, ids: &[usize]) -> Vec<(usize, Value)> {
         let mut saved: Vec<(usize, Value)> = Vec::new();
         for &id in ids {
+            // A watched cell not written since the slot began holds its
+            // sample already.
+            if self.sva_preponed_watched
+                && self
+                    .event_waiters
+                    .watch
+                    .get(id)
+                    .is_some_and(|f| f & event_waiters::WATCH_SVA != 0)
+            {
+                continue;
+            }
             // Only cells of the signal table or the packed arena are sampled.
             if let Some(pre) = self.sva_preponed.get(&id) {
                 let pre = pre.clone();
@@ -4990,54 +5112,275 @@ impl Simulator {
 
     /// Mark each site whose clock event happened since the last call, with
     /// its `iff` guard checked then.
+    ///
+    /// §16.5, #1654: no clock event without a clock that moved. The pass
+    /// visits the sites on the clock cells that moved since the last pass
+    /// (`SvaScan`), the sites with a clock that has no cell, and those whose
+    /// `disable iff` is looked at between ticks; any other site would find
+    /// its clocks unmoved and do nothing. A site evaluated in the pass that
+    /// can run a call has the cells read again, so a clock it moves reaches
+    /// the later sites in the same pass, as when every site was visited.
+    /// While VPI assertion callbacks are on, which can move a clock from any
+    /// site's cancel, every site is visited.
     pub(super) fn sva_note_edges(&mut self) {
-        self.sva_edge_counts[0] += self.sva_sites.len() as u64;
-        for i in 0..self.sva_sites.len() {
-            if self.sva_sites[i].future.is_some() {
-                self.sva_note_future_edge(i);
+        if self.vpi_assert_on {
+            self.sva_scan.built = None;
+            self.sva_edge_counts[0] += self.sva_sites.len() as u64;
+            for i in 0..self.sva_sites.len() {
+                self.sva_note_site(i);
             }
-            // §16.5: no clock event without a clock that moved. A scalar
-            // clock cell whose bit is the one the site saw last cannot have
-            // an edge or a change, and its `iff` is not looked at (#1654).
-            let site = &self.sva_sites[i];
-            if site
-                .events
-                .iter()
-                .chain(site.sub_clocks.iter().flatten())
-                .all(|e| self.sva_clock_cell_unmoved(e))
-            {
-                if !site.quiet_disable || !site.idle() {
-                    self.sva_cancel_disabled(i);
+            return;
+        }
+        let mut visit = std::mem::take(&mut self.sva_scan.visit);
+        visit.clear();
+        self.sva_scan_prepare(&mut visit);
+        let mut k = 0;
+        while k < visit.len() {
+            let i = visit[k];
+            k += 1;
+            self.sva_note_site(i);
+            if self.sva_scan.writes[i] {
+                self.sva_scan_moved_since(&mut visit, k, i);
+            }
+        }
+        self.sva_edge_counts[0] += visit.len() as u64;
+        self.sva_scan.visit = visit;
+    }
+
+    /// One site of `sva_note_edges`.
+    fn sva_note_site(&mut self, i: usize) {
+        if self.sva_sites[i].future.is_some() {
+            self.sva_note_future_edge(i);
+        }
+        // §16.5: no clock event without a clock that moved. A scalar
+        // clock cell whose bit is the one the site saw last cannot have
+        // an edge or a change, and its `iff` is not looked at (#1654).
+        let site = &self.sva_sites[i];
+        if site
+            .events
+            .iter()
+            .chain(site.sub_clocks.iter().flatten())
+            .all(|e| self.sva_clock_cell_unmoved(e))
+        {
+            if !site.quiet_disable || !site.idle() {
+                self.sva_cancel_disabled(i);
+            }
+            return;
+        }
+        self.sva_edge_counts[1] += 1;
+        let mut events = std::mem::take(&mut self.sva_sites[i].events);
+        let mut mask = u64::from(self.sva_events_fired(&mut events));
+        self.sva_sites[i].events = events;
+        // §16.13: each clock of a multiclocked sequence keeps its own
+        // previous value, whichever of them ticked.
+        if !self.sva_sites[i].sub_clocks.is_empty() {
+            let mut subs = std::mem::take(&mut self.sva_sites[i].sub_clocks);
+            for (k, ev) in subs.iter_mut().enumerate() {
+                if self.sva_events_fired(ev) {
+                    mask |= 1u64 << (k + 1);
                 }
-                continue;
             }
-            self.sva_edge_counts[1] += 1;
-            let mut events = std::mem::take(&mut self.sva_sites[i].events);
-            let mut mask = u64::from(self.sva_events_fired(&mut events));
-            self.sva_sites[i].events = events;
-            // §16.13: each clock of a multiclocked sequence keeps its own
-            // previous value, whichever of them ticked.
-            if !self.sva_sites[i].sub_clocks.is_empty() {
-                let mut subs = std::mem::take(&mut self.sva_sites[i].sub_clocks);
-                for (k, ev) in subs.iter_mut().enumerate() {
-                    if self.sva_events_fired(ev) {
-                        mask |= 1u64 << (k + 1);
+            self.sva_sites[i].sub_clocks = subs;
+        }
+        let fired = mask != 0;
+        if !fired {
+            let site = &self.sva_sites[i];
+            if !site.quiet_disable || !site.idle() {
+                self.sva_cancel_disabled(i);
+            }
+            return;
+        }
+        self.sva_sites[i].fired = true;
+        self.sva_sites[i].clk_mask |= mask;
+        self.sva_owed = true;
+        self.sva_scan.fired.push(i);
+    }
+
+    /// The sites `sva_note_edges` visits, in index order, into `visit`; the
+    /// index is extended for the sites registered since the last pass (which
+    /// are visited) or built again with every site visited.
+    fn sva_scan_prepare(&mut self, visit: &mut Vec<usize>) {
+        let n = self.sva_sites.len();
+        let from = match self.sva_scan.built {
+            Some((m, g)) if g == self.sva_sites_gen && m <= n => m,
+            _ => {
+                let mut fresh = SvaScan {
+                    visit: std::mem::take(&mut self.sva_scan.visit),
+                    ..SvaScan::default()
+                };
+                // The tick of a site recorded before the rebuild still waits.
+                fresh.fired = std::mem::take(&mut self.sva_scan.fired);
+                self.sva_scan = fresh;
+                0
+            }
+        };
+        for j in from..n {
+            self.sva_scan_add_site(j);
+            visit.push(j);
+        }
+        self.sva_scan.built = Some((n, self.sva_sites_gen));
+        let scan = &mut self.sva_scan;
+        for (k, cell) in scan.cells.iter_mut().enumerate() {
+            let now = self.signal_table[cell.0].get_bit_code(cell.1);
+            if now != cell.2 {
+                cell.2 = now;
+                visit.extend_from_slice(&scan.cell_sites[k]);
+            }
+        }
+        visit.extend_from_slice(&scan.every);
+        visit.extend_from_slice(&scan.loud);
+        let flags = &scan.busy_flag;
+        scan.busy.retain(|&i| flags[i]);
+        visit.extend_from_slice(&scan.busy);
+        visit.sort_unstable();
+        visit.dedup();
+    }
+
+    /// Index site `j` (`SvaScan`).
+    fn sva_scan_add_site(&mut self, j: usize) {
+        let site = &self.sva_sites[j];
+        let scan = &mut self.sva_scan;
+        let mut every = site.future.is_some();
+        let mut writes = every
+            || site
+                .disable
+                .as_ref()
+                .is_some_and(|g| !Self::sva_expr_pure(g));
+        for e in site.events.iter().chain(site.sub_clocks.iter().flatten()) {
+            match e.scalar_clock_id {
+                Some(id) => {
+                    let key = (id, e.scalar_clock_bit.unwrap_or(0) as usize);
+                    let k = *scan.cell_of.entry(key).or_insert_with(|| {
+                        scan.cells.push((key.0, key.1, SVA_CELL_UNSEEN));
+                        scan.cell_sites.push(Vec::new());
+                        scan.cells.len() - 1
+                    });
+                    if scan.cell_sites[k].last() != Some(&j) {
+                        scan.cell_sites[k].push(j);
                     }
                 }
-                self.sva_sites[i].sub_clocks = subs;
-            }
-            let fired = mask != 0;
-            if !fired {
-                let site = &self.sva_sites[i];
-                if !site.quiet_disable || !site.idle() {
-                    self.sva_cancel_disabled(i);
+                None => {
+                    every = true;
+                    writes |= !Self::sva_expr_pure(&e.event.expr);
                 }
-                continue;
             }
-            self.sva_sites[i].fired = true;
-            self.sva_sites[i].clk_mask |= mask;
-            self.sva_owed = true;
+            writes |= e
+                .event
+                .iff
+                .as_ref()
+                .is_some_and(|g| !Self::sva_expr_pure(g));
         }
+        if every {
+            scan.every.push(j);
+        }
+        // `sva_cancel_disabled` does nothing for a site with no guard and no
+        // remembered result.
+        if !site.quiet_disable && (site.disable.is_some() || site.guard_memo.is_some()) {
+            scan.loud.push(j);
+        }
+        scan.writes.push(writes);
+        let busy = !site.idle();
+        scan.busy_flag.push(busy);
+        if busy {
+            scan.busy.push(j);
+        }
+    }
+
+    /// A call run at site `i` may have moved a clock cell: the sites after
+    /// `i` on a cell that moved since the pass began join `visit` from `k`.
+    /// The cell is marked unseen, so the next pass visits all its sites,
+    /// those before `i` among them, which have not seen the move.
+    fn sva_scan_moved_since(&mut self, visit: &mut Vec<usize>, k: usize, i: usize) {
+        let scan = &mut self.sva_scan;
+        let mut more = Vec::new();
+        for (c, cell) in scan.cells.iter_mut().enumerate() {
+            let now = self.signal_table[cell.0].get_bit_code(cell.1);
+            if now != cell.2 {
+                cell.2 = SVA_CELL_UNSEEN;
+                more.extend(scan.cell_sites[c].iter().copied().filter(|&j| j > i));
+            }
+        }
+        if !more.is_empty() {
+            let mut tail = visit.split_off(k);
+            tail.extend(more);
+            tail.sort_unstable();
+            tail.dedup();
+            visit.extend(tail);
+        }
+    }
+
+    /// Whether evaluating `e` runs no call and assigns nothing: reads,
+    /// operators and selects (§11.3).
+    fn sva_expr_pure(e: &Expression) -> bool {
+        use crate::ast::expr::UnaryOp as U;
+        let mut pure = true;
+        Self::walk_operands(e, &mut |x| {
+            pure &= match &x.kind {
+                ExprKind::Number(_)
+                | ExprKind::StringLiteral(_)
+                | ExprKind::Ident(_)
+                | ExprKind::Binary { .. }
+                | ExprKind::Conditional { .. }
+                | ExprKind::Concatenation(_)
+                | ExprKind::Replication(_)
+                | ExprKind::Inside(_)
+                | ExprKind::MemberAccess(_)
+                | ExprKind::Index { .. }
+                | ExprKind::RangeSelect(_)
+                | ExprKind::Range(..)
+                | ExprKind::Paren(_) => true,
+                ExprKind::Unary { op, .. } => {
+                    !matches!(op, U::PreIncr | U::PreDecr | U::PostIncr | U::PostDecr)
+                }
+                ExprKind::SystemCall(call) => call.name == SVA_SIG_MARKER,
+                _ => false,
+            };
+        });
+        pure
+    }
+
+    /// The sites `tick_sva_sites_inner` steps, in index order: those whose
+    /// clock event is recorded, those every pass visits and those that may
+    /// have something in flight. Any other site would only skip. `None`
+    /// while the index does not cover every site (one registered during the
+    /// edge pass, by a sequence end point read for the first time): then
+    /// all are stepped, and the next pass builds the index again with every
+    /// site visited, as the attempts this tick starts are not in
+    /// `SvaScan::busy`.
+    fn sva_tick_order(&mut self) -> Option<Vec<usize>> {
+        let fired = std::mem::take(&mut self.sva_scan.fired);
+        match self.sva_scan.built {
+            Some((m, g)) if m == self.sva_sites.len() && g == self.sva_sites_gen => {}
+            _ => {
+                self.sva_scan.built = None;
+                return None;
+            }
+        }
+        let mut order = fired;
+        order.extend_from_slice(&self.sva_scan.every);
+        let flags = &self.sva_scan.busy_flag;
+        order.extend(self.sva_scan.busy.iter().copied().filter(|&i| flags[i]));
+        order.sort_unstable();
+        order.dedup();
+        Some(order)
+    }
+
+    /// After a tick: whether each stepped site may still have something in
+    /// flight (`SvaScan::busy`).
+    fn sva_scan_note_busy(&mut self, order: &[usize]) {
+        for &i in order {
+            if i < self.sva_scan.busy_flag.len() {
+                self.sva_scan_set_busy(i, !self.sva_sites[i].idle());
+            }
+        }
+    }
+
+    fn sva_scan_set_busy(&mut self, i: usize, busy: bool) {
+        let scan = &mut self.sva_scan;
+        if busy && !scan.busy_flag[i] {
+            scan.busy.push(i);
+        }
+        scan.busy_flag[i] = busy;
     }
 
     pub(super) fn tick_sva_sites_inner(&mut self) {
@@ -5048,6 +5391,9 @@ impl Simulator {
             for (idx, _, env) in std::mem::take(&mut self.sva_proc_pending) {
                 if let Some(site) = self.sva_sites.get_mut(idx) {
                     site.matured.push(env);
+                    if idx < self.sva_scan.busy_flag.len() {
+                        self.sva_scan_set_busy(idx, true);
+                    }
                 }
             }
         }
@@ -5056,8 +5402,12 @@ impl Simulator {
         self.sva_note_edges();
         self.sva_owed = false;
         // Use indices so we can call &mut self methods inside the loop
-        // without holding a borrow on self.sva_sites.
-        for i in 0..self.sva_sites.len() {
+        // without holding a borrow on self.sva_sites. The sites any of whose
+        // steps below can do something (`sva_tick_order`), or all of them.
+        let order = self.sva_tick_order();
+        let steps = order.as_ref().map_or(self.sva_sites.len(), Vec::len);
+        for k in 0..steps {
+            let i = order.as_ref().map_or(k, |o| o[k]);
             if self.finished {
                 break;
             }
@@ -5237,6 +5587,9 @@ impl Simulator {
             }
             self.active_sva_site = prev_active;
             *self.activation_scope.borrow_mut() = prev_activation_scope;
+        }
+        if let Some(order) = order {
+            self.sva_scan_note_busy(&order);
         }
         // §16.9.5 (#1717): fire sequence-monitor events after the loop so no
         // `&mut self` conflicts with the `sva_sites` borrows. Dedup so aliased
@@ -5430,6 +5783,92 @@ impl Simulator {
         self.sva_sites[site_idx].past_names = names;
     }
 
+    /// The `SVA_SIG_MARKER` read of the signal `h` names, when it names a
+    /// whole signal of the table (not an array, a queue, an associative
+    /// array or a string): resolved as `fast_signal_read` resolves it, and
+    /// read as it reads the cell (`sva_signal_value`).
+    fn sva_whole_signal_marker(
+        &self,
+        h: &HierarchicalIdentifier,
+        span: Span,
+    ) -> Option<Expression> {
+        let name = self.resolve_hier_name(h).into_owned();
+        let &id = self.signal_name_to_id.get(name.as_str())?;
+        if self.has_array_entry(&name)
+            || self.has_array_2d_or_nd(&name)
+            || self.has_dynamic_array(&name)
+            || self.has_assoc_entry(&name)
+            || self.string_signals.contains(&name)
+        {
+            return None;
+        }
+        Some(Expression::new(
+            ExprKind::SystemCall(Box::new(SystemCallData {
+                name: SVA_SIG_MARKER.to_string(),
+                args: vec![Expression::new(
+                    ExprKind::Number(Box::new(NumberLiteral::Integer {
+                        size: None,
+                        signed: false,
+                        base: NumberBase::Decimal,
+                        value: id.to_string(),
+                        cached_val: crate::ast::cache::LiteralCache::new(None),
+                    })),
+                    span,
+                )],
+            })),
+            span,
+        ))
+    }
+
+    /// §16.12, §23.3.3: a `disable iff` guard's whole reads of the parent
+    /// nets that port connections pasted into the instance as rooted names
+    /// (`$root.<parent>.<net>`, see core's `mark_actual_rooted`), as signal
+    /// markers. When such a name's joined path is hierarchical (has a `.`)
+    /// and names a table entry, `resolve_hier_name_slow` returns that path
+    /// from every scope and at every time: the probes that depend on the
+    /// running frame match bare identifiers only. The guard can then count
+    /// as quiet (`sva_quiet_disable`) and keep its result while its cells
+    /// hold (`SvaClockedSite::guard_memo`), as a guard of the instance's own
+    /// names does. Only the operators of a quiet guard are walked; a
+    /// selected or bare rooted name, or one that resolves to anything but
+    /// its own path, stays a name, and the guard is then evaluated at every
+    /// pass as before.
+    fn sva_resolve_rooted_reads(&self, e: &mut Expression) {
+        match &mut e.kind {
+            ExprKind::Ident(h) => {
+                if h.root != Some(crate::ast::expr::HierRoot::Root)
+                    || h.path.iter().any(|s| !s.selects.is_empty())
+                {
+                    return;
+                }
+                let raw = h
+                    .path
+                    .iter()
+                    .map(|s| s.name.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(".");
+                if !raw.contains('.') || self.resolve_hier_name(h) != raw.as_str() {
+                    return;
+                }
+                if let Some(marker) = self.sva_whole_signal_marker(h, e.span) {
+                    *e = marker;
+                }
+            }
+            ExprKind::Paren(inner) | ExprKind::Unary { operand: inner, .. } => {
+                self.sva_resolve_rooted_reads(inner)
+            }
+            ExprKind::Binary { left, right, .. } => {
+                if !has_pattern(right) {
+                    self.sva_resolve_rooted_reads(left);
+                }
+                if !has_pattern(left) {
+                    self.sva_resolve_rooted_reads(right);
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// Replace each plain signal read in a concurrent assertion's body with
     /// an `SVA_SIG_MARKER` read of its signal id, resolved once in the
     /// registering scope: the generic identifier path re-ran its class,
@@ -5442,35 +5881,9 @@ impl Simulator {
                 if h.root.is_some() || h.path.iter().any(|s| !s.selects.is_empty()) {
                     return;
                 }
-                let name = self.resolve_hier_name(h).into_owned();
-                let Some(&id) = self.signal_name_to_id.get(name.as_str()) else {
-                    return;
-                };
-                if self.has_array_entry(&name)
-                    || self.has_array_2d_or_nd(&name)
-                    || self.has_dynamic_array(&name)
-                    || self.has_assoc_entry(&name)
-                    || self.string_signals.contains(&name)
-                {
-                    return;
+                if let Some(marker) = self.sva_whole_signal_marker(h, e.span) {
+                    *e = marker;
                 }
-                let span = e.span;
-                *e = Expression::new(
-                    ExprKind::SystemCall(Box::new(SystemCallData {
-                        name: SVA_SIG_MARKER.to_string(),
-                        args: vec![Expression::new(
-                            ExprKind::Number(Box::new(NumberLiteral::Integer {
-                                size: None,
-                                signed: false,
-                                base: NumberBase::Decimal,
-                                value: id.to_string(),
-                                cached_val: crate::ast::cache::LiteralCache::new(None),
-                            })),
-                            span,
-                        )],
-                    })),
-                    span,
-                );
             }
             ExprKind::SystemCall(bx_system_call24) => {let (name, args) = (&mut bx_system_call24.name, &mut bx_system_call24.args);
                 if matches!(

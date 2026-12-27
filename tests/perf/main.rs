@@ -69,6 +69,9 @@ mod scoped_package_calls;
 
 mod queue_capture_loop;
 mod sva_idle_sites;
+mod sva_clock_cell_scan;
+mod sva_rooted_guards;
+mod sva_preponed_writes;
 mod class_spec_caching;
 mod struct_operand_type_probe;
 mod struct_member_read_copies;

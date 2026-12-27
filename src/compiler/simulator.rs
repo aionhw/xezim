@@ -1802,10 +1802,35 @@ pub struct Simulator {
     /// a site registered since adds its own at the next slot. Derived, not
     /// saved: a restored run takes every site's cells again.
     sva_preponed_sites: usize,
+    /// Every signal-table cell of `sva_preponed` is watched (`WATCH_SVA`)
+    /// and holds its value unless a write has queued it since, so a slot
+    /// takes again only the queued cells and `sva_preponed_retake` (§16.5.1).
+    /// Derived, not saved: the watch flags are not either.
+    #[serde(skip)]
+    sva_preponed_watched: bool,
+    /// The cells of `sva_preponed` that no write note reaches: those of the
+    /// memory arena, and the signal-table cells a variable select first
+    /// named once the others were watched whose writes could not be made
+    /// observable then. Taken again at every slot while the others are
+    /// watched.
+    #[serde(skip)]
+    sva_preponed_retake: Vec<usize>,
+    /// Preponed refresh work (`[PROF] sva_preponed cells=… full=… taken=…`):
+    /// slots that compared every cell, and the cells a watched slot took.
+    #[serde(skip)]
+    sva_preponed_counts: [u64; 2],
     /// Assertion edge pass work (`[PROF] sva_site_visits=… sva_event_evals=…
     /// sva_guard_evals=…`): the sites visited, those whose clock events were
     /// evaluated, and the `disable iff` guards evaluated (#1654).
     sva_edge_counts: [u64; 3],
+    /// The sites each assertion clock cell can tick (`SvaScan`). Derived,
+    /// not saved.
+    #[serde(skip)]
+    sva_scan: SvaScan,
+    /// Moves when a site's guard or clocks change after registration, so
+    /// `sva_scan` is built again.
+    #[serde(skip)]
+    sva_sites_gen: u64,
     /// A site's clock event is recorded (`fired`) and not evaluated yet.
     sva_owed: bool,
     /// §16.13: while a multiclocked site steps its attempts, the clocks

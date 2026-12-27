@@ -69,6 +69,43 @@ pub(super) struct SvaClockEvent {
     pub(super) scalar_clock_bit: Option<u32>,
 }
 
+/// §16.5, #1654: which sites a moved clock cell can tick, so the assertion
+/// edge pass (`sva_note_edges`) visits those rather than every site. Derived
+/// from `Simulator::sva_sites`: built at the first pass, extended for the
+/// sites registered since, rebuilt when `Simulator::sva_sites_gen` moves.
+/// Not saved: a restored run builds it again.
+#[derive(Debug, Default)]
+pub(super) struct SvaScan {
+    /// The number of sites indexed and the generation they were indexed at.
+    pub(super) built: Option<(usize, u64)>,
+    /// Each distinct clock cell (signal id, bit) and its bit code at the
+    /// last pass. `SVA_CELL_UNSEEN` makes the next pass visit its sites.
+    pub(super) cells: Vec<(usize, usize, u8)>,
+    pub(super) cell_of: HashMap<(usize, usize), usize>,
+    /// The sites with a clock event on each cell, in index order.
+    pub(super) cell_sites: Vec<Vec<usize>>,
+    /// Sites every pass visits: a clock event with no cell, or ticks that
+    /// wait for future samples (§16.9.4).
+    pub(super) every: Vec<usize>,
+    /// Sites whose guard is looked at even when their clocks are unmoved and
+    /// nothing is in flight: one that is not quiet (`quiet_disable`).
+    pub(super) loud: Vec<usize>,
+    /// Sites that may have something in flight (not `idle`), or matured
+    /// procedural instances: a superset, trimmed after each tick.
+    pub(super) busy: Vec<usize>,
+    pub(super) busy_flag: Vec<bool>,
+    /// Per site: evaluating its clock events, `iff` guards or `disable iff`
+    /// can run a call, which can move a clock cell during the pass.
+    pub(super) writes: Vec<bool>,
+    /// Sites whose clock event is recorded and not evaluated yet (`fired`).
+    pub(super) fired: Vec<usize>,
+    /// Scratch for a pass's sites, kept for its allocation.
+    pub(super) visit: Vec<usize>,
+}
+
+/// A bit code no cell holds (`SvaScan::cells`).
+pub(super) const SVA_CELL_UNSEEN: u8 = u8::MAX;
+
 /// The remembered result of a `disable iff` guard made of signal reads and
 /// operators (`SvaClockedSite::guard_memo`).
 #[derive(Debug, Clone, Default)]
