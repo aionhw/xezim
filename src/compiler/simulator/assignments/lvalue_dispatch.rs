@@ -3000,6 +3000,11 @@ impl Simulator {
                 // flattened name names a signal, write it directly, honouring the
                 // declared width / signedness / real-ness.
                 if let Some(flat) = self.flat_member_name(lhs) {
+                    // §7.10.1: a table slot can outlive the element after
+                    // delete/pop. Its existence does not authorize a write.
+                    if flat.contains('[') && self.member_of_missing_elem(&flat) {
+                        return false;
+                    }
                     if let Some(&id) = self.signal_name_to_id.get(flat.as_str()) {
                         let width = self.signal_widths[id];
                         let mut resized = if self.signal_real[id] {
@@ -3037,7 +3042,7 @@ impl Simulator {
                             self.mark_assoc_struct_entry(&target);
                         }
                         let prev = self.get_signal_value_by_name(&target);
-                        if prev.is_none() && self.member_of_missing_elem(&target) {
+                        if self.member_of_missing_elem(&target) {
                             return false;
                         }
                         let (w, is_signed, is_two_state, is_real, is_string) = su
@@ -3153,7 +3158,7 @@ impl Simulator {
                                 && self.queue_elem_struct(&cont_s).is_some()
                             {
                                 let prev = self.get_signal_value_by_name(&flat_s);
-                                if prev.is_none() && self.member_of_missing_elem(&flat_s) {
+                                if self.member_of_missing_elem(&flat_s) {
                                     return false;
                                 }
                                 let fitted = match prev.as_ref() {

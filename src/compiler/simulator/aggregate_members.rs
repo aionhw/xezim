@@ -7583,25 +7583,19 @@ impl Simulator {
         iv
     }
 
-    /// §7.10.1: the member default that an x/z-holding member leaf
-    /// `<base_flat>.<member>` of a queue or dynamic-array element past the
-    /// end really reads (its leaf holds no element's value).
-    #[cold]
-    #[inline(never)]
-    pub(super) fn missing_leaf_default(
-        &mut self,
-        expr: &Expression,
-        member: &str,
-        base_flat: &str,
-    ) -> Option<Value> {
-        if base_flat.ends_with(']')
-            && base_flat
-                .rfind('[')
-                .is_some_and(|cut| self.has_dynamic_array(&base_flat[..cut]))
+    /// §7.10.1: use the already evaluated index, so a side effect in the
+    /// select runs only once even when a retired cell is still present.
+    pub(super) fn missing_leaf_default(&mut self, member: &str, base_flat: &str) -> Option<Value> {
+        let (base, _) = base_flat.rsplit_once('[')?;
+        if !(self.has_dynamic_array(base) || self.has_queue_var(base))
+            || !self.member_of_missing_elem(base_flat)
         {
-            return self.missing_struct_elem_member(expr, member);
+            return None;
         }
-        None
+        let su = self.queue_elem_struct(base)?;
+        let mut defaults = Vec::new();
+        self.struct_leaf_plain_defaults("", &su, 0, &mut defaults);
+        defaults.into_iter().find(|(n, _)| n.strip_prefix('.') == Some(member)).map(|(_, v)| v)
     }
 
     /// §7.8.6 / §7.10.1: `coll[i].member` where `coll` is an associative

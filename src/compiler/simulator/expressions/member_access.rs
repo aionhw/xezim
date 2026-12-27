@@ -504,7 +504,9 @@ impl Simulator {
         // exhaustion.
         if let Some((key, su)) = self.coll_assoc_struct_elem(expr) {
             let cell = format!("{}.{}", key, member.name);
-            if let Some(v) = self.get_signal_value_by_name(&cell) {
+            if !self.member_of_missing_elem(&key)
+                && let Some(v) = self.get_signal_value_by_name(&cell)
+            {
                 return v;
             }
             if let Some(w) = self.coll_field_width(&su, &member.name) {
@@ -666,10 +668,9 @@ impl Simulator {
             // LOCAL unpacked-struct array element is only in the latter),
             // so consult both — `sa[1].a` read 0 while `%p` showed 2.
             if let Some(mut v) = hit {
-                // §7.10.1: an unknown leaf may belong to a queue element
-                // past the end.
-                if v.has_xz()
-                    && let Some(d) = self.missing_leaf_default(expr, &member.name, &base_flat)
+                // §7.10.1: even a fully known leaf can be stale after deletion.
+                if base_flat.ends_with(']')
+                    && let Some(d) = self.missing_leaf_default(&member.name, &base_flat)
                 {
                     return d;
                 }
