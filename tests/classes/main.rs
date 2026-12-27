@@ -399,6 +399,7 @@ mod compiled_method_admission_regression;
 mod compiled_task_and_free_fn_chain;
 mod compiled_collection_return_store;
 mod static_method_through_any_null;
+mod class_scope_operator_names;
 mod compiled_string_local_byte;
 mod compiled_string_formal_byte;
 mod compiled_member_redeclared;

@@ -4287,6 +4287,13 @@ impl Simulator {
         Some(cur)
     }
 
+    /// §8.23: whether the path `h` is `C::...` for a class `C`, whatever
+    /// variable has the name `C`.
+    pub(super) fn starts_with_class(&self, h: &HierarchicalIdentifier) -> bool {
+        h.path.get(1).is_some_and(|s| s.scoped)
+            && self.module.classes.contains_key(&h.path[0].name.name)
+    }
+
     /// Does `head` name a class (or a typedef of one) rather than a variable,
     /// as the head of `head::member`?
     fn class_scope_head(&self, head: &str) -> bool {
@@ -7207,7 +7214,7 @@ impl Simulator {
                 ExprKind::MemberAccess(Box::new(MemberAccessData {
                     expr: Box::new(Self::strip_spec_shape(expr)),
                     member: member.clone(),
-                    scoped: false,
+                    scoped: bx_member_access33.scoped,
                 })),
                 e.span,
             ) },

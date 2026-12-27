@@ -1310,6 +1310,7 @@ impl Simulator {
                 if hier.path.len() == 2
                     && hier.path[1].selects.is_empty()
                     && !self.module.classes.is_empty()
+                    && !self.starts_with_class(hier)
                     && self
                         .class_member_names()
                         .statics
@@ -1441,8 +1442,15 @@ impl Simulator {
                     && self.bare_name_is_class_channel(hier.path[0].name.name.as_str())
                 {
                     let head = hier.path[0].name.name.as_str();
+                    // §8.23: `C::p.x` starts at the static property of the
+                    // class, not at the variable `C`.
+                    let first = if self.starts_with_class(hier) { 2 } else { 1 };
                     let head_handle = if head == "this" {
                         self.this_stack.last().copied().flatten()
+                    } else if first == 2 {
+                        self.static_prop_key(head, &hier.path[1].name.name)
+                            .and_then(|key| self.class_statics.get(&key)?.to_u64())
+                            .and_then(|h| usize::try_from(h).ok())
                     } else {
                         self.eval_ident_handle(head)
                     };
@@ -1451,11 +1459,11 @@ impl Simulator {
                         let last = hier.path.len() - 1;
                         // (owner, property) when the final hop holds null.
                         let mut null_in: Option<(usize, &str)> = None;
-                        for (k, seg) in hier.path[1..last].iter().enumerate() {
+                        for (k, seg) in hier.path[..last].iter().enumerate().skip(first) {
                             if !ok {
                                 break;
                             }
-                            if k == last - 2 {
+                            if k == last - 1 {
                                 null_in = Some((h, seg.name.name.as_str()));
                             }
                             // §8.9: a static property is a hop too.

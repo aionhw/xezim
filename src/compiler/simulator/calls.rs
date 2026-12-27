@@ -2187,6 +2187,8 @@ impl Simulator {
             // name and took the call for a method of a collection.
             if len >= 2
                 && path[len - 1].selects.is_empty()
+                // §8.23: `C::m` has no receiver: `C` is the class itself.
+                && !path[len - 1].scoped
                 && Self::builtin_method_name(&path[len - 1].name.name)
                 && self
                     .class_member_names()
