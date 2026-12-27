@@ -2657,19 +2657,17 @@ impl Simulator {
                         } else {
                             // §7.4.6: a fixed array's labels run over its
                             // declared range, which need not start at 0.
-                            let exists = idx_val.to_index().is_some_and(|i| {
+                            if let Some(label) = idx_val.to_index().filter(|&i| {
                                 self.fixed_array_has_label(&an, i).unwrap_or_else(|| {
                                     i >= 0 && (i as u64) < self.get_queue_size(&an)
                                 })
-                            });
-                            if !exists {
-                                self.coll_missing_elem_value(&an)
-                                    .unwrap_or_else(|| Value::zero(32))
-                            } else {
-                                let key = self.assoc_key_str(&an, &idx_val);
-                                let elem = Self::name_with_key(&an, &key);
+                            }) {
+                                let elem = Self::name_with_key(&an, &label.to_string());
                                 self.sig_get(&elem)
                                     .cloned()
+                                    .unwrap_or_else(|| Value::zero(32))
+                            } else {
+                                self.coll_missing_elem_value(&an)
                                     .unwrap_or_else(|| Value::zero(32))
                             }
                         }

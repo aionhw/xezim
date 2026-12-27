@@ -4395,10 +4395,9 @@ impl Simulator {
                     if is_dyn {
                         self.dollar_bound.pop();
                     }
-                    // §11.5.1: an x/z index into a queue or dynamic array
-                    // reads an all-x element (an associative array's key may
-                    // legitimately carry x bits, so it is left alone).
-                    if !self.is_associative_array(&an) && idx_val.has_xz() && !idx_val.is_real {
+                    // §7.4.6: use the same numeric label as a write, even
+                    // when the index expression is wider than 64 bits.
+                    let Some(label) = idx_val.to_index() else {
                         if let Some(v) = self.coll_missing_elem_value(&an) {
                             return v;
                         }
@@ -4407,9 +4406,8 @@ impl Simulator {
                         }
                         let ew = self.assoc_elem_width(&an).unwrap_or(ctx_width.max(1));
                         return Value::new(ew.max(1));
-                    }
-                    let idx_str = self.assoc_key_str(&an, &idx_val);
-                    let elem_name = Self::name_with_key(&an, &idx_str);
+                    };
+                    let elem_name = Self::name_with_key(&an, &label.to_string());
                     // §7.9 / §7.10.4: an element at or past a queue's or
                     // dynamic array's current SIZE does not exist. Shrinking
                     // (`delete()`, `delete(i)`, `pop_front`/`pop_back`) only
@@ -4418,10 +4416,7 @@ impl Simulator {
                     // element instead of falling through to the element
                     // type's default (x / 0 / null / "" as its type dictates).
                     let in_range = !is_dyn
-                        || self.is_associative_array(&an)
-                        || idx_val
-                            .to_i64()
-                            .is_some_and(|i| i >= 0 && (i as u64) < self.get_queue_size(&an));
+                        || (label >= 0 && (label as u64) < self.get_queue_size(&an));
                     if in_range {
                         if let Some(ev) = self.sig_get(&elem_name) {
                             return ev.clone();
