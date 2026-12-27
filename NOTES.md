@@ -45,6 +45,8 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Array query functions report the declared packed dimensions of queue,
   dynamic and associative array elements, and the declared range of string
   array properties (§20.7).
+- Array query functions report the declared dimensions of a static array
+  property reached through a handle, `this` or a subclass (§8.9, §20.7).
 - Constrained random enum properties stay within the declared set of named
   values (§18.3). Continuous assignments use signed vector labels and only
   update the overlapping part of an out-of-range select (§11.5.1).

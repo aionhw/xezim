@@ -76,3 +76,46 @@ endmodule
         ["3 0 2 -1", "2 3 3", "2 5 5 2", "6 3 4 3", "5 4", "3"]
     );
 }
+
+/// §8.9, §20.7: a static array property has its declared dimensions when it
+/// is reached through a handle, `this` or a subclass. A string array was
+/// measured as one string (0) and a two-dimensional array as one element.
+#[test]
+fn static_array_property_through_a_handle_has_its_declared_dimensions() {
+    let msgs = messages(
+        r#"
+module top;
+  class B; static string bs[4]; endclass
+  class C extends B;
+    static string s[3]; static string r[2:5]; static string d[7:4]; static string m[2][3];
+    static int i[2:4]; static logic [7:0] b[2][3];
+    static string q[$]; static string y[]; static string one;
+    function int size_this(); return $size(this.s); endfunction
+  endclass
+  class H; C c; endclass
+  C c; H h;
+  initial begin
+    c = new; h = new; h.c = c;
+    c.s[1] = "abcd"; c.one = "hello"; c.q.push_back("ab"); c.y = new[2];
+    $display("%0d %0d %0d %0d", $size(c.s), c.size_this(), $size(h.c.s), $size(c.bs));
+    $display("%0d %0d %0d %0d", $size(c.r), $left(c.r), $right(c.r), $increment(c.r));
+    $display("%0d %0d %0d %0d", $size(c.d), $left(c.d), $right(c.d), $increment(c.d));
+    $display("%0d %0d %0d", $size(c.m), $size(c.m, 2), $size(c.m[1]));
+    $display("%0d %0d %0d", $size(c.b), $size(c.b, 2), $size(c.b, 3));
+    $display("%0d %0d %0d", $size(c.i), $size(c.i, 2), $size(c.i[2]));
+    $display("%0d %0d %0d %0d", $dimensions(c.s), $dimensions(c.m), $dimensions(c.b), $dimensions(c.i));
+    $display("%0d %0d %0d", $unpacked_dimensions(c.s), $unpacked_dimensions(c.m), $unpacked_dimensions(c.i));
+    $display("%0d %0d %0d %0d", $size(c.q), $size(c.y), $size(c.s[1]), $size(c.one));
+    $finish;
+  end
+endmodule
+"#,
+    );
+    assert_eq!(
+        msgs,
+        [
+            "3 3 3 4", "4 2 5 -1", "4 7 4 1", "2 3 3", "2 3 8", "3 32 32", "2 3 3 2", "1 2 1",
+            "1 2 4 5",
+        ]
+    );
+}
