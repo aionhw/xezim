@@ -19,6 +19,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Static class queues, arrays and structs of unpacked structs keep the member
+  values of their initializers, in plain and parameterized classes, and of
+  patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).
 - Native coverage databases preserve branch, condition, expression and FSM
   transition counts. Full loads validate the counter layout before changing
   live counts and accept older files without these groups.

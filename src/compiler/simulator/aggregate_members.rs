@@ -266,6 +266,33 @@ impl Simulator {
         Some(h)
     }
 
+    /// §7.2, §8.9: run the initializer of the static unpacked struct `prop` of
+    /// `class` as an assignment to its members. `false` for another property.
+    pub(super) fn initialize_static_struct(
+        &mut self,
+        class: &str,
+        prop: &str,
+        init: &Expression,
+    ) -> bool {
+        if self.static_struct_holder(class, prop).is_none() {
+            return false;
+        }
+        let lhs = super::property_initialization::prop_ident_expr(prop);
+        let stmt = Statement::new(
+            StatementKind::BlockingAssign {
+                lvalue: lhs.clone(),
+                rvalue: init.clone(),
+            },
+            init.span,
+        );
+        self.class_context_stack.push(Some(class.to_string()));
+        self.this_stack.push(None);
+        self.exec_stmt_blocking_assign(&stmt, &lhs, init);
+        self.this_stack.pop();
+        self.class_context_stack.pop();
+        true
+    }
+
     /// Create the store of every static unpacked-struct property up front,
     /// so `Cls::prop.m` resolves before any object exists.
     pub(super) fn init_static_struct_holders(&mut self) {

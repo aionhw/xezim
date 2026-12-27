@@ -1216,6 +1216,23 @@ impl Simulator {
         layout: &ClassArrayLayout,
     ) {
         let init = Self::unparen(init.peel_typed_pattern());
+        // §7.2: an unpacked struct element is read member by member.
+        if let ExprKind::AssignmentPattern(items) = &init.kind
+            && self.is_member_wise_type(&layout.data_type)
+        {
+            let indices = layout.indices();
+            let elements = self.pattern_elems_for_type(items, &indices, &layout.data_type);
+            for (index, expr) in indices.into_iter().zip(elements) {
+                if let Some(expr) = expr {
+                    self.assign_pattern_or_leaf(
+                        &format!("{key}[{index}]"),
+                        &layout.data_type,
+                        expr,
+                    );
+                }
+            }
+            return;
+        }
         let values = if let ExprKind::AssignmentPattern(items) = &init.kind {
             self.class_array_pattern_values(items, layout)
         } else {

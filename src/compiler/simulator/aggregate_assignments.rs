@@ -408,6 +408,22 @@ impl Simulator {
             self.ensure_bare_class_scope_statics(&cls);
             return self.assign_static_collection_pattern(&cls, &member, &key, items);
         }
+        // §8.9: a method names its class's static collection bare. Structs
+        // are stored member by member (§7.2), which needs the declared type.
+        if let ExprKind::Ident(hi) = &lvalue.kind
+            && let [seg] = hi.path.as_slice()
+            && seg.selects.is_empty()
+            && let Some(Some(class)) = self.class_context_stack.last().cloned()
+            && self.collection_is_static_in(&class, &seg.name.name)
+            && self.dyn_name_lookup_innermost(&seg.name.name).is_none()
+            && !self.frame_scalar_shadows(&seg.name.name)
+            && self
+                .static_member_elem_type(&class, &seg.name.name)
+                .is_some_and(|dt| self.is_member_wise_type(&dt))
+            && let Some(key) = self.class_scoped_static_coll(&class, &seg.name.name)
+        {
+            return self.assign_static_collection_pattern(&class, &seg.name.name, &key, items);
+        }
         // §8.25.1: `pkg::Cls::q = '{...}` — the package-qualified class
         // scope, in flattened Ident or canonical MemberAccess form.
         let pkg_scope = match &lvalue.kind {
@@ -577,6 +593,32 @@ impl Simulator {
         false
     }
 
+    /// §8.9, §7.4: the element type of the static collection or fixed array
+    /// `member`, from its declaration in `class`'s chain. A name that only one
+    /// class declares is stored bare, so its key does not name the class.
+    pub(super) fn static_member_elem_type(&self, class: &str, member: &str) -> Option<DataType> {
+        let mut cur = Some(class);
+        while let Some(cn) = cur {
+            let cd = self.module.classes.get(cn)?;
+            if cd.static_collections.iter().any(|(n, ..)| n == member)
+                || cd.static_fixed_arrays.iter().any(|(n, ..)| n == member)
+            {
+                let dt = self.class_prop_elem_type(cd, member)?;
+                return Some(
+                    self.bind_type_params_in(dt, &|n| self.resolve_type_param_binding(n))
+                        .unwrap_or_else(|| dt.clone()),
+                );
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
+    /// §7.2: whether a value of type `dt` is stored member by member.
+    pub(super) fn is_member_wise_type(&self, dt: &DataType) -> bool {
+        matches!(self.resolve_dt_ref(dt), DataType::Struct(su) if Self::spreads_member_wise(su))
+    }
+
     /// §8.9, §10.9: assign the pattern to the STATIC associative array,
     /// queue or dynamic array `member` of `class`'s chain, stored at `key`
     /// (see `handle_collection_name`). Keyed items replace an associative
@@ -633,7 +675,7 @@ impl Simulator {
                 return false;
             };
             let exprs = self.pattern_ordered(items);
-            let elem_dt = self.class_member_coll_type(key).cloned();
+            let elem_dt = self.static_member_elem_type(class, member);
             let struct_elem = elem_dt.as_ref().filter(|dt| {
                 matches!(
                     self.resolve_dt_ref(dt),
@@ -687,11 +729,12 @@ impl Simulator {
             return true;
         };
         if is_assoc {
-            self.assign_class_assoc_pattern(key, w, items);
+            let elem_dt = self.static_member_elem_type(class, member);
+            self.assign_assoc_pattern_of_type(key, w, items, elem_dt);
             return true;
         }
         let exprs = self.pattern_ordered(items);
-        let elem_dt = self.class_member_coll_type(key).cloned();
+        let elem_dt = self.static_member_elem_type(class, member);
         let struct_elem = elem_dt.as_ref().filter(|dt| {
             matches!(
                 self.resolve_dt_ref(dt),
@@ -723,10 +766,21 @@ impl Simulator {
         val_w: u32,
         items: &[AssignmentPatternItem],
     ) {
+        let elem_dt = self.class_member_coll_type(scoped).cloned();
+        self.assign_assoc_pattern_of_type(scoped, val_w, items, elem_dt);
+    }
+
+    /// `assign_class_assoc_pattern` for elements of the declared type `decl`.
+    pub(super) fn assign_assoc_pattern_of_type(
+        &mut self,
+        scoped: &str,
+        val_w: u32,
+        items: &[AssignmentPatternItem],
+        decl: Option<DataType>,
+    ) {
         self.assoc_clear(scoped, true);
-        let elem_dt = self
-            .class_member_coll_type(scoped)
-            .cloned()
+        let elem_dt = decl
+            .clone()
             .filter(|dt| matches!(self.resolve_dt_ref(dt), DataType::Struct(_)));
         for item in items {
             if let AssignmentPatternItem::Default(e) = item {
@@ -739,7 +793,7 @@ impl Simulator {
                     if val_w > 0 && !v.is_real && v.width != val_w {
                         v = v.resize_for_assign(val_w);
                     }
-                    if let Some(dt) = self.class_member_coll_type(scoped) {
+                    if let Some(dt) = &decl {
                         if super::elaborate::is_type_two_state_resolved(
                             dt,
                             &self.module.typedef_types,
@@ -5749,9 +5803,65 @@ impl Simulator {
         init: &Expression,
         elem_type: Option<DataType>,
     ) {
+        if let Some(dt) = elem_type.as_ref().filter(|dt| self.is_member_wise_type(dt)) {
+            match &self.unpacked_pattern(init).kind {
+                ExprKind::AssignmentPattern(items) => {
+                    self.store_struct_queue_pattern(scoped_q, dt, items);
+                    return;
+                }
+                ExprKind::Concatenation(parts)
+                    if self.assign_struct_concat(scoped_q, parts.iter().collect()) =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
         let width = self.array_bounds_opt(scoped_q).map_or(32, |a| a.2);
         let expand_rows = self.concat_has_non_array_elements(scoped_q);
         self.store_queue_literal(scoped_q, init, elem_type.as_ref(), width, expand_rows);
+    }
+
+    /// §7.2, §10.9.1: initialize a queue or dynamic array of unpacked structs,
+    /// whose elements are read member by member. A replicated item is
+    /// evaluated once and its element copied (§11.4.12.1).
+    fn store_struct_queue_pattern(
+        &mut self,
+        store: &str,
+        dt: &DataType,
+        items: &[AssignmentPatternItem],
+    ) {
+        let mut next = 0usize;
+        let mut copies: Vec<(usize, usize)> = Vec::new();
+        for item in items {
+            let e = item.expr();
+            let (count, exprs) = match &e.kind {
+                ExprKind::Replication(r) => (
+                    self.eval_expr(&r.count).to_u64().unwrap_or(0) as usize,
+                    r.exprs.as_slice(),
+                ),
+                _ => (1, std::slice::from_ref(e)),
+            };
+            if count == 0 {
+                for e in exprs {
+                    self.eval_expr(e);
+                }
+                continue;
+            }
+            for (k, e) in exprs.iter().enumerate() {
+                self.assign_pattern_or_leaf(&format!("{store}[{}]", next + k), dt, e);
+            }
+            let n = exprs.len();
+            copies.extend((n..n * count).map(|k| (next + k, next + k % n)));
+            next += n * count;
+        }
+        self.set_queue_size(store, next as u64);
+        let member = store.rsplit("::").next().unwrap_or(store);
+        let base = super::property_initialization::prop_ident_expr(member);
+        for (to, from) in copies {
+            let from = Self::index_expr(&base, from as i64);
+            self.assign_pattern_or_leaf(&format!("{store}[{to}]"), dt, &from);
+        }
     }
 
     pub(super) fn store_queue_literal(

@@ -1407,7 +1407,11 @@ impl Simulator {
             let n = self
                 .dyn_name_lookup(bare)
                 .map(|s| s.to_string())
-                .unwrap_or_else(|| self.resolve_hier_name(h).into_owned());
+                .unwrap_or_else(|| {
+                    // §8.25: a specialization has its own static collections.
+                    let n = self.resolve_hier_name(h).into_owned();
+                    self.spec_static_coll_key(&n).into_owned()
+                });
             (self.has_dynamic_array(&n) || self.has_array_entry(&n))
                 .then_some(n)
         } else {

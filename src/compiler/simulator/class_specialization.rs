@@ -1725,7 +1725,10 @@ impl Simulator {
                             && !cd.static_collections.iter().any(|(n, ..)| n == prop)
                             && !cd.static_fixed_arrays.iter().any(|(n, ..)| n == prop)
                             && (Self::expr_contains_call(expr)
-                                || Self::static_new_args(expr).is_some())
+                                || Self::static_new_args(expr).is_some()
+                                || self
+                                    .class_prop_decl_type(cd, prop)
+                                    .is_some_and(|dt| self.is_member_wise_type(dt)))
                         {
                             inits.push((cd.name.clone(), prop.clone(), expr.clone()));
                         }
@@ -1857,7 +1860,7 @@ impl Simulator {
                     _ => (false, None),
                 };
                 if let Some(items) = assoc_items {
-                    self.assign_class_assoc_pattern(&spec_key, width, &items);
+                    self.assign_assoc_pattern_of_type(&spec_key, width, &items, elem_type);
                 } else if pattern && !is_assoc {
                     self.populate_queue_from_init(&spec_key, &init, elem_type);
                 } else {
@@ -1987,6 +1990,9 @@ impl Simulator {
                 .map(|p| p.value.to_value())
                 .unwrap_or_else(|| Value::zero(32));
             self.class_statics.insert(spec_key.clone(), seed);
+            if self.initialize_static_struct(&cname, &prop, &init) {
+                continue;
+            }
             self.class_context_stack.push(Some(cname.clone()));
             self.this_stack.push(None);
             let v = if let Some(args) = Self::static_new_args(&init) {

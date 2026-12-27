@@ -990,7 +990,7 @@ impl Simulator {
                 _ => (false, None),
             };
             if let Some(items) = assoc_items {
-                self.assign_class_assoc_pattern(&store, width, &items);
+                self.assign_assoc_pattern_of_type(&store, width, &items, elem_type);
             } else if pattern && !is_assoc {
                 self.populate_queue_from_init(&store, &init, elem_type);
             } else {
@@ -1099,6 +1099,9 @@ impl Simulator {
             // each specialization is first instantiated (see
             // `instantiate_class_with_type_args`).
             if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            if self.initialize_static_struct(&cn, &prop, &init) {
                 continue;
             }
             // A STATIC mailbox/semaphore with `= new()` (e.g. class
@@ -2583,6 +2586,9 @@ impl Simulator {
             // each specialization is first instantiated (see
             // `instantiate_class_with_type_args`).
             if self.class_is_parameterized(&cn) {
+                continue;
+            }
+            if self.initialize_static_struct(&cn, &prop, &init) {
                 continue;
             }
             // A STATIC mailbox/semaphore with `= new()` (e.g. class
