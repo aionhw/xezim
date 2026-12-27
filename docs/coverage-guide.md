@@ -247,6 +247,9 @@ axb : cross cp_a, cp_b {
 - **Automatic bins** (a coverpoint with no `bins`): one bin per value of the sampled
   expression's width, or `option.auto_bin_max` (default 64) equal ranges when there
   are more values than that. A 4-bit coverpoint has 16 bins; an `int` has 64.
+  An enum coverpoint instead has one bin per named constant, named
+  `auto[<constant>]`, however wide its base type is, and `option.auto_bin_max`
+  does not apply to it (§19.5.3).
   A coverpoint of a `real` expression has no automatic bins; its explicit bins
   match the sampled value numerically (`bins lo = {[0.0:1.5]};`) (§19.5).
 - **Array bins** `name[]`: one bin per value, named `name[<value>]`. `name[N]`: N bins

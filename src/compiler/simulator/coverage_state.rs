@@ -94,6 +94,10 @@ pub(super) struct CpShape {
     pub(super) bins: Vec<CgBin>,
     /// Automatic bins: (value space, values per bin, bin count).
     pub(super) auto: Option<(u64, u64, u64)>,
+    /// §19.5.3 automatic bins of an enum coverpoint: one bin per named
+    /// constant, matched by signed value against `bins` ranges (the
+    /// width-based `auto` shape does not apply, nor `auto_bin_max`).
+    pub(super) enum_auto: bool,
     /// Values removed by `ignore_bins` / `illegal_bins`.
     pub(super) excl: Vec<(i64, i64)>,
 }

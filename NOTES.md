@@ -29,6 +29,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- An enum coverpoint's automatic bins are one per named constant (§19.5.3):
+  sampling one of three values reports 33.33% (not 64 bins over the base
+  type's width), `option.auto_bin_max` no longer caps an enum coverpoint,
+  and a crossed enum variable's implicit coverpoint bins by cardinality too.
 - Static class queues, arrays and structs of unpacked structs keep the member
   values of their initializers, in plain and parameterized classes, and of
   patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).

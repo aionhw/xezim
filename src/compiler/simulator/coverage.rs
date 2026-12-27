@@ -795,7 +795,7 @@ impl Simulator {
         }
         let at_least = self.cg_at_least(def, &[], insts);
         for name in Self::cg_implicit_points(def) {
-            let (c, t) = Self::cg_implicit_point_counts(&name, insts, at_least);
+            let (c, t) = self.cg_implicit_point_counts(def, &name, insts, at_least);
             covered += c;
             total += t;
         }
@@ -1051,7 +1051,7 @@ impl Simulator {
         }
         let at_least = self.cg_at_least(def, &[], insts);
         for name in Self::cg_implicit_points(def) {
-            let (covered, total) = Self::cg_implicit_point_counts(&name, insts, at_least);
+            let (covered, total) = self.cg_implicit_point_counts(def, &name, insts, at_least);
             if total == 0 {
                 continue;
             }
@@ -1141,6 +1141,288 @@ impl Simulator {
         Some((v as u64 / group).min(nbins.saturating_sub(1)))
     }
 
+    /// The class an embedded covergroup belongs to (`Class::cg`), when
+    /// the covergroup was declared in a class body. The qualification
+    /// lives on the instance's covergroup name, not the declaration's.
+    fn cg_embedded_class(
+        def: &CovergroupDeclaration,
+        insts: &[&CovergroupInstance],
+    ) -> Option<String> {
+        insts
+            .first()
+            .map(|i| i.cg_name.as_str())
+            .into_iter()
+            .chain(std::iter::once(def.name.name.as_str()))
+            .find_map(|n| {
+                n.rsplit_once("::")
+                    .map(|(c, _)| c.to_string())
+                    .filter(|c| !c.is_empty() && !c.contains('.'))
+            })
+    }
+
+    /// The declared type of the plain name `name` where covergroup
+    /// `def` was declared: a constructor/sample formal, a property of
+    /// the embedding class, then a design variable.
+    fn cg_name_decl_type(
+        &self,
+        def: &CovergroupDeclaration,
+        name: &str,
+        insts: &[&CovergroupInstance],
+    ) -> Option<DataType> {
+        if let Some(port) = def
+            .ports
+            .iter()
+            .chain(&def.sample_ports)
+            .find(|p| p.name.name == name)
+        {
+            return Some(port.data_type.clone());
+        }
+        if let Some(class) = Self::cg_embedded_class(def, insts)
+            && let Some((dt, dims)) = self.class_property_decl_type(&class, name)
+            && dims.is_empty()
+        {
+            return Some(dt);
+        }
+        if let Some(dt) = self.module.var_decl_types.get(name) {
+            return Some(dt.clone());
+        }
+        for cg_name in insts
+            .first()
+            .map(|i| i.cg_name.as_str())
+            .into_iter()
+            .chain(std::iter::once(def.name.name.as_str()))
+        {
+            if !cg_name.contains("::")
+                && let Some((scope, _)) = cg_name.rsplit_once('.')
+                && let Some(dt) = self
+                    .module
+                    .var_decl_types
+                    .get(&format!("{scope}.{name}"))
+            {
+                return Some(dt.clone());
+            }
+        }
+        self.var_typedef_types
+            .get(name)
+            .map(|tn| Self::scoped_type_ref(tn))
+    }
+
+    /// The declared type of a coverpoint expression, for the shapes a
+    /// coverpoint commonly samples: a variable, a class property, a
+    /// cast, or a function call. `None` when the shape is not typed
+    /// here; such a point keeps the width-based automatic bins.
+    fn cg_expr_decl_type(
+        &self,
+        def: &CovergroupDeclaration,
+        e: &Expression,
+        insts: &[&CovergroupInstance],
+    ) -> Option<DataType> {
+        match &e.kind {
+            ExprKind::Paren(x) => self.cg_expr_decl_type(def, x, insts),
+            ExprKind::Ident(h) => {
+                if h.path.len() == 1 && h.path[0].selects.is_empty() {
+                    self.cg_name_decl_type(def, &h.path[0].name.name, insts)
+                } else if h.path.len() == 2 && h.path.iter().all(|s| s.selects.is_empty()) {
+                    let root = &h.path[0].name.name;
+                    let member = &h.path[1].name.name;
+                    if let Some(class) = self.class_of_var(root)
+                        && let Some((dt, dims)) =
+                            self.class_property_decl_type(&class, member)
+                        && dims.is_empty()
+                    {
+                        return Some(dt);
+                    }
+                    self.module
+                        .var_decl_types
+                        .get(&format!("{root}.{member}"))
+                        .cloned()
+                } else {
+                    None
+                }
+            }
+            ExprKind::MemberAccess(bx) => {
+                let class = match &bx.expr.kind {
+                    ExprKind::This => Self::cg_embedded_class(def, insts),
+                    ExprKind::Ident(h)
+                        if h.path.len() == 1 && h.path[0].selects.is_empty() =>
+                    {
+                        self.class_of_var(&h.path[0].name.name)
+                    }
+                    _ => None,
+                }?;
+                let (dt, dims) = self.class_property_decl_type(&class, &bx.member.name)?;
+                dims.is_empty().then_some(dt)
+            }
+            ExprKind::Call(bx) => {
+                let ExprKind::Ident(h) = &bx.func.kind else {
+                    return None;
+                };
+                if h.path.len() != 1 || !h.path[0].selects.is_empty() {
+                    return None;
+                }
+                self.module
+                    .functions
+                    .get(&h.path[0].name.name)
+                    .map(|fd| fd.return_type.clone())
+            }
+            ExprKind::SystemCall(bx) => match bx.name.as_str() {
+                "$__xz_type_cast" => match bx.args.first().map(|a| &a.kind) {
+                    Some(ExprKind::TypeLiteral(dt)) => Some((**dt).clone()),
+                    _ => None,
+                },
+                "$__xz_named_cast" => bx
+                    .args
+                    .first()
+                    .and_then(|a| self.named_cast_key(a))
+                    .map(|k| Self::scoped_type_ref(&k)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// §19.5.3: the named constants `(name, signed value)` of the enum
+    /// type `dt` denotes, following typedef aliases. An enum
+    /// coverpoint's automatic bins are one per constant — the base
+    /// width and `option.auto_bin_max` do not enter into it. `None`
+    /// for any other type, including a packed array of an enum.
+    fn cg_enum_members_of_dt(
+        &self,
+        def: &CovergroupDeclaration,
+        dt: &DataType,
+        insts: &[&CovergroupInstance],
+    ) -> Option<Vec<(String, i64)>> {
+        let sign_extend = |raw: Vec<(String, u64)>, width: u32, signed: bool| {
+            raw.into_iter()
+                .map(|(n, v)| {
+                    let v = if signed && width > 0 && width < 64 && (v >> (width - 1)) & 1 == 1 {
+                        (v | !((1u64 << width) - 1)) as i64
+                    } else {
+                        v as i64
+                    };
+                    (n, v)
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut cur = dt.clone();
+        let mut named: Option<Vec<(String, u64)>> = None;
+        for _ in 0..16 {
+            match &cur {
+                DataType::Enum(et) => {
+                    if !et.dimensions.is_empty() {
+                        return None;
+                    }
+                    let width = super::elaborate::resolve_type_width(
+                        &cur,
+                        Some(&self.module.parameters),
+                        Some(&self.module.typedefs),
+                    )
+                    .max(1);
+                    let signed = super::elaborate::is_type_signed_resolved(
+                        &cur,
+                        &self.module.typedef_types,
+                    );
+                    let members = match named {
+                        Some(raw) => sign_extend(raw, width, signed),
+                        None => super::elaborate::enum_members_values(
+                            et,
+                            width,
+                            signed,
+                            &self.module.parameters,
+                        )
+                        .into_iter()
+                        .filter_map(|(n, _, v)| v.to_i64().map(|i| (n, i)))
+                        .collect(),
+                    };
+                    return (!members.is_empty()).then_some(members);
+                }
+                DataType::TypeReference {
+                    name, dimensions, ..
+                } => {
+                    if !dimensions.is_empty() {
+                        return None;
+                    }
+                    if named.is_none() {
+                        let key = if name.has_scope() {
+                            name.qualified()
+                        } else {
+                            name.name.name.clone()
+                        };
+                        named = self.module.enum_members.get(&key).cloned();
+                    }
+                    let next = if name.has_scope() {
+                        super::elaborate::lookup_scoped_type(
+                            name,
+                            &self.module.typedef_types,
+                        )
+                        .cloned()
+                    } else {
+                        Self::cg_embedded_class(def, insts)
+                            .and_then(|c| {
+                                self.class_local_typedef(&c, &name.name.name).cloned()
+                            })
+                            .or_else(|| self.lookup_typedef_target(&name.name.name))
+                    };
+                    match next {
+                        Some(n) => cur = n,
+                        None => break,
+                    }
+                }
+                _ => return None,
+            }
+        }
+        // The declaration itself is out of reach (a class-scoped
+        // typedef): the elaborated member table still names the
+        // constants, and a member constant carries the base type.
+        let raw = named.filter(|m| !m.is_empty())?;
+        let first = self.module.parameters.get(&raw[0].0);
+        let width = first.map_or(32, |v| v.width).max(1);
+        let signed = first.is_some_and(|v| v.is_signed);
+        Some(sign_extend(raw, width, signed))
+    }
+
+    /// §19.5.3 enum constants of a coverpoint expression, when the
+    /// expression is enum-typed.
+    fn cg_enum_members(
+        &self,
+        def: &CovergroupDeclaration,
+        e: &Expression,
+        insts: &[&CovergroupInstance],
+    ) -> Option<Vec<(String, i64)>> {
+        let dt = self.cg_expr_decl_type(def, e, insts)?;
+        self.cg_enum_members_of_dt(def, &dt, insts)
+    }
+
+    /// §19.5.3/§19.6 enum constants of a crossed variable with no
+    /// coverpoint of its own, when the variable is enum-typed.
+    fn cg_enum_members_named(
+        &self,
+        def: &CovergroupDeclaration,
+        name: &str,
+        insts: &[&CovergroupInstance],
+    ) -> Option<Vec<(String, i64)>> {
+        let dt = self.cg_name_decl_type(def, name, insts)?;
+        self.cg_enum_members_of_dt(def, &dt, insts)
+    }
+
+    /// One automatic bin per enum constant (§19.5.3), named
+    /// `auto[<constant>]`, less any constant an `ignore_bins` or
+    /// `illegal_bins` value excludes.
+    fn cg_enum_auto_bins(
+        members: Vec<(String, i64)>,
+        excl: &[(i64, i64)],
+    ) -> Vec<CgBin> {
+        members
+            .into_iter()
+            .filter(|(_, v)| !Self::cg_in_ranges(*v, excl))
+            .map(|(n, v)| CgBin {
+                key: None,
+                name: format!("auto[{n}]"),
+                ranges: vec![(v, v)],
+            })
+            .collect()
+    }
+
     /// Width of the values sampled for `name`, else `hint`, else 1.
     pub(super) fn cg_sampled_width(
         name: &str,
@@ -1158,11 +1440,33 @@ impl Simulator {
     }
 
     /// Covered and total automatic bins of an implicit coverpoint (§19.6).
+    /// An enum variable's bins are its named constants (§19.5.3).
     pub(super) fn cg_implicit_point_counts(
+        &self,
+        def: &CovergroupDeclaration,
         name: &str,
         insts: &[&CovergroupInstance],
         at_least: u64,
     ) -> (u64, u64) {
+        if let Some(members) = self.cg_enum_members_named(def, name, insts) {
+            let mut hits = vec![0u64; members.len()];
+            for i in insts {
+                for (v, &c) in i.point_hits.get(name).into_iter().flatten() {
+                    if v.has_xz() {
+                        continue;
+                    }
+                    if let Some(sv) = v.to_i64() {
+                        for (k, (_, mv)) in members.iter().enumerate() {
+                            if sv == *mv {
+                                hits[k] += c;
+                            }
+                        }
+                    }
+                }
+            }
+            let covered = hits.iter().filter(|&&c| c >= at_least).count() as u64;
+            return (covered, members.len() as u64);
+        }
         let shape = Self::cg_auto_shape(Self::cg_sampled_width(name, insts, None), 64);
         let mut hits: HashMap<u64, u64> = HashMap::default();
         for i in insts {
@@ -1196,7 +1500,7 @@ impl Simulator {
             Some(item) => self.cg_item_counts(def, item, insts),
             None if Self::cg_implicit_points(def).iter().any(|n| n == item_name) => {
                 let at_least = self.cg_at_least(def, &[], insts);
-                let (c, t) = Self::cg_implicit_point_counts(item_name, insts, at_least);
+                let (c, t) = self.cg_implicit_point_counts(def, item_name, insts, at_least);
                 Some((c, t, 1.0))
             }
             None => None,
@@ -1439,6 +1743,7 @@ impl Simulator {
             return CpShape {
                 bins,
                 auto: None,
+                enum_auto: false,
                 excl,
             };
         }
@@ -1449,6 +1754,17 @@ impl Simulator {
             .filter(|b| matches!(b.kind, crate::ast::decl::CoverBinKind::Bins))
             .collect();
         if explicit.is_empty() {
+            // §19.5.3: an enum coverpoint's automatic bins are one per
+            // named constant; the base width and `option.auto_bin_max`
+            // apply only to any other integral coverpoint.
+            if let Some(members) = self.cg_enum_members(def, &cp.expr, insts) {
+                return CpShape {
+                    bins: Self::cg_enum_auto_bins(members, &excl),
+                    auto: None,
+                    enum_auto: true,
+                    excl,
+                };
+            }
             let auto_bin_max = self
                 .cg_inst_option_i64(def, &cp.options, "auto_bin_max", insts, ctor)
                 .filter(|&n| n > 0)
@@ -1493,6 +1809,7 @@ impl Simulator {
             return CpShape {
                 bins,
                 auto: Some((space, group, nbins)),
+                enum_auto: false,
                 excl,
             };
         }
@@ -1582,6 +1899,7 @@ impl Simulator {
         CpShape {
             bins,
             auto: None,
+            enum_auto: false,
             excl,
         }
     }
@@ -1594,6 +1912,29 @@ impl Simulator {
         insts: &[&CovergroupInstance],
     ) -> Vec<u64> {
         let mut hits = vec![0u64; shape.bins.len()];
+        if shape.enum_auto {
+            // §19.5.3: a sampled value hits the bin of its named
+            // constant, by signed value; any other value hits none.
+            for i in insts {
+                for (v, &c) in i.point_hits.get(cp_name).into_iter().flatten() {
+                    if v.has_xz() {
+                        continue;
+                    }
+                    let Some(sv) = v.to_i64() else {
+                        continue;
+                    };
+                    if Self::cg_in_ranges(sv, &shape.excl) {
+                        continue;
+                    }
+                    for (k, b) in shape.bins.iter().enumerate() {
+                        if Self::cg_in_ranges(sv, &b.ranges) {
+                            hits[k] += c;
+                        }
+                    }
+                }
+            }
+            return hits;
+        }
         match shape.auto {
             Some(auto) => {
                 let index: HashMap<i64, usize> = shape
@@ -1673,6 +2014,17 @@ impl Simulator {
                 shape: self.cg_point_shape(def, cp, insts, width_hint),
                 real: cp.is_real || insts.first().is_some_and(|i| i.real_points.contains(name)),
             },
+            // §19.6/§19.5.3: a crossed enum variable's implicit
+            // coverpoint bins are its named constants.
+            None if let Some(members) = self.cg_enum_members_named(def, name, insts) => CrossAxis {
+                real: false,
+                shape: CpShape {
+                    bins: Self::cg_enum_auto_bins(members, &[]),
+                    auto: None,
+                    enum_auto: true,
+                    excl: Vec::new(),
+                },
+            },
             None => {
                 let (space, group, nbins) =
                     Self::cg_auto_shape(Self::cg_sampled_width(name, insts, width_hint), 64);
@@ -1696,6 +2048,7 @@ impl Simulator {
                     shape: CpShape {
                         bins,
                         auto: Some((space, group, nbins)),
+                        enum_auto: false,
                         excl: Vec::new(),
                     },
                 }
@@ -2460,6 +2813,9 @@ impl Simulator {
         for (k, v) in t.iter().enumerate() {
             let value = if v.is_real {
                 Self::cg_real_key(v.to_f64())
+            } else if axes[k].shape.enum_auto {
+                // §19.5.3 enum bins match by signed constant value.
+                v.to_i64()
             } else {
                 v.to_u64().map(|i| i as i64)
             };
