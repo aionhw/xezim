@@ -5197,7 +5197,7 @@ pub fn lower_two_state(
             Insn::StrOp(..) => return None,
             Insn::BlockingAssignString(..) => return None,
             // 1-bit results. CaseEq/CaseNeq equal Eq/Neq on X-free values.
-            Insn::CasezEq(d, a, b) => {
+            Insn::CasezEq(d, a, b) | Insn::CasexEq(d, a, b) => {
                 has_wild_case = true;
                 let sw = narrow_reg!(rw, *a, "wide operand (casez)");
                 let Some(pw) = rw[*b as usize] else {
@@ -5214,48 +5214,44 @@ pub fn lower_two_state(
                 } else {
                     gate!("casez pattern not const");
                 };
-                let m = ts_mask(sw.max(pw));
-                // Z (val=1,xz=1) is the wildcard for casez; casex also
-                // treats X (val=0,xz=1) as one. A literal X in a casez
-                // pattern never equals a clean selector bit.
-                let wild = if casex { px } else { px & pv };
-                let (d, a) = (*d as u16, *a as u16);
-                def!(rw, d, 1);
-                if !casex && (px & !pv) != 0 {
-                    rc[d as usize] = Some(0);
-                    out.push(TsInsn::Const { d, v: 0 });
-                } else {
-                    let mask = m & !wild;
-                    out.push(TsInsn::MaskEq {
-                        d,
-                        s: a,
-                        mask,
-                        v: pv & mask,
+                let w = sw.max(pw);
+                let m = ts_mask(w);
+                // §12.5 sizes selector and label to the wider of them; §11.8.2
+                // sign-extends a signed operand to that width. The masked
+                // compare below reads the selector register raw, so a signed
+                // selector narrower than the label must be sign-extended into a
+                // scratch register first; an unsigned selector keeps its
+                // zero-extension (§11.8.1).
+                let mut sel = *a as u16;
+                if sw < w && mn!(*a) {
+                    scratch_used = true;
+                    let ext = s0;
+                    let sh = (64 - sw) as u64;
+                    out.push(TsInsn::Const { d: ext, v: sh });
+                    out.push(TsInsn::Shl {
+                        d: s1,
+                        a: sel,
+                        b: ext,
+                        w: 64,
+                        mask: u64::MAX,
                     });
+                    out.push(TsInsn::AShr {
+                        d: ext,
+                        s: s1,
+                        amt: ext,
+                        w: 64,
+                    });
+                    out.push(TsInsn::Mask {
+                        d: ext,
+                        mask: ts_mask(w),
+                    });
+                    sel = ext;
                 }
-            }, Insn::CasexEq(d, a, b) => {
-                has_wild_case = true;
-                let sw = narrow_reg!(rw, *a, "wide operand (casez)");
-                let Some(pw) = rw[*b as usize] else {
-                    gate!("casez pattern width unknown");
-                };
-                if pw > 64 {
-                    gate!("wide operand (casez)");
-                }
-                let casex = matches!(insn, Insn::CasexEq(..));
-                let (pv, px) = if let Some((v, x)) = xc[*b as usize] {
-                    (v, x)
-                } else if let Some(v) = rc[*b as usize] {
-                    (v, 0u64)
-                } else {
-                    gate!("casez pattern not const");
-                };
-                let m = ts_mask(sw.max(pw));
                 // Z (val=1,xz=1) is the wildcard for casez; casex also
                 // treats X (val=0,xz=1) as one. A literal X in a casez
                 // pattern never equals a clean selector bit.
                 let wild = if casex { px } else { px & pv };
-                let (d, a) = (*d as u16, *a as u16);
+                let d = *d as u16;
                 def!(rw, d, 1);
                 if !casex && (px & !pv) != 0 {
                     rc[d as usize] = Some(0);
@@ -5264,7 +5260,7 @@ pub fn lower_two_state(
                     let mask = m & !wild;
                     out.push(TsInsn::MaskEq {
                         d,
-                        s: a,
+                        s: sel,
                         mask,
                         v: pv & mask,
                     });

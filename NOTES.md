@@ -50,6 +50,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Compiled class methods preserve the handle width in conditional assignments
   and queue pops. A module task takes precedence over a package function
   of the same name, including with wildcard imports (§23.9, §26.3).
+- A signed `casez`/`casex` selector narrower than its label sign-extends to
+  the label width on the two-state executor, so a negative selector matches
+  the wider label as required (§12.5, §11.8.2).
 - Array query functions report the declared packed dimensions of queue,
   dynamic and associative array elements, and the declared range of string
   array properties (§20.7).
