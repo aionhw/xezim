@@ -52,6 +52,10 @@ type is an untagged union stream each element as its FIRST member only
 assoc-array union element's member write `ua[k].m = v` persists (an
 untagged UNPACKED union is now a member-spread agg element; packed
 unions stay scalar-like) (§11.4.14.1, §7.10).
+- A member of a TAGGED union can now be written with dot notation when it
+  is the current tag (`t.Byte = 8'h3C` replaces that member's payload in
+  place, tag bits unchanged); writing a member whose tag is not active is
+  a run-time error rather than a compile-time rejection (§7.3.2/§11.9).
 
 - Queue element assignments append unpacked structs at the current size.
   Copied queue arguments retain their bounds and interface queues passed by
