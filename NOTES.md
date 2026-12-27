@@ -8,6 +8,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 ### Unreleased
 
+- Deferred static array writes retain the class specialization that scheduled
+  them. Class methods can share names with collection methods. Clocked blocks
+  report output once when a later read encounters an unknown value.
+- Enum initializers use the base type’s width. Class and package declarations
+  reject out-of-range enum values.
+- Conditional module paths preserve operand widths. Runtime SDF annotations
+  apply to vector drivers and individual bits use the delay of their own edge.
+
 - Packed member selects preserve their declared dimensions through array
   elements, hierarchical paths and reference arguments. Dynamic reads of
   nested packed fields can run in bytecode. Delayed bit assignments skip
