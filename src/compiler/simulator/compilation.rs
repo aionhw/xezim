@@ -685,9 +685,13 @@ impl Simulator {
                     cd.queue_property_names.contains(name),
                     cd.prop_coll_shapes.get(name).cloned(),
                     cd.array_prop_decl_dims.get(name).cloned(),
-                    is_assoc
-                        .then(|| self.class_prop_elem_type(cd, name).cloned())
-                        .flatten(),
+                    (*is_assoc
+                        || cd
+                            .prop_coll_shapes
+                            .get(name)
+                            .is_some_and(|s| s.dims.len() >= 2))
+                    .then(|| self.class_prop_elem_type(cd, name).cloned())
+                    .flatten(),
                     cd.queue_property_bounds.get(name).and_then(|bound| {
                         super::elaborate::const_eval_i64_with_params(
                             bound,
@@ -756,6 +760,11 @@ impl Simulator {
         for (name, is_assoc, width, is_str, is_queue, shape, declared_dims, elem_type, capacity) in
             static_cols
         {
+            // A variable outside the class keeps its own shape.
+            let outer_variable = self.module.var_decl_types.get(&name).is_some()
+                || self.module.queue_vars.contains(&name)
+                || self.module.dynamic_arrays.contains(&name)
+                || self.has_array_entry(&name);
             if is_queue {
                 class_metadata!(self.module.queue_vars, insert(name.clone()));
                 if let Some(capacity) = capacity {
@@ -778,6 +787,18 @@ impl Simulator {
             } else {
                 class_metadata!(self.module.dynamic_arrays, insert(name.clone()));
                 class_metadata!(self.module.arrays, entry(name.clone())).or_insert((0, 63, width));
+                // §7.4.5, §8.9: so do rows that are collections themselves
+                // (`static int q[$][$]`).
+                if let Some(shape) = &shape
+                    && shape.dims.len() >= 2
+                    && !outer_variable
+                {
+                    class_metadata!(self.module.coll_shapes, entry(name.clone()))
+                        .or_insert_with(|| shape.clone());
+                    if let Some(dt) = elem_type {
+                        self.module.var_decl_types.entry(name.clone()).or_insert(dt);
+                    }
+                }
                 if let Some(shape) = shape
                     && let Some((_, tail)) = shape.dims.split_first()
                     && let Some(mut dims) = tail

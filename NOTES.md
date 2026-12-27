@@ -41,6 +41,11 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   retain their integral key types (§8.25, §20.6.1).
 - Deleted queue and dynamic array elements return their struct members'
   type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
+- Static class collections of arrays (`static int q[$][$]`) keep every row
+  and its elements, from initializers, patterns, pushes and `new[]`. `%p` of
+  a static collection named bare in a method prints it instead of `null`.
+  Copying one member collection of arrays to another copies the rows
+  (§7.4.5, §7.6, §8.9).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.

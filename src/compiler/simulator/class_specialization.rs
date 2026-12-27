@@ -4138,6 +4138,49 @@ impl Simulator {
         self.static_method_coll_key_slow(name)
     }
 
+    /// §8.9: the static collection a method names bare as `name`: the class
+    /// whose method runs and the collection's store. `None` when `name` is
+    /// anything else there, such as a local or an object's own member.
+    pub(super) fn bare_static_coll(&self, name: &str) -> Option<(String, String)> {
+        let key = self.instance_assoc_member(name)?;
+        if key.as_bytes().first().is_none_or(u8::is_ascii_digit) {
+            return None;
+        }
+        let object = self.this_stack.last().copied().flatten();
+        let class = match object.and_then(|h| self.heap.get(h)?.as_ref()) {
+            Some(inst) => inst.class_name.to_string(),
+            None => self.class_context_stack.last().cloned().flatten()?,
+        };
+        self.collection_is_static_in(&class, name)
+            .then_some((class, key))
+    }
+
+    /// The declared type of the elements in the rows of the static collection
+    /// of arrays `member` of `class`'s chain, stored at `key`, with the type
+    /// parameters of the running specialization bound (§8.25).
+    pub(super) fn static_row_elem_type(
+        &self,
+        class: &str,
+        member: &str,
+        key: &str,
+    ) -> Option<DataType> {
+        if !self.names_coll_of_rows(key) {
+            return None;
+        }
+        let mut cur = Some(class);
+        while let Some(cd) = cur.and_then(|c| self.module.classes.get(c)) {
+            if cd.static_collections.iter().any(|(n, ..)| n == member) {
+                let dt = self.class_prop_elem_type(cd, member)?;
+                return Some(
+                    self.bind_type_params_in(dt, &|n| self.resolve_type_param_binding(n))
+                        .unwrap_or_else(|| dt.clone()),
+                );
+            }
+            cur = cd.extends.as_deref();
+        }
+        None
+    }
+
     #[cold]
     #[inline(never)]
     pub(super) fn static_method_coll_key_slow(&self, name: &str) -> Option<String> {

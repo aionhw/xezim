@@ -4793,6 +4793,13 @@ impl Simulator {
                     && (self.has_dynamic_array(&dst)
                         || self.sig_contains_key(&format!("{}.size", dst)))
                 {
+                    // §7.4.5, §7.6: elements that are arrays are copied with
+                    // their own sizes and elements.
+                    if self.names_coll_of_rows(&src) {
+                        self.copy_dyn_tree(&dst, &src);
+                        self.settle_after_proc_write();
+                        return;
+                    }
                     let sz = self.get_queue_size(&src);
                     // Clear stale dst elements beyond the new size.
                     let old_sz = self.get_queue_size(&dst);
