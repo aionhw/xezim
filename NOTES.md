@@ -29,6 +29,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Static class queues, arrays and structs of unpacked structs keep the member
+  values of their initializers, in plain and parameterized classes, and of
+  patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).
+- A single-bit write to a packed element of an unpacked struct member persists through fixed-array, queue and associative-array struct elements; part-select and indexed-part-select paths keep their existing handling (§7.4.5, §11.5.1).
 - Native coverage databases preserve branch, condition, expression and FSM
   transition counts. Full loads validate the counter layout before changing
   live counts and accept older files without these groups.
@@ -40,8 +44,31 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.
+- An assignment pattern that reads its own queue, dynamic or associative
+  array (`q = '{q[1], q[0]}`) keeps the members of struct elements and the
+  contents of array elements (§10.4.1, §10.9.1). A pattern item selected by
+  `$` or by a method call (`q[$]`, `q[q.size() - 1]`) copies its struct.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
+- The first name of a hierarchical name (`b.y`) that a module does not
+  declare is searched upward from the instance only (§23.8), in processes,
+  continuous assignments, functions and tasks. A scope that only an
+  instance below a sibling has is now an elaboration error. It was read
+  from that instance, and when several instances had one, from one of them.
+- Bit-stream casts pack and unpack dynamically sized members member by
+  member: the first queue or dynamic-array member of the destination
+  struct takes the bits the fixed members leave, and a cast from a
+  class handle or an associative array packs its members or entries
+  (§6.24.3, §11.4.14).
+- Attached subroutine calls run for every sequence match ending at a
+  property's earliest matching tick, including both `or` operands ending
+  together and every earliest-tick `first_match` match (§16.9.7, §16.9.8,
+  §16.11).
+- Sequence methods `triggered` and `matched` now report the end point of
+  unclocked and argument-carrying sequence instances, formal-argument
+  sequences and procedural readings, with local variables flowing out of
+  the application (§16.9.11, §16.10, §16.13.5, §16.13.6). Checkpoints
+  from older builds must be regenerated.
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).
@@ -60,6 +87,18 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Compiled class methods preserve the handle width in conditional assignments
   and queue pops. A module task takes precedence over a package function
   of the same name, including with wildcard imports (§23.9, §26.3).
+- Writing an unpacked-array member's element through a new associative-array
+  key allocates the struct row first, so `num()`, `exists()` and the member
+  read observe the entry (§7.8.6).
+- A descending fixed array found by name and one found by scope iteration use
+  the same lowest-index storage element, so `vpi_compare_objects` recognizes
+  them as the same array (§38.3).
+- Plain and `priority` `case ... matches` execute the first passing
+  alternative without evaluating later guards; `unique` cases still scan all
+  alternatives to report overlap (§12.6.1).
+- A signed `casez`/`casex` selector narrower than its label sign-extends to
+  the label width on the two-state executor, so a negative selector matches
+  the wider label as required (§12.5, §11.8.2).
 - Array query functions report the declared packed dimensions of queue,
   dynamic and associative array elements, and the declared range of string
   array properties (§20.7).
