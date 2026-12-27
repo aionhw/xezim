@@ -32,6 +32,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   Cyclic supply handle references now produce a diagnostic.
 - A wide numeric index and its equivalent integer select the same element
   of a fixed-size class array in both interpreted and compiled methods (§7.4.6).
+- Attached subroutine calls run for every sequence match ending at a
+  property's earliest matching tick, including both `or` operands ending
+  together and every earliest-tick `first_match` match (§16.9.7, §16.9.8,
+  §16.11).
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).

@@ -1994,7 +1994,10 @@ impl Simulator {
     /// Advance a sequence automaton by one clock tick (the first call is the
     /// start tick). Returns the local variables of each thread that matched
     /// at this tick (none: no match), and whether the run is still alive.
-    /// With `first_match` the run stops at its first match.
+    /// With `first_match` the run stops after the tick of its first match:
+    /// every match ending at that tick is still explored (§16.9.8), so the
+    /// match items attached to each of them run (§16.11), but no thread is
+    /// carried into a later tick.
     pub(super) fn sva_run_advance(
         &mut self,
         nfa: &SvaNfa,
@@ -2089,23 +2092,18 @@ impl Simulator {
             if pc == nfa.accept && empty {
                 empty_hits.push(env.clone());
             }
-            if pc == nfa.accept && !empty {
-                if first_match && !matched.is_empty() {
-                    continue;
-                }
-                if !matched.contains(&env) {
-                    matched.push(env.clone());
-                }
-                if first_match {
-                    // An empty path still to be followed may reach the
-                    // accept state too, and an empty match ends first
-                    // (§16.9.8).
-                    if work.iter().any(|(_, _, e)| *e) {
-                        continue;
-                    }
-                    break;
-                }
+            if pc == nfa.accept && !empty && !matched.contains(&env) {
+                matched.push(env.clone());
             }
+            // §16.9.7 / §16.9.8 / §16.11: a `first_match` run (a sequence
+            // used as a property, §16.12.2, or an explicit `first_match`)
+            // is decided by its earliest ending tick, but every match
+            // ending at that tick counts: the union of `or` operands can
+            // hold two matches at one tick, each with its own attached
+            // subroutine calls, and all of them execute. So the rest of
+            // this tick's paths are explored even after a match; the run
+            // is then terminated below instead of carrying threads into a
+            // later tick, whose matches `first_match` discards.
             for ei in 0..nfa.states[pc].len() {
                 match &nfa.states[pc][ei] {
                     SvaEdge::Eps(t) => work.push((*t, env.clone(), empty)),
