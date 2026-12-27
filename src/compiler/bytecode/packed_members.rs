@@ -1710,9 +1710,29 @@ impl<'a> BytecodeCompiler<'a> {
         (count > 0 && total % count == 0).then(|| total / count)
     }
 
-    /// §7.4.1: whether `expr` (an index chain on a plain packed variable)
-    /// selects an element whose type is a named signed type — see
-    /// `signed_named_packed_elem_depth`.
+    /// Number of unpacked dimensions selected before the packed element
+    /// chain begins. Those indices must be subtracted from the total index
+    /// count when comparing against the named packed element's typedef depth.
+    fn unpacked_array_dimensions(&self, h: &HierarchicalIdentifier) -> usize {
+        let raw = Self::hier_raw_name(h);
+        if let Some(nd) = self.arrays_nd.and_then(|m| m.get(&raw)) {
+            return nd.0.len();
+        }
+        if let Some(dims) = self.unpacked_decl_dims.and_then(|m| m.get(&raw)) {
+            return dims.len();
+        }
+        if self.arrays_2d.and_then(|m| m.get(&raw)).is_some() {
+            return 2;
+        }
+        if self.lookup_array_name(h).is_some() {
+            return 1;
+        }
+        0
+    }
+
+    /// §7.4.1: whether `expr` (an index chain on a packed variable, or an
+    /// unpacked array of packed variables) selects an element whose type is a
+    /// named signed type — see `signed_named_packed_elem_depth`.
     pub(super) fn packed_named_select_signed(&mut self, expr: &Expression) -> bool {
         let (Some(decls), Some(types)) = (self.var_decl_types, self.typedef_types) else {
             return false;
@@ -1746,17 +1766,17 @@ impl<'a> BytecodeCompiler<'a> {
         let ExprKind::Ident(h) = &root.kind else {
             return false;
         };
+        let raw = Self::hier_raw_name(h);
         if h.root.is_some()
             || h.path.iter().any(|s| !s.selects.is_empty())
             || self.local_var_reg_of(h).is_some()
-            || self.lookup_array_name(h).is_some()
-            || self.is_multi_dim_array(h)
+            || self.assoc_arrays.and_then(|m| m.get(&raw)).copied().unwrap_or(false)
         {
             return false;
         }
-        let raw = Self::hier_raw_name(h);
+        let packed_selects = selects.saturating_sub(self.unpacked_array_dimensions(h));
         if let Some(&depth) = self.named_elem_depth.get(&raw) {
-            return depth == Some(selects);
+            return depth == Some(packed_selects);
         }
         let scoped = self
             .scope_hint
@@ -1768,7 +1788,7 @@ impl<'a> BytecodeCompiler<'a> {
             .or_else(|| declared_type_of(&raw, decls, types))
             .and_then(|dt| signed_named_packed_elem_depth(dt, types));
         self.named_elem_depth.insert(raw, depth);
-        depth == Some(selects)
+        depth == Some(packed_selects)
     }
 
     /// §6.11.2, §7.2.1: whether a static member-path store (`member` of
