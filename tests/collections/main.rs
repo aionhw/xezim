@@ -171,6 +171,7 @@ mod enum_locator_p_782;
 mod assoc_store_context_width;
 mod locator_result_methods;
 
+mod last_index_of_member_row;
 mod nested_row_locators;
 
 mod string_key_order;
