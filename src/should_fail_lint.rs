@@ -278,6 +278,51 @@ pub fn lint_should_fail(defs: &[&SourceDefinition], elab: &ElaboratedModule) -> 
                         PackageItem::Task(t) if t.name.scopes.is_empty() => {
                             check_this_in_stmts(&p.name.name, &t.items, &mut errs);
                         }
+                        PackageItem::Let(ld) => {
+                            let pkg_tds: HashMap<&str, &DataType> = p
+                                .items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    PackageItem::Typedef(td) => {
+                                        Some((td.name.name.as_str(), &td.data_type))
+                                    }
+                                    _ => None,
+                                })
+                                .collect();
+                            let pkg_vars: HashMap<&str, (&DataType, usize)> = p
+                                .items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    PackageItem::Data(d) => Some(
+                                        d.declarators
+                                            .iter()
+                                            .map(|v| (v.name.name.as_str(), (&d.data_type, v.dimensions.len())))
+                                            .collect::<Vec<_>>(),
+                                    ),
+                                    _ => None,
+                                })
+                                .flatten()
+                                .collect();
+                            let pkg_lets: HashMap<&str, &xezim_core::ast::decl::LetDeclaration> = p
+                                .items
+                                .iter()
+                                .filter_map(|item| match item {
+                                    PackageItem::Let(l) => Some((l.name.name.as_str(), l.as_ref())),
+                                    _ => None,
+                                })
+                                .collect();
+                            check_let_decl_legality(
+                                ld,
+                                &p.name.name,
+                                &pkg_tds,
+                                &unit_typedefs,
+                                &pkg_vars,
+                                &pkg_classes,
+                                &pkg_lets,
+                                elab,
+                                &mut errs,
+                            );
+                        }
                         _ => {}
                     }
                 }
@@ -391,6 +436,7 @@ fn check_unit<'a>(
     check_imported_hier_refs(modules_by_name, u.items, pkg_decls, errs);
     let classes = visible_classes(global, u.items);
     check_tagged_legality(u.name, u.items, unit_typedefs, &classes, elab, errs);
+    check_let_legality(u.name, u.ports, u.items, unit_typedefs, &classes, elab, errs);
     check_inherited_local_access(&classes, u.items, errs);
     check_udp_instance_delays(udp_names, u.items, errs);
     check_member_access_roots(u.items, errs);
@@ -5675,6 +5721,1373 @@ fn check_tagged_legality<'a>(
                     t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
                 }
                 check_stmt_list(&task.items, &mut t_tds, &mut t_vars, ctx, errs);
+            }
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// §11.12 — `let` declaration and call-site legality checks
+// ---------------------------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum LetValCat<'b> {
+    Void,
+    Integral,
+    Real,
+    String,
+    Chandle,
+    Event,
+    Null,
+    Class(&'b str),
+    UnpackedAggregate,
+    Other,
+}
+
+fn let_peel_parens(mut e: &Expression) -> &Expression {
+    while let ExprKind::Paren(inner) = &e.kind {
+        e = inner;
+    }
+    e
+}
+
+fn let_resolve_typedef<'b>(
+    mut dt: &'b DataType,
+    local_tds: &HashMap<&str, &'b DataType>,
+    unit_tds: &HashMap<&'b str, &'b DataType>,
+    elab: &'b ElaboratedModule,
+) -> &'b DataType {
+    for _ in 0..16 {
+        let DataType::TypeReference {
+            name, dimensions, ..
+        } = dt
+        else {
+            break;
+        };
+        if !dimensions.is_empty() {
+            break;
+        }
+        let next = if name.scopes.is_empty() {
+            local_tds
+                .get(name.name.name.as_str())
+                .copied()
+                .or_else(|| unit_tds.get(name.name.name.as_str()).copied())
+                .or_else(|| elab.typedef_types.get(&name.name.name))
+        } else {
+            elab.typedef_types.get(&name.qualified())
+        };
+        match next {
+            Some(t) => dt = t,
+            None => break,
+        }
+    }
+    dt
+}
+
+fn let_type_category<'b>(
+    dt: &'b DataType,
+    local_tds: &HashMap<&str, &'b DataType>,
+    unit_tds: &HashMap<&'b str, &'b DataType>,
+    classes: &HashMap<&'b str, &'b ClassDeclaration>,
+    elab: &'b ElaboratedModule,
+) -> LetValCat<'b> {
+    let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
+    match resolved {
+        DataType::Void(_) => LetValCat::Void,
+        DataType::IntegerVector { .. }
+        | DataType::IntegerAtom { .. }
+        | DataType::Implicit { .. }
+        | DataType::Enum(_) => LetValCat::Integral,
+        DataType::Real { .. } => LetValCat::Real,
+        DataType::Simple { kind, .. } => match kind {
+            SimpleType::String => LetValCat::String,
+            SimpleType::Chandle => LetValCat::Chandle,
+            SimpleType::Event => LetValCat::Event,
+        },
+        DataType::Struct(su) => {
+            if su.packed {
+                LetValCat::Integral
+            } else {
+                LetValCat::UnpackedAggregate
+            }
+        }
+        DataType::TypeReference {
+            name, dimensions, ..
+        } if dimensions.is_empty() && name.scopes.is_empty() => {
+            let cname = name.name.name.as_str();
+            if classes.contains_key(cname) {
+                LetValCat::Class(cname)
+            } else {
+                LetValCat::Other
+            }
+        }
+        _ => LetValCat::Other,
+    }
+}
+
+fn let_expr_category<'b>(
+    e: &'b Expression,
+    local_tds: &HashMap<&str, &'b DataType>,
+    unit_tds: &HashMap<&'b str, &'b DataType>,
+    var_types: &HashMap<&str, (&'b DataType, usize)>,
+    classes: &HashMap<&'b str, &'b ClassDeclaration>,
+    elab: &'b ElaboratedModule,
+) -> Option<LetValCat<'b>> {
+    let e = let_peel_parens(e);
+    match &e.kind {
+        ExprKind::Number(_) => Some(LetValCat::Integral),
+        ExprKind::StringLiteral(_) => Some(LetValCat::String),
+        ExprKind::Null => Some(LetValCat::Null),
+        ExprKind::TypedPattern { ty, .. } => {
+            Some(let_type_category(ty, local_tds, unit_tds, classes, elab))
+        }
+        ExprKind::Ident(h) if h.root.is_none() && h.path.len() == 1 => {
+            let seg = &h.path[0];
+            let (dt, dims) = var_types.get(seg.name.name.as_str()).copied()?;
+            if seg.selects.len() == dims {
+                Some(let_type_category(dt, local_tds, unit_tds, classes, elab))
+            } else if seg.selects.len() < dims {
+                Some(LetValCat::UnpackedAggregate)
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn let_is_subclass(
+    sub: &str,
+    base: &str,
+    classes: &HashMap<&str, &ClassDeclaration>,
+) -> bool {
+    let mut cur = Some(sub);
+    for _ in 0..32 {
+        let Some(name) = cur else {
+            return false;
+        };
+        if name == base {
+            return true;
+        }
+        cur = classes
+            .get(name)
+            .and_then(|c| c.extends.as_ref())
+            .map(|ext| ext.name.name.as_str());
+    }
+    false
+}
+
+fn let_is_cast_compatible(
+    formal_cat: LetValCat<'_>,
+    actual_cat: LetValCat<'_>,
+    classes: &HashMap<&str, &ClassDeclaration>,
+) -> bool {
+    match (formal_cat, actual_cat) {
+        (LetValCat::Other, _) | (_, LetValCat::Other) => true,
+        (LetValCat::Class(_) | LetValCat::Chandle | LetValCat::Event, LetValCat::Null) => true,
+        (_, LetValCat::Null) => false,
+        (LetValCat::Class(f), LetValCat::Class(a)) => {
+            let_is_subclass(a, f, classes) || let_is_subclass(f, a, classes)
+        }
+        (LetValCat::Class(_), _) | (_, LetValCat::Class(_)) => false,
+        (LetValCat::Chandle, LetValCat::Chandle)
+        | (LetValCat::Event, LetValCat::Event) => true,
+        (LetValCat::Chandle, _)
+        | (_, LetValCat::Chandle)
+        | (LetValCat::Event, _)
+        | (_, LetValCat::Event) => false,
+        (LetValCat::UnpackedAggregate, LetValCat::UnpackedAggregate) => true,
+        (LetValCat::Integral, LetValCat::UnpackedAggregate) => true,
+        (LetValCat::UnpackedAggregate, _) | (_, LetValCat::UnpackedAggregate) => false,
+        (LetValCat::String, LetValCat::String | LetValCat::Integral)
+        | (LetValCat::Integral, LetValCat::String) => true,
+        (
+            LetValCat::Integral | LetValCat::Real,
+            LetValCat::Integral | LetValCat::Real,
+        ) => true,
+        _ => true,
+    }
+}
+
+fn let_formal_ports(
+    ld: &xezim_core::ast::decl::LetDeclaration,
+) -> Vec<(&xezim_core::ast::Identifier, Option<&DataType>, usize, Option<&Expression>)> {
+    match &ld.ports {
+        PortList::Empty => Vec::new(),
+        PortList::NonAnsi(names) => names.iter().map(|n| (n, None, 0, None)).collect(),
+        PortList::Ansi(ports) => ports
+            .iter()
+            .map(|p| {
+                let ty = p.data_type.as_ref().filter(|dt| {
+                    !matches!(
+                        dt,
+                        DataType::Implicit {
+                            signing: None,
+                            dimensions,
+                            ..
+                        } if dimensions.is_empty()
+                    )
+                });
+                (&p.name, ty, p.dimensions.len(), p.default.as_deref())
+            })
+            .collect(),
+    }
+}
+
+fn resolve_let_target<'a>(
+    func: &Expression,
+    local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
+    elab: &'a ElaboratedModule,
+) -> Option<&'a xezim_core::ast::decl::LetDeclaration> {
+    let ExprKind::Ident(h) = &let_peel_parens(func).kind else {
+        return None;
+    };
+    if h.root.is_some() {
+        return None;
+    }
+    if h.path.len() == 1 && h.path[0].selects.is_empty() {
+        let name = h.path[0].name.name.as_str();
+        return local_lets.get(name).copied().or_else(|| elab.lets.get(name));
+    }
+    if h.path.len() == 2 && h.path[1].scoped && h.path[0].selects.is_empty() && h.path[1].selects.is_empty() {
+        let qual = format!("{}::{}", h.path[0].name.name, h.path[1].name.name);
+        return elab.lets.get(&qual);
+    }
+    None
+}
+
+fn bind_let_args<'a>(
+    ld: &xezim_core::ast::decl::LetDeclaration,
+    args: &'a [Expression],
+) -> Vec<Option<&'a Expression>> {
+    let formals = let_formal_ports(ld);
+    let mut bound: Vec<Option<&'a Expression>> = vec![None; formals.len()];
+    let mut pos = 0usize;
+    for a in args {
+        match &a.kind {
+            ExprKind::NamedArg(na) => {
+                if let Some(i) = formals.iter().position(|f| f.0.name == na.name.name) {
+                    bound[i] = na.expr.as_deref();
+                }
+            }
+            ExprKind::Empty => pos += 1,
+            _ => {
+                if pos < formals.len() {
+                    bound[pos] = Some(a);
+                    pos += 1;
+                }
+            }
+        }
+    }
+    bound
+}
+
+fn check_let_decl_legality<'a>(
+    ld: &'a xezim_core::ast::decl::LetDeclaration,
+    owner: &str,
+    local_tds: &HashMap<&str, &'a DataType>,
+    unit_tds: &HashMap<&'a str, &'a DataType>,
+    var_types: &HashMap<&str, (&'a DataType, usize)>,
+    classes: &HashMap<&'a str, &'a ClassDeclaration>,
+    local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
+    elab: &'a ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let formals = let_formal_ports(ld);
+    let mut event_formals: HashSet<&str> = HashSet::default();
+    for (fname, fty, fdims, fdef) in &formals {
+        let Some(dt) = *fty else { continue };
+        let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
+        if matches!(
+            resolved,
+            DataType::Simple {
+                kind: SimpleType::Chandle,
+                ..
+            }
+        ) {
+            errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                ld.span,
+                owner,
+                &format!(
+                    "let '{}' formal '{}' cannot have type 'chandle' (LRM §11.12)",
+                    ld.name.name, fname.name
+                ),
+            ));
+        }
+        let formal_cat = let_type_category(dt, local_tds, unit_tds, classes, elab);
+        if *fdims == 0 && matches!(formal_cat, LetValCat::Event) {
+            event_formals.insert(fname.name.as_str());
+        }
+        if *fdims == 0
+            && !matches!(formal_cat, LetValCat::Event | LetValCat::Other)
+            && let Some(def_expr) = *fdef
+            && let Some(def_cat) =
+                let_expr_category(def_expr, local_tds, unit_tds, var_types, classes, elab)
+            && !let_is_cast_compatible(formal_cat, def_cat, classes)
+        {
+            errs.push(xezim_core::elaborate::span_error_of(
+                elab,
+                def_expr.span,
+                owner,
+                &format!(
+                    "default actual for formal '{}' of let '{}' is not cast compatible with formal type (LRM §11.12)",
+                    fname.name, ld.name.name
+                ),
+            ));
+        }
+    }
+
+    if !event_formals.is_empty() {
+        fn walk_event_refs<'a>(
+            e: &Expression,
+            in_event_expr: bool,
+            event_formals: &HashSet<&str>,
+            ld: &xezim_core::ast::decl::LetDeclaration,
+            owner: &str,
+            local_tds: &HashMap<&str, &'a DataType>,
+            unit_tds: &HashMap<&'a str, &'a DataType>,
+            classes: &HashMap<&'a str, &'a ClassDeclaration>,
+            local_lets: &HashMap<&'a str, &'a xezim_core::ast::decl::LetDeclaration>,
+            elab: &'a ElaboratedModule,
+            errs: &mut Vec<String>,
+        ) {
+            match &e.kind {
+                ExprKind::SystemCall(sc) if sc.name == "$__xz_clocking_arg" => {
+                    for a in &sc.args {
+                        walk_event_refs(
+                            a,
+                            true,
+                            event_formals,
+                            ld,
+                            owner,
+                            local_tds,
+                            unit_tds,
+                            classes,
+                            local_lets,
+                            elab,
+                            errs,
+                        );
+                    }
+                }
+                ExprKind::SvaClocked(bx) => {
+                    for ev in &bx.events {
+                        walk_event_refs(
+                            &ev.expr,
+                            true,
+                            event_formals,
+                            ld,
+                            owner,
+                            local_tds,
+                            unit_tds,
+                            classes,
+                            local_lets,
+                            elab,
+                            errs,
+                        );
+                        if let Some(iff) = &ev.iff {
+                            walk_event_refs(
+                                iff,
+                                false,
+                                event_formals,
+                                ld,
+                                owner,
+                                local_tds,
+                                unit_tds,
+                                classes,
+                                local_lets,
+                                elab,
+                                errs,
+                            );
+                        }
+                    }
+                    walk_event_refs(
+                        &bx.body,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                }
+                ExprKind::Call(call) => {
+                    walk_event_refs(
+                        &call.func,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    if let Some(callee) = resolve_let_target(&call.func, local_lets, elab) {
+                        let callee_formals = let_formal_ports(callee);
+                        let mut pos = 0usize;
+                        for a in &call.args {
+                            let (arg_expr, formal_idx) = match &a.kind {
+                                ExprKind::NamedArg(na) => {
+                                    let idx = callee_formals
+                                        .iter()
+                                        .position(|f| f.0.name == na.name.name);
+                                    (na.expr.as_deref(), idx)
+                                }
+                                ExprKind::Empty => {
+                                    pos += 1;
+                                    (None, None)
+                                }
+                                _ => {
+                                    let idx = pos;
+                                    pos += 1;
+                                    (Some(a), Some(idx))
+                                }
+                            };
+                            if let Some(ae) = arg_expr {
+                                let is_ev_formal = formal_idx
+                                    .and_then(|i| callee_formals.get(i))
+                                    .is_some_and(|(_, fty, fdims, _)| {
+                                        *fdims == 0
+                                            && fty.is_some_and(|dt| {
+                                                matches!(
+                                                    let_type_category(
+                                                        dt, local_tds, unit_tds, classes, elab
+                                                    ),
+                                                    LetValCat::Event
+                                                )
+                                            })
+                                    });
+                                walk_event_refs(
+                                    ae,
+                                    is_ev_formal,
+                                    event_formals,
+                                    ld,
+                                    owner,
+                                    local_tds,
+                                    unit_tds,
+                                    classes,
+                                    local_lets,
+                                    elab,
+                                    errs,
+                                );
+                            }
+                        }
+                    } else {
+                        for a in &call.args {
+                            walk_event_refs(
+                                a,
+                                false,
+                                event_formals,
+                                ld,
+                                owner,
+                                local_tds,
+                                unit_tds,
+                                classes,
+                                local_lets,
+                                elab,
+                                errs,
+                            );
+                        }
+                    }
+                }
+                ExprKind::Ident(h) => {
+                    if !in_event_expr
+                        && h.root.is_none()
+                        && !h.module_scoped
+                        && h.path.len() == 1
+                        && event_formals.contains(h.path[0].name.name.as_str())
+                    {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            elab,
+                            e.span,
+                            owner,
+                            &format!(
+                                "event formal '{}' of let '{}' can only be referenced in an event expression (LRM §11.12)",
+                                h.path[0].name.name, ld.name.name
+                            ),
+                        ));
+                    }
+                }
+                ExprKind::Paren(inner) => walk_event_refs(
+                    inner,
+                    in_event_expr,
+                    event_formals,
+                    ld,
+                    owner,
+                    local_tds,
+                    unit_tds,
+                    classes,
+                    local_lets,
+                    elab,
+                    errs,
+                ),
+                ExprKind::Unary { operand, .. } => walk_event_refs(
+                    operand,
+                    false,
+                    event_formals,
+                    ld,
+                    owner,
+                    local_tds,
+                    unit_tds,
+                    classes,
+                    local_lets,
+                    elab,
+                    errs,
+                ),
+                ExprKind::Binary { left, right, .. } => {
+                    walk_event_refs(
+                        left,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        right,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                }
+                ExprKind::Conditional {
+                    condition,
+                    then_expr,
+                    else_expr,
+                } => {
+                    walk_event_refs(
+                        condition,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        then_expr,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        else_expr,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                }
+                ExprKind::SystemCall(sc) => {
+                    for a in &sc.args {
+                        walk_event_refs(
+                            a,
+                            false,
+                            event_formals,
+                            ld,
+                            owner,
+                            local_tds,
+                            unit_tds,
+                            classes,
+                            local_lets,
+                            elab,
+                            errs,
+                        );
+                    }
+                }
+                ExprKind::Concatenation(xs) => {
+                    for x in xs {
+                        walk_event_refs(
+                            x,
+                            false,
+                            event_formals,
+                            ld,
+                            owner,
+                            local_tds,
+                            unit_tds,
+                            classes,
+                            local_lets,
+                            elab,
+                            errs,
+                        );
+                    }
+                }
+                ExprKind::Index { expr, index } => {
+                    walk_event_refs(
+                        expr,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        index,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                }
+                ExprKind::RangeSelect(rs) => {
+                    walk_event_refs(
+                        &rs.expr,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        &rs.left,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                    walk_event_refs(
+                        &rs.right,
+                        false,
+                        event_formals,
+                        ld,
+                        owner,
+                        local_tds,
+                        unit_tds,
+                        classes,
+                        local_lets,
+                        elab,
+                        errs,
+                    );
+                }
+                ExprKind::MemberAccess(ma) => walk_event_refs(
+                    &ma.expr,
+                    false,
+                    event_formals,
+                    ld,
+                    owner,
+                    local_tds,
+                    unit_tds,
+                    classes,
+                    local_lets,
+                    elab,
+                    errs,
+                ),
+                _ => {}
+            }
+        }
+        walk_event_refs(
+            &ld.expr,
+            false,
+            &event_formals,
+            ld,
+            owner,
+            local_tds,
+            unit_tds,
+            classes,
+            local_lets,
+            elab,
+            errs,
+        );
+    }
+}
+
+fn let_collect_sampled_value_spans(e: &Expression, out: &mut HashSet<(u32, u32)>) {
+    fn walk(e: &Expression, in_sva_clocked: bool, out: &mut HashSet<(u32, u32)>) {
+        match &e.kind {
+            ExprKind::SvaClocked(bx) => {
+                let clocked = !bx.events.is_empty();
+                walk(&bx.body, in_sva_clocked || clocked, out);
+            }
+            ExprKind::SystemCall(sc) => {
+                if !in_sva_clocked
+                    && matches!(
+                        sc.name.as_str(),
+                        "$past" | "$rose" | "$fell" | "$stable" | "$changed"
+                    )
+                {
+                    let has_explicit_clock = sc.args.iter().any(|a| {
+                        matches!(&a.kind, ExprKind::SystemCall(inner) if inner.name == "$__xz_clocking_arg")
+                    });
+                    if !has_explicit_clock {
+                        out.insert((e.span.start, e.span.end));
+                    }
+                }
+                for a in &sc.args {
+                    walk(a, in_sva_clocked, out);
+                }
+            }
+            _ => for_each_expr(e, &mut |child| {
+                if !std::ptr::eq(child, e) {
+                    walk(child, in_sva_clocked, out);
+                }
+            }),
+        }
+    }
+    walk(e, false, out);
+}
+
+fn let_needs_inferred_clock(e: &Expression) -> bool {
+    let mut spans = HashSet::default();
+    let_collect_sampled_value_spans(e, &mut spans);
+    !spans.is_empty()
+}
+
+fn let_indexed_untyped_formals(ld: &xezim_core::ast::decl::LetDeclaration) -> HashSet<String> {
+    let untyped: HashSet<&str> = let_formal_ports(ld)
+        .into_iter()
+        .filter_map(|(name, ty, dims, _)| (ty.is_none() && dims == 0).then_some(name.name.as_str()))
+        .collect();
+    let mut out = HashSet::default();
+    if untyped.is_empty() {
+        return out;
+    }
+    for_each_expr(&ld.expr, &mut |e| {
+        let base = match &e.kind {
+            ExprKind::Index { expr, .. } => Some(expr.as_ref()),
+            ExprKind::RangeSelect(rs) => Some(rs.expr.as_ref()),
+            _ => None,
+        };
+        if let Some(b) = base
+            && let ExprKind::Ident(h) = &let_peel_parens(b).kind
+            && h.root.is_none()
+            && !h.module_scoped
+            && h.path.len() == 1
+            && h.path[0].selects.is_empty()
+            && untyped.contains(h.path[0].name.name.as_str())
+        {
+            out.insert(h.path[0].name.name.clone());
+        }
+    });
+    out
+}
+
+fn let_is_provably_1bit_scalar<'a>(
+    e: &Expression,
+    local_tds: &HashMap<&str, &'a DataType>,
+    unit_tds: &HashMap<&'a str, &'a DataType>,
+    var_types: &HashMap<&str, (&'a DataType, usize)>,
+    elab: &'a ElaboratedModule,
+) -> bool {
+    let ExprKind::Ident(h) = &let_peel_parens(e).kind else {
+        return false;
+    };
+    if h.root.is_some() || h.path.len() != 1 {
+        return false;
+    }
+    let seg = &h.path[0];
+    let Some((dt, dims)) = var_types.get(seg.name.name.as_str()).copied() else {
+        return false;
+    };
+    if seg.selects.len() != dims {
+        return false;
+    }
+    let resolved = let_resolve_typedef(dt, local_tds, unit_tds, elab);
+    match resolved {
+        DataType::IntegerVector { dimensions, .. }
+        | DataType::Implicit { dimensions, .. } => dimensions.is_empty(),
+        _ => false,
+    }
+}
+
+fn check_let_legality<'a>(
+    owner: &str,
+    ports: &'a PortList,
+    items: &'a [ModuleItem],
+    unit_tds: &HashMap<&'a str, &'a DataType>,
+    classes: &HashMap<&'a str, &'a ClassDeclaration>,
+    elab: &'a ElaboratedModule,
+    errs: &mut Vec<String>,
+) {
+    let mut local_tds: HashMap<&str, &DataType> = HashMap::default();
+    let mut var_types: HashMap<&str, (&DataType, usize)> = HashMap::default();
+    let mut local_lets: HashMap<&str, &xezim_core::ast::decl::LetDeclaration> = HashMap::default();
+    let mut has_default_clocking = false;
+
+    if let PortList::Ansi(ps) = ports {
+        for p in ps {
+            if let Some(dt) = &p.data_type {
+                var_types.insert(p.name.name.as_str(), (dt, p.dimensions.len()));
+            }
+        }
+    }
+    for item in items {
+        match item {
+            ModuleItem::TypedefDeclaration(t) => {
+                local_tds.entry(t.name.name.as_str()).or_insert(&t.data_type);
+            }
+            ModuleItem::DataDeclaration(d) => {
+                for v in &d.declarators {
+                    var_types
+                        .entry(v.name.name.as_str())
+                        .or_insert((&d.data_type, v.dimensions.len()));
+                }
+            }
+            ModuleItem::NetDeclaration(n) => {
+                for v in &n.declarators {
+                    var_types
+                        .entry(v.name.name.as_str())
+                        .or_insert((&n.data_type, v.dimensions.len()));
+                }
+            }
+            ModuleItem::LetDeclaration(ld) => {
+                local_lets.entry(ld.name.name.as_str()).or_insert(ld);
+            }
+            ModuleItem::ClockingDeclaration(cd) if cd.is_default => {
+                has_default_clocking = true;
+            }
+            _ => {}
+        }
+    }
+
+    let mut let_sampled_spans: HashSet<(u32, u32)> = HashSet::default();
+    for item in items {
+        if let ModuleItem::LetDeclaration(ld) = item {
+            let_collect_sampled_value_spans(&ld.expr, &mut let_sampled_spans);
+            check_let_decl_legality(
+                ld,
+                owner,
+                &local_tds,
+                unit_tds,
+                &var_types,
+                classes,
+                &local_lets,
+                elab,
+                errs,
+            );
+        }
+    }
+
+    struct LetCtx<'b, 'e> {
+        owner: &'b str,
+        unit_tds: &'b HashMap<&'b str, &'b DataType>,
+        classes: &'b HashMap<&'b str, &'b ClassDeclaration>,
+        local_lets: &'b HashMap<&'b str, &'b xezim_core::ast::decl::LetDeclaration>,
+        let_sampled_spans: &'b HashSet<(u32, u32)>,
+        elab: &'e ElaboratedModule,
+        has_default_clocking: bool,
+    }
+
+    fn check_expr<'b>(
+        e: &Expression,
+        in_clocked_stmt: bool,
+        check_clock: bool,
+        local_tds: &HashMap<&str, &'b DataType>,
+        var_types: &HashMap<&str, (&'b DataType, usize)>,
+        ctx: &LetCtx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        for_each_expr(e, &mut |x| {
+            match &x.kind {
+                ExprKind::SystemCall(sc) if sc.name == "$__xz_type_cast" && sc.args.len() == 2 => {
+                    if let ExprKind::TypeLiteral(dt) = &sc.args[0].kind {
+                        let actual = &sc.args[1];
+                        let formal_cat = let_type_category(
+                            dt,
+                            local_tds,
+                            ctx.unit_tds,
+                            ctx.classes,
+                            ctx.elab,
+                        );
+                        if matches!(formal_cat, LetValCat::Event) {
+                            if matches!(
+                                let_expr_category(
+                                    actual,
+                                    local_tds,
+                                    ctx.unit_tds,
+                                    var_types,
+                                    ctx.classes,
+                                    ctx.elab,
+                                ),
+                                Some(LetValCat::UnpackedAggregate)
+                            ) {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    ctx.elab,
+                                    x.span,
+                                    ctx.owner,
+                                    "actual argument for event formal must be a singular event expression, not an unpacked array (LRM §11.12, §9.4.2)",
+                                ));
+                            }
+                        } else if !matches!(formal_cat, LetValCat::Other)
+                            && let Some(actual_cat) = let_expr_category(
+                                actual,
+                                local_tds,
+                                ctx.unit_tds,
+                                var_types,
+                                ctx.classes,
+                                ctx.elab,
+                            )
+                            && !let_is_cast_compatible(formal_cat, actual_cat, ctx.classes)
+                        {
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                ctx.elab,
+                                x.span,
+                                ctx.owner,
+                                "actual argument for typed formal of let is not cast compatible with formal type (LRM §11.12)",
+                            ));
+                        }
+                    }
+                }
+                ExprKind::SystemCall(sc)
+                    if check_clock
+                        && !ctx.has_default_clocking
+                        && !in_clocked_stmt
+                        && ctx.let_sampled_spans.contains(&(x.span.start, x.span.end))
+                        && matches!(
+                            sc.name.as_str(),
+                            "$past" | "$rose" | "$fell" | "$stable" | "$changed"
+                        ) =>
+                {
+                    let has_explicit_clock = sc.args.iter().any(|a| {
+                        matches!(&a.kind, ExprKind::SystemCall(inner) if inner.name == "$__xz_clocking_arg")
+                    });
+                    if !has_explicit_clock {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            ctx.elab,
+                            x.span,
+                            ctx.owner,
+                            &format!(
+                                "sampled-value function '{}' called without an explicit or inferred clock (LRM §11.12, §16.9.3)",
+                                sc.name
+                            ),
+                        ));
+                    }
+                }
+                ExprKind::Index { expr, .. } => {
+                    if let_is_provably_1bit_scalar(
+                        expr,
+                        local_tds,
+                        ctx.unit_tds,
+                        var_types,
+                        ctx.elab,
+                    ) {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            ctx.elab,
+                            x.span,
+                            ctx.owner,
+                            "cannot select/index into scalar expression (LRM §11.5.1, §11.12)",
+                        ));
+                    }
+                }
+                ExprKind::RangeSelect(rs) => {
+                    if let_is_provably_1bit_scalar(
+                        &rs.expr,
+                        local_tds,
+                        ctx.unit_tds,
+                        var_types,
+                        ctx.elab,
+                    ) {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            ctx.elab,
+                            x.span,
+                            ctx.owner,
+                            "cannot select/index into scalar expression (LRM §11.5.1, §11.12)",
+                        ));
+                    }
+                }
+                ExprKind::Call(call) => {
+                    if let Some(ld) = resolve_let_target(&call.func, ctx.local_lets, ctx.elab) {
+                        let formals = let_formal_ports(ld);
+                        let bound = bind_let_args(ld, &call.args);
+                        let indexed_untyped = let_indexed_untyped_formals(ld);
+                        for (i, (fname, fty, fdims, _)) in formals.iter().enumerate() {
+                            let Some(actual) = bound[i] else { continue };
+                            if let Some(dt) = *fty {
+                                if *fdims == 0 {
+                                    let formal_cat = let_type_category(
+                                        dt,
+                                        local_tds,
+                                        ctx.unit_tds,
+                                        ctx.classes,
+                                        ctx.elab,
+                                    );
+                                    if matches!(formal_cat, LetValCat::Event) {
+                                        if matches!(
+                                            let_expr_category(
+                                                actual,
+                                                local_tds,
+                                                ctx.unit_tds,
+                                                var_types,
+                                                ctx.classes,
+                                                ctx.elab,
+                                            ),
+                                            Some(LetValCat::UnpackedAggregate)
+                                        ) {
+                                            errs.push(xezim_core::elaborate::span_error_of(
+                                                ctx.elab,
+                                                actual.span,
+                                                ctx.owner,
+                                                &format!(
+                                                    "actual argument for event formal '{}' of let '{}' must be a singular event expression, not an unpacked array (LRM §11.12, §9.4.2)",
+                                                    fname.name, ld.name.name
+                                                ),
+                                            ));
+                                        }
+                                    } else if !matches!(formal_cat, LetValCat::Other)
+                                        && let Some(actual_cat) = let_expr_category(
+                                            actual,
+                                            local_tds,
+                                            ctx.unit_tds,
+                                            var_types,
+                                            ctx.classes,
+                                            ctx.elab,
+                                        )
+                                        && !let_is_cast_compatible(
+                                            formal_cat,
+                                            actual_cat,
+                                            ctx.classes,
+                                        )
+                                    {
+                                        errs.push(xezim_core::elaborate::span_error_of(
+                                            ctx.elab,
+                                            x.span,
+                                            ctx.owner,
+                                            &format!(
+                                                "actual argument for formal '{}' of let '{}' is not cast compatible with formal type (LRM §11.12)",
+                                                fname.name, ld.name.name
+                                            ),
+                                        ));
+                                    }
+                                }
+                            } else if indexed_untyped.contains(&fname.name)
+                                && let_is_provably_1bit_scalar(
+                                    actual,
+                                    local_tds,
+                                    ctx.unit_tds,
+                                    var_types,
+                                    ctx.elab,
+                                )
+                            {
+                                errs.push(xezim_core::elaborate::span_error_of(
+                                    ctx.elab,
+                                    x.span,
+                                    ctx.owner,
+                                    &format!(
+                                        "cannot select/index into scalar argument '{}' of let '{}' (LRM §11.12, §11.5.1)",
+                                        fname.name, ld.name.name
+                                    ),
+                                ));
+                            }
+                        }
+                        if check_clock
+                            && !ctx.has_default_clocking
+                            && !in_clocked_stmt
+                            && let_needs_inferred_clock(&ld.expr)
+                        {
+                            errs.push(xezim_core::elaborate::span_error_of(
+                                ctx.elab,
+                                x.span,
+                                ctx.owner,
+                                &format!(
+                                    "let '{}' calls a sampled-value function without an explicit or inferred clock (LRM §11.12)",
+                                    ld.name.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                ExprKind::Ident(h)
+                    if check_clock
+                        && !ctx.has_default_clocking
+                        && !in_clocked_stmt
+                        && h.root.is_none()
+                        && h.path.len() == 1
+                        && h.path[0].selects.is_empty()
+                        && !var_types.contains_key(h.path[0].name.name.as_str()) =>
+                {
+                    let name = h.path[0].name.name.as_str();
+                    if let Some(ld) = ctx.local_lets.get(name).copied().or_else(|| ctx.elab.lets.get(name))
+                        && let_needs_inferred_clock(&ld.expr)
+                    {
+                        errs.push(xezim_core::elaborate::span_error_of(
+                            ctx.elab,
+                            x.span,
+                            ctx.owner,
+                            &format!(
+                                "let '{}' calls a sampled-value function without an explicit or inferred clock (LRM §11.12)",
+                                ld.name.name
+                            ),
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        });
+    }
+
+    fn check_stmt_list<'b>(
+        stmts: &'b [Statement],
+        in_clocked_stmt: bool,
+        check_clock: bool,
+        local_tds: &mut HashMap<&'b str, &'b DataType>,
+        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
+        ctx: &LetCtx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        for s in stmts {
+            match &s.kind {
+                StatementKind::Typedef(t) => {
+                    local_tds.insert(t.name.name.as_str(), &t.data_type);
+                }
+                StatementKind::VarDecl {
+                    data_type,
+                    declarators,
+                    ..
+                } => {
+                    for v in declarators {
+                        if let Some(init) = &v.init {
+                            check_expr(
+                                init,
+                                in_clocked_stmt,
+                                check_clock,
+                                local_tds,
+                                var_types,
+                                ctx,
+                                errs,
+                            );
+                        }
+                        var_types.insert(v.name.name.as_str(), (data_type, v.dimensions.len()));
+                    }
+                }
+                _ => check_stmt(
+                    s,
+                    in_clocked_stmt,
+                    check_clock,
+                    local_tds,
+                    var_types,
+                    ctx,
+                    errs,
+                ),
+            }
+        }
+    }
+
+    fn check_stmt<'b>(
+        stmt: &'b Statement,
+        in_clocked_stmt: bool,
+        check_clock: bool,
+        local_tds: &mut HashMap<&'b str, &'b DataType>,
+        var_types: &mut HashMap<&'b str, (&'b DataType, usize)>,
+        ctx: &LetCtx<'b, 'b>,
+        errs: &mut Vec<String>,
+    ) {
+        match &stmt.kind {
+            StatementKind::SeqBlock { stmts, .. } | StatementKind::ParBlock { stmts, .. } => {
+                let mut blk_tds = local_tds.clone();
+                let mut blk_vars = var_types.clone();
+                check_stmt_list(
+                    stmts,
+                    in_clocked_stmt,
+                    check_clock,
+                    &mut blk_tds,
+                    &mut blk_vars,
+                    ctx,
+                    errs,
+                );
+            }
+            StatementKind::BlockingAssign { lvalue, rvalue } => {
+                check_expr(lvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_expr(rvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::NonblockingAssign {
+                lvalue,
+                rvalue,
+                delay,
+            } => {
+                check_expr(lvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_expr(rvalue, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                if let Some(d) = delay {
+                    check_expr(d, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::Expr(e) => {
+                check_expr(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::If {
+                condition,
+                then_stmt,
+                else_stmt,
+                ..
+            } => {
+                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_stmt(then_stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                if let Some(e) = else_stmt {
+                    check_stmt(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::Case { expr, items, .. } => {
+                check_expr(expr, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                for it in items {
+                    check_stmt(&it.stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+            }
+            StatementKind::For {
+                condition,
+                step,
+                body,
+                ..
+            } => {
+                if let Some(c) = condition {
+                    check_expr(c, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+                for s in step {
+                    check_expr(s, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::While { condition, body }
+            | StatementKind::DoWhile { body, condition } => {
+                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Repeat { count, body } => {
+                check_expr(count, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Forever { body } => {
+                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Foreach { array, body, .. } => {
+                check_expr(array, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_stmt(body, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::TimingControl { control, stmt } => {
+                let clocked = in_clocked_stmt || matches!(control, TimingControl::Event(_));
+                check_stmt(stmt, clocked, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Wait { condition, stmt } => {
+                check_expr(condition, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                check_stmt(stmt, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Return(Some(e)) => {
+                check_expr(e, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+            }
+            StatementKind::Assertion(a) => {
+                check_expr(&a.expr, true, false, local_tds, var_types, ctx, errs);
+                if let Some(act) = &a.action {
+                    check_stmt(act, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+                if let Some(eact) = &a.else_action {
+                    check_stmt(eact, in_clocked_stmt, check_clock, local_tds, var_types, ctx, errs);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let ctx = LetCtx {
+        owner,
+        unit_tds,
+        classes,
+        local_lets: &local_lets,
+        let_sampled_spans: &let_sampled_spans,
+        elab,
+        has_default_clocking,
+    };
+
+    for item in items {
+        match item {
+            ModuleItem::DataDeclaration(d) => {
+                for v in &d.declarators {
+                    if let Some(init) = &v.init {
+                        check_expr(init, false, false, &local_tds, &var_types, &ctx, errs);
+                    }
+                }
+            }
+            ModuleItem::ContinuousAssign(ca) => {
+                for (l, r) in &ca.assignments {
+                    check_expr(l, false, false, &local_tds, &var_types, &ctx, errs);
+                    check_expr(r, false, false, &local_tds, &var_types, &ctx, errs);
+                }
+            }
+            ModuleItem::InitialConstruct(i) => {
+                let mut tds = local_tds.clone();
+                let mut vars = var_types.clone();
+                check_stmt(&i.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
+            }
+            ModuleItem::AlwaysConstruct(a) => {
+                let mut tds = local_tds.clone();
+                let mut vars = var_types.clone();
+                check_stmt(&a.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
+            }
+            ModuleItem::FinalConstruct(fc) => {
+                let mut tds = local_tds.clone();
+                let mut vars = var_types.clone();
+                check_stmt(&fc.stmt, false, true, &mut tds, &mut vars, &ctx, errs);
+            }
+            ModuleItem::FunctionDeclaration(func) => {
+                let mut fn_tds = local_tds.clone();
+                let mut fn_vars = var_types.clone();
+                for p in &func.ports {
+                    fn_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
+                }
+                check_stmt_list(&func.items, false, false, &mut fn_tds, &mut fn_vars, &ctx, errs);
+            }
+            ModuleItem::TaskDeclaration(task) => {
+                let mut t_tds = local_tds.clone();
+                let mut t_vars = var_types.clone();
+                for p in &task.ports {
+                    t_vars.insert(p.name.name.as_str(), (&p.data_type, p.dimensions.len()));
+                }
+                check_stmt_list(&task.items, false, false, &mut t_tds, &mut t_vars, &ctx, errs);
             }
             _ => {}
         }
