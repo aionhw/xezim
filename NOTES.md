@@ -19,6 +19,14 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Native coverage databases preserve branch, condition, expression and FSM
+  transition counts. Full loads validate the counter layout before changing
+  live counts and accept older files without these groups.
+- `$typename` uses the declared class specialization for packed property
+  ranges and type arguments, even on null handles. Associative properties
+  retain their integral key types (§8.25, §20.6.1).
+- Deleted queue and dynamic array elements return their struct members'
+  type defaults. Member writes leave the collection empty (§7.4.6, §7.10.1).
 - UPF isolation with `-isolation_supply {}` checks the primary rails at
   the cell location, including `-location parent` (IEEE 1801 §6.48).
   Cyclic supply handle references now produce a diagnostic.
