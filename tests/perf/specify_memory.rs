@@ -99,9 +99,10 @@ fn instances_share_the_timing_data_of_their_cell() {
     let dir = Dir::new("share");
     let plain = dir.peak_mb(&design("", TOGGLE));
     let timed = dir.peak_mb(&design(&specify(), TOGGLE));
-    // About 159 MB with a copy for each instance, 134 MB shared.
+    // About 160 MB with a copy for each instance, 134 MB shared, 67 MB with
+    // the conditions kept as signals (§30.4.4, §31.7).
     assert!(
-        timed - plain < 146,
+        timed - plain < 100,
         "{timed} MB with timing data, {plain} MB without"
     );
 }

@@ -198,6 +198,9 @@ pub(super) enum TcCond {
     /// (0, 1, 2 = x/z) is in `levels` (bit per level, see `scalar_cond`).
     /// The library-cell shape, read straight from the signal.
     Level { sig: usize, levels: u8 },
+    /// An `&&` of one-bit signals and their comparisons with `1'b0` and
+    /// `1'b1`: enabled when every operand is a known 1.
+    Terms(Box<[super::module_paths::CondTerm]>),
     /// The operand's bytecode and the register that holds its value, with
     /// the enabling levels of its LSB. The first `audits` evaluations also
     /// run the interpreter; a disagreement leaves the condition to the
@@ -1119,6 +1122,12 @@ impl Simulator {
             let (v, x) = self.signal_table[sig].raw_bits();
             return levels >> level(v, x, 0) & 1 != 0;
         }
+        if let TcCond::Terms(terms) = &self.timing_conds[slot] {
+            self.timing_cond_evals[0] += 1;
+            return terms
+                .iter()
+                .all(|t| t.is_true(&self.signal_table[t.sig as usize]));
+        }
         if let TcCond::Interp(e) = &self.timing_conds[slot] {
             let e = e.clone();
             self.timing_cond_evals[1] += 1;
@@ -1195,6 +1204,11 @@ impl Simulator {
             // A one-bit value is true exactly at level 1.
             let levels = if levels == 0 { L1 } else { levels };
             return TcCond::Level { sig, levels };
+        }
+        if matches!(&e.kind, ExprKind::Binary { op: BinaryOp::LogAnd, .. })
+            && let Some(terms) = self.cond_terms(e)
+        {
+            return TcCond::Terms(terms);
         }
         let mut compiler = super::bytecode::BytecodeCompiler::new(
             &self.signal_name_to_id,
@@ -1858,7 +1872,7 @@ fn sdf_set_limits(rt: &mut TimingCheckRt, l: &crate::compiler::sdf::SdfTimingLim
     set
 }
 
-fn strip_parens(mut e: &Expression) -> &Expression {
+pub(super) fn strip_parens(mut e: &Expression) -> &Expression {
     while let ExprKind::Paren(inner) = &e.kind {
         e = inner;
     }

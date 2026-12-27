@@ -650,6 +650,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   own instance's variables or call a child instance's function. Calls
   across instances use the callee's scope and timescale (§13.4, §20.3,
   §23.8).
+- Evaluate a path or timing check condition made of one-bit signals and
+  comparisons with `1'b0` and `1'b1` (`CP==1'b1 && D==1'b0`) from the
+  signals, without an expression for each. The paths and checks of the
+  5,000 cells below now take 67 MB (§30.4.4, §31.7).
 - Share the module paths and timing checks of a cell between its instances,
   and make their conditions when they are first evaluated. The simulator kept
   a copy for each instance: for 5,000 cells with eight conditional paths and
