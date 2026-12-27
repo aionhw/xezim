@@ -193,6 +193,7 @@ mod typedef_specialization_dispatch;
 mod typedef_two_state_and_untyped_param_sign;
 mod typename_real_expressions;
 mod typename_array_direction;
+mod typename_class_operands;
 mod typename_value_parameters;
 mod typeparam_default_resolution;
 mod typeparam_typeid_create;
