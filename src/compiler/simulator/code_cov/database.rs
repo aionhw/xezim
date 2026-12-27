@@ -40,6 +40,32 @@ fn add<K: Eq + Hash>(to: &mut HashMap<K, u64>, key: K, n: u64) {
     let v = to.entry(key).or_default();
     *v = v.saturating_add(n);
 }
+// The order within each group is shared by the writer and the loader.
+impl CodeCov {
+    fn branch_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.branches.iter().flat_map(|b| {
+            b.entry
+                .into_iter()
+                .chain(b.arms.iter().filter_map(|a| a.counter))
+        })
+    }
+    fn condition_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.conditions
+            .iter()
+            .flat_map(|c| [c.true_counter, c.false_counter])
+    }
+    fn expression_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.expressions
+            .iter()
+            .flat_map(|e| [e.true_counter, e.false_counter])
+    }
+    fn transition_ids(&self) -> impl Iterator<Item = u32> + '_ {
+        self.fsms
+            .iter()
+            .flat_map(|f| f.arc.iter().copied().filter(|&id| id != u32::MAX))
+    }
+}
+
 impl Simulator {
     // §19.9: imported counts contribute to type queries and subsequent
     // saves, but do not change a live object's get_inst_coverage().
@@ -76,7 +102,7 @@ impl Simulator {
         std::borrow::Cow::Owned(g)
     }
 
-    fn cov_signature(&self) -> u64 {
+    fn cov_signature(&self, extended: bool) -> u64 {
         let mut h = std::collections::hash_map::DefaultHasher::new();
         self.module.name.hash(&mut h);
         self.module.source_texts.hash(&mut h);
@@ -90,20 +116,32 @@ impl Simulator {
             for s in &c.stmts {
                 (s.scope, s.span.start, s.span.end, s.kind).hash(&mut h);
             }
-            for b in &c.branches {
-                (b.scope, b.span.start, b.span.end, b.kind).hash(&mut h);
-                for arm in &b.arms {
-                    (arm.span.start, arm.span.end, &arm.label).hash(&mut h);
+            if extended {
+                for b in &c.branches {
+                    (b.scope, b.span.start, b.span.end, b.kind, b.entry).hash(&mut h);
+                    for arm in &b.arms {
+                        (arm.span.start, arm.span.end, &arm.label, arm.counter).hash(&mut h);
+                    }
+                }
+                for cond in &c.conditions {
+                    (
+                        cond.scope,
+                        cond.span.start,
+                        cond.span.end,
+                        cond.kind,
+                        cond.false_includes_true,
+                    )
+                        .hash(&mut h);
+                }
+                for expr in &c.expressions {
+                    (expr.scope, expr.span.start, expr.span.end, expr.kind).hash(&mut h);
                 }
             }
-            for cond in &c.conditions {
-                (cond.scope, cond.span.start, cond.span.end, cond.kind, cond.false_includes_true).hash(&mut h);
-            }
-            for expr in &c.expressions {
-                (expr.scope, expr.span.start, expr.span.end, expr.kind).hash(&mut h);
-            }
             for f in &c.fsms {
-                (f.scope, &f.var, f.width, f.arc.len()).hash(&mut h);
+                (f.scope, &f.var, f.width).hash(&mut h);
+                if extended {
+                    f.arc.hash(&mut h);
+                }
                 for s in &f.states {
                     (&s.name, s.value).hash(&mut h);
                 }
@@ -115,70 +153,12 @@ impl Simulator {
         h.finish()
     }
 
-    fn merge_code_counts(
-        &mut self,
-        ids: Vec<u32>,
-        values: Option<Vec<u64>>,
-    ) -> Result<(), ()> {
-        let Some(values) = values else {
-            return Ok(());
-        };
-        if ids.len() != values.len()
-            || ids.iter().any(|&id| id as usize >= self.code_cov_hits.len())
-        {
-            return Err(());
-        }
-        for (id, n) in ids.into_iter().zip(values) {
-            let count = &mut self.code_cov_hits[id as usize];
-            *count = count.saturating_add(n);
-        }
-        Ok(())
-    }
-
-    fn merge_persisted_code_counts(
-        &mut self,
-        branches: Option<Vec<u64>>,
-        conditions: Option<Vec<u64>>,
-        expressions: Option<Vec<u64>>,
-        transitions: Option<Vec<u64>>,
-    ) -> Result<(), ()> {
-        let Some(c) = self.code_cov.as_ref() else {
-            return Ok(());
-        };
-        let branch_ids: Vec<u32> = c
-            .branches
-            .iter()
-            .flat_map(|b| b.entry.into_iter().chain(b.arms.iter().filter_map(|a| a.counter)))
-            .collect();
-        let condition_ids: Vec<u32> = c
-            .conditions
-            .iter()
-            .flat_map(|cond| [cond.true_counter, cond.false_counter])
-            .collect();
-        let expression_ids: Vec<u32> = c
-            .expressions
-            .iter()
-            .flat_map(|expr| [expr.true_counter, expr.false_counter])
-            .collect();
-        let transition_ids: Vec<u32> = c
-            .fsms
-            .iter()
-            .flat_map(|f| f.arc.iter().copied().filter(|&arc| arc != u32::MAX))
-            .collect();
-
-        self.merge_code_counts(branch_ids, branches)?;
-        self.merge_code_counts(condition_ids, conditions)?;
-        self.merge_code_counts(expression_ids, expressions)?;
-        self.merge_code_counts(transition_ids, transitions)?;
-        Ok(())
-    }
-
     pub(in crate::compiler::simulator) fn native_coverage(
         &self,
         ty: Option<i64>,
     ) -> Result<String, serde_json::Error> {
         let mut db = Database {
-            design: self.cov_signature(),
+            design: self.cov_signature(true),
             ..Database::default()
         };
         let requested = |t| ty.is_none() || ty == Some(t);
@@ -196,40 +176,11 @@ impl Simulator {
                 );
             }
             if ty.is_none() {
-                let branch_ids: Vec<u32> = c
-                    .branches
-                    .iter()
-                    .flat_map(|b| {
-                        b.entry.into_iter().chain(b.arms.iter().filter_map(|a| a.counter))
-                    })
-                    .collect();
-                if !branch_ids.is_empty() {
-                    db.branches = Some(branch_ids.iter().map(|&id| hit(id)).collect());
-                }
-                let condition_ids: Vec<u32> = c
-                    .conditions
-                    .iter()
-                    .flat_map(|cond| [cond.true_counter, cond.false_counter])
-                    .collect();
-                if !condition_ids.is_empty() {
-                    db.conditions = Some(condition_ids.iter().map(|&id| hit(id)).collect());
-                }
-                let expression_ids: Vec<u32> = c
-                    .expressions
-                    .iter()
-                    .flat_map(|expr| [expr.true_counter, expr.false_counter])
-                    .collect();
-                if !expression_ids.is_empty() {
-                    db.expressions = Some(expression_ids.iter().map(|&id| hit(id)).collect());
-                }
-                let transition_ids: Vec<u32> = c
-                    .fsms
-                    .iter()
-                    .flat_map(|f| f.arc.iter().copied().filter(|&arc| arc != u32::MAX))
-                    .collect();
-                if !transition_ids.is_empty() {
-                    db.fsm_transitions = Some(transition_ids.iter().map(|&id| hit(id)).collect());
-                }
+                let nonempty = |counts: Vec<u64>| (!counts.is_empty()).then_some(counts);
+                db.branches = nonempty(c.branch_ids().map(hit).collect());
+                db.conditions = nonempty(c.condition_ids().map(hit).collect());
+                db.expressions = nonempty(c.expression_ids().map(hit).collect());
+                db.fsm_transitions = nonempty(c.transition_ids().map(hit).collect());
             }
             if requested(SV_COV_TOGGLE)
                 && let Some(t) = &c.toggle
@@ -341,19 +292,20 @@ impl Simulator {
         else {
             return Self::cov_status(SV_COV_ERROR);
         };
-        if db.design != self.cov_signature() {
-            return Self::cov_status(SV_COV_ERROR);
-        }
-        let missing = || Self::cov_status(SV_COV_NOCOV);
+        // Older files predate the extra counter groups and their layout hash.
+        let extended = db.branches.is_some()
+            || db.conditions.is_some()
+            || db.expressions.is_some()
+            || db.fsm_transitions.is_some();
         let invalid = || Self::cov_status(SV_COV_ERROR);
+        if db.design != self.cov_signature(true)
+            && (extended || db.design != self.cov_signature(false))
+        {
+            return invalid();
+        }
+        let cov = self.code_cov.as_ref();
         match ty {
             None => {
-                let persisted_code = (
-                    db.branches.clone(),
-                    db.conditions.clone(),
-                    db.expressions.clone(),
-                    db.fsm_transitions.clone(),
-                );
                 if !db.groups.is_empty()
                     && !self
                         .cg_heap
@@ -364,93 +316,121 @@ impl Simulator {
                 {
                     return invalid();
                 }
-                for (id, row) in self
-                    .cg_heap
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(i, g)| g.as_ref().map(|_| i))
-                    .zip(db.groups)
-                {
-                    self.coverage_control
-                        .loaded
-                        .entry(id)
-                        .or_default()
-                        .push(row);
-                }
-                if self
-                    .merge_persisted_code_counts(
-                        persisted_code.0,
-                        persisted_code.1,
-                        persisted_code.2,
-                        persisted_code.3,
-                    )
-                    .is_err()
-                {
-                    return invalid();
-                }
             }
-            Some(SV_COV_STATEMENT | SV_COV_FSM_STATE) => {
-                let Some(c) = self.code_cov.as_ref() else {
-                    return missing();
-                };
-                let (ids, values): (Vec<u32>, _) = if ty == Some(SV_COV_STATEMENT) {
-                    (c.stmts.iter().map(|s| s.counter).collect(), db.statements)
-                } else {
-                    (
-                        c.fsms
-                            .iter()
-                            .flat_map(|f| f.states.iter().map(|s| s.counter))
-                            .collect(),
-                        db.states,
-                    )
-                };
-                let Some(values) = values else {
-                    return missing();
-                };
-                if ids.len() != values.len()
-                    || ids
-                        .iter()
-                        .any(|&id| id as usize >= self.code_cov_hits.len())
-                {
-                    return invalid();
-                }
-                for (id, n) in ids.into_iter().zip(values) {
-                    let count = &mut self.code_cov_hits[id as usize];
-                    *count = count.saturating_add(n);
-                }
-            }
-            Some(SV_COV_TOGGLE) => {
-                let Some(values) = db.toggles else {
-                    return missing();
-                };
-                let Some(t) = self.code_cov.as_mut().and_then(|c| c.toggle.as_mut()) else {
-                    return missing();
-                };
-                if values.len() != t.rise.len() {
-                    return invalid();
-                }
-                for (i, (r, f)) in values.into_iter().enumerate() {
-                    t.rise[i] = t.rise[i].saturating_add(r);
-                    t.fall[i] = t.fall[i].saturating_add(f);
-                }
-            }
-            Some(SV_COV_ASSERTION) => {
-                let Some(rows) = db.assertions else {
-                    return missing();
-                };
-                for (scope, sites) in rows {
-                    let dest = self.coverage_control.attempts.entry(scope).or_default();
-                    for (id, [pass, fail]) in sites {
-                        let counts = dest.entry(id).or_default();
-                        counts[0] = counts[0].saturating_add(pass);
-                        counts[1] = counts[1].saturating_add(fail);
-                        let s = self.assertion_stats.entry(id).or_default();
-                        s.pass_count = s.pass_count.saturating_add(pass);
-                        s.fail_count = s.fail_count.saturating_add(fail);
-                    }
-                }
+            Some(SV_COV_STATEMENT) if db.statements.is_some() && cov.is_some() => {}
+            Some(SV_COV_FSM_STATE) if db.states.is_some() && cov.is_some() => {}
+            Some(SV_COV_TOGGLE)
+                if db.toggles.is_some() && cov.is_some_and(|c| c.toggle.is_some()) => {}
+            Some(SV_COV_ASSERTION) if db.assertions.is_some() => {}
+            Some(SV_COV_STATEMENT | SV_COV_FSM_STATE | SV_COV_TOGGLE | SV_COV_ASSERTION) => {
+                return Self::cov_status(SV_COV_NOCOV);
             }
             _ => return invalid(),
+        }
+        // Validate the entire requested layout before changing any live counts.
+        let requested = |t| ty.is_none() || ty == Some(t);
+        let mut pending = Vec::new();
+        let mut stage = |ids: &mut dyn Iterator<Item = u32>, values: Option<Vec<u64>>| {
+            if let Some(values) = values {
+                for count in values {
+                    let Some(id) = ids.next() else { return false };
+                    if id as usize >= self.code_cov_hits.len() {
+                        return false;
+                    }
+                    pending.push((id, count));
+                }
+                if ids.next().is_some() {
+                    return false;
+                }
+            }
+            true
+        };
+        if requested(SV_COV_STATEMENT)
+            && !stage(
+                &mut cov
+                    .into_iter()
+                    .flat_map(|c| c.stmts.iter().map(|s| s.counter)),
+                db.statements,
+            )
+        {
+            return invalid();
+        }
+        if requested(SV_COV_FSM_STATE)
+            && !stage(
+                &mut cov.into_iter().flat_map(|c| {
+                    c.fsms
+                        .iter()
+                        .flat_map(|f| f.states.iter().map(|s| s.counter))
+                }),
+                db.states,
+            )
+        {
+            return invalid();
+        }
+        if ty.is_none()
+            && (!stage(
+                &mut cov.into_iter().flat_map(|c| c.branch_ids()),
+                db.branches,
+            ) || !stage(
+                &mut cov.into_iter().flat_map(|c| c.condition_ids()),
+                db.conditions,
+            ) || !stage(
+                &mut cov.into_iter().flat_map(|c| c.expression_ids()),
+                db.expressions,
+            ) || !stage(
+                &mut cov.into_iter().flat_map(|c| c.transition_ids()),
+                db.fsm_transitions,
+            ))
+        {
+            return invalid();
+        }
+        if requested(SV_COV_TOGGLE)
+            && let Some(values) = db.toggles
+        {
+            let Some(t) = self.code_cov.as_mut().and_then(|c| c.toggle.as_mut()) else {
+                return invalid();
+            };
+            if values.len() != t.rise.len() || values.len() != t.fall.len() {
+                return invalid();
+            }
+            for (i, (r, f)) in values.into_iter().enumerate() {
+                t.rise[i] = t.rise[i].saturating_add(r);
+                t.fall[i] = t.fall[i].saturating_add(f);
+            }
+        }
+        for (id, n) in pending {
+            let count = &mut self.code_cov_hits[id as usize];
+            *count = count.saturating_add(n);
+        }
+        if ty.is_none() {
+            for (id, row) in self
+                .cg_heap
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| g.as_ref().map(|_| i))
+                .zip(db.groups)
+            {
+                self.coverage_control
+                    .loaded
+                    .entry(id)
+                    .or_default()
+                    .push(row);
+            }
+        }
+        if requested(SV_COV_ASSERTION)
+            && let Some(rows) = db.assertions
+        {
+            for (scope, sites) in rows {
+                let dest = self.coverage_control.attempts.entry(scope).or_default();
+                for (id, [pass, fail]) in sites {
+                    let counts = dest.entry(id).or_default();
+                    counts[0] = counts[0].saturating_add(pass);
+                    counts[1] = counts[1].saturating_add(fail);
+                    let s = self.assertion_stats.entry(id).or_default();
+                    s.pass_count = s.pass_count.saturating_add(pass);
+                    s.fail_count = s.fail_count.saturating_add(fail);
+                }
+            }
         }
         Self::cov_status(SV_COV_OK)
     }
