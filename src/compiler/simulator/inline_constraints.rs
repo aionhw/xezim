@@ -341,6 +341,33 @@ impl Simulator {
             }
             (lo, hi)
         } else if unpack {
+            // §11.4.14.4: a range that extends past a FIXED array's declared
+            // bounds is a run-time error. The in-range entries are still
+            // written (the in-range portion of the stream, MSB-first), so
+            // report the bounds error and proceed with the clamped range.
+            // A pack over a fixed array simply reads nonexistent entries.
+            if lo.max(dl) > hi.min(dh) {
+                // Strangely-ordered range with no in-range intersection.
+                let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
+                self.emit_severity_text(
+                    "Error",
+                    &format!(
+                        "streaming unpack: range [{lo}:{hi}] of fixed array \
+                         '{shown}' is entirely out of bounds [{dl}:{dh}]; no \
+                         entry is written (IEEE 1800-2023 §11.4.14.4)"
+                    ),
+                );
+            } else if lo < dl || hi > dh {
+                let shown = name.rsplit_once('#').map_or(name, |(_, m)| m);
+                self.emit_severity_text(
+                    "Error",
+                    &format!(
+                        "streaming unpack: range [{lo}:{hi}] of fixed array \
+                         '{shown}' is out of bounds [{dl}:{dh}]; only the \
+                         in-range entries are written (IEEE 1800-2023 §11.4.14.4)"
+                    ),
+                );
+            }
             (lo.max(dl), hi.min(dh))
         } else {
             (lo, hi)
