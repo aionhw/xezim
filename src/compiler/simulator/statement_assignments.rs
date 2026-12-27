@@ -5089,16 +5089,22 @@ impl Simulator {
             };
             // Apply inverse stream op on rhs_val: the stream op is its own inverse
             // per slice, so we re-apply it to obtain the "ordered" bits.
-            let total_w = rhs_val.width as usize;
-            let ordered = {
+            let ordered = if !*left_to_right {
+                rhs_val
+            } else {
                 // §11.4.14.4: the slice-size legality check applies to BOTH
                 // streaming directions (`{>> 0 {a}} = rhs` errors just like
                 // `{<< 0 {a}} = rhs`), though only `<<` (left-to-right)
                 // reverses the per-slice bits before distribution.
                 let slice = self.stream_slice_size_bits(slice_size.as_deref());
-                let _ = total_w;
-                if !*left_to_right {
-                    rhs_val
+                // An unpack `<<` distributes the INVERSE of the packing
+                // permutation: `reverse_slices` is its own inverse only when
+                // the slice size divides the stream width exactly, so a short
+                // final partial chunk needs the true inverse
+                // (`inverse_slices`). `inverse_slices` reduces to
+                // `reverse_slices` when there is no partial chunk.
+                if slice > 0 && rhs_val.width as usize % slice != 0 {
+                    rhs_val.inverse_slices(slice)
                 } else {
                     rhs_val.reverse_slices(slice)
                 }
