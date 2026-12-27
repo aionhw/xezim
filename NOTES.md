@@ -69,6 +69,9 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
   sequences and procedural readings, with local variables flowing out of
   the application (§16.9.11, §16.10, §16.13.5, §16.13.6). Checkpoints
   from older builds must be regenerated.
+- `$` in a select of a nested queue or dynamic array of a class object
+  (`q[$][1]`, `q[0][$]`, `obj.q[$]`) is the last index of the collection it
+  selects from. Such reads returned 0 or an empty row (§7.10.1).
 - `wait_order` resolves hierarchical event names with constant indices and distinguishes triggers in
   the same time slot (§15.5.4). Static properties in assertions and
   `$sampled` keep their value before the first write in each slot (§16.5.1).

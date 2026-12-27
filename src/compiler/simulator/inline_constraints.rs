@@ -1297,7 +1297,7 @@ impl Simulator {
             let n = n.to_string();
             return Some(self.eval_assoc_key(&n, idx)?.to_canon_string());
         }
-        let kv = self.eval_expr(idx);
+        let kv = self.eval_coll_index(level, idx);
         if kv.has_xz()
             && self
                 .nested_level_assoc(level, root)
