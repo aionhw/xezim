@@ -36,6 +36,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 - Native coverage databases preserve branch, condition, expression and FSM
   transition counts. Full loads validate the counter layout before changing
   live counts and accept older files without these groups.
+- An assignment pattern for a class member with three or more unpacked
+  dimensions (`int n[][][]`) keeps its innermost rows, which were stored
+  empty and rejected later writes. Items and rows copied from whole arrays
+  (`c.n = '{z, z}`, `c.n[0] = z`) keep their rows too (§7.5, §7.6, §10.9.1).
 - `$typename` uses the declared class specialization for packed property
   ranges and type arguments, even on null handles. Associative properties
   retain their integral key types (§8.25, §20.6.1).

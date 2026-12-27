@@ -1695,6 +1695,16 @@ impl Simulator {
                         self.bounded_write_len(name, exprs.len()),
                     )
                     .unwrap_or(exprs.len());
+                    // §7.5: writing a row never grows a dynamic array, so one
+                    // whose elements are arrays has its new size first.
+                    if (self.get_queue_size(name) as usize) < write_n
+                        && self.coll_shape_at(name).is_some_and(|(shape, depth)| {
+                            depth + 1 < shape.dims.len()
+                                && matches!(shape.dims[depth], Dim::Dyn)
+                        })
+                    {
+                        self.set_queue_size(name, write_n as u64);
+                    }
                     for (i, x) in exprs.iter().take(write_n).enumerate() {
                         let cell = format!("{}[{}]", name, i);
                         if self.assoc_row_item(&cell, elem_dt, x) {
@@ -1784,6 +1794,13 @@ impl Simulator {
                         let mut nm = self.resolve_hier_name(h).into_owned();
                         if let Some(sc) = self.instance_assoc_member(&nm) {
                             nm = sc;
+                        } else if h.path.len() > 1
+                            && !self.has_dynamic_array(&nm)
+                            && !self.is_associative_array(&nm)
+                            && let Some(member) = self.expr_assoc_name(e)
+                        {
+                            // `c.n = '{c.y}`: another object's member.
+                            nm = member;
                         }
                         Some(nm)
                     }
@@ -1857,16 +1874,18 @@ impl Simulator {
         // on `int q[$][$]`) must be routed through `assign_whole_coll` the same
         // way an associative-of-array row is; it was skipped, so such a row fell
         // to the scalar element fill (#1875).
-        let mut is_str = false;
-        match self.coll_shape_at(cell) {
+        let assoc_key = match self.coll_shape_at(cell) {
             Some((shape, depth)) if depth >= 1 => match shape.dims.get(depth) {
-                Some(Dim::Assoc(k)) => is_str = *k == KeyKind::String,
-                Some(Dim::Queue | Dim::Dyn) => {}
+                Some(Dim::Assoc(k)) => Some(*k == KeyKind::String),
+                Some(Dim::Queue | Dim::Dyn) => None,
                 _ => return false,
             },
             _ => return false,
-        }
-        if !self.ensure_row(cell) {
+        };
+        // Only a row declared associative is registered as one.
+        if !self.ensure_row(cell)
+            && let Some(is_str) = assoc_key
+        {
             class_metadata!(
                 self.module.associative_arrays,
                 insert(cell.to_string(), is_str)
@@ -5789,6 +5808,14 @@ impl Simulator {
 
     pub(super) fn copy_whole_queue(&mut self, dst: &str, src: &str) {
         let n = self.get_queue_size(src);
+        // §7.6: elements that are queues or dynamic arrays are copied with
+        // their own sizes and elements.
+        if self.has_coll_rows && n > 0 && self.has_dynamic_array(&format!("{src}[0]")) {
+            if dst != src {
+                self.copy_dyn_tree(dst, src);
+            }
+            return;
+        }
         for i in 0..n {
             self.queue_copy_elem(src, i, dst, i);
         }
