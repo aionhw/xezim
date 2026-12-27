@@ -102,3 +102,145 @@ endmodule
         o
     );
 }
+
+/// §19.5.3: an enum coverpoint's automatic bins are one per named
+/// constant (the cardinality), not bins over the base type's width:
+/// sampling one of three values is 33.33%, all three is 100%, and an
+/// offset enumeration has no bin for values it does not name.
+#[test]
+fn enum_coverpoint_auto_bins_are_cardinality() {
+    let o = cov(r#"
+module t;
+  typedef enum {A, B, C} e_t;
+  typedef enum {RED = 1, GREEN = 2, BLUE = 3} rgb_t;
+  e_t e; rgb_t rgb;
+  covergroup cg_e;   cp: coverpoint e;   endgroup
+  covergroup cg_rgb; cp: coverpoint rgb; endgroup
+  cg_e h1; cg_rgb h2;
+  int num, den;
+  initial begin
+    h1 = new; h2 = new;
+    e = A; h1.sample();
+    $display("E1=%0.2f", h1.cp.get_inst_coverage());
+    void'(h1.cp.get_inst_coverage(num, den));
+    $display("EBINS=%0d/%0d", num, den);
+    e = B; h1.sample(); e = C; h1.sample();
+    $display("E3=%0.2f", h1.get_inst_coverage());
+    rgb = RED; h2.sample();
+    void'(h2.cp.get_inst_coverage(num, den));
+    $display("RGBBINS=%0d/%0d", num, den);
+    rgb = GREEN; h2.sample(); rgb = BLUE; h2.sample();
+    $display("RGB3=%0.2f", h2.get_inst_coverage());
+    $finish;
+  end
+endmodule
+"#);
+    for want in ["E1=33.33", "EBINS=1/3", "E3=100.00", "RGBBINS=1/3", "RGB3=100.00"] {
+        assert!(o.contains(want), "want {want}; got: {o}");
+    }
+}
+
+/// §19.5.3: `option.auto_bin_max` enters only the non-enum branch, so
+/// it does not cap an enum coverpoint's bins (coverpoint- or
+/// covergroup-level), while it still caps an integral coverpoint.
+#[test]
+fn auto_bin_max_does_not_apply_to_enum_coverpoint() {
+    let o = cov(r#"
+module t;
+  typedef enum {A, B, C} e_t;
+  e_t e;
+  bit [2:0] v;
+  covergroup cg_cp;  cp: coverpoint e { option.auto_bin_max = 2; } endgroup
+  covergroup cg_cg;  option.auto_bin_max = 2; cp: coverpoint e; endgroup
+  covergroup cg_ctl; cp: coverpoint v { option.auto_bin_max = 2; } endgroup
+  cg_cp h1; cg_cg h2; cg_ctl h3;
+  int num, den;
+  initial begin
+    h1 = new; h2 = new; h3 = new;
+    e = A; h1.sample(); h2.sample();
+    void'(h1.cp.get_inst_coverage(num, den));
+    $display("CPBINS=%0d/%0d", num, den);
+    void'(h2.cp.get_inst_coverage(num, den));
+    $display("CGBINS=%0d/%0d", num, den);
+    v = 0; h3.sample();
+    void'(h3.cp.get_inst_coverage(num, den));
+    $display("CTLBINS=%0d/%0d", num, den);
+    $finish;
+  end
+endmodule
+"#);
+    for want in ["CPBINS=1/3", "CGBINS=1/3", "CTLBINS=1/2"] {
+        assert!(o.contains(want), "want {want}; got: {o}");
+    }
+}
+
+/// §19.5.3/§19.6: sparse and negative constants bin by value, a
+/// sampled value naming no constant hits no bin, a crossed enum
+/// variable's implicit coverpoint has cardinality-many bins, and
+/// `ignore_bins` removes one automatic bin.
+#[test]
+fn enum_auto_bins_sparse_cross_and_ignore() {
+    let o = cov(r#"
+module t;
+  typedef enum int {P = -2, Q = 5, R = 9} sparse_t;
+  typedef enum {A, B, C} e_t;
+  sparse_t sp; e_t e; bit b;
+  covergroup cg_sp; cp: coverpoint sp; endgroup
+  covergroup cg_x;  cx: cross e, b; endgroup
+  covergroup cg_ig; cp: coverpoint e { ignore_bins ig = {C}; } endgroup
+  cg_sp h1; cg_x h2; cg_ig h3;
+  int num, den;
+  initial begin
+    h1 = new; h2 = new; h3 = new;
+    sp = P; h1.sample();
+    sp = sparse_t'(7); h1.sample();
+    void'(h1.cp.get_inst_coverage(num, den));
+    $display("SPBINS=%0d/%0d", num, den);
+    sp = Q; h1.sample(); sp = R; h1.sample();
+    $display("SP3=%0.2f", h1.get_inst_coverage());
+    e = A; b = 0; h2.sample();
+    void'(h2.cx.get_inst_coverage(num, den));
+    $display("XBINS=%0d/%0d", num, den);
+    e = A; h3.sample();
+    void'(h3.cp.get_inst_coverage(num, den));
+    $display("IGBINS=%0d/%0d", num, den);
+    $finish;
+  end
+endmodule
+"#);
+    for want in ["SPBINS=1/3", "SP3=100.00", "XBINS=1/6", "IGBINS=1/2"] {
+        assert!(o.contains(want), "want {want}; got: {o}");
+    }
+}
+
+/// §19.5.3 in a class: an embedded covergroup over an enum property,
+/// and a covergroup formal of enum type.
+#[test]
+fn enum_auto_bins_class_property_and_formal() {
+    let o = cov(r#"
+module t;
+  typedef enum {IDLE, RUN, DONE} st_t;
+  class c;
+    st_t st;
+    covergroup cg; cp: coverpoint st; endgroup
+    function new(); cg = new; endfunction
+  endclass
+  covergroup cg_f (st_t s); cp: coverpoint s; endgroup
+  c o; cg_f h;
+  int num, den;
+  initial begin
+    o = new; h = new(IDLE);
+    o.st = RUN; o.cg.sample();
+    void'(o.cg.cp.get_inst_coverage(num, den));
+    $display("CLSBINS=%0d/%0d", num, den);
+    h.sample();
+    void'(h.cp.get_inst_coverage(num, den));
+    $display("FBINS=%0d/%0d", num, den);
+    $finish;
+  end
+endmodule
+"#);
+    for want in ["CLSBINS=1/3", "FBINS=1/3"] {
+        assert!(o.contains(want), "want {want}; got: {o}");
+    }
+}
