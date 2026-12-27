@@ -3037,6 +3037,9 @@ impl Simulator {
                             self.mark_assoc_struct_entry(&target);
                         }
                         let prev = self.get_signal_value_by_name(&target);
+                        if prev.is_none() && self.member_of_missing_elem(&target) {
+                            return false;
+                        }
                         let (w, is_signed, is_two_state, is_real, is_string) = su
                             .members
                             .iter()
@@ -3150,6 +3153,9 @@ impl Simulator {
                                 && self.queue_elem_struct(&cont_s).is_some()
                             {
                                 let prev = self.get_signal_value_by_name(&flat_s);
+                                if prev.is_none() && self.member_of_missing_elem(&flat_s) {
+                                    return false;
+                                }
                                 let fitted = match prev.as_ref() {
                                     Some(p) if p.is_real => {
                                         if self.name_is_shortreal(&flat_s) {

@@ -7416,6 +7416,9 @@ impl Simulator {
                 self.get_signal_value_by_name(key) != before
             }
             ClassAggRef::Unpacked { handle, key, w } => {
+                if self.leaf_outside_fixed_array(*handle, key) {
+                    return false;
+                }
                 // §6.16: a `string` member keeps a longer text whole.
                 // §6.11.1, §10.7 (#1812): preserve the member cell's declared
                 // signedness (and realness / shortreal f32 rounding) when
@@ -7453,6 +7456,9 @@ impl Simulator {
                 w,
                 cell_w,
             } => {
+                if self.leaf_outside_fixed_array(*handle, key) {
+                    return false;
+                }
                 let fitted;
                 let val = if val.width < *w {
                     fitted = val.resize_for_assign(*w);
@@ -7492,6 +7498,19 @@ impl Simulator {
                 changed
             }
         }
+    }
+
+    /// §7.4.6: whether the member cell `key` (`sa[3].f`) of object `handle`
+    /// belongs to an element outside its array's declared range. Every
+    /// element in range has its cells from construction on.
+    fn leaf_outside_fixed_array(&self, handle: usize, key: &str) -> bool {
+        key.contains('[')
+            && self
+                .heap
+                .get(handle)
+                .and_then(|o| o.as_ref())
+                .is_some_and(|i| i.get_unslotted_prop(key).is_none())
+            && self.outside_fixed_array(&format!("{handle}#{key}"))
     }
 
     /// A struct-typed element of a class collection. `elem` is a fully-indexed

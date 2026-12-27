@@ -490,6 +490,7 @@ mod class_scoped_static_queue_copy;
 mod static_instance_assoc_object;
 mod static_property_through_handle;
 mod struct_array_field_read;
+mod struct_element_write_bounds;
 mod struct_prop_whole_copy;
 mod struct_prop_nested_member_copy;
 mod type_param_inherited_member_write;

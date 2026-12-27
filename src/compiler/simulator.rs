@@ -2473,6 +2473,9 @@ pub struct Simulator {
     /// before `resolve_hier_name`, whose per-node cache would freeze the first
     /// element's binding for the whole sort.
     item_alias: Option<String>,
+    /// The class queue whose elements an initializer is writing before it sets
+    /// the size (§7.10, §10.9): those elements are not missing.
+    initializing_queue: Option<String>,
     /// Custom iterator name bound inside a locator/`with` filter (e.g. `i` in
     /// `q.find(i) with (i.field)`). `item_alias` resolves `item.field`; with a
     /// custom name the struct-member lambda reads `i.field`, which must also
