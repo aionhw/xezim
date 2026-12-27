@@ -3060,27 +3060,54 @@ impl Simulator {
             if (!module.packages.is_empty() || !module.instances.is_empty())
                 && (!module.tasks.is_empty() || !module.functions.is_empty())
             {
-                let mut heads: std::collections::HashSet<String> =
-                    module.packages.iter().cloned().collect();
-                heads.extend(module.instances.iter().filter(|inst| inst.parent.is_empty())
-                    .map(|inst| inst.path.to_string()));
-                let mut flat = |items: &[Statement], ports: &[crate::ast::decl::FunctionPort]| -> Vec<Statement> {
-                    let mut hidden = Vec::new();
+                let instances: std::collections::HashSet<_> = module.instances.iter()
+                    .filter(|inst| inst.parent.is_empty())
+                    .map(|inst| inst.path.to_string())
+                    .collect();
+                let flat = |items: &[Statement], ports: &[crate::ast::decl::FunctionPort]| -> Vec<Statement> {
+                    // Only flatten direct signal selects. Other member paths may
+                    // be methods, modports or dynamically bound interfaces.
+                    let mut heads = std::collections::HashSet::new();
+                    for stmt in items {
+                        super::elaborate::for_each_stmt_expr(stmt, &mut |root| {
+                            super::elaborate::for_each_sub_expr(root, &mut |e| {
+                                let base = match &e.kind {
+                                    ExprKind::Index { expr, .. } => expr,
+                                    ExprKind::RangeSelect(sel) => &sel.expr,
+                                    _ => return,
+                                };
+                                let ExprKind::MemberAccess(m) = &base.kind else { return };
+                                let ExprKind::Ident(h) = &m.expr.kind else { return };
+                                if m.scoped || h.root.is_some() || h.path.len() != 1
+                                    || !h.path[0].selects.is_empty() {
+                                    return;
+                                }
+                                let head = &h.path[0].name.name;
+                                if instances.contains(head)
+                                    && module.signals.contains_key(&format!("{head}.{}", m.member.name))
+                                {
+                                    heads.insert(head.clone());
+                                }
+                            });
+                        });
+                    }
                     for port in ports {
-                        if let Some(n) = heads.take(&port.name.name) { hidden.push(n); }
+                        heads.remove(&port.name.name);
                     }
                     for stmt in items {
                         Simulator::for_each_decl_name(stmt, &mut |name, _| {
-                            if let Some(n) = heads.take(name) { hidden.push(n); }
+                            heads.remove(name);
                         });
                     }
-                    let result = crate::ast::cache::without_scope_caches(|| {
+                    heads.extend(module.packages.iter().cloned());
+                    if heads.is_empty() {
+                        return items.to_vec();
+                    }
+                    crate::ast::cache::without_scope_caches(|| {
                         items.iter()
                             .map(|s| super::elaborate::flatten_scope_member_refs(s, &mut heads))
                             .collect()
-                    });
-                    heads.extend(hidden);
-                    result
+                    })
                 };
                 let mut flat_cache: HashMap<usize, crate::ast::shared_vec::SharedVec<Statement>> =
                     HashMap::default();

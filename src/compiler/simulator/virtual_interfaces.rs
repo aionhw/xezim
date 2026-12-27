@@ -396,13 +396,15 @@ impl Simulator {
             return None;
         }
         let scope_hint = self.name_resolve_hint.borrow();
-        let scope = scope_hint.as_deref()?;
-        if self.is_interface_instance(head)
-            || !self
-                .instance_by_path(scope)
-                .is_some_and(|i| i.def_name == head)
-        {
+        let mut scope = scope_hint.as_deref()?;
+        if self.is_interface_instance(head) {
             return None;
+        }
+        // A selected child can already be the active scope during a
+        // write. Resolve the qualifier at the nearest enclosing instance
+        // of that definition (§23.8).
+        while !self.instance_by_path(scope).is_some_and(|i| i.def_name == head) {
+            scope = scope.rsplit_once('.')?.0;
         }
         let mut path = Self::iface_path_segs(scope, e.span);
         path.extend(h.path[1..].iter().cloned());

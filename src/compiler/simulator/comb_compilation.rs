@@ -1301,7 +1301,7 @@ impl Simulator {
                 .contains_key(&stored)
                 .then_some(stored);
         }
-        let stored = if self.signal_name_to_id.contains_key(name) {
+        let stored = if rooted.is_none() && self.signal_name_to_id.contains_key(name) {
             name
         } else {
             let short = name.strip_prefix(&self.module.name)?.strip_prefix('.')?;
@@ -2763,6 +2763,7 @@ impl Simulator {
                     }
                 }
             }
+                let mut late_update = false;
                 let (
                     item,
                     wids,
@@ -2848,6 +2849,7 @@ impl Simulator {
                 && ca.delay_exprs().is_none()
                 && (ca.delay_fall() == Some(0) || ca.gate_delay_fall() == Some(0))
                 && ca.delay_off().is_none_or(|t| t == 0);
+            late_update = zero_delay;
             let given = |d: Option<u64>| d.is_some_and(|d| late || d > 0);
             let hdl_delay = ca_mode != 1
                 && (explicit_delay > 0
@@ -3991,7 +3993,9 @@ impl Simulator {
                         super::signal_map::resolve_array_elem_id(name, &self.array_first_id)
                             .or_else(|| super::signal_map::resolve_nd_array_elem_id(name, &self.array_nd_first_id))
                     };
-                    if let Some(id) = resolve(r).or_else(|| scopes.iter().flatten()
+                    // Late #0 loops must track the selected input, not
+                    // every forced write to another bit of the same cell.
+                    if !late_update && let Some(id) = resolve(r).or_else(|| scopes.iter().flatten()
                         .find_map(|scope| resolve(&format!("{scope}.{r}")))) {
                         if is_packed_id(id) {
                             read_packed_segs.push(packed_mem::packed_seg_idx(id));
