@@ -1370,6 +1370,215 @@ impl Simulator {
         true
     }
 
+    /// The qualified spellings a `disable` target may name, innermost
+    /// scope first: the target under each prefix of the disabling
+    /// statement's `%m` path, then the target as written (a hierarchical
+    /// name, or `$root.`-anchored). Also returns the target as written.
+    /// `None` when a select does not evaluate to an index.
+    fn disable_target_candidates(
+        &mut self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> Option<(String, Vec<String>)> {
+        let mut segments = Vec::with_capacity(target.path.len());
+        for part in &target.path {
+            let mut segment = part.name.name.clone();
+            for select in &part.selects {
+                let index = self.eval_expr(select).to_i64()?;
+                segment.push_str(&format!("[{index}]"));
+            }
+            segments.push(segment);
+        }
+        let name = segments.join(".");
+        let scope = self.m_path();
+        let mut out: Vec<String> = std::iter::successors(Some(scope.as_str()), |p| {
+            p.rsplit_once('.').map(|(outer, _)| outer)
+        })
+        .map(|prefix| format!("{prefix}.{name}"))
+        .collect();
+        if let Some(stripped) = name.strip_prefix("$root.") {
+            out.push(stripped.to_string());
+        }
+        out.push(name.clone());
+        Some((name, out))
+    }
+
+    /// §16.14.6.4: `disable <assertion-label>` clears the pending
+    /// (not yet matured) procedural instances of that assertion; other
+    /// assertions' pending instances remain, and matured instances are
+    /// not impacted. Returns true when the target names a registered
+    /// procedural concurrent assertion, so the disable is consumed
+    /// here rather than unwinding a block of that name.
+    pub(super) fn disable_procedural_assertion(
+        &mut self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) -> bool {
+        if self.sva_sites.is_empty() {
+            return false;
+        }
+        let Some((name, candidates)) = self.disable_target_candidates(target) else {
+            return false;
+        };
+        let mut matched: Vec<usize> = self
+            .sva_sites
+            .iter()
+            .enumerate()
+            .filter(|(_, site)| {
+                site.procedural
+                    && candidates.iter().any(|c| {
+                        c == &site.disable_scope
+                            || (!site.m_chain.is_empty()
+                                && *c
+                                    == format!(
+                                        "{}.{}",
+                                        self.hier_path(&site.scope),
+                                        site.m_chain
+                                            .iter()
+                                            .map(|s| s
+                                                .trim_start_matches([M_ROOT_MARK, M_SUBR_MARK]))
+                                            .collect::<Vec<_>>()
+                                            .join(".")
+                                    ))
+                    })
+            })
+            .map(|(i, _)| i)
+            .collect();
+        if matched.is_empty() {
+            // An edge block's compiled body runs without its named-block
+            // chain on `m_scope_stack`, so a bare label inside
+            // `begin : b1` resolves against `%m` = the instance alone
+            // and no candidate spells `t.b1.a1`. Fall back to the
+            // same-instance sites whose `%m` chain ends with the target
+            // as written; when several share the label, the ones this
+            // process queued are the lexically visible ones.
+            let inst = self.hier_path(self.running_instance_scope());
+            let suffix = format!(".{name}");
+            let same_instance: Vec<usize> = self
+                .sva_sites
+                .iter()
+                .enumerate()
+                .filter(|(_, site)| {
+                    site.procedural
+                        && site.disable_scope.ends_with(&suffix)
+                        && self.hier_path(&site.scope) == inst
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let mine: Vec<usize> = same_instance
+                .iter()
+                .copied()
+                .filter(|i| {
+                    self.sva_proc_pending
+                        .iter()
+                        .any(|p| p.0 == *i && p.1 == self.current_pid)
+                })
+                .collect();
+            matched = if !mine.is_empty() {
+                mine
+            } else if same_instance.len() == 1 {
+                same_instance
+            } else {
+                Vec::new()
+            };
+        }
+        if matched.is_empty() {
+            return false;
+        }
+        if !self.sva_proc_pending.is_empty() {
+            self.sva_proc_pending.retain(|p| !matched.contains(&p.0));
+        }
+        true
+    }
+
+    /// §16.14.6.2/§16.14.6.4: disabling the outermost scope of a
+    /// procedure flushes its pending procedural assertion queue.
+    /// Pending entries whose site's outermost named block (the first
+    /// segment below the instance scope in its `%m` chain) is the
+    /// disable target are dropped; a non-outermost block or a task
+    /// name matches nothing here, so those disables flush nothing.
+    /// Matured instances are untouched.
+    pub(super) fn flush_proc_pending_outermost(
+        &mut self,
+        target: &crate::ast::expr::HierarchicalIdentifier,
+    ) {
+        if self.sva_proc_pending.is_empty() {
+            return;
+        }
+        let Some((_name, candidates)) = self.disable_target_candidates(target) else {
+            return;
+        };
+        let leaf = target
+            .path
+            .last()
+            .map(|p| p.name.name.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let bare = target.path.len() == 1;
+        let inst = self.hier_path(self.running_instance_scope());
+        let pending = std::mem::take(&mut self.sva_proc_pending);
+        self.sva_proc_pending = pending
+            .into_iter()
+            .filter(|(idx, pid, _)| {
+                let Some(site) = self.sva_sites.get(*idx) else {
+                    return true;
+                };
+                let site_inst = self.hier_path(&site.scope);
+                let same_instance = site_inst == inst;
+                // The process's top-level label, when the queueing
+                // process carries one (an assertion queued inside a
+                // task still belongs to that process's queue).
+                let by_process_label = self
+                    .process_m_label
+                    .get(pid)
+                    .is_some_and(|l| l == &leaf)
+                    && (candidates
+                        .iter()
+                        .any(|c| *c == format!("{site_inst}.{leaf}"))
+                        || (bare && same_instance));
+                if by_process_label {
+                    return false;
+                }
+                // A subroutine frame heads the chain: its name is a
+                // task/function, and disabling a task flushes nothing.
+                if site
+                    .m_chain
+                    .first()
+                    .is_some_and(|s| s.starts_with([M_ROOT_MARK, M_SUBR_MARK]))
+                {
+                    return true;
+                }
+                let Some(chain) = site
+                    .disable_scope
+                    .strip_prefix(site_inst.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                else {
+                    return true;
+                };
+                let mut segments = chain.split('.');
+                let Some(outermost) = segments.next() else {
+                    return true;
+                };
+                // A chain of one segment is the assertion's own label
+                // in an unnamed procedure: no named outermost scope
+                // for a disable to name.
+                if segments.next().is_none() {
+                    return true;
+                }
+                !(candidates
+                    .iter()
+                    .any(|c| *c == format!("{site_inst}.{outermost}"))
+                    || (bare && same_instance && outermost == leaf))
+            })
+            .collect();
+    }
+
+    /// Drop the pending procedural instances queued by processes in
+    /// `pids` (terminated by a disable/kill before they could mature).
+    pub(super) fn flush_proc_pending_pids(&mut self, pids: &HashSet<usize>) {
+        if !self.sva_proc_pending.is_empty() && !pids.is_empty() {
+            self.sva_proc_pending.retain(|p| !pids.contains(&p.1));
+        }
+    }
+
     /// §16.4.2 & §12.4.2.1 / §12.5.3.1 flush point: process `pid` resumed,
     /// dropping its pending deferred reports and unique/priority violations.
     #[inline]

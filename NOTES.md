@@ -29,6 +29,10 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- Disabling a procedural concurrent assertion by label, or the outermost
+  scope of its procedure, now clears its pending instances from the
+  procedural assertion queue (§16.14.6.2, §16.14.6.4); matured instances
+  are unaffected.
 - Static class queues, arrays and structs of unpacked structs keep the member
   values of their initializers, in plain and parameterized classes, and of
   patterns assigned to them later (§7.2, §8.9, §8.25, §10.9.1, §10.10).
