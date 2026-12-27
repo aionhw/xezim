@@ -895,6 +895,7 @@ mod issue_1772_reproducers;
 mod compiled_method_class_scope_namesake;
 mod issue_1704_reproducers;
 mod class_member_select_chain_namesake;
+mod collection_named_like_outer_variable;
 mod static_multidim_class_array;
 mod class_packed_member_select_namesake;
 mod method_bits_property;
