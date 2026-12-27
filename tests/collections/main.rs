@@ -124,6 +124,7 @@ mod foreach_omitted_var_before_collection;
 mod assoc_select_write_and_return;
 mod foreach_subarray;
 mod assoc_coll_rows;
+mod local_array_write_bounds;
 mod dyn_rows_copy_595;
 mod dyn_row_print_order_597;
 
