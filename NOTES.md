@@ -19,6 +19,7 @@ in [docs/user-guide.md](docs/user-guide.md); building and contributing are in
 
 **Correctness**
 
+- A single-bit write to a packed element of an unpacked struct member persists through fixed-array, queue and associative-array struct elements; part-select and indexed-part-select paths keep their existing handling (§7.4.5, §11.5.1).
 - Native coverage databases preserve branch, condition, expression and FSM
   transition counts. Full loads validate the counter layout before changing
   live counts and accept older files without these groups.

@@ -16,6 +16,56 @@ impl Simulator {
         if let Some(r) = self.try_string_index_char_write(expr, index, val) {
             return r;
         }
+        // A fully selected element of an unpacked array member (`f[1].v[2]`,
+        // `q[0].v[2]`, `aa[1].v[2]`) is an ordinary packed element. The
+        // trailing index selects a bit of that element, so the bit must be
+        // spliced into the element and written back; storing the bit under a
+        // separate `<element>[<bit>]` name leaves the element unchanged.
+        if Self::cond_expr_is_effect_free(expr, false)
+            && let Some(flat) = self.flat_member_name(expr)
+            && let Some((member_ty, dims, selected)) = self.struct_member_path_decl(&flat)
+            && !dims.is_empty()
+            && dims.len() == selected
+            && let Some(mut current) = self
+                .get_signal_value_by_name(&flat)
+                .or_else(|| Some(self.eval_expr(expr)))
+            && current.width > 1
+        {
+            let member_ty = self.resolve_dt(&member_ty);
+            let bit_val = self.eval_expr(index);
+            if bit_val.has_xz() {
+                return false;
+            }
+            let Some(bit) = bit_val.to_i64() else {
+                return false;
+            };
+            let range = self
+                .lone_offset_range(&member_ty)
+                .or_else(|| {
+                    self.module
+                        .packed_full_dims
+                        .get(&flat)
+                        .and_then(|dims| dims.first().copied())
+                })
+                .or_else(|| self.module.ascending_packed.get(&flat).copied())
+                .unwrap_or((current.width as i64 - 1, 0));
+            if !(range.0.min(range.1)..=range.0.max(range.1)).contains(&bit) {
+                return false;
+            }
+            let phys = if range.0 >= range.1 {
+                bit - range.1
+            } else {
+                range.1 - bit
+            };
+            let two_state = self.name_is_two_state(&flat);
+            let new_bit = Self::coerce_bit_two_state(val.get_bit(0), two_state);
+            let changed = current.get_bit(phys as usize) != new_bit;
+            if changed {
+                current.set_bit(phys as usize, new_bit);
+                return self.assign_value(expr, &current);
+            }
+            return false;
+        }
         if matches!(expr.kind, ExprKind::MemberAccess(_))
             && Self::cond_expr_is_effect_free(expr, false)
             && let Some(member) = self.class_struct_coll_name(expr)
