@@ -821,6 +821,62 @@ endmodule
     );
 }
 
+// §11.4.14 / issue #2027: four streaming semantics details verified against
+// the reference simulators on one fixture (one simulation, four behaviors):
+//   * a stream resized into a dynamic array LEFT-justifies a partial last
+//     byte: `{>>{12'habc}}` into `byte d[]` gives `ab c0`, not `ab 0c`
+//     (§11.4.14.2; matched the fixed-array target path which already did
+//     this).
+//   * the FIRST dynamic array of an unpack absorbs the spare bits: in
+//     `{>>{hdr, d1, d2, tail}}` the first `d1` takes `a1 a2 a3 a4`, the
+//     later `d2` is left empty and `tail` its byte (§11.4.14.3).
+//   * a streaming destination BELOW a fixed array's declared start CONSUMES
+//     the out-of-range byte: `entries[1:4] with [0:3]` writes `b2 b3 b4`
+//     (index 0 is off the array and eats `b1`), reports a bounds error, and
+//     leaves `entries[4]` untouched (§11.4.14.4).
+//   * an UNTAGGED union streams/packs as its FIRST member: `{>>{su}}` for
+//     `struct {byte p; union {byte m; int n} u; byte r}` is `0a0b0c`
+//     (u=member m, not the widest member) (§11.4.14.1).
+#[test]
+fn c11_4_14_stream_dynamic_resize_and_union_semantics() {
+    check(
+        "stream_dynamic_resize_and_union_semantics",
+        r#"
+module top;
+  byte d[];
+  logic [31:0] raw;
+  byte hdr, tail;
+  byte d1[], d2[];
+  typedef union { byte m; int n; } un_t;
+  typedef struct { byte p; un_t u; byte r; } su_t;
+  byte unsigned entries[1:4] = '{8'he1, 8'he2, 8'he3, 8'he4};
+  su_t su;
+  initial begin
+    d = {>>{12'habc}};
+    $display("T|resize %0d %h %h", d.size(), d[0], d[1]);
+    {>>{hdr, d1, d2, tail}} = 48'h01_a1a2a3a4_ff;
+    $display("T|greedy hdr=%h tail=%h d1=%0d d2=%0d %h %h %h %h",
+             hdr, tail, d1.size(), d2.size(), d1[0], d1[1], d1[2], d1[3]);
+    raw = 32'hb1b2b3b4;
+    {>>{entries with [0:3]}} = raw;
+    $display("T|below %h %h %h rem=%h", entries[1], entries[2], entries[3], entries[4]);
+    su.p = 8'h0a; su.u.m = 8'h0b; su.r = 8'h0c;
+    $display("T|union %h", {>>{su}});
+  end
+endmodule
+"#,
+        "top",
+        Order::Exact,
+        &[
+            "T|resize 2 ab c0",
+            "T|greedy hdr=01 tail=ff d1=4 d2=0 a1 a2 a3 a4",
+            "T|below b2 b3 b4 rem=e4",
+            "T|union 0a0b0c",
+        ],
+        &[],
+    );
+}
+
 // §11.4.7 / Table 11-2: the logical-implication/equivalence operators `->`
 // and `<->` bind LOOSER than the ternary `?:` and are right-associative.
 // `a <-> b ? c : d` is `a <-> (b ? c : d)`, so a ternary may nest in their
